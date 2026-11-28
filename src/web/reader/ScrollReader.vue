@@ -1,0 +1,1033 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { wordAt } from '../../core/reader/hit-test'
+import { createLayoutJob, LayoutCache, layoutCacheKey, type LayoutJob } from '../../core/reader/layout-cache'
+import {
+  paginate,
+  pageIndexForOffset,
+  titleFontSizeOf,
+  titleLineHeightOf,
+  type PaginatePage,
+  type PaginateResult,
+} from '../../core/reader/paginate'
+import { DEFAULT_TAP_ZONES, tapZoneIndex, tipText } from '../../core/reader/reader-config'
+import {
+  pageForScrollRatio,
+  scrollRatio,
+  scrollTopForPage,
+} from '../../core/reader/scroll-progress'
+import {
+  buildScrollParagraphs,
+  normalizeScrollText,
+  showScrollTitle,
+  type ScrollParagraph,
+  type ScrollSegment,
+} from '../../core/reader/scroll-text'
+import { LONG_PRESS_MS, LONG_PRESS_TOLERANCE, resolveReaderGesture } from '../../core/reader/swipe-gesture'
+import type { ThemeColors } from '../../core/reader/theme'
+
+type TextAlign = 'left' | 'justify'
+
+const props = withDefaults(
+  defineProps<{
+    text: string
+    title?: string
+    bookName?: string
+    fontSize?: number
+    fontFamily?: string
+    lineHeight?: number
+    paragraphSpacing?: number
+    indent?: number
+    padding?: { left: number; top: number; right: number; bottom: number }
+    initialPage?: number
+    palette: ThemeColors
+    darkTheme?: boolean
+    headerMode?: number
+    footerMode?: number
+    showHeaderLine?: boolean
+    showFooterLine?: boolean
+    tapZones?: number[]
+    bookPercent?: number
+    batteryPercent?: number | null
+    highlight?: { start: number; end: number } | null
+    underlines?: string[]
+    letterSpacing?: number
+    bold?: boolean
+    titleMode?: number
+    titleSize?: number
+    align?: TextAlign
+    compressPunctuation?: boolean
+    kinsoku?: boolean
+    dualColumn?: boolean
+    inkMode?: boolean
+  }>(),
+  {
+    title: '',
+    bookName: '',
+    fontSize: 22,
+    fontFamily: '',
+    lineHeight: 1.9,
+    paragraphSpacing: 6,
+    indent: 2,
+    padding: () => ({ left: 22, top: 5, right: 22, bottom: 4 }),
+    initialPage: 0,
+    darkTheme: false,
+    headerMode: 1,
+    footerMode: 6,
+    showHeaderLine: true,
+    showFooterLine: true,
+    tapZones: () => DEFAULT_TAP_ZONES,
+    bookPercent: 0,
+    batteryPercent: null,
+    highlight: null,
+    underlines: () => [],
+    letterSpacing: 0,
+    bold: false,
+    titleMode: 0,
+    titleSize: 0,
+    align: 'left',
+    compressPunctuation: false,
+    kinsoku: false,
+    dualColumn: false,
+    inkMode: false,
+  },
+)
+
+interface ReaderSelection {
+  text: string
+  line: string
+  fallback: boolean
+  lineIndex: number
+  charIndex: number
+  x: number
+  y: number
+  clientX: number
+  clientY: number
+}
+
+const emit = defineEmits<{
+  page: [payload: { page: number; total: number }]
+  tapAction: [code: number]
+  select: [selection: ReaderSelection]
+  chapterBoundary: [payload: { direction: 1 | -1 }]
+}>()
+
+const SERIF = "'Noto Serif SC', 'Songti SC', 'Noto Sans SC', serif"
+const ACCENT = '#3d6b53'
+const SETTINGS_DEBOUNCE_MS = 120
+const PROGRAMMATIC_MS = 200
+
+const wrapperRef = ref<HTMLDivElement | null>(null)
+const scrollerRef = ref<HTMLDivElement | null>(null)
+const contentRef = ref<HTMLDivElement | null>(null)
+
+const result = ref<PaginateResult | null>(null)
+const page = ref(0)
+const total = computed(() => Math.max(1, result.value?.layout.length ?? 1))
+const width = ref(0)
+const height = ref(0)
+
+const layoutCache = new LayoutCache<PaginateResult>(4)
+let layoutJob: LayoutJob<PaginateResult> | null = null
+let layoutToken = 0
+let settingsTimer = 0
+let scrollFrame = 0
+let pendingMode: 'page' | 'offset' = 'page'
+let pendingOffset = 0
+let measureCtx: CanvasRenderingContext2D | null = null
+let observer: ResizeObserver | null = null
+let motionQuery: MediaQueryList | null = null
+const reducedMotion = ref(false)
+
+let programmatic = false
+let programmaticTimer = 0
+let lastEmittedPage = -1
+
+const fontStack = computed(() => (props.fontFamily ? "'" + props.fontFamily.replace(/'/g, '') + "', " + SERIF : SERIF))
+
+function lineHeightPx(): number {
+  return props.fontSize * props.lineHeight
+}
+
+function titleFontSize(): number {
+  return titleFontSizeOf(props.fontSize, props.titleSize)
+}
+
+function titleLineHeight(): number {
+  return titleLineHeightOf(props.fontSize, lineHeightPx(), props.titleSize)
+}
+
+function headerHeight(): number {
+  return props.headerMode === 0 && !props.showHeaderLine ? 18 : 48
+}
+
+function footerHeight(): number {
+  return props.footerMode === 0 && !props.showFooterLine ? 18 : 44
+}
+
+function contentBox() {
+  const pad = props.padding
+  return {
+    left: pad.left,
+    top: headerHeight() + pad.top,
+    width: Math.max(80, width.value - pad.left - pad.right),
+    height: Math.max(1, height.value - headerHeight() - footerHeight() - pad.top - pad.bottom),
+  }
+}
+
+const paragraphs = computed<ScrollParagraph[]>(() =>
+  buildScrollParagraphs(props.text, { highlight: props.highlight, underlines: props.underlines }),
+)
+
+const titleVisible = computed(() => showScrollTitle(props.text, props.title, props.titleMode))
+
+const tipContext = computed(() => ({
+  bookName: props.bookName,
+  chapterTitle: props.title,
+  page: page.value + 1,
+  totalPages: total.value,
+  bookPercent: props.bookPercent,
+  batteryPercent: props.batteryPercent ?? undefined,
+  time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+}))
+
+const headerText = computed(() => tipText(props.headerMode, tipContext.value))
+const footerText = computed(() => tipText(props.footerMode, tipContext.value))
+const progressRatio = computed(() => (total.value <= 1 ? 1 : (page.value + 1) / total.value))
+const highlightColor = computed(() =>
+  props.inkMode ? 'rgba(0,0,0,0.12)' : props.darkTheme ? 'rgba(214,193,148,0.24)' : 'rgba(61,107,83,0.18)',
+)
+const underlineColor = computed(() =>
+  props.inkMode ? 'rgba(0,0,0,0.55)' : props.darkTheme ? 'rgba(214,193,148,0.55)' : 'rgba(61,107,83,0.45)',
+)
+
+const hostStyle = computed(() => ({
+  background: props.palette.bg,
+  color: props.palette.text,
+  '--mo-bg': props.palette.bg,
+  '--mo-text': props.palette.text,
+  '--mo-muted': props.palette.muted,
+  '--mo-line': props.palette.line,
+  '--mo-accent': props.inkMode ? props.palette.text : ACCENT,
+  '--mo-font-family': fontStack.value,
+  '--mo-font-size': props.fontSize + 'px',
+  '--mo-font-weight': props.bold ? '700' : '400',
+  '--mo-line-height': lineHeightPx() + 'px',
+  '--mo-letter-spacing': props.letterSpacing ? props.letterSpacing + 'px' : 'normal',
+  '--mo-para-gap': props.paragraphSpacing + 'px',
+  '--mo-indent': props.indent !== 0 ? '2em' : '0',
+  '--mo-text-align': props.align === 'justify' ? 'justify' : 'left',
+  '--mo-title-size': titleFontSize() + 'px',
+  '--mo-title-line-height': titleLineHeight() + 'px',
+  '--mo-title-align': props.titleMode === 1 ? 'center' : props.titleMode === 3 ? 'right' : 'left',
+  '--mo-pad-left': props.padding.left + 'px',
+  '--mo-pad-right': props.padding.right + 'px',
+  '--mo-pad-bottom': props.padding.bottom + 'px',
+}))
+
+const contentStyle = computed(() => ({
+  paddingTop: headerHeight() + props.padding.top + 'px',
+  paddingRight: props.padding.right + 'px',
+  paddingBottom: footerHeight() + props.padding.bottom + 28 + 'px',
+  paddingLeft: props.padding.left + 'px',
+}))
+
+const headerStyle = computed(() => ({ height: headerHeight() + 'px' }))
+const footerStyle = computed(() => ({ height: footerHeight() + 'px' }))
+const progressFillStyle = computed(() => ({ width: Math.max(0, Math.min(1, progressRatio.value)) * 100 + '%' }))
+
+function segmentStyle(segment: ScrollSegment) {
+  return {
+    backgroundColor: segment.highlight ? highlightColor.value : undefined,
+    textDecorationLine: segment.underline ? 'underline' : undefined,
+    textDecorationThickness: segment.underline ? '2px' : undefined,
+    textDecorationColor: segment.underline ? underlineColor.value : undefined,
+    textUnderlineOffset: segment.underline ? '3px' : undefined,
+  }
+}
+
+function ensureMeasure() {
+  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d')
+}
+
+function bodyFont(): string {
+  return (props.bold ? 'bold ' : '') + props.fontSize + 'px ' + fontStack.value
+}
+
+function measureBody(value: string): number {
+  if (!measureCtx) return 0
+  measureCtx.font = bodyFont()
+  return measureCtx.measureText(value).width
+}
+
+function measureTitle(value: string): number {
+  if (!measureCtx) return 0
+  measureCtx.font = (props.bold ? 'bold ' : '') + titleFontSize() + 'px ' + fontStack.value
+  return measureCtx.measureText(value).width
+}
+
+function layoutSettings() {
+  return {
+    fontSize: props.fontSize,
+    fontFamily: props.fontFamily,
+    lineHeight: props.lineHeight,
+    paragraphSpacing: props.paragraphSpacing,
+    indent: props.indent,
+    letterSpacing: props.letterSpacing,
+    titleMode: props.titleMode,
+    titleSize: props.titleSize,
+    align: props.align,
+    compressPunctuation: props.compressPunctuation,
+    kinsoku: props.kinsoku,
+    dualColumn: false,
+    animation: 'scroll',
+  }
+}
+
+function clampPage(value: number): number {
+  const last = total.value - 1
+  const index = Number.isFinite(value) ? Math.trunc(value) : 0
+  return Math.max(0, Math.min(last, index))
+}
+
+function emitPage(force = false) {
+  if (!force && lastEmittedPage === page.value) return
+  lastEmittedPage = page.value
+  emit('page', { page: page.value, total: total.value })
+}
+
+function markProgrammatic() {
+  programmatic = true
+  window.clearTimeout(programmaticTimer)
+  programmaticTimer = window.setTimeout(() => {
+    programmatic = false
+  }, PROGRAMMATIC_MS)
+}
+
+function syncPage(force: boolean) {
+  const scroller = scrollerRef.value
+  if (!scroller) return
+  const ratio = scrollRatio(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight)
+  const next = pageForScrollRatio(ratio, total.value)
+  if (force || next !== page.value) {
+    page.value = next
+    emitPage(force)
+  }
+}
+
+function onScroll() {
+  if (programmatic) return
+  if (scrollFrame) return
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0
+    syncPage(false)
+  })
+}
+
+function paragraphElements(): HTMLElement[] {
+  const content = contentRef.value
+  if (!content) return []
+  return Array.from(content.querySelectorAll<HTMLElement>('[data-scroll-paragraph]'))
+}
+
+function visibleOffset(): number {
+  const scroller = scrollerRef.value
+  if (!scroller) return 0
+  const elements = paragraphElements()
+  if (elements.length === 0) return 0
+  const top = scroller.getBoundingClientRect().top + headerHeight() + props.padding.top
+  for (const element of elements) {
+    if (element.getBoundingClientRect().bottom > top + 1) {
+      return Number(element.dataset.start ?? '0')
+    }
+  }
+  return Number(elements[elements.length - 1].dataset.start ?? '0')
+}
+
+function scrollToOffset(offset: number) {
+  const scroller = scrollerRef.value
+  if (!scroller) return
+  const elements = paragraphElements()
+  if (elements.length === 0) return
+  let target = elements[0]
+  for (const element of elements) {
+    if (Number(element.dataset.start ?? '0') <= offset) target = element
+    else break
+  }
+  const inset = headerHeight() + props.padding.top
+  scroller.scrollTop = Math.max(0, target.offsetTop - inset)
+}
+
+function scrollToPage(target: number) {
+  const scroller = scrollerRef.value
+  if (!scroller) return
+  const index = clampPage(target)
+  if (index <= 0) {
+    scroller.scrollTop = 0
+    return
+  }
+  if (index >= total.value - 1) {
+    scroller.scrollTop = scroller.scrollHeight
+    return
+  }
+  const start = result.value?.layout[index]?.start ?? -1
+  if (start >= 0) {
+    scrollToOffset(start)
+    return
+  }
+  scroller.scrollTop = scrollTopForPage(index, total.value, scroller.clientHeight, scroller.scrollHeight)
+}
+
+function applyLayout(next: PaginateResult) {
+  result.value = next
+  const mode = pendingMode
+  const offset = pendingOffset
+  nextTick(() => {
+    if (mode === 'offset') {
+      markProgrammatic()
+      scrollToOffset(offset)
+      syncPage(true)
+    } else {
+      const target = clampPage(page.value)
+      page.value = target
+      markProgrammatic()
+      scrollToPage(target)
+      emitPage(true)
+    }
+  })
+}
+
+function runLayout() {
+  const host = wrapperRef.value
+  if (!host) return
+  const rect = host.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  width.value = rect.width
+  height.value = rect.height
+  const box = contentBox()
+  const key = layoutCacheKey({
+    text: props.text,
+    settings: layoutSettings(),
+    viewport: { width: box.width, height: box.height },
+  })
+
+  layoutToken += 1
+  const token = layoutToken
+  layoutJob?.cancel()
+  layoutJob = null
+
+  const cached = layoutCache.get(key)
+  if (cached) {
+    applyLayout(cached)
+    return
+  }
+
+  const job = createLayoutJob(() =>
+    paginate(props.text, {
+      width: box.width,
+      height: box.height,
+      fontSize: props.fontSize,
+      lineHeight: lineHeightPx(),
+      padding: 0,
+      headerHeight: 0,
+      footerHeight: 0,
+      indent: props.indent !== 0,
+      paragraphSpacing: props.paragraphSpacing,
+      letterSpacing: props.letterSpacing,
+      title: props.title,
+      titleMode: props.titleMode,
+      titleSize: props.titleSize,
+      align: props.align,
+      compressPunctuation: props.compressPunctuation,
+      kinsoku: props.kinsoku,
+      dualColumn: false,
+      scrollMode: true,
+      measure: measureBody,
+      measureTitle,
+    }),
+  )
+  layoutJob = job
+  job.promise
+    .then((next) => {
+      if (token !== layoutToken) return
+      layoutCache.set(key, next)
+      applyLayout(next)
+    })
+    .catch((error: unknown) => {
+      if (error instanceof Error && error.name === 'LayoutCancelledError') return
+      console.error('[reader] 滚动视图排版失败', error)
+    })
+}
+
+function scheduleLayout(mode: 'page' | 'offset', offset = 0, immediate = false) {
+  pendingMode = mode
+  pendingOffset = offset
+  window.clearTimeout(settingsTimer)
+  if (immediate) {
+    runLayout()
+    return
+  }
+  settingsTimer = window.setTimeout(runLayout, SETTINGS_DEBOUNCE_MS)
+}
+
+function goto(target: number) {
+  if (!result.value) {
+    page.value = Math.max(0, Number.isFinite(target) ? Math.trunc(target) : 0)
+    scheduleLayout('page', 0, true)
+    return
+  }
+  const next = clampPage(target)
+  page.value = next
+  markProgrammatic()
+  scrollToPage(next)
+  emitPage(true)
+}
+
+function atBottom(): boolean {
+  const scroller = scrollerRef.value
+  if (!scroller) return true
+  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1
+}
+
+function next() {
+  const scroller = scrollerRef.value
+  if (!scroller) return
+  if (atBottom()) {
+    emit('chapterBoundary', { direction: 1 })
+    return
+  }
+  scroller.scrollBy({ top: contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
+}
+
+function prev() {
+  const scroller = scrollerRef.value
+  if (!scroller) return
+  if (scroller.scrollTop <= 1) {
+    emit('chapterBoundary', { direction: -1 })
+    return
+  }
+  scroller.scrollBy({ top: -contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
+}
+
+function pageLinesOf(pageData: PaginatePage) {
+  return [...pageData.titleLines, ...pageData.columns.flatMap((column) => column.lines)]
+}
+
+function findPageFor(text: string): number {
+  if (!text) return -1
+  const pages = result.value?.layout ?? []
+  return pages.findIndex((pageData) =>
+    pageLinesOf(pageData)
+      .map((line) => line.text)
+      .join('\n')
+      .includes(text),
+  )
+}
+
+function findRangeFor(text: string): { start: number; end: number } | null {
+  const quote = text?.trim()
+  if (!quote) return null
+  const index = (result.value?.text ?? normalizeScrollText(props.text)).indexOf(quote)
+  if (index < 0) return null
+  return { start: index, end: index + quote.length }
+}
+
+function pageForOffset(offset: number): number {
+  return pageIndexForOffset(result.value?.layout ?? [], offset)
+}
+
+function currentPageRange(): { start: number; end: number } | null {
+  const pageData = result.value?.layout[page.value]
+  if (!pageData || pageData.start < 0 || pageData.end < 0) return null
+  return { start: pageData.start, end: pageData.end }
+}
+
+function currentPageLines(): string[] {
+  const pageData = result.value?.layout[page.value]
+  if (!pageData) return []
+  return pageLinesOf(pageData)
+    .map((line) => line.text)
+    .filter(Boolean)
+}
+
+interface PressState {
+  pointerId: number
+  startX: number
+  startY: number
+  x: number
+  y: number
+  startedAt: number
+  longPressed: boolean
+  timer: number
+}
+
+let press: PressState | null = null
+let swallowClick = false
+let clickSuppressTimer = 0
+
+function paragraphElementAt(clientX: number, clientY: number): HTMLElement | null {
+  const content = contentRef.value
+  if (!content) return null
+  const element = document.elementFromPoint(clientX, clientY) as HTMLElement | null
+  const paragraph = element?.closest('[data-scroll-paragraph]') as HTMLElement | null
+  if (!paragraph || !content.contains(paragraph)) return null
+  return paragraph
+}
+
+function caretOffsetIn(paragraph: HTMLElement, clientX: number, clientY: number): number {
+  const doc = document as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+  }
+  let node: Node | null = null
+  let offset = 0
+  const range = doc.caretRangeFromPoint?.(clientX, clientY)
+  if (range) {
+    node = range.startContainer
+    offset = range.startOffset
+  }
+  if (!node) {
+    const position = doc.caretPositionFromPoint?.(clientX, clientY)
+    if (position) {
+      node = position.offsetNode
+      offset = position.offset
+    }
+  }
+  if (node && node.nodeType === Node.TEXT_NODE && paragraph.contains(node)) {
+    const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT)
+    let total = 0
+    let current = walker.nextNode()
+    while (current) {
+      if (current === node) return total + offset
+      total += current.textContent?.length ?? 0
+      current = walker.nextNode()
+    }
+  }
+  if (node && node.nodeType === Node.ELEMENT_NODE && paragraph.contains(node)) {
+    const children = Array.from((node as Element).childNodes)
+    let total = 0
+    for (let index = 0; index < offset && index < children.length; index += 1) {
+      total += children[index].textContent?.length ?? 0
+    }
+    return total
+  }
+  return -1
+}
+
+function estimateOffset(paragraph: HTMLElement, paragraphText: string, clientX: number, clientY: number): number {
+  const rect = paragraph.getBoundingClientRect()
+  if (!rect.width || !rect.height || !paragraphText) return 0
+  const charsPerLine = Math.max(1, Math.floor(rect.width / Math.max(1, props.fontSize)))
+  const lineIndex = Math.max(0, Math.floor((clientY - rect.top) / Math.max(1, lineHeightPx())))
+  const column = Math.max(0, Math.floor(((clientX - rect.left) / rect.width) * charsPerLine))
+  return Math.max(0, Math.min(paragraphText.length - 1, lineIndex * charsPerLine + column))
+}
+
+function selectionAt(clientX: number, clientY: number): ReaderSelection | null {
+  const wrapper = wrapperRef.value
+  if (!wrapper) return null
+  const paragraph = paragraphElementAt(clientX, clientY)
+  if (!paragraph) return null
+  const index = Number(paragraph.dataset.scrollParagraph ?? '-1')
+  const paragraphData = paragraphs.value[index]
+  if (!paragraphData || !paragraphData.text) return null
+  const caret = caretOffsetIn(paragraph, clientX, clientY)
+  const charIndex = caret >= 0 ? Math.min(caret, paragraphData.text.length) : estimateOffset(paragraph, paragraphData.text, clientX, clientY)
+  const hit = wordAt(paragraphData.text, charIndex)
+  if (!hit || !hit.word) return null
+  const rect = wrapper.getBoundingClientRect()
+  return {
+    text: hit.word,
+    line: paragraphData.text,
+    fallback: hit.fallback,
+    lineIndex: index,
+    charIndex,
+    x: clientX - rect.left,
+    y: clientY - rect.top,
+    clientX,
+    clientY,
+  }
+}
+
+function clearPress() {
+  if (press) {
+    window.clearTimeout(press.timer)
+    press.timer = 0
+  }
+  press = null
+}
+
+function cancelLongPressTimer() {
+  if (!press || press.timer === 0) return
+  window.clearTimeout(press.timer)
+  press.timer = 0
+}
+
+function finishLongPress() {
+  const active = press
+  if (!active || active.longPressed) return
+  cancelLongPressTimer()
+  active.longPressed = true
+  swallowClick = true
+  const selection = selectionAt(active.x, active.y)
+  if (selection) emit('select', selection)
+}
+
+function suppressNextClick() {
+  swallowClick = false
+  const handler = (event: Event) => {
+    window.clearTimeout(clickSuppressTimer)
+    window.removeEventListener('click', handler, true)
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  window.addEventListener('click', handler, true)
+  clickSuppressTimer = window.setTimeout(() => {
+    window.removeEventListener('click', handler, true)
+  }, 1200)
+}
+
+function onPointerDown(event: PointerEvent) {
+  if (!event.isPrimary) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, a, input, textarea, select')) return
+  clearPress()
+  swallowClick = false
+  press = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    x: event.clientX,
+    y: event.clientY,
+    startedAt: performance.now(),
+    longPressed: false,
+    timer: window.setTimeout(finishLongPress, LONG_PRESS_MS),
+  }
+}
+
+function onWindowPointerMove(event: PointerEvent) {
+  if (!press || event.pointerId !== press.pointerId) return
+  press.x = event.clientX
+  press.y = event.clientY
+  if (press.longPressed || press.timer === 0) return
+  if (Math.hypot(event.clientX - press.startX, event.clientY - press.startY) > LONG_PRESS_TOLERANCE) {
+    cancelLongPressTimer()
+  }
+}
+
+function onWindowPointerEnd(event: PointerEvent) {
+  const active = press
+  if (!active || event.pointerId !== active.pointerId) return
+  if (event.type === 'pointercancel') {
+    clearPress()
+    return
+  }
+  const durationMs = performance.now() - active.startedAt
+  const dx = event.clientX - active.startX
+  const dy = event.clientY - active.startY
+  const moved = Math.hypot(dx, dy)
+
+  if (active.longPressed) {
+    clearPress()
+    suppressNextClick()
+    return
+  }
+
+  const gesture = resolveReaderGesture({ dx, dy, durationMs, mode: 'scroll' })
+  if (gesture === 'longpress') {
+    active.x = event.clientX
+    active.y = event.clientY
+    finishLongPress()
+    clearPress()
+    suppressNextClick()
+    return
+  }
+  clearPress()
+  if (moved > LONG_PRESS_TOLERANCE) swallowClick = true
+}
+
+function onClick(event: MouseEvent) {
+  if (swallowClick) {
+    swallowClick = false
+    return
+  }
+  const wrapper = wrapperRef.value
+  if (!wrapper) return
+  const rect = wrapper.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const x = (event.clientX - rect.left) / rect.width
+  const y = (event.clientY - rect.top) / rect.height
+  const index = tapZoneIndex(x, y)
+  const zones = props.tapZones?.length === 9 ? props.tapZones : DEFAULT_TAP_ZONES
+  emit('tapAction', zones[index] ?? 0)
+}
+
+function onMotionChange(event: MediaQueryListEvent) {
+  reducedMotion.value = event.matches
+}
+
+function handleResize() {
+  const host = wrapperRef.value
+  if (!host) return
+  const rect = host.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  if (!result.value) {
+    scheduleLayout('page', 0, true)
+    return
+  }
+  scheduleLayout('offset', visibleOffset())
+}
+
+watch(
+  () => props.text,
+  () => {
+    page.value = Math.max(0, Number.isFinite(props.initialPage) ? Math.trunc(props.initialPage) : 0)
+    scheduleLayout('page', 0, true)
+  },
+)
+
+watch(
+  () => props.initialPage,
+  (value) => {
+    const target = Math.max(0, Number.isFinite(value) ? Math.trunc(value) : 0)
+    if (result.value) {
+      if (clampPage(target) !== page.value) goto(target)
+      return
+    }
+    page.value = target
+  },
+)
+
+watch(
+  () => [
+    props.title,
+    props.fontSize,
+    props.fontFamily,
+    props.lineHeight,
+    props.paragraphSpacing,
+    props.indent,
+    props.letterSpacing,
+    props.bold,
+    props.titleMode,
+    props.titleSize,
+    props.align,
+    props.compressPunctuation,
+    props.kinsoku,
+    props.dualColumn,
+    props.padding,
+  ],
+  () => {
+    if (!result.value) {
+      scheduleLayout('page', 0, true)
+      return
+    }
+    scheduleLayout('offset', visibleOffset())
+  },
+  { deep: true },
+)
+
+onMounted(() => {
+  ensureMeasure()
+  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+  reducedMotion.value = motionQuery.matches
+  motionQuery.addEventListener('change', onMotionChange)
+  window.addEventListener('pointermove', onWindowPointerMove)
+  window.addEventListener('pointerup', onWindowPointerEnd)
+  window.addEventListener('pointercancel', onWindowPointerEnd)
+  page.value = Math.max(0, Number.isFinite(props.initialPage) ? Math.trunc(props.initialPage) : 0)
+  if (wrapperRef.value) {
+    observer = new ResizeObserver(handleResize)
+    observer.observe(wrapperRef.value)
+  }
+  scheduleLayout('page', 0, true)
+})
+
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  observer = null
+  layoutJob?.cancel()
+  layoutJob = null
+  layoutToken += 1
+  window.clearTimeout(settingsTimer)
+  window.clearTimeout(programmaticTimer)
+  window.clearTimeout(clickSuppressTimer)
+  cancelAnimationFrame(scrollFrame)
+  scrollFrame = 0
+  window.removeEventListener('pointermove', onWindowPointerMove)
+  window.removeEventListener('pointerup', onWindowPointerEnd)
+  window.removeEventListener('pointercancel', onWindowPointerEnd)
+  motionQuery?.removeEventListener('change', onMotionChange)
+  motionQuery = null
+})
+
+defineExpose({
+  next,
+  prev,
+  total,
+  page,
+  goto,
+  findPageFor,
+  findRangeFor,
+  pageForOffset,
+  currentPageRange,
+  currentPageLines,
+  isAnimating: () => false,
+})
+</script>
+
+<template>
+  <div ref="wrapperRef" class="mo-scroll-host" :style="hostStyle" @pointerdown="onPointerDown" @click="onClick" @contextmenu.prevent>
+    <div ref="scrollerRef" class="mo-scroll-scroller" @scroll.passive="onScroll">
+      <div ref="contentRef" class="mo-scroll-content" :style="contentStyle">
+        <h2 v-if="titleVisible" class="mo-scroll-title">{{ props.title }}</h2>
+        <template v-for="(paragraph, index) in paragraphs" :key="index">
+          <p
+            v-if="paragraph.text"
+            class="mo-scroll-paragraph"
+            :data-scroll-paragraph="index"
+            :data-start="paragraph.start"
+          >
+            <span v-for="(segment, segmentIndex) in paragraph.segments" :key="segmentIndex" :style="segmentStyle(segment)">{{ segment.text }}</span>
+          </p>
+          <div v-else class="mo-scroll-blank" :data-scroll-paragraph="index" :data-start="paragraph.start"></div>
+        </template>
+        <div class="mo-scroll-end">本章完 · 点下一页继续</div>
+      </div>
+    </div>
+    <div class="mo-scroll-header" :style="headerStyle">
+      <span v-if="headerText" class="mo-scroll-tip">{{ headerText }}</span>
+    </div>
+    <div v-if="props.showHeaderLine" class="mo-scroll-rule"></div>
+    <div class="mo-scroll-footer" :style="footerStyle">
+      <span v-if="footerText" class="mo-scroll-tip mo-scroll-footer-text">{{ footerText }}</span>
+      <span v-if="props.showFooterLine" class="mo-scroll-progress">
+        <span class="mo-scroll-progress-fill" :style="progressFillStyle"></span>
+      </span>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.mo-scroll-host {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.mo-scroll-scroller {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.mo-scroll-scroller::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+.mo-scroll-content {
+  position: relative;
+  box-sizing: border-box;
+  min-height: 100%;
+}
+.mo-scroll-title {
+  margin: 0 0 var(--mo-para-gap);
+  font-family: var(--mo-font-family);
+  font-size: var(--mo-title-size);
+  font-weight: var(--mo-font-weight);
+  line-height: var(--mo-title-line-height);
+  letter-spacing: var(--mo-letter-spacing);
+  text-align: var(--mo-title-align);
+  text-indent: 0;
+}
+.mo-scroll-paragraph {
+  margin: 0 0 var(--mo-para-gap);
+  font-family: var(--mo-font-family);
+  font-size: var(--mo-font-size);
+  font-weight: var(--mo-font-weight);
+  line-height: var(--mo-line-height);
+  letter-spacing: var(--mo-letter-spacing);
+  text-align: var(--mo-text-align);
+  text-indent: var(--mo-indent);
+  text-justify: inter-ideograph;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+.mo-scroll-blank {
+  height: var(--mo-line-height);
+}
+.mo-scroll-end {
+  margin: 18px 0 8px;
+  text-align: center;
+  font-family: var(--mo-font-family);
+  font-size: calc(var(--mo-font-size) - 4px);
+  color: var(--mo-muted);
+  opacity: 0.7;
+}
+.mo-scroll-header {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 10px;
+  background: var(--mo-bg);
+  pointer-events: none;
+}
+.mo-scroll-tip {
+  font-family: var(--mo-font-family);
+  font-size: calc(var(--mo-font-size) - 9px);
+  line-height: 1;
+  color: var(--mo-muted);
+}
+.mo-scroll-rule {
+  position: absolute;
+  top: 44px;
+  right: var(--mo-pad-right);
+  left: var(--mo-pad-left);
+  z-index: 2;
+  height: 1px;
+  background: var(--mo-line);
+  pointer-events: none;
+}
+.mo-scroll-footer {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  background: var(--mo-bg);
+  pointer-events: none;
+}
+.mo-scroll-footer-text {
+  position: absolute;
+  right: var(--mo-pad-right);
+  bottom: calc(var(--mo-pad-bottom) + 16px);
+  font-size: calc(var(--mo-font-size) - 10px);
+}
+.mo-scroll-progress {
+  position: absolute;
+  right: var(--mo-pad-right);
+  bottom: calc(var(--mo-pad-bottom) + 12px);
+  left: var(--mo-pad-left);
+  display: block;
+  height: 1px;
+  background: var(--mo-line);
+}
+.mo-scroll-progress-fill {
+  display: block;
+  height: 1px;
+  background: var(--mo-accent);
+}
+</style>

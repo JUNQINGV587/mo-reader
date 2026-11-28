@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 /**
- * 阅读页手势判定（#152）：滑动翻页 / 快速轻扫 / 滚动模式纵向过渡 / 长按选词。
+ * 阅读页手势判定（#152）：分页模式滑动翻页 / 快速轻扫 / 长按选词。
+ * 滚动模式由 ScrollReader 的原生滚动承载：任何方向都不再触发翻页。
  * 只测纯函数：阈值边界、方向、两种手势模式、四种输出。
  */
 const {
@@ -12,8 +13,10 @@ const {
   SWIPE_MIN_DISTANCE,
   SWIPE_SPEED,
   gestureModeFor,
+  isScrollReading,
   resolveReaderGesture,
 } = await import('../dist/core/reader/swipe-gesture.js')
+const { resolvePageTurn } = await import('../dist/core/reader/page-turn.js')
 
 /** 慢速滑动：600ms 内走完 60px，速度 0.1px/ms，只按位移判定。 */
 const SLOW = 600
@@ -35,6 +38,17 @@ test('四种翻页形态映射到两种手势模式', () => {
   assert.equal(gestureModeFor('scroll'), 'scroll')
   for (const kind of ['none', 'cover', 'slide', 'simulate']) {
     assert.equal(gestureModeFor(kind), 'page', `${kind} 应按分页处理`)
+  }
+})
+
+test('滚动阅读是阅读形态：减少动效/墨水屏下仍用滚动视图', () => {
+  // 翻页动画可以降级成 none，但阅读形态不能因此退回分页
+  assert.equal(resolvePageTurn('scroll', { reducedMotion: true }), 'none')
+  assert.equal(resolvePageTurn('scroll', { inkMode: true }), 'none')
+  assert.equal(isScrollReading('scroll'), true)
+  assert.equal(gestureModeFor('scroll'), 'scroll')
+  for (const kind of ['none', 'cover', 'slide', 'simulate']) {
+    assert.equal(isScrollReading(kind), false, `${kind} 不应渲染滚动视图`)
   }
 })
 
@@ -64,21 +78,26 @@ test('翻页模式：纵向与对角线不误翻页', () => {
   assert.equal(page(120, 80), 'prev')
 })
 
-test('滚动模式：纵向滑动走 scroll 纵向过渡', () => {
+test('滚动模式：纵向滑动只滚动内容，不翻页', () => {
   assert.equal(scroll(0, -59), 'none')
-  assert.equal(scroll(0, -60), 'next')
-  assert.equal(scroll(0, 60), 'prev')
-  assert.equal(scroll(-5, -100), 'next')
+  assert.equal(scroll(0, -60), 'none')
+  assert.equal(scroll(0, 60), 'none')
+  assert.equal(scroll(-5, -100), 'none')
+  assert.equal(scroll(0, -600), 'none')
+  assert.equal(scroll(0, 600), 'none')
 })
 
-test('滚动模式：水平滑动与纵向轻扫都不触发水平翻页', () => {
+test('滚动模式：水平滑动与纵向快速轻扫都不翻页', () => {
   assert.equal(scroll(-120, 0), 'none')
   assert.equal(scroll(120, 0), 'none')
   assert.equal(scroll(-100, 10, 30), 'none')
-  // 纵向快速轻扫同样生效
-  assert.equal(scroll(0, -30, 60), 'next')
+  // 快速纵向轻扫也不翻页，交给原生滚动
+  assert.equal(scroll(0, -30, 60), 'none')
+  assert.equal(scroll(0, 30, 60), 'none')
   assert.equal(scroll(0, -30, 80), 'none')
   assert.equal(scroll(0, 19, 5), 'none')
+  // 斜向也不翻页
+  assert.equal(scroll(80, 120, 60), 'none')
 })
 
 test('长按边界：按住 ≥500ms 且位移 <10px', () => {
@@ -89,6 +108,7 @@ test('长按边界：按住 ≥500ms 且位移 <10px', () => {
   assert.equal(page(6, 7, 800), 'longpress')
   // 位移正好 10px 不再算长按
   assert.equal(page(10, 0, 800), 'none')
+  // 滚动模式里纵向拖得再慢也不会碰长按
   assert.equal(scroll(0, -59, 800), 'none')
 })
 
@@ -96,7 +116,7 @@ test('长按后移动超过 10px 视为滑动或取消', () => {
   assert.equal(page(11, 0, 800), 'none')
   assert.equal(page(0, 11, 800), 'none')
   assert.equal(page(-80, 0, 800), 'next')
-  assert.equal(scroll(0, -80, 800), 'next')
+  assert.equal(scroll(0, -80, 800), 'none')
 })
 
 test('四种输出都能出现', () => {

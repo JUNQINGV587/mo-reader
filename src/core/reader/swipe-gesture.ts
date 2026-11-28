@@ -1,14 +1,15 @@
 /**
- * 阅读页手势判定（#152）：滑动翻页 / 快速轻扫 / 滚动模式纵向过渡 / 长按选词。
+ * 阅读页手势判定（#152）：滑动翻页 / 快速轻扫 / 长按选词。
  *
  * 纯函数：只看按下到抬起的位移、时长和翻页形态，输出 none | prev | next | longpress；
  * 计时、选词与翻页动画由 CanvasReader 负责（翻页一律复用现有 turn(±1)）。
+ * 滚动阅读由 ScrollReader 的原生滚动承载，纵向手势不翻页，因此 scroll 模式只留长按。
  */
 import type { ReaderPageAnimation } from './settings.js'
 
 export type ReaderGesture = 'none' | 'prev' | 'next' | 'longpress'
 
-/** 手势物理模式：page 为分页阅读，scroll 为滚动形态的纵向过渡。 */
+/** 手势物理模式：page 为分页阅读，scroll 为原生滚动阅读（纵向手势交给浏览器滚动）。 */
 export type ReaderGestureMode = 'page' | 'scroll'
 
 export interface ReaderGestureInput {
@@ -31,9 +32,17 @@ export const SWIPE_DISTANCE = 60
 export const SWIPE_MIN_DISTANCE = 20
 export const SWIPE_SPEED = 0.5
 
-/** 翻页形态 → 手势模式；只有 scroll 走纵向过渡，其余形态都按分页处理。 */
+/**
+ * 是否渲染原生滚动阅读视图。滚动是阅读形态而不是翻页动画：
+ * 减少动效/墨水屏只关平滑滚动，不把连续阅读退回分页。
+ */
+export function isScrollReading(animation: ReaderPageAnimation): boolean {
+  return animation === 'scroll'
+}
+
+/** 翻页形态 → 手势模式；只有 scroll 走原生滚动，其余形态都按分页处理。 */
 export function gestureModeFor(animation: ReaderPageAnimation): ReaderGestureMode {
-  return animation === 'scroll' ? 'scroll' : 'page'
+  return isScrollReading(animation) ? 'scroll' : 'page'
 }
 
 function finite(value: number): number {
@@ -61,9 +70,8 @@ export function resolveReaderGesture(input: ReaderGestureInput): ReaderGesture {
   const fast = speedOf(distance, durationMs) >= SWIPE_SPEED
 
   if (input.mode === 'scroll') {
-    // 滚动形态只认纵向：上滑看下一屏、下滑回上一屏；横向不翻页
-    if (horizontal) return 'none'
-    if (ay >= SWIPE_DISTANCE || (fast && ay >= SWIPE_MIN_DISTANCE)) return dy < 0 ? 'next' : 'prev'
+    // 滚动模式：纵向拖动由 ScrollReader 的原生 overflow 滚动接管，
+    // 这里任何方向都不输出翻页，避免一次拖动同时滚动内容又切页。
     return 'none'
   }
 
