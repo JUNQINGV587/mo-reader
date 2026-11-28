@@ -59,6 +59,11 @@ async function startSearchServer({ items, hold = false }) {
   return { server, origin, hits }
 }
 
+async function closeServer(server) {
+  server.closeAllConnections?.()
+  await new Promise((resolve) => server.close(resolve))
+}
+
 async function createService(origin, count) {
   const { ReaderService } = await import('../dist/server/service.js')
   const service = Object.create(ReaderService.prototype)
@@ -120,7 +125,7 @@ test('searchBooks 默认按书名+作者合并，保留来源数，且无 token 
     assert.equal(merged.intro, '一粒尘可填海', '主记录缺失字段由后续来源补齐')
     assert.equal(merged.origin, `${origin}/s0`, '主记录保留首个来源')
   } finally {
-    server.close()
+    await closeServer(server)
   }
 })
 
@@ -134,7 +139,7 @@ test('dedupe:false 保留每个来源的候选（换源用）', async () => {
     assert.equal(result.books.length, 2)
     assert.equal(result.books[0].sourceCount, undefined)
   } finally {
-    server.close()
+    await closeServer(server)
   }
 })
 
@@ -150,7 +155,7 @@ test('带 token 的搜索未取消时返回 cancelled:false，并清理取消表
     assert.equal(service.searchCancellations.size, 0, '作业结束要清理 token，避免泄漏')
     assert.equal(service.cancelledSearchTokens.size, 0)
   } finally {
-    server.close()
+    await closeServer(server)
   }
 })
 
@@ -175,7 +180,7 @@ test('取消搜索：未开始的书源不再请求、在途请求中断、结�
     assert.equal(service.searchCancellations.size, 0)
     assert.equal(service.cancelledSearchTokens.size, 0)
   } finally {
-    server.close()
+    await closeServer(server)
   }
 })
 
@@ -191,6 +196,6 @@ test('取消先于开始：先到的取消标记让搜索直接处于已取消�
     assert.equal(hits.size, 0, '取消已生效时不应当再发请求')
     assert.equal(service.cancelledSearchTokens.size, 0)
   } finally {
-    server.close()
+    await closeServer(server)
   }
 })

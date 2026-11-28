@@ -203,7 +203,7 @@ test('搜索作业边搜边出：轮询只增不重复，最终与整批去重�
     assert.deepEqual(final.books, batch.books, '最终快照应与整批去重结果一致')
   } finally {
     await service.searchJobCoordinator?.shutdown?.()
-    server.close()
+    await closeServer(server)
   }
 })
 async function closeServer(server) {
