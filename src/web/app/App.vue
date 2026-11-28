@@ -264,7 +264,7 @@ const inlineErrorVisible = computed(() => {
   if (view.value === 'search') return Boolean(searchFailure.value) || searchAllFailed.value
   // 详情目录与阅读页的章节错误面板也会 role=alert，顶栏让位。
   if (view.value === 'detail') {
-    return Boolean(searchFailure.value) || searchAllFailed.value || Boolean(chapterError.value)
+    return Boolean(searchFailure.value) || searchAllFailed.value || Boolean(chapterError.value) || Boolean(tocError.value)
   }
   if (view.value === 'reader') return Boolean(chapterError.value)
   if (view.value === 'explore') return Boolean(exploreError.value)
@@ -2226,9 +2226,12 @@ const chapterError = ref('')
 const chapterRetryTarget = ref<{ chapter: any; page?: number } | null>(null)
 const chapterRetrying = ref(false)
 
-// 详情页的目录列表来自打开书籍时已取回的 chapters，渲染目录本身不再发请求；
-// 打开书籍时目录抓取失败仍由顶栏状态提示（不在本章节错误面板的范围内）。
-// 因此这里的清理只针对章节正文错误，不能顺带清空 chapters。
+// 详情页的目录列表来自打开书籍时取回的 chapters，渲染目录本身不再发请求；
+// 打开书籍时 loadToc（getToc）失败会进入详情并在目录区块显示这个错误与重试。
+// 它和章节正文错误互相独立，不能顺带清空 chapters。
+const tocError = ref('')
+const tocRetrying = ref(false)
+
 function clearChapterError() {
   chapterError.value = ''
   chapterRetryTarget.value = null
@@ -3966,6 +3969,7 @@ async function loadExplorePage(page: number, replace: boolean) {
   }
 }
 
+/** 取目录；失败会抛给调用方：打开书籍时进入详情页显示目录错误，重试时保留已有目录。 */
 async function loadToc(book: any, tocUrlFallback: string) {
   const toc = await call('getToc', {
     sourceUrl: book.origin,
@@ -3973,6 +3977,23 @@ async function loadToc(book: any, tocUrlFallback: string) {
   })
   chapters.value = toc.chapters ?? []
   if (currentBook.value?.id && view.value === 'detail') void refreshDownloadSummary()
+}
+
+/** 目录错误面板的「重试」：只重跑 getToc，书架数据与详情页其它内容保持不动。 */
+async function retryToc() {
+  const book = currentBook.value as any
+  if (!book || tocRetrying.value) return
+  tocRetrying.value = true
+  try {
+    await loadToc(book, book.bookUrl)
+    tocError.value = ''
+    status.value = `${book.name} · ${chapters.value.length} 章`
+  } catch (error) {
+    tocError.value = readableNetworkError(errorText(error))
+    setErrorStatus(tocError.value)
+  } finally {
+    tocRetrying.value = false
+  }
 }
 
 /** 本地书详情页的 PDF 状态：旧版本导入的 PDF 没有原文件，需要提示重新导入补齐。 */
@@ -3989,6 +4010,7 @@ async function loadLocalPdfStatus(book: any) {
 async function openBook(book: any) {
   busy.value = true
   clearChapterError()
+  tocError.value = ''
   downloadSummary.value = null
   localPdfStatus.value = null
   try {
@@ -3996,7 +4018,13 @@ async function openBook(book: any) {
     currentBook.value = { ...book, ...info.info, tocUrl: info.info.tocUrl || book.bookUrl }
     // 无论面板作用域是哪层，换书都要刷新本书覆盖层。
     await loadSettings()
-    await loadToc(currentBook.value, book.bookUrl)
+    // 目录抓取失败不阻塞详情页：照常进入详情，目录区块单独显示错误与重试。
+    try {
+      await loadToc(currentBook.value, book.bookUrl)
+    } catch (error) {
+      chapters.value = []
+      tocError.value = readableNetworkError(errorText(error))
+    }
     await loadLocalPdfStatus(currentBook.value)
     await loadBookmarks()
     await loadNotes()
@@ -4007,7 +4035,8 @@ async function openBook(book: any) {
     tocJumpValue.value = ''
     tocJumpNotice.value = ''
     view.value = 'detail'
-    status.value = `${currentBook.value.name} · ${chapters.value.length} 章`
+    if (tocError.value) setErrorStatus(tocError.value)
+    else status.value = `${currentBook.value.name} · ${chapters.value.length} 章`
   } catch (error) {
     setErrorStatus(readableNetworkError(errorText(error)))
   } finally {
@@ -4018,13 +4047,20 @@ async function openBook(book: any) {
 async function openShelfBook(book: any) {
   busy.value = true
   clearChapterError()
+  tocError.value = ''
   downloadSummary.value = null
   currentBook.value = { ...book }
   // 无论面板作用域是哪层，换书都要刷新本书覆盖层。
   await loadSettings()
   chapters.value = []
   try {
-    await loadToc(currentBook.value, book.bookUrl)
+    // 目录抓取失败不阻塞详情页：照常进入详情，目录区块单独显示错误与重试。
+    try {
+      await loadToc(currentBook.value, book.bookUrl)
+    } catch (error) {
+      chapters.value = []
+      tocError.value = readableNetworkError(errorText(error))
+    }
     await loadBookmarks()
     await loadNotes()
     const result = await call('getProgress', { bookId: book.id })
@@ -4036,7 +4072,8 @@ async function openShelfBook(book: any) {
     tocJumpValue.value = ''
     tocJumpNotice.value = ''
     view.value = 'detail'
-    status.value = `${book.name} · ${chapters.value.length} 章`
+    if (tocError.value) setErrorStatus(tocError.value)
+    else status.value = `${book.name} · ${chapters.value.length} 章`
   } catch (error) {
     setErrorStatus(readableNetworkError(errorText(error)))
   } finally {
@@ -7030,9 +7067,27 @@ onMounted(async () => {
         <div class="mo-toc-block">
           <div class="mo-section-head">
             <h3>目录</h3>
-            <input v-model="tocFilter" class="mo-toc-filter" placeholder="搜索章节" />
+            <input v-if="!tocError" v-model="tocFilter" class="mo-toc-filter" placeholder="搜索章节" />
           </div>
-          <form class="mo-toc-jump" novalidate @submit.prevent="jumpToChapterNumber">
+          <StatePanel
+            v-if="tocError"
+            kind="error"
+            glyph="!"
+            title="目录加载失败"
+            :message="tocError"
+            data-testid="toc-error"
+          >
+            <button
+              class="mo-btn"
+              type="button"
+              data-testid="toc-error-retry"
+              :disabled="tocRetrying"
+              @click="retryToc"
+            >
+              {{ tocRetrying ? '重试中…' : '重试' }}
+            </button>
+          </StatePanel>
+          <form v-if="!tocError" class="mo-toc-jump" novalidate @submit.prevent="jumpToChapterNumber">
             <input
               v-model="tocJumpValue"
               class="mo-toc-filter mo-toc-jump-input"
@@ -7048,7 +7103,7 @@ onMounted(async () => {
             <button class="mo-btn tiny" type="submit" :disabled="!tocTotal">跳转</button>
             <span v-if="tocJumpNotice" class="mo-toc-jump-note" role="status">{{ tocJumpNotice }}</span>
           </form>
-          <p v-if="tocHasMore" class="muted">已显示 {{ tocWindowStart + 1 }}–{{ tocLoadedEnd }} / 共 {{ tocTotal }} 章</p>
+          <p v-if="!tocError && tocHasMore" class="muted">已显示 {{ tocWindowStart + 1 }}–{{ tocLoadedEnd }} / 共 {{ tocTotal }} 章</p>
           <StatePanel
             v-if="chapterError"
             kind="error"
@@ -7067,13 +7122,13 @@ onMounted(async () => {
               {{ chapterRetrying ? '重试中…' : '重试' }}
             </button>
           </StatePanel>
-          <ol class="mo-toc" data-testid="toc">
+          <ol v-if="!tocError" class="mo-toc" data-testid="toc">
             <li v-for="(chapter, tocIndex) in filteredChapters" :key="chapter.url || chapter.title" :data-toc-index="tocWindowStart + tocIndex" :class="{ volume: chapter.isVolume }">
               <button v-if="!chapter.isVolume" data-testid="chapter" @click="openTocChapter(chapter)">{{ chapter.title }}</button>
               <span v-else>{{ chapter.title }}</span>
             </li>
           </ol>
-          <button v-if="tocHasMore" class="mo-btn" data-testid="toc-more" @click="tocLoadedPages += 1">加载更多</button>
+          <button v-if="!tocError && tocHasMore" class="mo-btn" data-testid="toc-more" @click="tocLoadedPages += 1">加载更多</button>
         </div>
       </section>
 
