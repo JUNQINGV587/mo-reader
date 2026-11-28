@@ -261,7 +261,9 @@ const searchAllFailed = computed(
 /** 页面里已经有 role=alert 的错误面板时，顶栏不再重复播报同一句话。 */
 const inlineErrorVisible = computed(() => {
   if (view.value === 'shelf') return Boolean(shelfError.value)
-  if (view.value === 'search' || view.value === 'detail') return Boolean(searchFailure.value)
+  if (view.value === 'search' || view.value === 'detail') {
+    return Boolean(searchFailure.value) || searchAllFailed.value
+  }
   if (view.value === 'explore') return Boolean(exploreError.value)
   return false
 })
@@ -6200,7 +6202,7 @@ onMounted(async () => {
           class="mo-status"
           :class="{ 'mo-status-alert': statusAlert }"
           :role="statusAlert && !inlineErrorVisible ? 'alert' : 'status'"
-          :aria-live="statusAlert ? (inlineErrorVisible ? 'off' : 'assertive') : 'polite'"
+          :aria-live="inlineErrorVisible ? 'off' : statusAlert ? 'assertive' : 'polite'"
           aria-atomic="true"
         >
           {{ statusAlert || status || (busy ? '加载中…' : '') }}
