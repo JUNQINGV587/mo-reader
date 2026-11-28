@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { hitTest } from '../../core/reader/hit-test'
 import { createLayoutJob, LayoutCache, layoutCacheKey, type LayoutJob } from '../../core/reader/layout-cache'
 import {
@@ -15,9 +15,17 @@ import {
 } from '../../core/reader/paginate'
 import { pageTurnFrame, resolvePageTurn, turnDurationMs } from '../../core/reader/page-turn'
 import { DEFAULT_TAP_ZONES, tapZoneIndex, tipText } from '../../core/reader/reader-config'
-import { isDarkColor, type ThemeColors } from '../../core/reader/theme'
+import {
+  gestureModeFor,
+  isScrollReading,
+  LONG_PRESS_MS,
+  LONG_PRESS_TOLERANCE,
+  resolveReaderGesture,
+} from '../../core/reader/swipe-gesture'
+import { BUILTIN_THEMES, isDarkColor, type ThemeColors } from '../../core/reader/theme'
 import { TurnAnimator } from '../../core/reader/turn-animator'
 import type { TurnCancelReason, TurnState } from '../../core/reader/turn-animator'
+import ScrollReader from './ScrollReader.vue'
 
 type Theme = 'light' | 'sepia' | 'dark'
 type Turn = 'none' | 'cover' | 'slide' | 'simulate' | 'scroll'
@@ -121,10 +129,26 @@ const emit = defineEmits<{
   turnState: [animating: boolean]
 }>()
 
+interface ScrollReaderApi {
+  next(): void
+  prev(): void
+  total: number
+  page: number
+  goto(target: number): void
+  findPageFor(text: string): number
+  findRangeFor(text: string): { start: number; end: number } | null
+  pageForOffset(offset: number): number
+  currentPageRange(): { start: number; end: number } | null
+  currentPageLines(): string[]
+  isAnimating(): boolean
+}
+
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const result = ref<PaginateResult | null>(null)
 const page = ref(0)
-const total = computed(() => result.value?.layout.length ?? 1)
+const scrollRef = ref<ScrollReaderApi | null>(null)
+/** 滚动视图排出的估算总页数；分页模式下不使用。 */
+const scrollTotal = ref(1)
 const loading = ref(false)
 const anchorOffset = ref(-1)
 
@@ -147,15 +171,16 @@ let layoutFrame = 0
 let settingsTimer = 0
 const SETTINGS_DEBOUNCE_MS = 120
 
-const LONG_PRESS_MS = 500
-const LONG_PRESS_TOLERANCE = 10
-
 interface PressState {
   pointerId: number
   startX: number
   startY: number
   x: number
   y: number
+  /** 按下时刻（performance.now），抬起时算手势时长 */
+  startedAt: number
+  /** 长按计时器已触发：松手不再判定滑动 */
+  longPressed: boolean
   timer: number
 }
 
@@ -169,18 +194,23 @@ const effectiveAnimation = computed<Turn>(() =>
   resolvePageTurn(props.animation, { reducedMotion: reducedMotion.value, inkMode: props.inkMode }),
 )
 
+/** 手势模式跟着实际翻页形态走：scroll 由原生滚动视图接管，其余形态都按分页翻页。 */
+const gestureMode = computed(() => gestureModeFor(effectiveAnimation.value))
+
+/**
+ * animation==='scroll' 时用原生滚动视图承载正文；其余形态走 canvas 分页。
+ * 这里看用户选择的形态，不能看 effectiveAnimation：减少动效/墨水屏会把 scroll 收敛成 none，
+ * 但滚动是阅读形态，不应因此退回分页。
+ */
+const scrollView = computed(() => isScrollReading(props.animation))
+const total = computed(() => (scrollView.value ? Math.max(1, scrollTotal.value) : (result.value?.layout.length ?? 1)))
+
 const palette = computed<ThemeColors>(() => {
   if (props.inkMode) {
     return { bg: '#ffffff', text: '#000000', muted: '#3f3f3f', line: 'rgba(0,0,0,0.45)' }
   }
   if (props.themeColors) return props.themeColors
-  if (props.theme === 'dark') {
-    return { bg: '#141518', text: '#d8d4c8', muted: '#8f897b', line: 'rgba(255,255,255,0.14)' }
-  }
-  if (props.theme === 'sepia') {
-    return { bg: '#f1e5c9', text: '#4a3b28', muted: '#8a7657', line: 'rgba(74,59,40,0.2)' }
-  }
-  return { bg: '#f6f1e7', text: '#2b2a26', muted: '#7c7567', line: 'rgba(43,42,38,0.14)' }
+  return BUILTIN_THEMES[props.theme]
 })
 
 const dualHint = computed(() => {
@@ -235,6 +265,10 @@ function contentBox() {
   }
 }
 
+/**
+ * 影响排版的全部设置：任一变化都必须重排。
+ * 主题只改颜色、不改变字形宽度，故意不进缓存键；切主题不触发 20000 字章节重排。
+ */
 function layoutSettings() {
   return {
     fontSize: props.fontSize,
@@ -272,6 +306,8 @@ function applyLayout(next: PaginateResult, keepOffset: boolean) {
 }
 
 function layout(keepOffset = true) {
+  // 滚动视图自己排版并上报页码，canvas 只保留上下文，避免两套页码互相覆盖
+  if (scrollView.value) return
   const canvas = canvasRef.value
   const host = canvas?.parentElement
   if (!canvas || !host || !ctx) return
@@ -458,6 +494,7 @@ function highlightRange(): { start: number; end: number } | null {
 
 /** 关键词 → 原文绝对范围，供搜索跳转高亮（只用于搜索，朗读只用偏移） */
 function findRangeFor(text: string): { start: number; end: number } | null {
+  if (scrollView.value) return scrollRef.value?.findRangeFor(text) ?? null
   const quote = text?.trim()
   if (!quote) return null
   const haystack = result.value?.text ?? props.text.replace(/\r\n?/g, '\n')
@@ -468,17 +505,20 @@ function findRangeFor(text: string): { start: number; end: number } | null {
 
 /** 正文绝对偏移 → 页号（越界取最近页） */
 function pageForOffset(offset: number): number {
+  if (scrollView.value) return scrollRef.value?.pageForOffset(offset) ?? 0
   return pageIndexForOffset(result.value?.layout ?? [], offset)
 }
 
 /** 当前页覆盖的原文范围；纯标题页/空页返回 null */
 function currentPageRange(): { start: number; end: number } | null {
+  if (scrollView.value) return scrollRef.value?.currentPageRange() ?? null
   const pageData = result.value?.layout[page.value]
   if (!pageData || pageData.start < 0 || pageData.end < 0) return null
   return { start: pageData.start, end: pageData.end }
 }
 
 function render() {
+  if (scrollView.value) return
   const canvas = canvasRef.value
   if (!canvas || !ctx) return
   fillBackground()
@@ -788,10 +828,18 @@ function turn(direction: 1 | -1) {
 }
 
 function next() {
+  if (scrollView.value) {
+    scrollRef.value?.next()
+    return
+  }
   turn(1)
 }
 
 function prev() {
+  if (scrollView.value) {
+    scrollRef.value?.prev()
+    return
+  }
   turn(-1)
 }
 
@@ -862,17 +910,47 @@ function selectionAt(clientX: number, clientY: number): ReaderSelection | null {
 }
 
 function clearPress() {
-  if (press) window.clearTimeout(press.timer)
+  if (press) {
+    window.clearTimeout(press.timer)
+    press.timer = 0
+  }
   press = null
+}
+
+/** 移动超过长按容差后只停掉计时器，保留按下点给抬手时判定滑动。 */
+function cancelLongPressTimer() {
+  if (!press || press.timer === 0) return
+  window.clearTimeout(press.timer)
+  press.timer = 0
 }
 
 function finishLongPress() {
   const active = press
-  if (!active) return
-  clearPress()
+  if (!active || active.longPressed) return
+  cancelLongPressTimer()
+  active.longPressed = true
   swallowClick = true
   const selection = selectionAt(active.x, active.y)
   if (selection) emit('select', selection)
+}
+
+/**
+ * 触屏长按会开查词面板，但松手时浏览器仍补发一次 click。
+ * 此时点击目标已变成刚出现的遮罩，会立刻把面板关掉；在捕获阶段吞掉这次 click。
+ */
+let clickSuppressTimer = 0
+function suppressNextClick() {
+  swallowClick = false
+  const handler = (event: Event) => {
+    window.clearTimeout(clickSuppressTimer)
+    window.removeEventListener('click', handler, true)
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  window.addEventListener('click', handler, true)
+  clickSuppressTimer = window.setTimeout(() => {
+    window.removeEventListener('click', handler, true)
+  }, 1200)
 }
 
 function onCanvasPointerDown(event: PointerEvent) {
@@ -886,23 +964,57 @@ function onCanvasPointerDown(event: PointerEvent) {
     startY: event.clientY,
     x: event.clientX,
     y: event.clientY,
+    startedAt: performance.now(),
+    longPressed: false,
     timer: window.setTimeout(finishLongPress, LONG_PRESS_MS),
   }
 }
 
 function onWindowPointerMove(event: PointerEvent) {
   if (!press || event.pointerId !== press.pointerId) return
-  if (Math.hypot(event.clientX - press.startX, event.clientY - press.startY) > LONG_PRESS_TOLERANCE) {
-    clearPress()
-    return
-  }
   press.x = event.clientX
   press.y = event.clientY
+  if (press.longPressed || press.timer === 0) return
+  if (Math.hypot(event.clientX - press.startX, event.clientY - press.startY) > LONG_PRESS_TOLERANCE) {
+    cancelLongPressTimer()
+  }
 }
 
 function onWindowPointerEnd(event: PointerEvent) {
-  if (!press || event.pointerId !== press.pointerId) return
+  const active = press
+  if (!active || event.pointerId !== active.pointerId) return
+  // 被系统手势打断时只放弃本次判定，不按位移翻页
+  if (event.type === 'pointercancel') {
+    clearPress()
+    return
+  }
+  const durationMs = performance.now() - active.startedAt
+  const dx = event.clientX - active.startX
+  const dy = event.clientY - active.startY
+  const moved = Math.hypot(dx, dy)
+
+  // 长按已触发：松手不翻页；长按后再移动按取消处理
+  if (active.longPressed) {
+    clearPress()
+    suppressNextClick()
+    return
+  }
+
+  const gesture = resolveReaderGesture({ dx, dy, durationMs, mode: gestureMode.value })
+  if (gesture === 'longpress') {
+    // 浏览器把 500ms 计时器压后时，由抬手补齐一次选词
+    active.x = event.clientX
+    active.y = event.clientY
+    finishLongPress()
+    clearPress()
+    suppressNextClick()
+    return
+  }
   clearPress()
+  // 超过长按容差的移动不再当作点按，避免滑动误触九区动作
+  if (moved > LONG_PRESS_TOLERANCE) swallowClick = true
+  if (gesture === 'next') next()
+  else if (gesture === 'prev') prev()
 }
 
 function onCanvasContextMenu(event: MouseEvent) {
@@ -944,10 +1056,10 @@ onMounted(() => {
     motionQuery.addEventListener('change', onMotionPreferenceChange)
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
-  layout(false)
+  if (!scrollView.value) layout(false)
   observer = new ResizeObserver(() => {
     cancelTurn('resize')
-    layout(true)
+    if (!scrollView.value) layout(true)
   })
   if (canvas.parentElement) observer.observe(canvas.parentElement)
   window.addEventListener('keydown', onKey)
@@ -977,6 +1089,8 @@ onBeforeUnmount(() => {
 watch(
   () => props.text,
   () => {
+    // 滚动视图自行监听 text 并恢复阅读位置，canvas 不参与
+    if (scrollView.value) return
     window.clearTimeout(settingsTimer)
     anchorOffset.value = -1
     page.value = Math.max(0, props.initialPage)
@@ -987,6 +1101,7 @@ watch(
 watch(
   () => props.initialPage,
   (value) => {
+    if (scrollView.value) return
     window.clearTimeout(settingsTimer)
     anchorOffset.value = -1
     page.value = Math.max(0, value)
@@ -1020,6 +1135,8 @@ watch(
     props.showFooterLine,
   ],
   () => {
+    // 滚动视图自己按设置重排，避免 canvas 与滚动视图两套排版互相覆盖
+    if (scrollView.value) return
     // 滑杆连续输入时合帧：120ms 内只重排最后一步，且按字符偏移留在原处
     window.clearTimeout(settingsTimer)
     settingsTimer = window.setTimeout(() => layout(true), SETTINGS_DEBOUNCE_MS)
@@ -1034,6 +1151,10 @@ watch(
 )
 
 function goto(target: number) {
+  if (scrollView.value) {
+    scrollRef.value?.goto(target)
+    return
+  }
   cancelTurn('interrupt')
   const nextPage = Math.max(0, Math.min(total.value - 1, target))
   if (nextPage === page.value) {
@@ -1047,6 +1168,7 @@ function goto(target: number) {
 
 function findPageFor(text: string): number {
   if (!text) return -1
+  if (scrollView.value) return scrollRef.value?.findPageFor(text) ?? -1
   const layoutPages = result.value?.layout ?? []
   return layoutPages.findIndex((pageData) => pageLinesOf(pageData).map((line) => line.text).join('\n').includes(text))
 }
@@ -1062,7 +1184,42 @@ watch(
   { deep: true },
 )
 
+// 在分页 canvas 与滚动视图之间切换：进入滚动时停掉分页排版与动画，退出时按宿主页码重排
+watch(scrollView, (active) => {
+  if (active) {
+    cancelTurn('setting')
+    layoutJob?.cancel()
+    layoutJob = null
+    layoutToken += 1
+    loading.value = false
+    return
+  }
+  page.value = Math.max(0, props.initialPage)
+  nextTick(() => {
+    if (!scrollView.value) layout(false)
+  })
+})
+
+function onScrollPage(payload: { page: number; total: number }) {
+  scrollTotal.value = Math.max(1, payload.total)
+  page.value = Math.max(0, payload.page)
+  emit('page', payload)
+}
+
+function onScrollTapAction(code: number) {
+  emit('tapAction', code)
+}
+
+function onScrollSelect(selection: ReaderSelection) {
+  emit('select', selection)
+}
+
+function onScrollChapterBoundary(payload: { direction: 1 | -1 }) {
+  emit('chapterBoundary', payload)
+}
+
 function currentPageLines() {
+  if (scrollView.value) return scrollRef.value?.currentPageLines() ?? []
   const pageData = result.value?.layout[page.value]
   if (!pageData) return []
   return pageLinesOf(pageData).map((line) => line.text).filter(Boolean)
@@ -1086,14 +1243,53 @@ defineExpose({
 <template>
   <div class="mo-canvas-host" data-testid="canvas-reader" :style="{ background: palette.bg }">
     <canvas
+      v-show="!scrollView"
       ref="canvasRef"
       class="mo-canvas"
       @click="onCanvasClick"
       @pointerdown="onCanvasPointerDown"
       @contextmenu="onCanvasContextMenu"
     />
+    <ScrollReader
+      v-if="scrollView"
+      ref="scrollRef"
+      :text="text"
+      :title="title"
+      :book-name="bookName"
+      :font-size="fontSize"
+      :font-family="fontFamily"
+      :line-height="lineHeight"
+      :paragraph-spacing="paragraphSpacing"
+      :indent="indent"
+      :padding="padding"
+      :initial-page="initialPage"
+      :palette="palette"
+      :dark-theme="darkTheme"
+      :header-mode="headerMode"
+      :footer-mode="footerMode"
+      :show-header-line="showHeaderLine"
+      :show-footer-line="showFooterLine"
+      :tap-zones="tapZones"
+      :book-percent="bookPercent"
+      :battery-percent="batteryPercent"
+      :highlight="highlight"
+      :underlines="underlines"
+      :letter-spacing="letterSpacing"
+      :bold="bold"
+      :title-mode="titleMode"
+      :title-size="titleSize"
+      :align="align"
+      :compress-punctuation="compressPunctuation"
+      :kinsoku="kinsoku"
+      :dual-column="dualColumn"
+      :ink-mode="inkMode"
+      @page="onScrollPage"
+      @tap-action="onScrollTapAction"
+      @select="onScrollSelect"
+      @chapter-boundary="onScrollChapterBoundary"
+    />
     <div
-      v-if="loading"
+      v-if="loading && !scrollView"
       class="mo-reader-loading"
       data-testid="reader-loading"
       :style="{ color: palette.muted, background: palette.bg }"
@@ -1101,7 +1297,7 @@ defineExpose({
       排版中…
     </div>
     <div
-      v-if="dualHint"
+      v-if="dualHint && !scrollView"
       class="mo-reader-hint"
       :style="{ color: palette.muted, borderColor: palette.line, background: palette.bg }"
     >
@@ -1122,7 +1318,8 @@ defineExpose({
   width: 100%;
   height: 100%;
   cursor: pointer;
-  touch-action: manipulation;
+  /* 手势由 pointer 事件自行判定；避免浏览器接管平移/缩放手势后发出 pointercancel */
+  touch-action: none;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;

@@ -29,14 +29,14 @@ export const BUILTIN_THEMES: Record<BuiltinThemeName, BuiltinTheme> = {
     name: '纸白',
     bg: '#f6f1e7',
     text: '#2b2a26',
-    muted: '#7c7567',
+    muted: '#6f6759',
     line: 'rgba(43,42,38,0.14)',
   },
   sepia: {
     name: '米黄',
     bg: '#f1e5c9',
     text: '#4a3b28',
-    muted: '#8a7657',
+    muted: '#725f3f',
     line: 'rgba(74,59,40,0.2)',
   },
   dark: {
@@ -91,6 +91,74 @@ export function normalizeColor(value: unknown): string {
   }
   if (FUNCTION_COLOR.test(input)) return input
   throw new Error(`颜色格式不正确：${value}`)
+}
+
+interface RgbaColor {
+  r: number
+  g: number
+  b: number
+  a: number
+}
+
+function parseCssColor(value: string): RgbaColor {
+  const normalized = normalizeColor(value)
+  if (normalized.startsWith('#')) {
+    let hex = normalized.slice(1)
+    if (hex.length === 3 || hex.length === 4) {
+      hex = [...hex].map((char) => char + char).join('')
+    }
+    const alpha = hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1
+    return {
+      r: Number.parseInt(hex.slice(0, 2), 16),
+      g: Number.parseInt(hex.slice(2, 4), 16),
+      b: Number.parseInt(hex.slice(4, 6), 16),
+      a: alpha,
+    }
+  }
+  const match = normalized.match(
+    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/i,
+  )
+  if (!match) throw new Error(`颜色格式不正确：${value}`)
+  return {
+    r: Number(match[1]),
+    g: Number(match[2]),
+    b: Number(match[3]),
+    a: match[4] === undefined ? 1 : Number(match[4]),
+  }
+}
+
+function compositeColor(foreground: RgbaColor, background: RgbaColor): RgbaColor {
+  const alpha = foreground.a + background.a * (1 - foreground.a)
+  if (alpha === 0) return { r: 0, g: 0, b: 0, a: 1 }
+  return {
+    r: Math.round((foreground.r * foreground.a + background.r * background.a * (1 - foreground.a)) / alpha),
+    g: Math.round((foreground.g * foreground.a + background.g * background.a * (1 - foreground.a)) / alpha),
+    b: Math.round((foreground.b * foreground.a + background.b * background.a * (1 - foreground.a)) / alpha),
+    a: alpha,
+  }
+}
+
+function relativeLuminance(color: RgbaColor): number {
+  const channel = (value: number): number => {
+    const srgb = value / 255
+    return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+}
+
+/**
+ * WCAG 2.1 对比度：前景与背景的相对亮度比，1–21。
+ * 半透明前景按实际叠在背景上的颜色计算；半透明背景先叠到白底上。
+ */
+export function contrastRatio(foreground: string, background: string): number {
+  const white: RgbaColor = { r: 255, g: 255, b: 255, a: 1 }
+  const back = parseCssColor(background)
+  const base = back.a < 1 ? compositeColor(back, white) : back
+  const front = parseCssColor(foreground)
+  const layered = front.a < 1 ? compositeColor(front, base) : front
+  const first = relativeLuminance(layered)
+  const second = relativeLuminance(base)
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05)
 }
 
 /** color input 只接受 #rrggbb，把 rgba 等值近似转换成十六进制。 */

@@ -5,6 +5,7 @@ import ComicReader from '../reader/ComicReader.vue'
 import PdfReader from '../reader/PdfReader.vue'
 import AudioReader from '../reader/AudioReader.vue'
 import VideoReader from '../reader/VideoReader.vue'
+import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import {
   buildSpeechPlan,
@@ -57,6 +58,7 @@ import {
   type ShelfSkin,
 } from '../../core/reader/settings'
 import { dualColumnAvailability } from '../../core/reader/paginate'
+import { TOC_PAGE_SIZE, parseChapterJump, tocPageForIndex } from '../../core/reader/toc-page'
 import { AutoPageController } from '../../core/reader/auto-page'
 import { ReadingTimer, formatReadingDuration, localDateKey, shouldCountReading, type ReadingStats } from '../../core/reader/stats'
 import { KeepAwake } from '../../core/reader/wake-lock'
@@ -96,13 +98,44 @@ const view = ref<View>('shelf')
 const version = ref('')
 const dataDir = ref('')
 const status = ref('')
+/** 最近一次错误状态；非空时顶栏改用 alert 播报，普通状态仍走 polite。 */
+const statusAlert = ref('')
 const busy = ref(false)
+
+function setErrorStatus(text: string) {
+  const message = String(text ?? '').trim()
+  if (!message) return
+  status.value = message
+  statusAlert.value = message
+}
+
+watch(status, (value) => {
+  // 成功/普通状态覆盖了错误文案时，同步退回 polite；setErrorStatus 同时写两者，不会误清。
+  if (value !== statusAlert.value) statusAlert.value = ''
+})
 const cacheBusy = ref(false)
 const exportBusy = ref(false)
+
+type PendingConfirm = {
+  kind: 'source' | 'books' | 'bookmark' | 'note'
+  title: string
+  message: string
+  confirmText: string
+  source?: any
+  bookIds?: string[]
+  bookmark?: any
+  note?: any
+}
+const pendingConfirm = ref<PendingConfirm | null>(null)
+const confirmBusy = ref(false)
+const confirmError = ref('')
+const confirmCancelButton = ref<HTMLButtonElement | null>(null)
+let confirmReturnFocus: HTMLElement | null = null
 
 const sources = ref<any[]>([])
 const importText = ref('')
 const rssSources = ref<any[]>([])
+const rssImportInput = ref<HTMLTextAreaElement | null>(null)
 const rssImportText = ref('')
 const rssMessage = ref('')
 const rssBusy = ref(false)
@@ -176,16 +209,67 @@ let longPressFired = false
 
 const searchKey = ref('')
 const searching = ref(false)
-/** 当前这次搜索的 token：响应回来时用它判断是否已被取消或被新搜索取代。 */
-let activeSearchToken = ''
-/** 已点取消的 token：即便结果迟到也不再改「已取消搜索」提示。 */
-let cancelledSearchToken = ''
+/** 当前这次搜索是否已正常结束（用于区分「还没搜」与「搜完 0 本」）。 */
+const searchFinished = ref(false)
+/** 搜索作业启动/轮询失败时的可读原因；失败时不能显示「没有找到」。 */
+const searchFailure = ref('')
+/** 当前搜索作业号：由 startSearch 返回，关页重开后从 localStorage 读回来接作业。 */
+const searchJobId = ref('')
+const searchJob = ref<any>(null)
+let searchPollTimer: ReturnType<typeof setInterval> | null = null
+const SEARCH_JOB_KEY = 'mo-reader-search-job'
 const books = ref<any[]>([])
 const searchErrors = ref<any[]>([])
+/** 失败源清单是否展开；收起时只显示「N 个书源检索失败」。 */
+const searchFailuresOpen = ref(false)
+/** 重试范围内已停用/已删除、本次被跳过的书源。 */
+const searchSkipped = ref<any[]>([])
+/** 重试模式：新作业的书目并入已有结果，而不是覆盖列表。 */
+const searchMergeMode = ref(false)
+/** 重试开始前已展示的书目；合并时保留，保证已有结果不会丢。 */
+const searchMergeBase = ref<any[]>([])
+/** 重试开始前的失败清单；取消重试时保住还没轮到的失败源，之后仍可再重试。 */
+const searchBaseFailures = ref<any[]>([])
 const searchScope = ref('')
 const searchExact = ref(false)
 const searchHistory = ref<string[]>([])
 const SEARCH_HISTORY_KEY = 'mo-reader-search-history'
+
+/** 失败清单里还有 bookSourceUrl 的源才可重试；没有 URL 的条目只展示。 */
+const retryableSourceUrls = computed<string[]>(() => {
+  const urls: string[] = []
+  for (const item of searchErrors.value) {
+    const url = String(item?.bookSourceUrl ?? '').trim()
+    if (url && !urls.includes(url)) urls.push(url)
+  }
+  return urls
+})
+const searchSkippedText = computed(() =>
+  searchSkipped.value
+    .map((item: any) => String(item?.sourceName || item?.bookSourceUrl || '').trim())
+    .filter(Boolean)
+    .join('、'),
+)
+/** 搜完仍是 0 本、且没有失败源：这才是真正的「没有找到」。 */
+const searchEmpty = computed(
+  () => searchFinished.value && !searching.value && !searchFailure.value && books.value.length === 0 && searchErrors.value.length === 0,
+)
+/** 搜完仍是 0 本、但有源失败：显示错误态，不能误报「没有找到」。 */
+const searchAllFailed = computed(
+  () => searchFinished.value && !searching.value && books.value.length === 0 && searchErrors.value.length > 0,
+)
+/** 页面里已经有 role=alert 的错误面板时，顶栏不再重复播报同一句话。 */
+const inlineErrorVisible = computed(() => {
+  if (view.value === 'shelf') return Boolean(shelfError.value)
+  if (view.value === 'search') return Boolean(searchFailure.value) || searchAllFailed.value
+  // 详情目录与阅读页的章节错误面板也会 role=alert，顶栏让位。
+  if (view.value === 'detail') {
+    return Boolean(searchFailure.value) || searchAllFailed.value || Boolean(chapterError.value) || Boolean(tocError.value)
+  }
+  if (view.value === 'reader') return Boolean(chapterError.value)
+  if (view.value === 'explore') return Boolean(exploreError.value)
+  return false
+})
 
 const exploreSources = ref<any[]>([])
 const exploreGroups = ref<Array<{ source: any; categories: any[]; error: string }>>([])
@@ -313,6 +397,7 @@ const dualColumnAvailable = computed(() =>
   dualColumnAvailability(viewportWidth.value, settings.value.padding),
 )
 let settingsPersistTimer: ReturnType<typeof setTimeout> | null = null
+let panelFocusTimer: ReturnType<typeof setTimeout> | undefined
 const readerRef = ref<any>(null)
 const initialPage = ref(0)
 const tocFilter = ref('')
@@ -330,8 +415,125 @@ function rememberOverlayTrigger(name: string, event?: Event) {
 function releaseOverlayTrigger(name: string) {
   const trigger = overlayTriggers.get(name) ?? null
   overlayTriggers.delete(name)
-  // 触发按钮还在（没被切走视图）才回焦，避免和关闭动画抢焦点。
-  if (trigger?.isConnected && view.value === 'reader') nextTick(() => trigger.focus())
+  // 触发按钮还在（没被切走视图）才回焦；键盘用户关闭后不用重走一遍 Tab。
+  nextTick(() => {
+    clearDialogInert()
+    if (trigger?.isConnected) {
+      trigger.focus()
+      return
+    }
+    // 触发按钮已随视图卸载（例如切换页面）：回到当前主内容区，避免焦点落回 body。
+    document.querySelector<HTMLElement>('.mo-body')?.focus()
+  })
+}
+
+const tocPanelRef = ref<HTMLElement | null>(null)
+const bookmarksPanelRef = ref<HTMLElement | null>(null)
+const notesPanelRef = ref<HTMLElement | null>(null)
+const readerSearchPanelRef = ref<HTMLElement | null>(null)
+const underlinePanelRef = ref<HTMLElement | null>(null)
+const confirmPanelRef = ref<HTMLElement | null>(null)
+const dialogInerted = new Set<HTMLElement>()
+
+function focusableIn(root: HTMLElement): HTMLElement[] {
+  const nodes = Array.from(
+    root.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'),
+  )
+  return nodes.filter(
+    (node) =>
+      !node.hasAttribute('disabled') &&
+      !node.closest('[inert]') &&
+      !node.closest('details:not([open])') &&
+      node.getClientRects().length > 0,
+  )
+}
+
+function activeDialogPanel(): { name: string; root: HTMLElement } | null {
+  const candidates: Array<[string, boolean, HTMLElement | null]> = [
+    ['confirm', Boolean(pendingConfirm.value), confirmPanelRef.value],
+    ['underline', underlineOpen.value, underlinePanelRef.value],
+    ['search', readerSearchOpen.value, readerSearchPanelRef.value],
+    ['toc', tocOpen.value, tocPanelRef.value],
+    ['bookmarks', bookmarksOpen.value, bookmarksPanelRef.value],
+    ['notes', notesOpen.value, notesPanelRef.value],
+  ]
+  for (const [name, open, root] of candidates) {
+    if (open && root) return { name, root }
+  }
+  return null
+}
+
+function clearDialogInert() {
+  for (const node of dialogInerted) node.inert = false
+  dialogInerted.clear()
+}
+
+/**
+ * 把当前对话框之外的兄弟节点设为 inert：键盘 Tab 与读屏都不会再进入背景。
+ * 只走对话框到 .mo 根节点的祖先链，保留路径上的容器可聚焦。
+ */
+function syncDialogInert() {
+  clearDialogInert()
+  const active = activeDialogPanel()
+  if (!active) return
+  const scope = active.root.closest<HTMLElement>('.mo')
+  if (!scope) return
+  let node: HTMLElement = active.root
+  while (node !== scope) {
+    const parent = node.parentElement
+    if (!parent) break
+    for (const sibling of Array.from(parent.children)) {
+      if (sibling === node || !(sibling instanceof HTMLElement)) continue
+      if (sibling.contains(active.root)) continue
+      if (sibling.tagName === 'SCRIPT' || sibling.tagName === 'STYLE') continue
+      sibling.inert = true
+      dialogInerted.add(sibling)
+    }
+    node = parent
+  }
+}
+
+function focusDialogPanel(name: string) {
+  nextTick(() => {
+    const panel = activeDialogPanel()?.name === name ? activeDialogPanel()?.root : null
+    if (!panel) return
+    syncDialogInert()
+    const preferred =
+      name === 'search'
+        ? panel.querySelector<HTMLElement>('[data-testid="reader-search-input"]')
+        : name === 'notes'
+          ? panel.querySelector<HTMLElement>('textarea')
+          : null
+    const target = preferred ?? focusableIn(panel)[0] ?? panel
+    target.focus()
+  })
+}
+
+function trapDialogFocus(event: KeyboardEvent, name: string) {
+  const active = activeDialogPanel()
+  if (!active || active.name !== name) return
+  const root = active.root
+  const focusable = focusableIn(root)
+  if (focusable.length === 0) {
+    event.preventDefault()
+    root.focus()
+    return
+  }
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  const current = document.activeElement
+  if (!root.contains(current)) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first).focus()
+    return
+  }
+  if (event.shiftKey && current === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && current === last) {
+    event.preventDefault()
+    first.focus()
+  }
 }
 const settingsOpen = ref(false)
 const customFonts = ref<Array<{ id: string; name: string; fileName: string; size: number }>>([])
@@ -395,6 +597,8 @@ const readerSearchResults = ref<
 const readerSearchErrors = ref<Array<{ chapterIndex: number; chapterTitle: string; message: string }>>([])
 const readerSearchHint = ref('')
 const readerHint = ref('')
+/** 读屏用：视觉提示 4 秒后消失，这条保留到下一次提示，避免播报被截断。 */
+const readerHintLive = ref('')
 let readerSearchToken = 0
 let readerHintTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -617,28 +821,29 @@ function closeReaderOverlays(): boolean {
     closeSettings()
     return true
   }
-  if (tocOpen.value) {
-    tocOpen.value = false
-    return true
-  }
-  if (bookmarksOpen.value) {
-    bookmarksOpen.value = false
-    return true
-  }
-  if (notesOpen.value) {
-    notesOpen.value = false
+  // 先收最上层：划线是从笔记里打开的二级面板，Esc 不能先关掉下面的笔记。
+  if (underlineOpen.value) {
+    underlineOpen.value = false
     return true
   }
   if (readerSearchOpen.value) {
     readerSearchOpen.value = false
     return true
   }
-  if (dictPanelOpen.value) {
-    dictPanelOpen.value = false
+  if (notesOpen.value) {
+    notesOpen.value = false
     return true
   }
-  if (underlineOpen.value) {
-    underlineOpen.value = false
+  if (bookmarksOpen.value) {
+    bookmarksOpen.value = false
+    return true
+  }
+  if (tocOpen.value) {
+    tocOpen.value = false
+    return true
+  }
+  if (dictPanelOpen.value) {
+    dictPanelOpen.value = false
     return true
   }
   if (speechStatus.value !== 'idle') {
@@ -688,6 +893,10 @@ watch(readerSearchOpen, (open) => {
 })
 watch(underlineOpen, (open) => {
   if (!open) releaseOverlayTrigger('underline')
+})
+// 面板打开/关闭时同步背景 inert；次级面板（划线）关闭后焦点回到笔记里的触发按钮。
+watch([tocOpen, bookmarksOpen, notesOpen, readerSearchOpen, underlineOpen, pendingConfirm], () => {
+  nextTick(syncDialogInert)
 })
 watch(
   () => effectiveSettings.value.autoPageSeconds,
@@ -833,17 +1042,31 @@ const searchScopeLabel = computed(() => {
   return `${enabledSources.value.length} 个启用源`
 })
 
-const TOC_PAGE_SIZE = 200
 const tocPage = ref(1)
+const tocLoadedPages = ref(1)
+const tocJumpValue = ref('')
+const tocJumpNotice = ref('')
 const tocFiltered = computed(() => {
   const key = tocFilter.value.trim()
   return key ? chapters.value.filter((chapter) => chapter.title.includes(key)) : chapters.value
 })
-const filteredChapters = computed(() => tocFiltered.value.slice(0, tocPage.value * TOC_PAGE_SIZE))
-const tocHasMore = computed(() => filteredChapters.value.length < tocFiltered.value.length)
+/** 当前显示窗口从第几章开始（0 起）。跳到当前章/章节号时只渲染目标页，不把前面的页全塞进 DOM。 */
+const tocWindowStart = computed(() => (tocPage.value - 1) * TOC_PAGE_SIZE)
+const filteredChapters = computed(() =>
+  tocFiltered.value.slice(tocWindowStart.value, tocWindowStart.value + tocLoadedPages.value * TOC_PAGE_SIZE),
+)
+const tocLoadedEnd = computed(() => tocWindowStart.value + filteredChapters.value.length)
+const tocHasMore = computed(() => tocLoadedEnd.value < tocFiltered.value.length)
 const tocTotal = computed(() => tocFiltered.value.length)
+const tocJumpBlockedReason = computed(() => {
+  if (!chapters.value.length) return '目录未加载'
+  if (!tocTotal.value) return '没有匹配章节'
+  return ''
+})
 watch(tocFilter, () => {
   tocPage.value = 1
+  tocLoadedPages.value = 1
+  tocJumpNotice.value = ''
 })
 
 async function call(method: string, args?: any) {
@@ -888,7 +1111,7 @@ async function refresh() {
     status.value = `书源 ${sources.value.length} 个（启用 ${enabledCount.value}） · 书架 ${shelfBooks.value.length} 本`
   } catch (error) {
     if (!shelfLoaded) shelfError.value = shelfLoadErrorMessage(errorText(error))
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     busy.value = false
   }
@@ -952,7 +1175,7 @@ async function saveSimulate() {
     status.value = patch.simulateEnabled ? `模拟阅读已开启，当前模拟至第 ${simulatedChapterCount(currentBook.value as any)} 章` : '模拟阅读已关闭'
     await refresh()
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   }
 }
 
@@ -964,7 +1187,7 @@ async function cacheBookChapters() {
     const result: any = await call('cacheBook', { bookId: book.id, limit: 20 })
     status.value = result?.message || `已缓存 ${result?.cached ?? 0} 章，失败 ${result?.failed ?? 0} 章`
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     cacheBusy.value = false
   }
@@ -1058,7 +1281,7 @@ async function loadExportDownload() {
       exportDownload.value = { url: String(result?.url ?? ''), fileName: String(result?.fileName ?? '') }
     } catch (error) {
       exportDownload.value = null
-      status.value = errorText(error)
+      setErrorStatus(errorText(error))
     }
   } else {
     // 整本失败没有主产物，但失败清单照样值得给：它就是定位「哪几章没导出」的材料。
@@ -1089,7 +1312,7 @@ async function refreshExportJob() {
     const result: any = await call('getJob', { id: job.id })
     exportJob.value = result?.job ?? exportJob.value
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   }
   if (isExportFinished(exportJob.value)) await loadExportDownload()
   syncExportTimer()
@@ -1164,7 +1387,7 @@ async function cancelExport() {
     exportFailedDownload.value = null
     status.value = '已取消导出'
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     exportBusy.value = false
     syncExportTimer()
@@ -1999,6 +2222,20 @@ const downloadBusy = ref(false)
 const downloadDeleting = ref(false)
 const deleteConfirmOpen = ref(false)
 const chapterError = ref('')
+/** 本次加载失败的章节与页码：重试只重跑这一章，目录与已读正文都不动。 */
+const chapterRetryTarget = ref<{ chapter: any; page?: number } | null>(null)
+const chapterRetrying = ref(false)
+
+// 详情页的目录列表来自打开书籍时取回的 chapters，渲染目录本身不再发请求；
+// 打开书籍时 loadToc（getToc）失败会进入详情并在目录区块显示这个错误与重试。
+// 它和章节正文错误互相独立，不能顺带清空 chapters。
+const tocError = ref('')
+const tocRetrying = ref(false)
+
+function clearChapterError() {
+  chapterError.value = ''
+  chapterRetryTarget.value = null
+}
 let downloadTimer: ReturnType<typeof setInterval> | null = null
 let downloadSummaryAt = 0
 
@@ -2325,7 +2562,7 @@ async function refreshDownloadJob() {
     const result: any = await call('getJob', { id: job.id })
     downloadJob.value = result?.job ?? downloadJob.value
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   }
   // 下载中每 5 秒刷新一次聚合（索引随完成章增长）；结束/暂停时立即刷新。
   if (!isDownloadRunning(downloadJob.value) || Date.now() - downloadSummaryAt > 5000) {
@@ -2388,7 +2625,7 @@ async function deleteDownloaded() {
     status.value = `已删除 ${result?.removed ?? 0} 章的下载`
     await loadActiveDownload()
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     downloadDeleting.value = false
   }
@@ -2417,7 +2654,7 @@ async function startDownload() {
     void refreshDownloadSummary()
     syncDownloadTimer()
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     downloadBusy.value = false
   }
@@ -2432,7 +2669,7 @@ async function controlDownload(method: string, message: string) {
     downloadJob.value = result?.job ?? downloadJob.value
     status.value = message
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     downloadBusy.value = false
     void refreshDownloadSummary()
@@ -2496,7 +2733,7 @@ async function refreshMediaJob() {
     const result: any = await call('getJob', { id: job.id })
     mediaJob.value = result?.job ?? mediaJob.value
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   }
   if (!isDownloadRunning(mediaJob.value) || Date.now() - mediaSummaryAt > 5000) {
     void refreshMediaSummary()
@@ -2576,7 +2813,7 @@ async function startMediaDownload() {
     void refreshMediaSummary()
     syncMediaTimer()
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     mediaBusy.value = false
   }
@@ -2591,7 +2828,7 @@ async function controlMediaDownload(method: string, message: string) {
     mediaJob.value = result?.job ?? mediaJob.value
     status.value = message
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     mediaBusy.value = false
     void refreshMediaSummary()
@@ -2653,7 +2890,7 @@ async function retryReaderMedia() {
     readerMediaRetryUsed = false
     readerMediaRetryAvailable.value = true
     readerMediaNotice.value = `重新下载第 ${index + 1} 章失败：${errorText(error)}`
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     readerMediaRetryBusy.value = false
   }
@@ -2697,13 +2934,18 @@ async function deleteMediaDownloaded() {
     status.value = `已删除 ${result?.removed ?? 0} ${mediaUnit()}离线媒体`
     await loadActiveMedia()
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     mediaDeleting.value = false
   }
 }
 
 watch(view, (next) => {
+  if (next === 'search') {
+    if (searchJobId.value) void refreshSearchJob()
+  } else {
+    stopSearchTimer()
+  }
   if (next === 'detail') {
     void loadActiveDownload()
     void loadActiveMedia()
@@ -2725,6 +2967,7 @@ onUnmounted(() => {
   stopExportTimer()
   stopBackupTimer()
   stopWebdavTransferTimer()
+  stopSearchTimer()
   if (settingsPersistTimer) clearTimeout(settingsPersistTimer)
   if (autoPageTimer) {
     clearInterval(autoPageTimer)
@@ -2732,6 +2975,9 @@ onUnmounted(() => {
   }
   window.removeEventListener('keydown', onReaderEscape)
   window.removeEventListener('resize', syncViewportWidth)
+  document.removeEventListener('focusin', keepPanelFieldVisible)
+  clearDialogInert()
+  if (panelFocusTimer) clearTimeout(panelFocusTimer)
   document.removeEventListener('visibilitychange', onReaderVisibilityChange)
   window.speechSynthesis?.removeEventListener?.('voiceschanged', loadSpeechVoices)
   clearSpeechVoiceWait()
@@ -2834,9 +3080,10 @@ async function importSources() {
   importMessage.value = ''
   try {
     const result = await call('importSources', { payload: importText.value })
+    const failures = (result.errors ?? []).map((item: any) => item.message).filter(Boolean)
     importMessage.value =
       `导入 ${result.total} 条：新增 ${result.added}，更新 ${result.updated}` +
-      (result.errors?.length ? `，失败 ${result.errors.length}（${result.errors[0].message}）` : '')
+      (failures.length ? `，失败 ${failures.length} 条：${failures.join('；')}` : '')
     importText.value = ''
     await refresh()
   } catch (error) {
@@ -3112,17 +3359,19 @@ async function toggleSource(source: any) {
     })
     Object.assign(source, result.source)
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   }
 }
 
-async function removeSource(source: any) {
-  try {
-    await call('deleteSources', { urls: [source.bookSourceUrl] })
-    await refresh()
-  } catch (error) {
-    status.value = errorText(error)
-  }
+function removeSource(source: any) {
+  const name = source?.bookSourceName || source?.bookSourceUrl || '这个书源'
+  requestConfirm({
+    kind: 'source',
+    title: '删除书源',
+    message: `确定删除书源「${name}」吗？删除后需要重新导入才能使用。`,
+    confirmText: '删除书源',
+    source,
+  })
 }
 
 function toggleSelectSource(source: any) {
@@ -3152,7 +3401,7 @@ async function batchSetEnabled(enabled: boolean) {
     await refresh()
     status.value = `已${enabled ? '启用' : '禁用'} ${result.updated} 个书源`
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     busy.value = false
   }
@@ -3272,7 +3521,7 @@ async function saveEditing() {
     await refresh()
     status.value = '书源已保存'
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   }
 }
 
@@ -3312,67 +3561,294 @@ function debugCountText(result: any): string {
   return `条目 ${count}`
 }
 
-function newSearchToken(): string {
-  try {
-    return crypto.randomUUID()
-  } catch {
-    // 老 WebView 没有 randomUUID，退回时间戳 + 随机数。
-    return `search-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  }
-}
-
 /** 结果按「书名 + 作者」合并；服务端已合并时这里幂等兜底，老服务端也不重复。 */
 function mergeSearchList(list: any[]): any[] {
   if (!Array.isArray(list) || !list.length) return []
   return dedupeSearchResults(list) as any[]
 }
 
-async function search() {
-  const key = searchKey.value.trim()
-  if (!key) return
-  const token = newSearchToken()
-  activeSearchToken = token
-  cancelledSearchToken = ''
-  searching.value = true
-  books.value = []
-  searchErrors.value = []
-  try {
-    const args: any = { key, page: 1, token }
-    if (scopedSourceUrls.value) args.sourceUrls = scopedSourceUrls.value
-    const result = await call('searchBooks', args)
-    // 已被新搜索取代：丢弃这次响应。
-    if (activeSearchToken !== token) return
-    let list = mergeSearchList(result.books ?? [])
-    if (searchExact.value) list = list.filter((book: any) => String(book.name ?? '').trim() === key.trim())
-    books.value = list
-    searchErrors.value = result.errors ?? []
-    if (cancelledSearchToken === token || result.cancelled === true) {
-      // 保留取消前已抓到的结果，但不覆盖「已取消搜索」提示。
-      status.value = '已取消搜索'
-      return
+/** 失败项去重键：优先用书源 URL，缺 URL 时退回源名 + 错误文案。 */
+function failureKey(item: any): string {
+  const url = String(item?.bookSourceUrl ?? '').trim()
+  if (url) return url
+  return `${String(item?.sourceName ?? '').trim()}\u0000${String(item?.error ?? item?.message ?? '').trim()}`
+}
+
+/** 合并两份失败清单：按书源去重，新错误覆盖旧错误，顺序沿用原清单。 */
+function mergeFailureLists(base: any[], incoming: any[]): any[] {
+  const result: any[] = []
+  const indexByKey = new Map<string, number>()
+  for (const item of [...base, ...incoming]) {
+    const key = failureKey(item)
+    const index = indexByKey.get(key)
+    if (index === undefined) {
+      indexByKey.set(key, result.length)
+      result.push(item)
+    } else {
+      result[index] = item
     }
-    rememberSearch(key)
-    status.value = `搜索到 ${books.value.length} 本，失败 ${searchErrors.value.length} 个源`
-  } catch (error) {
-    if (activeSearchToken !== token) return
-    status.value = cancelledSearchToken === token ? '已取消搜索' : errorText(error)
-  } finally {
-    if (activeSearchToken === token) searching.value = false
+  }
+  return result
+}
+
+/** 轮询文案固定为「已搜 N/M 源、已得 K 本、失败 S 源」，K 取当前展示的去重书目数。 */
+function searchProgressText(job: any): string {
+  const done = Number(job?.doneSources) || 0
+  const total = Number(job?.totalSources) || 0
+  const failed = Array.isArray(job?.failures) ? job.failures.length : 0
+  // 「已得」普通搜索取服务端去重后的书目数；重试作业只含失败源，取并入后展示的书目数。
+  const found = Number(job?.bookCount)
+  const count = searchMergeMode.value
+    ? books.value.length
+    : Number.isFinite(found)
+      ? found
+      : books.value.length
+  return `已搜 ${done}/${total} 源、已得 ${count} 本、失败 ${failed} 源`
+}
+
+function rememberSearchJob(jobId: string) {
+  try {
+    localStorage.setItem(SEARCH_JOB_KEY, jobId)
+  } catch {
+    // 隐私模式下 localStorage 可能不可用
   }
 }
 
-/** 取消搜索：先让界面回空闲态，再通知服务端中断在途请求、停掉未开始的书源。 */
-async function cancelSearch() {
-  if (!searching.value) return
-  const token = activeSearchToken
-  cancelledSearchToken = token
-  searching.value = false
-  status.value = '已取消搜索'
+function forgetSearchJob() {
   try {
-    await call('cancelSearch', { token })
+    localStorage.removeItem(SEARCH_JOB_KEY)
+  } catch {
+    // 隐私模式下 localStorage 可能不可用
+  }
+}
+
+function storedSearchJobId(): string {
+  try {
+    return localStorage.getItem(SEARCH_JOB_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+function stopSearchTimer() {
+  if (searchPollTimer) {
+    clearInterval(searchPollTimer)
+    searchPollTimer = null
+  }
+}
+
+/** 作业进行中且停留在搜索页时每 500ms 拉一次快照；离开搜索页或作业结束就停。 */
+function syncSearchTimer() {
+  const running = searchJob.value?.status === 'running'
+  if (!running || view.value !== 'search') {
+    stopSearchTimer()
+    return
+  }
+  if (!searchPollTimer) searchPollTimer = setInterval(() => void refreshSearchJob(), 500)
+}
+
+/** 用服务端快照更新界面：普通搜索覆盖书目；重试时把失败源的新结果并入已有书目。 */
+function applySearchSnapshot(snapshot: any) {
+  if (!snapshot) return
+  searchJob.value = snapshot
+  const key = String(snapshot.key ?? searchKey.value ?? '').trim()
+  const incoming = mergeSearchList(snapshot.books ?? [])
+  let list = searchMergeMode.value ? mergeSearchList([...searchMergeBase.value, ...incoming]) : incoming
+  if (searchExact.value) list = list.filter((book: any) => String(book.name ?? '').trim() === key)
+  books.value = list
+  const failures = Array.isArray(snapshot.failures) ? snapshot.failures : []
+  // 取消重试时还没轮到的失败源不在快照里；并入重试前的清单，之后仍可再点重试。
+  searchErrors.value =
+    searchMergeMode.value && snapshot.status === 'cancelled'
+      ? mergeFailureLists(searchBaseFailures.value, failures)
+      : failures
+  searchSkipped.value = Array.isArray(snapshot.skippedSources) ? snapshot.skippedSources : []
+  searching.value = snapshot.status === 'running'
+  if (snapshot.status === 'running') {
+    searchFinished.value = false
+    status.value = searchProgressText(snapshot)
+    return
+  }
+  stopSearchTimer()
+  if (snapshot.status === 'cancelled' || snapshot.cancelled === true) {
+    searchFinished.value = false
+    searchFailure.value = ''
+    status.value = searchMergeMode.value ? '已取消重试' : '已取消搜索'
+    forgetSearchJob()
+    return
+  }
+  if (snapshot.status === 'failed') {
+    searchFinished.value = false
+    searchFailure.value = snapshot.error || snapshot.stageText || '搜索已中断'
+    setErrorStatus(searchFailure.value)
+    forgetSearchJob()
+    return
+  }
+  if (snapshot.status === 'done') {
+    searchFinished.value = true
+    searchFailure.value = ''
+    status.value = `搜索到 ${books.value.length} 本，失败 ${searchErrors.value.length} 个源`
+    rememberSearch(key)
+    forgetSearchJob()
+  }
+}
+
+async function refreshSearchJob(jobId = searchJobId.value) {
+  if (!jobId) return
+  try {
+    const snapshot: any = await call('getSearchJob', { jobId })
+    if (searchJobId.value !== jobId) return
+    if (!snapshot) {
+      // 下一次搜索会清掉上一份终态快照；此时安静回到空闲态。
+      stopSearchTimer()
+      searchJob.value = null
+      searchJobId.value = ''
+      searching.value = false
+      forgetSearchJob()
+      return
+    }
+    applySearchSnapshot(snapshot)
+    syncSearchTimer()
+  } catch (error) {
+    if (searchJobId.value !== jobId) return
+    stopSearchTimer()
+    searching.value = false
+    searchFailure.value = readableNetworkError(errorText(error))
+    setErrorStatus(searchFailure.value)
+  }
+}
+
+async function search() {
+  const key = searchKey.value.trim()
+  if (!key) return
+  stopSearchTimer()
+  // 上一次作业还在跑就先取消，避免新搜索开始时旧作业仍在占用书源。
+  if (searchJobId.value && searchJob.value?.status === 'running') {
+    try {
+      await call('cancelSearchJob', { jobId: searchJobId.value })
+    } catch {
+      // 取消失败不阻塞新搜索
+    }
+  }
+  searchJobId.value = ''
+  searchJob.value = null
+  searchFinished.value = false
+  searchFailure.value = ''
+  searching.value = true
+  books.value = []
+  searchErrors.value = []
+  // 新的一次普通搜索回到覆盖模式：不保留上一次重试的合并基数与展开状态。
+  searchMergeMode.value = false
+  searchMergeBase.value = []
+  searchBaseFailures.value = []
+  searchFailuresOpen.value = false
+  searchSkipped.value = []
+  status.value = '搜索中…'
+  try {
+    const args: any = { key }
+    if (scopedSourceUrls.value) args.scope = [...scopedSourceUrls.value]
+    const started: any = await call('startSearch', args)
+    const jobId = String(started?.jobId || '')
+    if (!jobId) throw new Error('搜索作业没有返回作业号')
+    searchJobId.value = jobId
+    rememberSearchJob(jobId)
+    await refreshSearchJob(jobId)
+    syncSearchTimer()
+  } catch (error) {
+    searching.value = false
+    searchFailure.value = readableNetworkError(errorText(error))
+    setErrorStatus(searchFailure.value)
+  }
+}
+
+/** 重试失败源：只把失败清单里还有 bookSourceUrl 的源重新起一个作业，结果去重并入当前列表。 */
+async function retryFailedSources() {
+  if (searching.value) return
+  const urls = [...retryableSourceUrls.value]
+  if (!urls.length) return
+  const key = String(searchJob.value?.key ?? searchKey.value ?? '').trim()
+  if (!key) return
+  stopSearchTimer()
+  // 上一次作业仍在跑就先取消，避免新旧作业同时占用书源。
+  if (searchJobId.value && searchJob.value?.status === 'running') {
+    try {
+      await call('cancelSearchJob', { jobId: searchJobId.value })
+    } catch {
+      // 取消失败不阻塞重试
+    }
+  }
+  searchMergeMode.value = true
+  searchMergeBase.value = books.value.slice()
+  searchBaseFailures.value = searchErrors.value.slice()
+  searchFailuresOpen.value = true
+  searchSkipped.value = []
+  searchJobId.value = ''
+  searchJob.value = null
+  searchFinished.value = false
+  searchFailure.value = ''
+  searching.value = true
+  searchErrors.value = []
+  status.value = `重试 ${urls.length} 个失败源…`
+  try {
+    const started: any = await call('startSearch', { key, sourceUrls: urls })
+    const jobId = String(started?.jobId || '')
+    if (!jobId) throw new Error('搜索作业没有返回作业号')
+    searchJobId.value = jobId
+    rememberSearchJob(jobId)
+    await refreshSearchJob(jobId)
+    syncSearchTimer()
+  } catch (error) {
+    searching.value = false
+    searchMergeMode.value = false
+    searchMergeBase.value = []
+    searchErrors.value = searchBaseFailures.value.slice()
+    searchFailuresOpen.value = true
+    searchFailure.value = readableNetworkError(errorText(error))
+    setErrorStatus(searchFailure.value)
+  }
+}
+
+/** 重试当前搜索：作业还在跑就只重新拉快照，否则按当前关键词与范围重搜。 */
+function retrySearch() {
+  if (searchJobId.value && searchJob.value?.status === 'running') {
+    void refreshSearchJob()
+    return
+  }
+  void search()
+}
+
+/** 取消搜索：中断在途请求、停掉未开始的源，并保留已得书目。 */
+async function cancelSearch() {
+  const jobId = searchJobId.value
+  if (!jobId || !searching.value) return
+  stopSearchTimer()
+  searching.value = false
+  searchFinished.value = false
+  searchFailure.value = ''
+  status.value = searchMergeMode.value ? '已取消重试' : '已取消搜索'
+  try {
+    const snapshot: any = await call('cancelSearchJob', { jobId })
+    if (searchJobId.value !== jobId) return
+    if (snapshot) applySearchSnapshot(snapshot)
+    else forgetSearchJob()
   } catch {
     // 服务端不可达时也不该卡在「搜索中」，界面已经回到空闲态。
   }
+}
+
+/** 关页重开：按持久化的作业号接回，进行中继续轮询，终态直接展示。 */
+async function restoreSearchJob() {
+  const jobId = storedSearchJobId()
+  if (!jobId) return
+  searchJobId.value = jobId
+  await refreshSearchJob(jobId)
+  const snapshot = searchJob.value
+  if (!snapshot) {
+    forgetSearchJob()
+    return
+  }
+  if (!searchKey.value) searchKey.value = String(snapshot.key || '')
+  syncSearchTimer()
 }
 
 function rememberSearch(key: string) {
@@ -3421,14 +3897,14 @@ async function loadExploreGroups(force = false) {
       return {
         source,
         categories: [],
-        error: `${source?.bookSourceName || source?.bookSourceUrl || '未知书源'}：${errorText(item.reason)}`,
+        error: `${source?.bookSourceName || source?.bookSourceUrl || '未知书源'}：${readableNetworkError(errorText(item.reason))}`,
       }
     })
     status.value = `发现 ${list.length} 个书源`
   } catch (error) {
     exploreGroups.value = []
-    exploreError.value = errorText(error)
-    status.value = exploreError.value
+    exploreError.value = readableNetworkError(errorText(error))
+    setErrorStatus(exploreError.value)
   } finally {
     exploreLoading.value = false
   }
@@ -3485,14 +3961,15 @@ async function loadExplorePage(page: number, replace: boolean) {
     exploreHasMore.value = Boolean(result?.hasMore)
     status.value = `${exploreActive.value.name} · ${exploreBooks.value.length} 本`
   } catch (error) {
-    exploreError.value = errorText(error)
+    exploreError.value = readableNetworkError(errorText(error))
     exploreHasMore.value = false
-    status.value = exploreError.value
+    setErrorStatus(exploreError.value)
   } finally {
     exploreBusy.value = false
   }
 }
 
+/** 取目录；失败会抛给调用方：打开书籍时进入详情页显示目录错误，重试时保留已有目录。 */
 async function loadToc(book: any, tocUrlFallback: string) {
   const toc = await call('getToc', {
     sourceUrl: book.origin,
@@ -3500,6 +3977,23 @@ async function loadToc(book: any, tocUrlFallback: string) {
   })
   chapters.value = toc.chapters ?? []
   if (currentBook.value?.id && view.value === 'detail') void refreshDownloadSummary()
+}
+
+/** 目录错误面板的「重试」：只重跑 getToc，书架数据与详情页其它内容保持不动。 */
+async function retryToc() {
+  const book = currentBook.value as any
+  if (!book || tocRetrying.value) return
+  tocRetrying.value = true
+  try {
+    await loadToc(book, book.bookUrl)
+    tocError.value = ''
+    status.value = `${book.name} · ${chapters.value.length} 章`
+  } catch (error) {
+    tocError.value = readableNetworkError(errorText(error))
+    setErrorStatus(tocError.value)
+  } finally {
+    tocRetrying.value = false
+  }
 }
 
 /** 本地书详情页的 PDF 状态：旧版本导入的 PDF 没有原文件，需要提示重新导入补齐。 */
@@ -3515,7 +4009,8 @@ async function loadLocalPdfStatus(book: any) {
 
 async function openBook(book: any) {
   busy.value = true
-  chapterError.value = ''
+  clearChapterError()
+  tocError.value = ''
   downloadSummary.value = null
   localPdfStatus.value = null
   try {
@@ -3523,17 +4018,27 @@ async function openBook(book: any) {
     currentBook.value = { ...book, ...info.info, tocUrl: info.info.tocUrl || book.bookUrl }
     // 无论面板作用域是哪层，换书都要刷新本书覆盖层。
     await loadSettings()
-    await loadToc(currentBook.value, book.bookUrl)
+    // 目录抓取失败不阻塞详情页：照常进入详情，目录区块单独显示错误与重试。
+    try {
+      await loadToc(currentBook.value, book.bookUrl)
+    } catch (error) {
+      chapters.value = []
+      tocError.value = readableNetworkError(errorText(error))
+    }
     await loadLocalPdfStatus(currentBook.value)
     await loadBookmarks()
     await loadNotes()
     progress.value = null
     tocFilter.value = ''
     tocPage.value = 1
+    tocLoadedPages.value = 1
+    tocJumpValue.value = ''
+    tocJumpNotice.value = ''
     view.value = 'detail'
-    status.value = `${currentBook.value.name} · ${chapters.value.length} 章`
+    if (tocError.value) setErrorStatus(tocError.value)
+    else status.value = `${currentBook.value.name} · ${chapters.value.length} 章`
   } catch (error) {
-    status.value = readableNetworkError(errorText(error))
+    setErrorStatus(readableNetworkError(errorText(error)))
   } finally {
     busy.value = false
   }
@@ -3541,14 +4046,21 @@ async function openBook(book: any) {
 
 async function openShelfBook(book: any) {
   busy.value = true
-  chapterError.value = ''
+  clearChapterError()
+  tocError.value = ''
   downloadSummary.value = null
   currentBook.value = { ...book }
   // 无论面板作用域是哪层，换书都要刷新本书覆盖层。
   await loadSettings()
   chapters.value = []
   try {
-    await loadToc(currentBook.value, book.bookUrl)
+    // 目录抓取失败不阻塞详情页：照常进入详情，目录区块单独显示错误与重试。
+    try {
+      await loadToc(currentBook.value, book.bookUrl)
+    } catch (error) {
+      chapters.value = []
+      tocError.value = readableNetworkError(errorText(error))
+    }
     await loadBookmarks()
     await loadNotes()
     const result = await call('getProgress', { bookId: book.id })
@@ -3556,10 +4068,14 @@ async function openShelfBook(book: any) {
     await loadLocalPdfStatus(book)
     tocFilter.value = ''
     tocPage.value = 1
+    tocLoadedPages.value = 1
+    tocJumpValue.value = ''
+    tocJumpNotice.value = ''
     view.value = 'detail'
-    status.value = `${book.name} · ${chapters.value.length} 章`
+    if (tocError.value) setErrorStatus(tocError.value)
+    else status.value = `${book.name} · ${chapters.value.length} 章`
   } catch (error) {
-    status.value = readableNetworkError(errorText(error))
+    setErrorStatus(readableNetworkError(errorText(error)))
   } finally {
     busy.value = false
   }
@@ -3582,7 +4098,7 @@ async function applyGroupToSelected() {
     exitShelfSelect()
     await refresh()
   } catch (error: any) {
-    status.value = `分组失败：${error?.message ?? error}`
+    setErrorStatus(`分组失败：${error?.message ?? error}`)
   } finally {
     busy.value = false
   }
@@ -3721,10 +4237,10 @@ function startThemeCreate() {
   themeDraft.value = {
     id: '',
     name: '我的主题',
-    bg: toHexColor(colors.bg, '#f6f1e7'),
-    text: toHexColor(colors.text, '#2b2a26'),
-    muted: toHexColor(colors.muted, '#7c7567'),
-    line: toHexColor(colors.line, '#d6cec0'),
+    bg: toHexColor(colors.bg, BUILTIN_THEMES.light.bg),
+    text: toHexColor(colors.text, BUILTIN_THEMES.light.text),
+    muted: toHexColor(colors.muted, BUILTIN_THEMES.light.muted),
+    line: toHexColor(colors.line, BUILTIN_THEMES.light.line),
   }
   themeMessage.value = ''
 }
@@ -3735,10 +4251,10 @@ function startThemeEdit() {
   themeDraft.value = {
     id: theme.id,
     name: theme.name,
-    bg: toHexColor(theme.bg, '#f6f1e7'),
-    text: toHexColor(theme.text, '#2b2a26'),
-    muted: toHexColor(theme.muted, '#7c7567'),
-    line: toHexColor(theme.line, '#d6cec0'),
+    bg: toHexColor(theme.bg, BUILTIN_THEMES.light.bg),
+    text: toHexColor(theme.text, BUILTIN_THEMES.light.text),
+    muted: toHexColor(theme.muted, BUILTIN_THEMES.light.muted),
+    line: toHexColor(theme.line, BUILTIN_THEMES.light.line),
   }
   themeMessage.value = ''
 }
@@ -3840,7 +4356,7 @@ async function importLocalFile(event: Event) {
     status.value = `已导入《${result.book?.name ?? file.name}》${result.chapters} 章`
     if (result.book) await openShelfBook(result.book)
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     busy.value = false
   }
@@ -3914,20 +4430,23 @@ function onShelfBookClick(book: any) {
   void openShelfBook(book)
 }
 
-async function removeSelectedBooks() {
+function removeSelectedBooks() {
   const ids = [...selectedBookIds.value]
   if (!ids.length) return
-  busy.value = true
-  try {
-    await call('removeBooks', { ids })
-    exitShelfSelect()
-    await refresh()
-    status.value = `移出书架 ${ids.length} 本`
-  } catch (error) {
-    status.value = errorText(error)
-  } finally {
-    busy.value = false
-  }
+  const names = ids
+    .map((id) => shelfBooks.value.find((book) => book.id === id)?.name)
+    .filter((name): name is string => typeof name === 'string' && name.length > 0)
+  const message =
+    names.length === 1
+      ? `确定把《${names[0]}》移出书架吗？`
+      : `确定把选中的 ${ids.length} 本书移出书架吗？`
+  requestConfirm({
+    kind: 'books',
+    title: '移出书架',
+    message,
+    confirmText: '移出书架',
+    bookIds: ids,
+  })
 }
 
 function onShelfPointerDown(book: any) {
@@ -3959,7 +4478,7 @@ async function updateSelected(patch: (book: any) => Record<string, unknown>, mes
     await refresh()
     status.value = message
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     busy.value = false
   }
@@ -3997,7 +4516,7 @@ async function refreshSelectedToc() {
     await refresh()
     status.value = `已更新目录 ${ok}/${ids.length} 本`
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   } finally {
     busy.value = false
   }
@@ -4025,7 +4544,7 @@ async function addToShelf(): Promise<boolean> {
     status.value = '已加入书架'
     return true
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
     return false
   }
 }
@@ -4033,7 +4552,7 @@ async function addToShelf(): Promise<boolean> {
 async function openChapter(
   chapter: any,
   page?: number,
-  options: { afterMediaRetry?: boolean; keepSpeech?: boolean } = {},
+  options: { afterMediaRetry?: boolean; keepSpeech?: boolean; retry?: boolean } = {},
 ) {
   if (!chapter || chapter.isVolume || !chapter.url) return false
   if (!options.afterMediaRetry) {
@@ -4050,7 +4569,8 @@ async function openChapter(
   if (!options.keepSpeech) stopSpeech('', { keepAutoPage: autoPageStatus.value === 'running' })
   busy.value = true
   chrome.value = false
-  chapterError.value = ''
+  // 重试同一章时保留错误面板直到有结果；普通换章立即清掉上次的章节错误。
+  if (!options.retry) clearChapterError()
   pdfError.value = ''
   initialPage.value =
     typeof page === 'number'
@@ -4083,6 +4603,7 @@ async function openChapter(
     readerMediaRetryAvailable.value = retryable && !readerMediaRetryUsed
     readerTitle.value = chapter.title
     view.value = 'reader'
+    clearChapterError()
     if (currentBook.value?.id) {
       call('saveProgress', {
         bookId: currentBook.value.id,
@@ -4096,11 +4617,25 @@ async function openChapter(
     return true
   } catch (error) {
     const message = readableNetworkError(errorText(error))
-    chapterError.value = `本章暂不可读：${message}。未下载的章节需要联网后阅读。`
-    status.value = message
+    // 标题由 StatePanel 统一给出，正文只放具体原因，避免标题重复。
+    chapterError.value = message
+    chapterRetryTarget.value = { chapter, page }
+    setErrorStatus(message)
     return false
   } finally {
     busy.value = false
+  }
+}
+
+/** 章节错误面板的「重试」：只重跑失败的那一章，目录与已读正文保持不动。 */
+async function retryChapter() {
+  const target = chapterRetryTarget.value
+  if (!target || chapterRetrying.value) return
+  chapterRetrying.value = true
+  try {
+    await openChapter(target.chapter, target.page, { retry: true })
+  } finally {
+    chapterRetrying.value = false
   }
 }
 
@@ -4186,8 +4721,7 @@ async function toggleBookmark() {
         Number(item.page) === initialPage.value,
     )
     if (existing) {
-      await call('deleteBookmark', { id: existing.id })
-      status.value = '已删除书签'
+      askDeleteBookmark(existing)
     } else {
       await call('saveBookmark', {
         bookId: currentBook.value.id,
@@ -4201,19 +4735,39 @@ async function toggleBookmark() {
     await loadBookmarks()
     await loadNotes()
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   }
 }
 
-async function removeBookmark(bookmark: any) {
-  try {
-    await call('deleteBookmark', { id: bookmark.id })
-    await loadBookmarks()
-    await loadNotes()
-    status.value = '已删除书签'
-  } catch (error) {
-    status.value = errorText(error)
-  }
+function askDeleteBookmark(bookmark: any) {
+  const chapter = bookmark?.chapterTitle || `第 ${Number(bookmark?.chapterIndex ?? 0) + 1} 章`
+  const page = `第 ${Number(bookmark?.page ?? 0) + 1} 页`
+  requestConfirm({
+    kind: 'bookmark',
+    title: '删除书签',
+    message: `确定删除「${chapter} · ${page}」这个书签吗？`,
+    confirmText: '删除书签',
+    bookmark,
+  })
+}
+
+function removeBookmark(bookmark: any) {
+  askDeleteBookmark(bookmark)
+}
+
+function askDeleteNote(note: any) {
+  const label = note?.type === 'underline' ? '划线' : '笔记'
+  const preview = String(
+    note?.type === 'underline' ? note?.quote || note?.content : note?.content || note?.quote || '',
+  ).trim()
+  const short = preview.length > 30 ? `${preview.slice(0, 30)}…` : preview
+  requestConfirm({
+    kind: 'note',
+    title: `删除${label}`,
+    message: short ? `确定删除「${short}」这条${label}吗？` : `确定删除这条${label}吗？`,
+    confirmText: `删除${label}`,
+    note,
+  })
 }
 
 async function addNote() {
@@ -4234,17 +4788,80 @@ async function addNote() {
     await loadNotes()
     status.value = '笔记已保存'
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   }
 }
 
-async function removeNote(note: any) {
+function removeNote(note: any) {
+  askDeleteNote(note)
+}
+
+function requestConfirm(config: PendingConfirm) {
+  if (confirmBusy.value) return
+  if (!pendingConfirm.value) confirmReturnFocus = document.activeElement as HTMLElement | null
+  pendingConfirm.value = { ...config, bookIds: config.bookIds ? [...config.bookIds] : undefined }
+  confirmError.value = ''
+  void nextTick(() => confirmCancelButton.value?.focus())
+}
+
+function restoreConfirmFocus() {
+  const target = confirmReturnFocus
+  confirmReturnFocus = null
+  void nextTick(() => {
+    // 确认框可能盖在笔记/书签面板上；先解除背景 inert，再回焦到触发按钮。
+    clearDialogInert()
+    if (target?.isConnected) {
+      target.focus()
+      return
+    }
+    // 被删的那一行连同触发按钮一起卸载了：回到仍在打开的面板，或主内容区。
+    const panel = activeDialogPanel()?.root
+    const fallback = panel ? (focusableIn(panel)[0] ?? panel) : document.querySelector<HTMLElement>('.mo-body')
+    fallback?.focus()
+  })
+}
+
+function closeConfirm() {
+  if (confirmBusy.value) return
+  pendingConfirm.value = null
+  confirmError.value = ''
+  restoreConfirmFocus()
+}
+
+async function acceptConfirm() {
+  const target = pendingConfirm.value
+  if (!target || confirmBusy.value) return
+  confirmBusy.value = true
+  confirmError.value = ''
   try {
-    await call('deleteNote', { id: note.id })
-    await loadNotes()
-    status.value = '已删除笔记'
+    if (target.kind === 'source') {
+      const name = target.source?.bookSourceName || target.source?.bookSourceUrl || '书源'
+      const sourceKey = target.source?.id || target.source?.bookSourceUrl
+      await call('deleteSources', { urls: [sourceKey] })
+      await refresh()
+      status.value = `已删除书源「${name}」`
+    } else if (target.kind === 'books') {
+      const ids = target.bookIds ?? []
+      await call('removeBooks', { ids })
+      exitShelfSelect()
+      await refresh()
+      status.value = `移出书架 ${ids.length} 本`
+    } else if (target.kind === 'bookmark') {
+      await call('deleteBookmark', { id: target.bookmark.id })
+      await loadBookmarks()
+      await loadNotes()
+      status.value = '已删除书签'
+    } else if (target.kind === 'note') {
+      await call('deleteNote', { id: target.note.id })
+      await loadNotes()
+      status.value = '已删除笔记'
+    }
+    pendingConfirm.value = null
+    restoreConfirmFocus()
   } catch (error) {
-    status.value = errorText(error)
+    confirmError.value = errorText(error)
+  } finally {
+    confirmBusy.value = false
   }
 }
 
@@ -4261,6 +4878,7 @@ function openUnderlines(event?: Event) {
   underlineLines.value = (readerRef.value?.currentPageLines?.() ?? []).slice(0, 40)
   selectedUnderlines.value = []
   underlineOpen.value = true
+  focusDialogPanel('underline')
 }
 
 async function saveUnderlines() {
@@ -4283,7 +4901,7 @@ async function saveUnderlines() {
     underlineOpen.value = false
     status.value = '已加划线'
   } catch (error) {
-    status.value = errorText(error)
+    setErrorStatus(errorText(error))
   }
 }
 
@@ -4306,7 +4924,7 @@ function continueReading() {
 /** 文本模式：沿用原有「继续阅读」逻辑，PDF 书也复用。 */
 function continueReadingText() {
   if (!chapters.value.length) {
-    status.value = '这本书还没有可读章节'
+    setErrorStatus('这本书还没有可读章节')
     return
   }
   const record = progress.value
@@ -4342,7 +4960,7 @@ async function openPdfReader(page?: number) {
   closeReaderDict()
   tocOpen.value = false
   bookmarksOpen.value = false
-  chapterError.value = ''
+  clearChapterError()
   pdfError.value = ''
   const info = localPdfStatus.value
   if (!info?.isPdf) pdfError.value = '这本书没有 PDF 原文件，只能阅读文本模式'
@@ -4463,7 +5081,7 @@ async function openSwitchPanel() {
     }
     if (!currentBook.value?.id) {
       switchOpen.value = false
-      status.value = '加入书架失败，无法换源'
+      setErrorStatus('加入书架失败，无法换源')
       return
     }
     status.value = '已加入书架，正在搜索候选'
@@ -5006,6 +5624,7 @@ function flushReaderProgress() {
 
 function showReaderHint(text: string) {
   readerHint.value = text
+  readerHintLive.value = text
   if (readerHintTimer) clearTimeout(readerHintTimer)
   readerHintTimer = setTimeout(() => {
     readerHint.value = ''
@@ -5015,16 +5634,19 @@ function showReaderHint(text: string) {
 function openToc(event?: Event) {
   rememberOverlayTrigger('toc', event)
   tocOpen.value = true
+  focusDialogPanel('toc')
 }
 
 function openBookmarks(event?: Event) {
   rememberOverlayTrigger('bookmarks', event)
   bookmarksOpen.value = true
+  focusDialogPanel('bookmarks')
 }
 
 function openNotes(event?: Event) {
   rememberOverlayTrigger('notes', event)
   notesOpen.value = true
+  focusDialogPanel('notes')
 }
 
 function openReaderSearch(event?: Event) {
@@ -5036,6 +5658,7 @@ function openReaderSearch(event?: Event) {
   rememberOverlayTrigger('search', event)
   readerSearchOpen.value = true
   readerSearchHint.value = ''
+  focusDialogPanel('search')
 }
 
 function closeReaderSearch() {
@@ -5243,9 +5866,42 @@ function setTapZone(index: number, event: Event) {
   persistSettings()
 }
 
+/** 跳到当前章：按过滤后的下标算页码，只渲染目标页，不逐页加载。 */
 function scrollToCurrentChapter() {
+  if (!chapters.value.length) {
+    tocJumpNotice.value = '目录还没有加载完成'
+    return
+  }
+  if (!currentChapter.value) {
+    tocJumpNotice.value = '还没有打开章节'
+    return
+  }
+  const index = tocFiltered.value.indexOf(currentChapter.value)
+  if (index < 0) {
+    tocJumpNotice.value = '当前章不在搜索结果中'
+    return
+  }
+  tocJumpNotice.value = ''
+  tocPage.value = tocPageForIndex(index, TOC_PAGE_SIZE)
+  tocLoadedPages.value = 1
   nextTick(() => {
     const node = document.querySelector('.mo-drawer-list li.on')
+    node?.scrollIntoView({ block: 'center' })
+  })
+}
+
+/** 章节号跳页：按输入序号算页码并滚到该章；过滤时按过滤结果计算。 */
+function jumpToChapterNumber() {
+  const result = parseChapterJump(tocJumpValue.value, tocTotal.value, TOC_PAGE_SIZE)
+  if (!result.ok) {
+    tocJumpNotice.value = result.message
+    return
+  }
+  tocJumpNotice.value = ''
+  tocPage.value = result.page
+  tocLoadedPages.value = 1
+  nextTick(() => {
+    const node = document.querySelector(`[data-toc-index="${result.index}"]`)
     node?.scrollIntoView({ block: 'center' })
   })
 }
@@ -5452,9 +6108,7 @@ async function resetSettingsSection(group: SettingsGroupKey) {
 function trapSettingsFocus(event: KeyboardEvent) {
   const root = settingsSheetRef.value
   if (!root) return
-  const focusable = Array.from(
-    root.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'),
-  ).filter((node) => !node.hasAttribute('disabled') && node.offsetParent !== null)
+  const focusable = focusableIn(root)
   if (focusable.length === 0) return
   const first = focusable[0]
   const last = focusable[focusable.length - 1]
@@ -5509,6 +6163,12 @@ async function importRssSources() {
   }
 }
 
+/** 订阅空态里的「导入订阅源」：把焦点送到上方导入框，手机上会同时滚到键盘上方。 */
+function focusRssImport() {
+  rssImportInput.value?.scrollIntoView({ block: 'center' })
+  rssImportInput.value?.focus()
+}
+
 async function removeRssSource(source: any) {
   try {
     await call('deleteRssSource', { id: source.id })
@@ -5547,9 +6207,27 @@ function syncViewportWidth() {
   viewportWidth.value = window.innerWidth
 }
 
+/**
+ * 手机键盘弹出后，面板里的输入框可能被挡住。
+ * 只处理 sheet/drawer 内的文本输入，聚焦后等键盘稳定，再把输入框滚到可视区中间。
+ */
+function keepPanelFieldVisible(event: FocusEvent) {
+  const target = event.target
+  if (!(target instanceof HTMLElement)) return
+  if (!target.matches('input, textarea, select')) return
+  if (target instanceof HTMLInputElement && ['range', 'checkbox', 'radio', 'file'].includes(target.type)) return
+  if (!target.closest('.mo-sheet, .mo-drawer')) return
+  if (panelFocusTimer) clearTimeout(panelFocusTimer)
+  panelFocusTimer = setTimeout(() => {
+    if (document.activeElement !== target) return
+    target.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }, 260)
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onReaderEscape)
   window.addEventListener('resize', syncViewportWidth)
+  document.addEventListener('focusin', keepPanelFieldVisible)
   syncViewportWidth()
   document.addEventListener('visibilitychange', onReaderVisibilityChange)
   window.addEventListener('focus', syncReadingTimer)
@@ -5572,6 +6250,7 @@ onMounted(async () => {
   }
   void loadBattery()
   await refresh()
+  void restoreSearchJob()
   void loadReadingStats()
   syncReadingTimer()
   void loadRssSources()
@@ -5586,7 +6265,15 @@ onMounted(async () => {
           <span class="mo-brand-cn">墨读</span>
           <span class="mo-brand-en">MOREAD · DSH READER</span>
         </div>
-        <div class="mo-status">{{ status || (busy ? '加载中…' : '') }}</div>
+        <div
+          class="mo-status"
+          :class="{ 'mo-status-alert': statusAlert }"
+          :role="statusAlert && !inlineErrorVisible ? 'alert' : 'status'"
+          :aria-live="inlineErrorVisible ? 'off' : statusAlert ? 'assertive' : 'polite'"
+          aria-atomic="true"
+        >
+          {{ statusAlert || status || (busy ? '加载中…' : '') }}
+        </div>
         <button class="mo-icon-btn" title="刷新" data-testid="refresh" @click="refresh">↻</button>
       </header>
 
@@ -5602,7 +6289,7 @@ onMounted(async () => {
       </nav>
     </template>
 
-    <main class="mo-body" :class="{ 'mo-body-reader': view === 'reader' }">
+    <main class="mo-body" tabindex="-1" :class="{ 'mo-body-reader': view === 'reader' }">
       <section v-if="view === 'shelf'" class="mo-pane">
         <div class="mo-section-head">
           <h2>书架</h2>
@@ -5698,20 +6385,28 @@ onMounted(async () => {
           </button>
         </div>
 
-        <div v-if="shelfError" class="mo-load-error" data-testid="shelf-error" role="alert">
-          <p class="mo-load-error-title">书架加载失败</p>
-          <p class="muted mo-load-error-reason">{{ shelfError }}</p>
+        <StatePanel
+          v-if="shelfError"
+          kind="error"
+          glyph="!"
+          title="书架加载失败"
+          :message="shelfError"
+          data-testid="shelf-error"
+        >
           <button class="mo-btn" data-testid="shelf-error-retry" :disabled="busy" @click="refresh">
             {{ busy ? '重试中…' : '重试' }}
           </button>
-        </div>
+        </StatePanel>
 
-        <div v-if="shelfShowsEmpty(shelfBooks.length, shelfError)" class="mo-empty">
-          <div class="mo-empty-glyph">书</div>
-          <p class="mo-empty-title">书架还是空的</p>
-          <p class="muted">先在「书源」导入书源，再去「搜索」找一本想读的书。</p>
+        <StatePanel
+          v-if="shelfShowsEmpty(shelfBooks.length, shelfError)"
+          glyph="书"
+          title="书架还是空的"
+          message="先在「书源」导入书源，再去「搜索」找一本想读的书。"
+          data-testid="shelf-empty"
+        >
           <button class="mo-btn" @click="view = 'sources'">去导入书源</button>
-        </div>
+        </StatePanel>
 
         <div v-else-if="shelfBooks.length" :class="shelfSkin === 'list' ? 'mo-shelf-list' : 'mo-shelf'" data-testid="shelf">
           <button
@@ -5769,6 +6464,7 @@ onMounted(async () => {
           </button>
           <button v-if="searching" class="mo-btn" data-testid="search-cancel" @click="cancelSearch">取消</button>
         </div>
+        <p v-if="searchJob && searching" class="muted" data-testid="search-progress">{{ searchProgressText(searchJob) }}</p>
         <div class="mo-search-scope">
           <select v-model="searchScope" class="mo-select" aria-label="搜索范围">
             <option value="">全部启用源</option>
@@ -5806,10 +6502,69 @@ onMounted(async () => {
           </button>
         </div>
 
-        <div v-if="searchErrors.length" class="mo-errors">
-          <p class="muted">{{ searchErrors.length }} 个书源检索失败</p>
-          <p v-for="error in searchErrors.slice(0, 5)" :key="error.sourceUrl" class="muted">
-            {{ error.sourceUrl }}：{{ error.message }}
+        <StatePanel v-if="searchFailure" kind="error" glyph="!" title="搜索中断" :message="searchFailure" data-testid="search-error">
+          <button class="mo-btn" data-testid="search-error-retry" :disabled="searching" @click="retrySearch">
+            {{ searching ? '重试中…' : '重试' }}
+          </button>
+        </StatePanel>
+        <StatePanel
+          v-else-if="searchAllFailed"
+          kind="error"
+          glyph="!"
+          title="没有成功获取书目"
+          :message="`${searchErrors.length} 个书源检索失败，可在下方展开查看原因，只重试失败源。`"
+          data-testid="search-all-failed"
+        >
+          <button
+            class="mo-btn"
+            data-testid="search-all-failed-retry"
+            :disabled="searching || retryableSourceUrls.length === 0"
+            @click="retryFailedSources"
+          >
+            {{ searching ? '重试中…' : '重试失败源' }}
+          </button>
+        </StatePanel>
+        <StatePanel
+          v-else-if="searchEmpty"
+          glyph="寻"
+          title="没有找到相关书籍"
+          :message="`没有在${searchScopeLabel}里找到「${searchKey.trim()}」，换个关键词或扩大范围再试。`"
+          data-testid="search-no-results"
+        >
+          <button class="mo-btn" data-testid="search-empty-retry" :disabled="searching" @click="search">
+            {{ searching ? '搜索中…' : '重试' }}
+          </button>
+        </StatePanel>
+
+        <div v-if="searchErrors.length || searchSkipped.length" class="mo-errors">
+          <template v-if="searchErrors.length">
+            <div class="mo-failure-head">
+              <p class="muted" data-testid="search-failure-count">{{ searchErrors.length }} 个书源检索失败</p>
+              <button class="mo-btn" data-testid="search-failures-toggle" @click="searchFailuresOpen = !searchFailuresOpen">
+                {{ searchFailuresOpen ? '收起' : '展开' }}
+              </button>
+              <button
+                v-if="!searching && !searchFailure && !searchAllFailed && retryableSourceUrls.length"
+                class="mo-btn"
+                data-testid="search-retry"
+                @click="retryFailedSources"
+              >
+                重试失败源
+              </button>
+            </div>
+            <ul v-if="searchFailuresOpen" class="mo-failure-list">
+              <li
+                v-for="(error, index) in searchErrors"
+                :key="error.bookSourceUrl || error.sourceUrl || error.sourceName || index"
+                class="muted"
+                data-testid="search-failure"
+              >
+                {{ error.sourceName || error.bookSourceUrl || error.sourceUrl }}：{{ error.error || error.message || '未知错误' }}
+              </li>
+            </ul>
+          </template>
+          <p v-if="searchSkipped.length" class="muted" data-testid="search-skipped">
+            已跳过 {{ searchSkipped.length }} 个不可用书源：{{ searchSkippedText }}
           </p>
         </div>
       </section>
@@ -5823,21 +6578,48 @@ onMounted(async () => {
           </button>
         </div>
 
-        <p v-if="exploreError && exploreSources.length > 0 && !exploreActive" class="muted mo-explore-error">
-          发现加载失败：{{ exploreError }}
-        </p>
+        <StatePanel
+          v-if="exploreError && exploreSources.length > 0 && !exploreActive"
+          kind="error"
+          glyph="!"
+          title="发现加载失败"
+          :message="exploreError"
+          data-testid="explore-load-error"
+        >
+          <button class="mo-btn" :disabled="exploreLoading" data-testid="explore-error-retry" @click="loadExploreGroups(true)">
+            {{ exploreLoading ? '重试中…' : '重试' }}
+          </button>
+        </StatePanel>
 
         <div v-if="exploreLoading && exploreGroups.length === 0" class="mo-empty small">
-          <p class="muted">正在加载分类…</p>
+          <p class="muted" role="status">正在加载分类…</p>
         </div>
 
-        <div v-else-if="exploreSources.length === 0" class="mo-empty">
-          <div class="mo-empty-glyph">源</div>
-          <p class="mo-empty-title">还没有可发现的源</p>
-          <p class="muted">书源开启「发现」并填写发现地址后，这里就能按分类找书。</p>
-          <p v-if="exploreError" class="muted mo-explore-error">{{ exploreError }}</p>
+        <StatePanel
+          v-else-if="exploreSources.length === 0 && exploreError"
+          kind="error"
+          glyph="!"
+          title="发现加载失败"
+          :message="exploreError"
+          data-testid="explore-load-error-empty"
+        >
+          <button class="mo-btn" :disabled="exploreLoading" data-testid="explore-error-retry-empty" @click="loadExploreGroups(true)">
+            {{ exploreLoading ? '重试中…' : '重试' }}
+          </button>
+        </StatePanel>
+
+        <StatePanel
+          v-else-if="exploreSources.length === 0"
+          glyph="源"
+          title="还没有可发现的源"
+          message="书源开启「发现」并填写发现地址后，这里就能按分类找书。"
+          data-testid="explore-empty"
+        >
           <button class="mo-btn" data-testid="explore-goto-sources" @click="view = 'sources'">去书源</button>
-        </div>
+          <button class="mo-btn" :disabled="exploreLoading" data-testid="explore-empty-retry" @click="loadExploreGroups(true)">
+            {{ exploreLoading ? '重试中…' : '重新检查' }}
+          </button>
+        </StatePanel>
 
         <template v-else>
           <div v-for="section in exploreSections" :key="section.name" class="mo-explore-section">
@@ -5895,13 +6677,31 @@ onMounted(async () => {
                 <span class="mo-result-arrow">›</span>
               </button>
             </div>
-            <div v-else-if="!exploreBusy && !exploreError" class="mo-empty small">
-              <p class="muted">这个分类暂时没有书</p>
-            </div>
-
-            <div v-if="exploreError" class="mo-errors">
-              <p class="muted">加载失败：{{ exploreError }}</p>
-            </div>
+            <StatePanel
+              v-if="exploreError"
+              kind="error"
+              glyph="!"
+              compact
+              title="书目加载失败"
+              :message="exploreError"
+              data-testid="explore-books-error"
+            >
+              <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-books-retry" @click="loadExplorePage(explorePage || 1, true)">
+                {{ exploreBusy ? '重试中…' : '重试' }}
+              </button>
+            </StatePanel>
+            <StatePanel
+              v-else-if="!exploreBusy && exploreBooks.length === 0"
+              compact
+              glyph="空"
+              title="这个分类暂时没有书"
+              message="换个分类，或稍后再试。"
+              data-testid="explore-books-empty"
+            >
+              <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-books-empty-retry" @click="loadExplorePage(explorePage || 1, true)">
+                重试
+              </button>
+            </StatePanel>
 
             <div v-if="exploreHasMore && !exploreError" class="mo-explore-more">
               <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-more" @click="loadExplorePage(explorePage + 1, false)">
@@ -6267,17 +7067,68 @@ onMounted(async () => {
         <div class="mo-toc-block">
           <div class="mo-section-head">
             <h3>目录</h3>
-            <input v-model="tocFilter" class="mo-toc-filter" placeholder="搜索章节" />
+            <input v-if="!tocError" v-model="tocFilter" class="mo-toc-filter" placeholder="搜索章节" />
           </div>
-          <p v-if="tocHasMore" class="muted">已显示 {{ filteredChapters.length }} / {{ tocTotal }} 章</p>
-          <p v-if="chapterError" class="muted mo-chapter-error" data-testid="chapter-error">{{ chapterError }}</p>
-          <ol class="mo-toc" data-testid="toc">
-            <li v-for="chapter in filteredChapters" :key="chapter.url || chapter.title" :class="{ volume: chapter.isVolume }">
+          <StatePanel
+            v-if="tocError"
+            kind="error"
+            glyph="!"
+            title="目录加载失败"
+            :message="tocError"
+            data-testid="toc-error"
+          >
+            <button
+              class="mo-btn"
+              type="button"
+              data-testid="toc-error-retry"
+              :disabled="tocRetrying"
+              @click="retryToc"
+            >
+              {{ tocRetrying ? '重试中…' : '重试' }}
+            </button>
+          </StatePanel>
+          <form v-if="!tocError" class="mo-toc-jump" novalidate @submit.prevent="jumpToChapterNumber">
+            <input
+              v-model="tocJumpValue"
+              class="mo-toc-filter mo-toc-jump-input"
+              data-testid="toc-jump-input"
+              type="text"
+              inputmode="numeric"
+              autocomplete="off"
+              :placeholder="tocJumpBlockedReason || '章节号'"
+              :title="tocJumpBlockedReason || `输入 1 到 ${tocTotal} 之间的章节号`"
+              :disabled="!tocTotal"
+              aria-label="跳到章节号"
+            />
+            <button class="mo-btn tiny" type="submit" :disabled="!tocTotal">跳转</button>
+            <span v-if="tocJumpNotice" class="mo-toc-jump-note" role="status">{{ tocJumpNotice }}</span>
+          </form>
+          <p v-if="!tocError && tocHasMore" class="muted">已显示 {{ tocWindowStart + 1 }}–{{ tocLoadedEnd }} / 共 {{ tocTotal }} 章</p>
+          <StatePanel
+            v-if="chapterError"
+            kind="error"
+            glyph="!"
+            title="本章暂不可读"
+            :message="chapterError"
+            data-testid="chapter-error"
+          >
+            <button
+              class="mo-btn"
+              type="button"
+              data-testid="chapter-error-retry"
+              :disabled="chapterRetrying"
+              @click="retryChapter"
+            >
+              {{ chapterRetrying ? '重试中…' : '重试' }}
+            </button>
+          </StatePanel>
+          <ol v-if="!tocError" class="mo-toc" data-testid="toc">
+            <li v-for="(chapter, tocIndex) in filteredChapters" :key="chapter.url || chapter.title" :data-toc-index="tocWindowStart + tocIndex" :class="{ volume: chapter.isVolume }">
               <button v-if="!chapter.isVolume" data-testid="chapter" @click="openTocChapter(chapter)">{{ chapter.title }}</button>
               <span v-else>{{ chapter.title }}</span>
             </li>
           </ol>
-          <button v-if="tocHasMore" class="mo-btn" data-testid="toc-more" @click="tocPage += 1">加载更多</button>
+          <button v-if="!tocError && tocHasMore" class="mo-btn" data-testid="toc-more" @click="tocLoadedPages += 1">加载更多</button>
         </div>
       </section>
 
@@ -6394,9 +7245,11 @@ onMounted(async () => {
               <span v-if="hasExplore(source)" class="mo-tag soft">发现</span>
               <span v-if="needsLogin(source)" class="mo-tag warn">需登录</span>
               <span v-else-if="source.enabledCookieJar" class="mo-tag soft">Cookie</span>
-              <button class="mo-btn tiny" :disabled="busy" title="导出为 Legado JSON" data-testid="source-export" @click="exportSource(source)">导出</button>
-              <button class="mo-icon-btn" title="编辑" data-testid="source-edit" @click="beginEdit(source)">✎</button>
-              <button class="mo-icon-btn danger" title="删除" @click="removeSource(source)">✕</button>
+              <div class="mo-source-actions">
+                <button class="mo-btn tiny" :disabled="busy" title="导出为 Legado JSON" data-testid="source-export" @click="exportSource(source)">导出</button>
+                <button class="mo-icon-btn" title="编辑" data-testid="source-edit" @click="beginEdit(source)">✎</button>
+                <button class="mo-icon-btn danger" title="删除" data-testid="source-delete" @click="removeSource(source)">✕</button>
+              </div>
             </li>
           </ul>
           <div v-if="sourcePageCount > 1" class="mo-pager">
@@ -6615,7 +7468,7 @@ onMounted(async () => {
         <div class="mo-card">
           <h3 class="mo-card-title">导入订阅源</h3>
           <p class="muted">粘贴「阅读」RssSource JSON，或选择文件；当前支持 RSS 2.0 / Atom。</p>
-          <textarea v-model="rssImportText" rows="4" placeholder='[{"sourceUrl":"https://…/rss.xml","sourceName":"…"}]' />
+          <textarea ref="rssImportInput" v-model="rssImportText" rows="4" data-testid="rss-import-text" placeholder='[{"sourceUrl":"https://…/rss.xml","sourceName":"…"}]' />
           <div class="mo-row">
             <label class="mo-file" title="选择订阅源 JSON">
               <input type="file" accept=".json,application/json" data-testid="rss-import-file" @change="onRssImportFile" />
@@ -6628,7 +7481,15 @@ onMounted(async () => {
 
         <div class="mo-card">
           <h3 class="mo-card-title">订阅源</h3>
-          <p v-if="rssSources.length === 0" class="muted">还没有订阅源。</p>
+          <StatePanel
+            v-if="rssSources.length === 0"
+            glyph="订"
+            title="还没有订阅源"
+            message="把「阅读」RssSource JSON 粘贴到上方，或选择文件导入，就能在这里追更。"
+            data-testid="rss-empty"
+          >
+            <button class="mo-btn" data-testid="rss-empty-import" @click="focusRssImport">导入订阅源</button>
+          </StatePanel>
           <ul v-else class="mo-sources">
             <li v-for="source in rssSources" :key="source.id" data-testid="rss-source">
               <button class="mo-source-name" @click="openRssSource(source)">{{ source.sourceName }}</button>
@@ -7361,6 +8222,8 @@ onMounted(async () => {
             :local="readerLocal"
             @progress="onMediaProgress"
             @ended="openAdjacent(1)"
+            @prev="openAdjacent(-1)"
+            @next="openAdjacent(1)"
             @media-error="onReaderMediaError"
           />
           <VideoReader
@@ -7372,9 +8235,31 @@ onMounted(async () => {
             :local="readerLocal"
             @progress="onMediaProgress"
             @ended="openAdjacent(1)"
+            @prev="openAdjacent(-1)"
+            @next="openAdjacent(1)"
             @media-error="onReaderMediaError"
           />
-          <p v-else class="muted mo-reader-loading">{{ chapterError || (busy ? '加载中…' : '（空章节）') }}</p>
+          <p v-else-if="busy" class="muted mo-reader-loading">加载中…</p>
+          <p v-else-if="!chapterError" class="muted mo-reader-loading">（空章节）</p>
+          <StatePanel
+            v-if="chapterError"
+            class="mo-reader-chapter-error"
+            kind="error"
+            glyph="!"
+            title="本章暂不可读"
+            :message="chapterError"
+            data-testid="chapter-error"
+          >
+            <button
+              class="mo-btn"
+              type="button"
+              data-testid="chapter-error-retry"
+              :disabled="chapterRetrying"
+              @click="retryChapter"
+            >
+              {{ chapterRetrying ? '重试中…' : '重试' }}
+            </button>
+          </StatePanel>
         </div>
 
         <p v-if="boundaryLoading" class="mo-reader-hint" data-testid="chapter-boundary-loading">
@@ -7453,6 +8338,9 @@ onMounted(async () => {
         </transition>
 
         <div v-if="readerHint" class="mo-reader-hint" data-testid="reader-hint">{{ readerHint }}</div>
+        <div class="mo-sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="reader-hint-live">
+          {{ readerHintLive }}
+        </div>
 
         <transition name="mo-fade">
           <div v-if="dictPanelOpen" class="mo-sheet-mask" data-testid="reader-dict-mask" @click.self="closeReaderDict">
@@ -7518,9 +8406,20 @@ onMounted(async () => {
 
         <transition name="mo-fade">
           <div v-if="readerSearchOpen" class="mo-sheet-mask" data-testid="reader-search-mask" @click.self="closeReaderSearch">
-            <div class="mo-sheet mo-sheet-scroll mo-reader-search" data-testid="reader-search-panel" @pointerdown.stop @click.stop>
+            <div
+              ref="readerSearchPanelRef"
+              class="mo-sheet mo-sheet-scroll mo-reader-search"
+              data-testid="reader-search-panel"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mo-reader-search-title"
+              tabindex="-1"
+              @pointerdown.stop
+              @click.stop
+              @keydown.tab="trapDialogFocus($event, 'search')"
+            >
               <div class="mo-sheet-head">
-                <strong>书内搜索</strong>
+                <strong id="mo-reader-search-title">书内搜索</strong>
                 <span class="muted">逐章查找正文</span>
                 <button class="mo-icon-btn" data-testid="reader-search-close" title="关闭" @click="closeReaderSearch">✕</button>
               </div>
@@ -7902,9 +8801,17 @@ onMounted(async () => {
 
         <transition name="mo-fade">
           <div v-if="bookmarksOpen" class="mo-sheet-mask" @click.self="bookmarksOpen = false">
-            <div class="mo-sheet mo-sheet-scroll">
+            <div
+              ref="bookmarksPanelRef"
+              class="mo-sheet mo-sheet-scroll"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mo-bookmarks-title"
+              tabindex="-1"
+              @keydown.tab="trapDialogFocus($event, 'bookmarks')"
+            >
               <div class="mo-sheet-head">
-                <strong>书签</strong>
+                <strong id="mo-bookmarks-title">书签</strong>
                 <span class="muted">{{ bookmarks.length }} 个</span>
                 <button class="mo-icon-btn" @click="bookmarksOpen = false">✕</button>
               </div>
@@ -7915,7 +8822,7 @@ onMounted(async () => {
                     {{ item.chapterTitle || `第 ${Number(item.chapterIndex) + 1} 章` }}
                     <span class="muted">· 第 {{ Number(item.page) + 1 }} 页</span>
                   </button>
-                  <button class="mo-icon-btn" title="删除" @click="removeBookmark(item)">✕</button>
+                  <button class="mo-icon-btn" title="删除" data-testid="bookmark-delete" @click="removeBookmark(item)">✕</button>
                 </li>
               </ul>
             </div>
@@ -7924,9 +8831,17 @@ onMounted(async () => {
 
         <transition name="mo-fade">
           <div v-if="notesOpen" class="mo-sheet-mask" @click.self="notesOpen = false">
-            <div class="mo-sheet mo-sheet-scroll">
+            <div
+              ref="notesPanelRef"
+              class="mo-sheet mo-sheet-scroll"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mo-notes-title"
+              tabindex="-1"
+              @keydown.tab="trapDialogFocus($event, 'notes')"
+            >
               <div class="mo-sheet-head">
-                <strong>笔记</strong>
+                <strong id="mo-notes-title">笔记</strong>
                 <span class="muted">{{ chapterNotes.length }} 条</span>
                 <button class="mo-icon-btn" @click="notesOpen = false">✕</button>
               </div>
@@ -7945,7 +8860,7 @@ onMounted(async () => {
                     <template v-else>{{ item.quote || '笔记' }}<span class="muted"> · {{ item.content }}</span></template>
                     <span class="muted"> · 第 {{ Number(item.page) + 1 }} 页</span>
                   </button>
-                  <button class="mo-icon-btn" title="删除" @click="removeNote(item)">✕</button>
+                  <button class="mo-icon-btn" title="删除" data-testid="note-delete" @click="removeNote(item)">✕</button>
                 </li>
               </ul>
             </div>
@@ -7954,9 +8869,17 @@ onMounted(async () => {
 
         <transition name="mo-fade">
           <div v-if="underlineOpen" class="mo-sheet-mask" @click.self="underlineOpen = false">
-            <div class="mo-sheet mo-sheet-scroll">
+            <div
+              ref="underlinePanelRef"
+              class="mo-sheet mo-sheet-scroll"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mo-underline-title"
+              tabindex="-1"
+              @keydown.tab="trapDialogFocus($event, 'underline')"
+            >
               <div class="mo-sheet-head">
-                <strong>划线本页</strong>
+                <strong id="mo-underline-title">划线本页</strong>
                 <span class="muted">已选 {{ selectedUnderlines.length }} 行</span>
                 <button class="mo-icon-btn" @click="underlineOpen = false">✕</button>
               </div>
@@ -7992,21 +8915,47 @@ onMounted(async () => {
         </transition>
 
         <transition name="mo-fade">
-          <aside v-if="tocOpen" class="mo-drawer" data-testid="reader-toc-drawer">
+          <aside
+            v-if="tocOpen"
+            ref="tocPanelRef"
+            class="mo-drawer"
+            data-testid="reader-toc-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mo-toc-title"
+            tabindex="-1"
+            @keydown.tab="trapDialogFocus($event, 'toc')"
+          >
             <div class="mo-sheet-head">
-              <strong>目录</strong>
+              <strong id="mo-toc-title">目录</strong>
               <span class="muted">{{ chapters.length }} 章</span>
               <button class="mo-btn" data-testid="toc-current" @click="scrollToCurrentChapter">当前章</button>
               <button class="mo-icon-btn" @click="tocOpen = false">✕</button>
             </div>
             <input v-model="tocFilter" class="mo-filter" placeholder="搜索章节" />
+            <form class="mo-toc-jump" novalidate @submit.prevent="jumpToChapterNumber">
+              <input
+                v-model="tocJumpValue"
+                class="mo-filter mo-toc-jump-input"
+                data-testid="toc-jump-input"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                :placeholder="tocJumpBlockedReason || '章节号'"
+                :title="tocJumpBlockedReason || `输入 1 到 ${tocTotal} 之间的章节号`"
+                :disabled="!tocTotal"
+                aria-label="跳到章节号"
+              />
+              <button class="mo-btn tiny" type="submit" :disabled="!tocTotal">跳转</button>
+              <span v-if="tocJumpNotice" class="mo-toc-jump-note" role="status">{{ tocJumpNotice }}</span>
+            </form>
             <ol class="mo-drawer-list">
-              <li v-for="chapter in filteredChapters" :key="chapter.url || chapter.title" :class="{ volume: chapter.isVolume, on: chapter === currentChapter }">
+              <li v-for="(chapter, tocIndex) in filteredChapters" :key="chapter.url || chapter.title" :data-toc-index="tocWindowStart + tocIndex" :class="{ volume: chapter.isVolume, on: chapter === currentChapter }">
                 <button v-if="!chapter.isVolume" @click="openChapter(chapter)">{{ chapter.title }}</button>
                 <span v-else>{{ chapter.title }}</span>
               </li>
             </ol>
-            <button v-if="tocHasMore" class="mo-btn" @click="tocPage += 1">加载更多（{{ filteredChapters.length }}/{{ tocTotal }}）</button>
+            <button v-if="tocHasMore" class="mo-btn" @click="tocLoadedPages += 1">加载更多（{{ tocLoadedEnd }}/{{ tocTotal }}）</button>
           </aside>
         </transition>
       </section>
@@ -8101,6 +9050,38 @@ onMounted(async () => {
         </transition>
 
     </main>
+
+    <transition name="mo-fade">
+      <div
+        v-if="pendingConfirm"
+        class="mo-sheet-mask mo-confirm-mask"
+        data-testid="confirm-mask"
+        @click.self="closeConfirm"
+        @keydown.esc.stop.prevent="closeConfirm"
+      >
+        <div
+          ref="confirmPanelRef"
+          class="mo-sheet mo-confirm-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mo-confirm-title"
+          aria-describedby="mo-confirm-message"
+        >
+          <div class="mo-sheet-head">
+            <strong id="mo-confirm-title">{{ pendingConfirm.title }}</strong>
+            <button class="mo-icon-btn" aria-label="取消确认" :disabled="confirmBusy" @click="closeConfirm">✕</button>
+          </div>
+          <p id="mo-confirm-message" class="mo-confirm-message" data-testid="confirm-message">{{ pendingConfirm.message }}</p>
+          <p v-if="confirmError" class="mo-confirm-error" role="alert" data-testid="confirm-error">{{ confirmError }}</p>
+          <div class="mo-confirm-actions">
+            <button ref="confirmCancelButton" class="mo-btn" data-testid="confirm-cancel" :disabled="confirmBusy" @click="closeConfirm">取消</button>
+            <button class="mo-btn danger" data-testid="confirm-ok" :disabled="confirmBusy" @click="acceptConfirm">
+              {{ confirmBusy ? '处理中…' : pendingConfirm.confirmText }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </transition>
   </div>
 </template>
 
@@ -8114,6 +9095,13 @@ onMounted(async () => {
   --mo-line: #e7e0d1;
   --mo-accent: #3d6b53;
   --mo-accent-soft: #e9efe9;
+  /* 全面屏安全区：面板、抽屉、阅读底栏与播放器共用这一套变量。 */
+  --mo-safe-top: env(safe-area-inset-top, 0px);
+  --mo-safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* 手机触控目标：按钮、目录项、列表项统一按 44 CSS px 作为最小可点尺寸。 */
+  --mo-tap: 44px;
+  --mo-sheet-pad-bottom: calc(26px + var(--mo-safe-bottom));
+  --mo-drawer-pad-bottom: calc(18px + var(--mo-safe-bottom));
   display: flex;
   flex-direction: column;
   position: relative;
@@ -8151,6 +9139,20 @@ onMounted(async () => {
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: right;
+}
+.mo-status-alert {
+  color: #a8402e;
+}
+.mo-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 .mo-icon-btn {
   display: inline-flex;
@@ -8214,6 +9216,7 @@ onMounted(async () => {
   color: var(--mo-ink-3);
 }
 .mo-body {
+  outline: none;
   flex: 1;
   overflow: auto;
 }
@@ -8274,6 +9277,71 @@ onMounted(async () => {
 }
 .mo-empty .mo-btn {
   margin-top: 10px;
+}
+/* 空态 / 错误态共用一套结构；四类场景只换文案与操作。 */
+.mo-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 44px 20px 36px;
+  text-align: center;
+}
+.mo-state.compact {
+  padding: 18px 12px;
+}
+.mo-state.error {
+  align-items: flex-start;
+  text-align: left;
+  padding: 16px 18px;
+  margin: 4px 0 12px;
+  border: 1px solid var(--mo-line);
+  border-radius: 12px;
+  background: var(--mo-paper-2);
+}
+.mo-state-glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--mo-line);
+  border-radius: 50%;
+  color: var(--mo-ink-3);
+  font: 28px/1 'Songti SC', serif;
+}
+.mo-state.error .mo-state-glyph {
+  width: 34px;
+  height: 34px;
+  color: #a8402e;
+  font: 18px/1 sans-serif;
+}
+.mo-state-title {
+  margin: 0;
+  font: 600 17px/1.4 'Songti SC', 'Noto Serif SC', serif;
+}
+.mo-state.compact .mo-state-title {
+  font-size: 15px;
+}
+.mo-state-message {
+  max-width: 460px;
+  margin: 0;
+  line-height: 1.7;
+}
+.mo-state.error .mo-state-message {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.mo-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.mo-state.error .mo-state-actions {
+  justify-content: flex-start;
 }
 .mo-load-error {
   display: flex;
@@ -8369,6 +9437,15 @@ onMounted(async () => {
   text-align: left;
   cursor: pointer;
   color: inherit;
+  /* 千本书架：离屏卡片跳过布局与绘制；auto 记住首次渲染后的真实高度。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 314px;
+}
+@media (min-width: 721px) {
+  /* 桌面卡片比手机略矮，减少 content-visibility 的占位误差。 */
+  .mo-shelf:not(.mo-shelf-list) .mo-cover-card {
+    contain-intrinsic-size: auto 290px;
+  }
 }
 .mo-cover {
   position: relative;
@@ -8517,6 +9594,7 @@ onMounted(async () => {
   min-width: 0;
   padding: 10px 6px;
   border-bottom: 1px solid var(--mo-line);
+  contain-intrinsic-size: auto 96px;
 }
 .mo-shelf-list .mo-cover {
   grid-column: 1;
@@ -8653,6 +9731,26 @@ onMounted(async () => {
   margin-top: 14px;
   padding-top: 10px;
   border-top: 1px dashed var(--mo-line);
+}
+.mo-failure-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mo-failure-head p {
+  margin: 0;
+}
+.mo-errors p {
+  overflow-wrap: anywhere;
+}
+.mo-failure-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
 }
 .mo-explore-section {
   padding-top: 14px;
@@ -8845,6 +9943,26 @@ onMounted(async () => {
   color: inherit;
   font: inherit;
   font-size: 12px;
+}
+.mo-toc-jump {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.mo-toc-jump .mo-toc-jump-input {
+  width: 110px;
+}
+.mo-toc-jump-note {
+  color: #a8402e;
+  font-size: 12px;
+}
+@media (max-width: 720px) {
+  .mo-toc-jump .mo-toc-jump-input {
+    min-height: var(--mo-tap);
+    font-size: 16px;
+  }
 }
 .mo-toc {
   margin: 4px 0 0;
@@ -9139,6 +10257,12 @@ textarea {
 .mo-sources li:last-child {
   border-bottom: 0;
 }
+.mo-source-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
 .mo-form-row {
   display: flex;
   gap: 10px;
@@ -9422,7 +10546,7 @@ textarea {
 .mo-reader-hint {
   position: absolute;
   left: 50%;
-  bottom: 84px;
+  bottom: calc(84px + var(--mo-safe-bottom));
   transform: translateX(-50%);
   max-width: 82%;
   padding: 8px 14px;
@@ -9438,7 +10562,7 @@ textarea {
 .mo-auto-page {
   position: absolute;
   left: 50%;
-  bottom: 12px;
+  bottom: calc(12px + var(--mo-safe-bottom));
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -9516,6 +10640,9 @@ textarea {
   pointer-events: auto;
   backdrop-filter: blur(6px);
 }
+.mo-chrome-top {
+  padding-top: calc(10px + var(--mo-safe-top));
+}
 .mo-chrome-title {
   flex: 1;
   display: flex;
@@ -9539,7 +10666,7 @@ textarea {
 .mo-chrome-bottom {
   flex-wrap: wrap;
   justify-content: space-around;
-  padding: 12px 14px;
+  padding: 12px 14px calc(12px + var(--mo-safe-bottom));
 }
 .mo-chrome-today {
   font-size: 12px;
@@ -9572,14 +10699,39 @@ textarea {
 }
 .mo-sheet {
   width: 100%;
-  padding: 18px 22px 26px;
+  padding: 18px 22px var(--mo-sheet-pad-bottom);
   border-radius: 14px 14px 0 0;
   background: var(--mo-paper-2);
   color: var(--mo-ink);
 }
 .mo-sheet-scroll {
   max-height: 78vh;
+  max-height: 78dvh;
   overflow-y: auto;
+}
+.mo-confirm-mask {
+  z-index: 6;
+}
+.mo-confirm-sheet {
+  max-width: 520px;
+  margin: 0 auto;
+}
+.mo-confirm-message {
+  margin: 0 0 18px;
+  color: var(--mo-ink-2);
+  font-size: 14px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.mo-confirm-error {
+  margin: -6px 0 14px;
+  color: #a8402e;
+  font-size: 13px;
+}
+.mo-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
 }
 /* 设置面板：移动端底部、桌面右侧；分区可折叠 */
 .mo-settings-mask {
@@ -9589,7 +10741,6 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding-bottom: calc(26px + env(safe-area-inset-bottom));
 }
 .mo-settings-sheet:focus-visible {
   outline: 2px solid var(--mo-accent);
@@ -9709,6 +10860,7 @@ textarea {
 @media (max-width: 720px) {
   .mo-settings-sheet {
     max-height: 82vh;
+    max-height: 82dvh;
   }
   .mo-settings-sheet .mo-slider input,
   .mo-settings-sheet .mo-theme-row button,
@@ -9730,6 +10882,60 @@ textarea {
     width: 44px;
     height: 44px;
     flex-shrink: 0;
+  }
+  .mo-btn,
+  .mo-skin-btn,
+  .mo-chip {
+    min-height: var(--mo-tap);
+  }
+  .mo-chrome-btn {
+    min-width: var(--mo-tap);
+    min-height: var(--mo-tap);
+    padding: 10px 12px;
+  }
+  .mo-toc button {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: var(--mo-tap);
+  }
+  .mo-bookmark-jump {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-height: var(--mo-tap);
+    padding: 6px 4px;
+  }
+  .mo-drawer-list li {
+    padding: 0;
+  }
+  .mo-drawer-list li.volume {
+    padding: 10px 0 4px;
+  }
+  .mo-drawer-list button {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: var(--mo-tap);
+  }
+  .mo-chip {
+    display: inline-flex;
+    align-items: center;
+  }
+  .mo-sources li {
+    flex-wrap: wrap;
+  }
+  .mo-sources li .mo-switch {
+    flex: 1 1 200px;
+    min-height: var(--mo-tap);
+  }
+  .mo-sources li .mo-btn.tiny {
+    min-height: var(--mo-tap);
+  }
+  .mo-source-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
   .mo-status {
     font-size: 11px;
@@ -10064,7 +11270,7 @@ textarea {
   right: 0;
   bottom: 0;
   width: min(420px, 88vw);
-  padding: 18px 20px;
+  padding: 18px 20px var(--mo-drawer-pad-bottom);
   background: var(--mo-paper-2);
   color: var(--mo-ink);
   box-shadow: -16px 0 40px rgba(0, 0, 0, 0.24);
@@ -10109,6 +11315,17 @@ textarea {
 .mo-fade-enter-from,
 .mo-fade-leave-to {
   opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo-fade-enter-active,
+  .mo-fade-leave-active,
+  .mo-sheet,
+  .mo-drawer,
+  .mo-reader-hint,
+  .mo-auto-page,
+  .mo-cover {
+    transition: none !important;
+  }
 }
 .mo-note-form {
   display: flex;
@@ -10201,9 +11418,19 @@ textarea {
   margin: 0 0 10px;
   font-size: 13px;
 }
-.mo-chapter-error {
-  margin: 8px 0;
-  font-size: 13px;
+/* 章节正文加载失败：浮在正文上方、避开阅读顶栏，上一次已渲染的内容保持可见。 */
+.mo-reader-chapter-error {
+  position: absolute;
+  top: calc(60px + var(--mo-safe-top));
+  left: 50%;
+  z-index: 6;
+  box-sizing: border-box;
+  width: min(92%, 520px);
+  max-height: calc(100% - 72px - var(--mo-safe-top));
+  margin: 0;
+  overflow-y: auto;
+  transform: translateX(-50%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
 }
 .mo-download-scope {
   display: flex;
