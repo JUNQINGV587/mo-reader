@@ -21,7 +21,7 @@ import {
   LONG_PRESS_TOLERANCE,
   resolveReaderGesture,
 } from '../../core/reader/swipe-gesture'
-import { isDarkColor, type ThemeColors } from '../../core/reader/theme'
+import { BUILTIN_THEMES, isDarkColor, type ThemeColors } from '../../core/reader/theme'
 import { TurnAnimator } from '../../core/reader/turn-animator'
 import type { TurnCancelReason, TurnState } from '../../core/reader/turn-animator'
 
@@ -184,13 +184,7 @@ const palette = computed<ThemeColors>(() => {
     return { bg: '#ffffff', text: '#000000', muted: '#3f3f3f', line: 'rgba(0,0,0,0.45)' }
   }
   if (props.themeColors) return props.themeColors
-  if (props.theme === 'dark') {
-    return { bg: '#141518', text: '#d8d4c8', muted: '#8f897b', line: 'rgba(255,255,255,0.14)' }
-  }
-  if (props.theme === 'sepia') {
-    return { bg: '#f1e5c9', text: '#4a3b28', muted: '#8a7657', line: 'rgba(74,59,40,0.2)' }
-  }
-  return { bg: '#f6f1e7', text: '#2b2a26', muted: '#7c7567', line: 'rgba(43,42,38,0.14)' }
+  return BUILTIN_THEMES[props.theme]
 })
 
 const dualHint = computed(() => {

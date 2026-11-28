@@ -3,6 +3,7 @@ import test from 'node:test'
 
 const {
   BUILTIN_THEMES,
+  contrastRatio,
   createCustomTheme,
   exportFullThemes,
   exportLegadoThemes,
@@ -89,6 +90,32 @@ test('墨读全量导出与 Legado 兼容导出都能再次导入', () => {
   assert.equal(legadoImported.themes[0].name, '松烟')
   assert.equal(legadoImported.themes[0].bg, theme.bg)
   assert.equal(legadoImported.themes[0].muted, theme.muted)
+})
+
+
+test('对比度纯函数返回 WCAG 比值，半透明颜色按叠加计算', () => {
+  assert.equal(contrastRatio('#000000', '#ffffff').toFixed(2), '21.00')
+  assert.equal(contrastRatio('#ffffff', '#ffffff').toFixed(2), '1.00')
+  const layered = contrastRatio('rgba(0,0,0,0.5)', '#ffffff')
+  assert.ok(layered > 3.9 && layered < 4.1, String(layered))
+  assert.throws(() => contrastRatio('not-a-color', '#ffffff'), /颜色格式/)
+})
+
+test('三套内置主题的正文与次要文字都达到 4.5:1', () => {
+  for (const name of ['light', 'sepia', 'dark']) {
+    const theme = BUILTIN_THEMES[name]
+    assert.ok(contrastRatio(theme.text, theme.bg) >= 4.5, `${name} 正文 ${contrastRatio(theme.text, theme.bg)}`)
+    assert.ok(contrastRatio(theme.muted, theme.bg) >= 4.5, `${name} 次要 ${contrastRatio(theme.muted, theme.bg)}`)
+  }
+})
+
+test('自定义主题不因内置主题调色而被强行改色', () => {
+  const custom = createCustomTheme(
+    { name: '低对比自选', bg: '#ffffff', text: '#cccccc', muted: '#dddddd', line: '#eeeeee' },
+    { id: 'theme-lowcontrast' },
+  )
+  assert.equal(resolveThemeColors(custom.id, [custom]).muted, '#dddddd')
+  assert.ok(contrastRatio(custom.muted, custom.bg) < 4.5)
 })
 
 test('保存前规范化主题数组并拒绝重复 ID', () => {

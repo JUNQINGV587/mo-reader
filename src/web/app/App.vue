@@ -4184,10 +4184,10 @@ function startThemeCreate() {
   themeDraft.value = {
     id: '',
     name: '我的主题',
-    bg: toHexColor(colors.bg, '#f6f1e7'),
-    text: toHexColor(colors.text, '#2b2a26'),
-    muted: toHexColor(colors.muted, '#7c7567'),
-    line: toHexColor(colors.line, '#d6cec0'),
+    bg: toHexColor(colors.bg, BUILTIN_THEMES.light.bg),
+    text: toHexColor(colors.text, BUILTIN_THEMES.light.text),
+    muted: toHexColor(colors.muted, BUILTIN_THEMES.light.muted),
+    line: toHexColor(colors.line, BUILTIN_THEMES.light.line),
   }
   themeMessage.value = ''
 }
@@ -4198,10 +4198,10 @@ function startThemeEdit() {
   themeDraft.value = {
     id: theme.id,
     name: theme.name,
-    bg: toHexColor(theme.bg, '#f6f1e7'),
-    text: toHexColor(theme.text, '#2b2a26'),
-    muted: toHexColor(theme.muted, '#7c7567'),
-    line: toHexColor(theme.line, '#d6cec0'),
+    bg: toHexColor(theme.bg, BUILTIN_THEMES.light.bg),
+    text: toHexColor(theme.text, BUILTIN_THEMES.light.text),
+    muted: toHexColor(theme.muted, BUILTIN_THEMES.light.muted),
+    line: toHexColor(theme.line, BUILTIN_THEMES.light.line),
   }
   themeMessage.value = ''
 }
