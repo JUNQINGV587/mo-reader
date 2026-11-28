@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Hls from 'hls.js'
+import MediaControls from './MediaControls.vue'
 import { hlsErrorInfo, mediaErrorInfo, type MediaErrorPayload } from './media-error'
 
 const props = defineProps<{
@@ -16,10 +17,15 @@ const emit = defineEmits<{
   (e: 'progress', seconds: number): void
   (e: 'ended'): void
   (e: 'mediaError', payload?: MediaErrorPayload): void
+  (e: 'prev'): void
+  (e: 'next'): void
 }>()
 
 const audio = ref<HTMLAudioElement | null>(null)
 const failed = ref(false)
+const playing = ref(false)
+const currentSeconds = ref(0)
+const durationSeconds = ref(0)
 let hls: Hls | null = null
 /** 一次播放只上报一次错误，避免在线回退也失败时反复触发。 */
 let reported = false
@@ -47,6 +53,12 @@ function destroyHls() {
   }
 }
 
+function syncDuration() {
+  const el = audio.value
+  const total = el?.duration ?? 0
+  durationSeconds.value = Number.isFinite(total) && total > 0 ? total : 0
+}
+
 function seekToStart() {
   const el = audio.value
   if (!el) return
@@ -54,6 +66,7 @@ function seekToStart() {
   if (start > 0 && Number.isFinite(start)) {
     try {
       el.currentTime = start
+      currentSeconds.value = el.currentTime
     } catch {
       // 元数据未就绪时忽略
     }
@@ -66,6 +79,9 @@ function attach() {
   destroyHls()
   failed.value = false
   reported = false
+  playing.value = false
+  currentSeconds.value = 0
+  durationSeconds.value = 0
   el.removeAttribute('src')
   el.load()
   const src = props.src || ''
@@ -82,15 +98,57 @@ function attach() {
   }
 }
 
-function onTimeUpdate() {
-  const el = audio.value
-  if (el) emit('progress', Math.floor(el.currentTime || 0))
+function onLoadedMetadata() {
+  syncDuration()
+  seekToStart()
 }
 
-onMounted(() => {
-  attach()
-  audio.value?.addEventListener('loadedmetadata', seekToStart)
-})
+function onTimeUpdate() {
+  const el = audio.value
+  if (!el) return
+  currentSeconds.value = el.currentTime || 0
+  emit('progress', Math.floor(el.currentTime || 0))
+}
+
+function onPlay() {
+  playing.value = true
+}
+
+function onPause() {
+  playing.value = false
+}
+
+function onEnded() {
+  playing.value = false
+  emit('ended')
+}
+
+function togglePlay() {
+  const el = audio.value
+  if (!el) return
+  if (el.paused) {
+    void el.play().catch(() => {
+      // 自动播放策略或源不可用时保持暂停，不当作媒体错误
+    })
+  } else {
+    el.pause()
+  }
+}
+
+function seekTo(seconds: number) {
+  const el = audio.value
+  if (!el) return
+  const total = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0
+  const target = Math.max(0, total > 0 ? Math.min(seconds, total) : seconds)
+  try {
+    el.currentTime = target
+    currentSeconds.value = el.currentTime
+  } catch {
+    // 元数据未就绪时忽略
+  }
+}
+
+onMounted(attach)
 
 watch(
   () => props.src,
@@ -116,15 +174,30 @@ onUnmounted(destroyHls)
         <p>该源返回的是网页播放器，无法内嵌播放。</p>
         <a :href="src" target="_blank" rel="noreferrer">在浏览器打开播放页</a>
       </div>
-      <audio
-        v-else
-        ref="audio"
-        controls
-        preload="metadata"
-        @timeupdate="onTimeUpdate"
-        @ended="emit('ended')"
-        @error="onMediaError"
-      />
+      <template v-else>
+        <audio
+          ref="audio"
+          class="mo-audio-el"
+          preload="metadata"
+          @loadedmetadata="onLoadedMetadata"
+          @durationchange="syncDuration"
+          @timeupdate="onTimeUpdate"
+          @play="onPlay"
+          @pause="onPause"
+          @ended="onEnded"
+          @error="onMediaError"
+        />
+        <MediaControls
+          :current="currentSeconds"
+          :duration="durationSeconds"
+          :playing="playing"
+          tone="light"
+          @toggle="togglePlay"
+          @seek="seekTo"
+          @prev="emit('prev')"
+          @next="emit('next')"
+        />
+      </template>
       <p v-if="failed" class="mo-audio-error" data-testid="audio-error">音频加载失败（代理播放失败或网络异常）：{{ src }}</p>
       <a v-if="failed" class="mo-audio-link" :href="src" target="_blank" rel="noreferrer">在浏览器打开</a>
     </div>
@@ -138,10 +211,12 @@ onUnmounted(destroyHls)
   justify-content: center;
   width: 100%;
   height: 100%;
+  box-sizing: border-box;
   padding: 24px 24px calc(24px + var(--mo-safe-bottom, env(safe-area-inset-bottom, 0px)));
   background: var(--mo-paper, #f8f5ee);
 }
 .mo-audio-card {
+  box-sizing: border-box;
   width: min(420px, 90%);
   padding: 24px;
   border: 1px solid var(--mo-line, #e2dccf);
@@ -181,8 +256,17 @@ onUnmounted(destroyHls)
   font-style: normal;
   color: #6d675c;
 }
-.mo-audio audio {
-  width: 100%;
+/* 隐藏原生 <audio>，只保留播放能力；不用 display:none，避免移动端暂停播放。 */
+.mo-audio-el {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 .mo-audio-external {
   display: flex;
