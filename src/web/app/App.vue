@@ -261,9 +261,12 @@ const searchAllFailed = computed(
 /** 页面里已经有 role=alert 的错误面板时，顶栏不再重复播报同一句话。 */
 const inlineErrorVisible = computed(() => {
   if (view.value === 'shelf') return Boolean(shelfError.value)
-  if (view.value === 'search' || view.value === 'detail') {
-    return Boolean(searchFailure.value) || searchAllFailed.value
+  if (view.value === 'search') return Boolean(searchFailure.value) || searchAllFailed.value
+  // 详情目录与阅读页的章节错误面板也会 role=alert，顶栏让位。
+  if (view.value === 'detail') {
+    return Boolean(searchFailure.value) || searchAllFailed.value || Boolean(chapterError.value)
   }
+  if (view.value === 'reader') return Boolean(chapterError.value)
   if (view.value === 'explore') return Boolean(exploreError.value)
   return false
 })
@@ -2219,6 +2222,17 @@ const downloadBusy = ref(false)
 const downloadDeleting = ref(false)
 const deleteConfirmOpen = ref(false)
 const chapterError = ref('')
+/** 本次加载失败的章节与页码：重试只重跑这一章，目录与已读正文都不动。 */
+const chapterRetryTarget = ref<{ chapter: any; page?: number } | null>(null)
+const chapterRetrying = ref(false)
+
+// 详情页的目录列表来自打开书籍时已取回的 chapters，渲染目录本身不再发请求；
+// 打开书籍时目录抓取失败仍由顶栏状态提示（不在本章节错误面板的范围内）。
+// 因此这里的清理只针对章节正文错误，不能顺带清空 chapters。
+function clearChapterError() {
+  chapterError.value = ''
+  chapterRetryTarget.value = null
+}
 let downloadTimer: ReturnType<typeof setInterval> | null = null
 let downloadSummaryAt = 0
 
@@ -3974,7 +3988,7 @@ async function loadLocalPdfStatus(book: any) {
 
 async function openBook(book: any) {
   busy.value = true
-  chapterError.value = ''
+  clearChapterError()
   downloadSummary.value = null
   localPdfStatus.value = null
   try {
@@ -4003,7 +4017,7 @@ async function openBook(book: any) {
 
 async function openShelfBook(book: any) {
   busy.value = true
-  chapterError.value = ''
+  clearChapterError()
   downloadSummary.value = null
   currentBook.value = { ...book }
   // 无论面板作用域是哪层，换书都要刷新本书覆盖层。
@@ -4501,7 +4515,7 @@ async function addToShelf(): Promise<boolean> {
 async function openChapter(
   chapter: any,
   page?: number,
-  options: { afterMediaRetry?: boolean; keepSpeech?: boolean } = {},
+  options: { afterMediaRetry?: boolean; keepSpeech?: boolean; retry?: boolean } = {},
 ) {
   if (!chapter || chapter.isVolume || !chapter.url) return false
   if (!options.afterMediaRetry) {
@@ -4518,7 +4532,8 @@ async function openChapter(
   if (!options.keepSpeech) stopSpeech('', { keepAutoPage: autoPageStatus.value === 'running' })
   busy.value = true
   chrome.value = false
-  chapterError.value = ''
+  // 重试同一章时保留错误面板直到有结果；普通换章立即清掉上次的章节错误。
+  if (!options.retry) clearChapterError()
   pdfError.value = ''
   initialPage.value =
     typeof page === 'number'
@@ -4551,6 +4566,7 @@ async function openChapter(
     readerMediaRetryAvailable.value = retryable && !readerMediaRetryUsed
     readerTitle.value = chapter.title
     view.value = 'reader'
+    clearChapterError()
     if (currentBook.value?.id) {
       call('saveProgress', {
         bookId: currentBook.value.id,
@@ -4564,11 +4580,25 @@ async function openChapter(
     return true
   } catch (error) {
     const message = readableNetworkError(errorText(error))
-    chapterError.value = `本章暂不可读：${message}。未下载的章节需要联网后阅读。`
+    // 标题由 StatePanel 统一给出，正文只放具体原因，避免标题重复。
+    chapterError.value = message
+    chapterRetryTarget.value = { chapter, page }
     setErrorStatus(message)
     return false
   } finally {
     busy.value = false
+  }
+}
+
+/** 章节错误面板的「重试」：只重跑失败的那一章，目录与已读正文保持不动。 */
+async function retryChapter() {
+  const target = chapterRetryTarget.value
+  if (!target || chapterRetrying.value) return
+  chapterRetrying.value = true
+  try {
+    await openChapter(target.chapter, target.page, { retry: true })
+  } finally {
+    chapterRetrying.value = false
   }
 }
 
@@ -4893,7 +4923,7 @@ async function openPdfReader(page?: number) {
   closeReaderDict()
   tocOpen.value = false
   bookmarksOpen.value = false
-  chapterError.value = ''
+  clearChapterError()
   pdfError.value = ''
   const info = localPdfStatus.value
   if (!info?.isPdf) pdfError.value = '这本书没有 PDF 原文件，只能阅读文本模式'
@@ -7019,7 +7049,24 @@ onMounted(async () => {
             <span v-if="tocJumpNotice" class="mo-toc-jump-note" role="status">{{ tocJumpNotice }}</span>
           </form>
           <p v-if="tocHasMore" class="muted">已显示 {{ tocWindowStart + 1 }}–{{ tocLoadedEnd }} / 共 {{ tocTotal }} 章</p>
-          <p v-if="chapterError" class="muted mo-chapter-error" data-testid="chapter-error">{{ chapterError }}</p>
+          <StatePanel
+            v-if="chapterError"
+            kind="error"
+            glyph="!"
+            title="本章暂不可读"
+            :message="chapterError"
+            data-testid="chapter-error"
+          >
+            <button
+              class="mo-btn"
+              type="button"
+              data-testid="chapter-error-retry"
+              :disabled="chapterRetrying"
+              @click="retryChapter"
+            >
+              {{ chapterRetrying ? '重试中…' : '重试' }}
+            </button>
+          </StatePanel>
           <ol class="mo-toc" data-testid="toc">
             <li v-for="(chapter, tocIndex) in filteredChapters" :key="chapter.url || chapter.title" :data-toc-index="tocWindowStart + tocIndex" :class="{ volume: chapter.isVolume }">
               <button v-if="!chapter.isVolume" data-testid="chapter" @click="openTocChapter(chapter)">{{ chapter.title }}</button>
@@ -8133,7 +8180,27 @@ onMounted(async () => {
             @ended="openAdjacent(1)"
             @media-error="onReaderMediaError"
           />
-          <p v-else class="muted mo-reader-loading">{{ chapterError || (busy ? '加载中…' : '（空章节）') }}</p>
+          <p v-else-if="busy" class="muted mo-reader-loading">加载中…</p>
+          <p v-else-if="!chapterError" class="muted mo-reader-loading">（空章节）</p>
+          <StatePanel
+            v-if="chapterError"
+            class="mo-reader-chapter-error"
+            kind="error"
+            glyph="!"
+            title="本章暂不可读"
+            :message="chapterError"
+            data-testid="chapter-error"
+          >
+            <button
+              class="mo-btn"
+              type="button"
+              data-testid="chapter-error-retry"
+              :disabled="chapterRetrying"
+              @click="retryChapter"
+            >
+              {{ chapterRetrying ? '重试中…' : '重试' }}
+            </button>
+          </StatePanel>
         </div>
 
         <p v-if="boundaryLoading" class="mo-reader-hint" data-testid="chapter-boundary-loading">
@@ -11292,9 +11359,19 @@ textarea {
   margin: 0 0 10px;
   font-size: 13px;
 }
-.mo-chapter-error {
-  margin: 8px 0;
-  font-size: 13px;
+/* 章节正文加载失败：浮在正文上方、避开阅读顶栏，上一次已渲染的内容保持可见。 */
+.mo-reader-chapter-error {
+  position: absolute;
+  top: calc(60px + var(--mo-safe-top));
+  left: 50%;
+  z-index: 6;
+  box-sizing: border-box;
+  width: min(92%, 520px);
+  max-height: calc(100% - 72px - var(--mo-safe-top));
+  margin: 0;
+  overflow-y: auto;
+  transform: translateX(-50%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
 }
 .mo-download-scope {
   display: flex;
