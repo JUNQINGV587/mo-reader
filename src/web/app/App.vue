@@ -8120,6 +8120,8 @@ onMounted(async () => {
             :local="readerLocal"
             @progress="onMediaProgress"
             @ended="openAdjacent(1)"
+            @prev="openAdjacent(-1)"
+            @next="openAdjacent(1)"
             @media-error="onReaderMediaError"
           />
           <VideoReader
@@ -8131,6 +8133,8 @@ onMounted(async () => {
             :local="readerLocal"
             @progress="onMediaProgress"
             @ended="openAdjacent(1)"
+            @prev="openAdjacent(-1)"
+            @next="openAdjacent(1)"
             @media-error="onReaderMediaError"
           />
           <p v-else class="muted mo-reader-loading">{{ chapterError || (busy ? '加载中…' : '（空章节）') }}</p>
