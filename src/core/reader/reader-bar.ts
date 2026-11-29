@@ -17,6 +17,48 @@ export function usesReaderBarChrome(options: ReaderBarOptions): boolean {
   return options.coarsePointer || !(options.viewportWidth >= READER_BAR_BREAKPOINT)
 }
 
+/** 电脑（宽度 ≥1024 且精确指针）用右侧竖排工具条与底边进度线；与底栏严格互斥。 */
+export function usesReaderRailChrome(options: ReaderBarOptions): boolean {
+  return !options.coarsePointer && options.viewportWidth >= READER_BAR_BREAKPOINT
+}
+
+export interface FullscreenToggleState {
+  active: boolean
+  action: 'enter' | 'exit'
+  label: string
+}
+
+/** 全屏状态机：只认 document.fullscreenElement 是否为空，按钮动作与文案由它推。 */
+export function fullscreenToggleState(fullscreenElement: unknown | null | undefined): FullscreenToggleState {
+  const active = Boolean(fullscreenElement)
+  return {
+    active,
+    action: active ? 'exit' : 'enter',
+    label: active ? '退出全屏' : '全屏',
+  }
+}
+
+function normalizeNightThemeId(nightThemeId: string): string {
+  return String(nightThemeId ?? '').trim() || 'dark'
+}
+
+/** 当前主题是否就是夜间主题（含自定义夜间主题）。 */
+export function isNightTheme(themeId: string, nightThemeId: string): boolean {
+  const current = String(themeId ?? '').trim()
+  return current !== '' && current === normalizeNightThemeId(nightThemeId)
+}
+
+/**
+ * 夜间按钮的目标主题：白天进夜间主题，夜间退回上次的白天主题。
+ * 上次主题缺失或本身也是夜间时退回纸白，保证点一下就切换。
+ */
+export function nextNightTheme(currentTheme: string, nightThemeId: string, restoreTheme = 'light'): string {
+  const night = normalizeNightThemeId(nightThemeId)
+  if (!isNightTheme(currentTheme, night)) return night
+  const restore = String(restoreTheme ?? '').trim()
+  return restore !== '' && restore !== night ? restore : 'light'
+}
+
 /** 只有正文正中间（九宫格中心）呼出/收起，其余位置无动作。 */
 export function isBarToggleTap(xRatio: number, yRatio: number): boolean {
   return tapZoneIndex(xRatio, yRatio) === 4

@@ -339,7 +339,7 @@ const hostStyle = computed(() => ({
 
 const contentStyle = computed(() => ({
   paddingTop: headerHeight() + props.padding.top + 'px',
-  paddingRight: props.padding.right + 'px',
+  // 右侧页边距由 CSS 叠加 --mo-rail-safe（电脑工具条安全区），这里不写死。
   paddingBottom: footerHeight() + props.padding.bottom + 28 + 'px',
   paddingLeft: props.padding.left + 'px',
 }))
@@ -1400,6 +1400,8 @@ defineExpose({
   position: relative;
   box-sizing: border-box;
   min-height: 100%;
+  /* 电脑右侧工具条占位（#183）：正文右边多留一段，末行不会被竖条压住。 */
+  padding-right: calc(var(--mo-pad-right, 0px) + var(--mo-rail-safe, 0px));
 }
 .mo-scroll-title {
   margin: 0 0 1.4em;

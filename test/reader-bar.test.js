@@ -14,6 +14,10 @@ const {
   isBarToggleTap,
   readerBarTitle,
   usesReaderBarChrome,
+  usesReaderRailChrome,
+  fullscreenToggleState,
+  isNightTheme,
+  nextNightTheme,
 } = await import('../dist/core/reader/reader-bar.js')
 
 test('断点与票面一致：精确指针 1024 宽起走电脑工具条', () => {
@@ -85,4 +89,49 @@ test('顶栏拼成「书名 · 第 X 章」', () => {
   assert.equal(readerBarTitle('夜行', '第十三章 夜行', 12), '夜行 · 第十三章')
   assert.equal(readerBarTitle('', '第十三章', 12), '第十三章', '没有书名只留章名')
   assert.equal(readerBarTitle('夜行', '', 5), '夜行 · 第 6 章')
+})
+
+/**
+ * 电脑右侧工具条（#183）：媒体组合、全屏状态与夜间切换都走纯函数。
+ */
+test('宽屏精确指针走电脑工具条，窄屏或触屏不算', () => {
+  assert.equal(usesReaderRailChrome({ coarsePointer: false, viewportWidth: 1024 }), true, '1024 起是电脑')
+  assert.equal(usesReaderRailChrome({ coarsePointer: false, viewportWidth: 1280 }), true)
+  assert.equal(usesReaderRailChrome({ coarsePointer: false, viewportWidth: 1023 }), false, '窄屏回底栏')
+  assert.equal(usesReaderRailChrome({ coarsePointer: false, viewportWidth: 0 }), false)
+  assert.equal(usesReaderRailChrome({ coarsePointer: true, viewportWidth: 1440 }), false, '触屏大屏仍回底栏')
+  for (const viewportWidth of [390, 768, 1023, 1024, 1280, 1440]) {
+    for (const coarsePointer of [true, false]) {
+      assert.notEqual(
+        usesReaderRailChrome({ coarsePointer, viewportWidth }),
+        usesReaderBarChrome({ coarsePointer, viewportWidth }),
+        `两种元件在 ${viewportWidth}/${coarsePointer ? '触屏' : '精确'} 下互斥且必有其一`,
+      )
+    }
+  }
+})
+
+test('全屏按钮给出进入/退出动作与文案，状态只认 fullscreenElement', () => {
+  assert.deepEqual(fullscreenToggleState(null), { active: false, action: 'enter', label: '全屏' })
+  assert.deepEqual(fullscreenToggleState(undefined), { active: false, action: 'enter', label: '全屏' })
+  const element = { tagName: 'HTML' }
+  assert.deepEqual(fullscreenToggleState(element), { active: true, action: 'exit', label: '退出全屏' })
+})
+
+test('夜间切换复用现有主题设置：进夜间用夜间主题，退出回上一主题', () => {
+  assert.equal(isNightTheme('dark', 'dark'), true)
+  assert.equal(isNightTheme('light', 'dark'), false)
+  assert.equal(isNightTheme('', 'dark'), false, '空主题不算夜间')
+  assert.equal(isNightTheme('night-custom', 'night-custom'), true, '自定义夜间主题也算')
+  assert.equal(isNightTheme('light', ''), false, '夜间主题缺省按 dark，light 不算')
+
+  assert.equal(nextNightTheme('light', 'dark', 'sepia'), 'dark', '白天进夜间')
+  assert.equal(nextNightTheme('sepia', 'dark', 'light'), 'dark')
+  assert.equal(nextNightTheme('dark', 'dark', 'sepia'), 'sepia', '夜间退回上一主题')
+  assert.equal(nextNightTheme('dark', 'dark', ''), 'light', '没有上一主题就回纸白')
+  assert.equal(nextNightTheme('dark', 'dark', 'dark'), 'light', '上一主题也是夜间时回纸白，不能原地打转')
+  assert.equal(nextNightTheme('theme-abc', 'night-custom', 'light'), 'night-custom', '自定义主题也能进夜间')
+  assert.equal(nextNightTheme('night-custom', 'night-custom', 'theme-abc'), 'theme-abc')
+  assert.equal(nextNightTheme('light', '', 'light'), 'dark', '夜间主题缺省用 dark')
+  assert.equal(nextNightTheme('dark', '  ', 'sepia'), 'sepia', '空白夜间主题也按 dark 处理')
 })

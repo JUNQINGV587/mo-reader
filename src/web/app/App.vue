@@ -71,9 +71,14 @@ import {
 } from '../../core/reader/reader-config'
 import {
   chapterStartAnchor,
+  clampBookPercent,
   formatBookPercent,
+  fullscreenToggleState,
+  isNightTheme,
+  nextNightTheme,
   readerBarTitle,
   usesReaderBarChrome,
+  usesReaderRailChrome,
 } from '../../core/reader/reader-bar'
 import {
   BUILTIN_THEMES,
@@ -554,6 +559,54 @@ const coarsePointer = ref(false)
 let coarsePointerQuery: MediaQueryList | null = null
 function onCoarsePointerChange(event: MediaQueryListEvent) {
   coarsePointer.value = event.matches
+}
+/** 电脑右侧工具条的全屏状态：只认 document.fullscreenElement。 */
+const isReaderFullscreen = ref(false)
+/** 夜间按钮退出时回到上一个白天主题；只留在本次会话里，不新增存储字段。 */
+const nightReturnTheme = ref('light')
+/** 宽屏顶栏随鼠标靠近顶部出现，移开淡出；键盘焦点仍在顶栏时保持。 */
+const desktopTopBarVisible = ref(false)
+
+function syncReaderFullscreen() {
+  isReaderFullscreen.value = document.fullscreenElement != null
+}
+
+/** 夜间按钮：复用现有主题与夜间主题设置，写入即持久化，退出阅读后仍生效。 */
+async function toggleNightTheme() {
+  const current = settings.value.theme
+  const active = isNightTheme(readerThemeId.value, settings.value.nightThemeId)
+  if (!active) nightReturnTheme.value = current
+  const target = nextNightTheme(
+    active ? settings.value.nightThemeId || 'dark' : current,
+    settings.value.nightThemeId,
+    nightReturnTheme.value,
+  )
+  await selectTheme(target)
+}
+
+/** 全屏可进可出：状态由 fullscreenchange 同步，按钮只发动作。 */
+async function toggleReaderFullscreen() {
+  const state = fullscreenToggleState(document.fullscreenElement)
+  try {
+    if (state.action === 'exit') {
+      await document.exitFullscreen?.()
+    } else {
+      await document.documentElement.requestFullscreen?.()
+    }
+  } catch {
+    showReaderHint(state.action === 'exit' ? '退出全屏失败' : '这台设备不支持全屏')
+    return
+  }
+  syncReaderFullscreen()
+}
+
+/** 鼠标移到正文顶部才浮出电脑顶栏；离开顶栏区域就收起，正文保持清爽。 */
+function onReaderPointerMove(event: PointerEvent) {
+  if (!desktopReaderRail.value) return
+  desktopTopBarVisible.value = event.clientY <= 72
+}
+function onReaderPointerLeave() {
+  desktopTopBarVisible.value = false
 }
 
 /** 浮层触发按钮：关闭（Esc、✕ 或遮罩）后把焦点还回去，键盘用户不用重走一遍 Tab。 */
@@ -1611,12 +1664,23 @@ const bookPercent = computed(() => {
 /** 本章内百分比：只做进度提示用，滑杆与百分比文案仍用全书百分比。 */
 const chapterPercent = computed(() => scrollProgressForAnchor(currentProgressAnchor())?.chapterPercent ?? 0)
 
-/** 手机/平板阅读页：底栏路径（电脑宽屏精确指针仍走旧工具条，留给 #183）。 */
+/** 手机/平板阅读页：底栏路径（电脑宽屏精确指针走右侧工具条）。 */
 const touchReaderChrome = computed(() =>
   usesReaderBarChrome({ coarsePointer: coarsePointer.value, viewportWidth: viewportWidth.value }),
 )
+/** 电脑：宽度 ≥1024 且精确指针，走右侧竖排工具条与底边进度线。 */
+const desktopReaderRail = computed(() =>
+  usesReaderRailChrome({ coarsePointer: coarsePointer.value, viewportWidth: viewportWidth.value }),
+)
 /** 只有文字滚动阅读在触屏上换新底栏；漫画/PDF/音视频保持原工具条，免得没有返回入口。 */
 const showTouchReaderBar = computed(() => touchReaderChrome.value && readerKind.value === 'text')
+/** 只有文字阅读在电脑上换右侧工具条；其他阅读器仍用原工具条。 */
+const showDesktopRail = computed(() => desktopReaderRail.value && readerKind.value === 'text')
+/** 电脑底边 2px 只读进度线：宽度就是全书百分比。 */
+const readerRailProgress = computed(() => `${clampBookPercent(bookPercent.value)}%`)
+const readerFullscreenState = computed(() => fullscreenToggleState(isReaderFullscreen.value))
+/** 夜间按钮的按下态跟阅读页真正生效的主题走（含系统夜间）。 */
+const readerNightActive = computed(() => isNightTheme(readerThemeId.value, settings.value.nightThemeId))
 /** 触屏点击只认中间格，其余位置无动作，不跟随电脑的九宫格自定义。 */
 const readerTapZones = computed(() =>
   showTouchReaderBar.value ? DEFAULT_TAP_ZONES : effectiveSettings.value.tapZones,
@@ -3743,6 +3807,11 @@ async function deleteMediaDownloaded() {
 
 watch(view, (next) => {
   if (next !== 'reader') flushReadingAnchor()
+  if (next !== 'reader' && isReaderFullscreen.value) {
+    // 离开阅读页时收回全屏，别把剩下的界面锁在无浏览器边框里。
+    void document.exitFullscreen?.().catch(() => {})
+  }
+  if (next !== 'reader') desktopTopBarVisible.value = false
   if (next === 'search') {
     if (searchJobId.value) void refreshSearchJob()
   } else {
@@ -3762,6 +3831,7 @@ watch(view, (next) => {
 onUnmounted(() => {
   if (systemDarkQuery) systemDarkQuery.removeEventListener('change', onSystemDarkChange)
   if (coarsePointerQuery) coarsePointerQuery.removeEventListener('change', onCoarsePointerChange)
+  document.removeEventListener('fullscreenchange', syncReaderFullscreen)
   window.removeEventListener('focus', syncReadingTimer)
   window.removeEventListener('blur', syncReadingTimer)
   window.removeEventListener('pagehide', flushReadingTimer)
@@ -8423,6 +8493,8 @@ onMounted(async () => {
     coarsePointer.value = coarsePointerQuery.matches
     coarsePointerQuery.addEventListener('change', onCoarsePointerChange)
   }
+  document.addEventListener('fullscreenchange', syncReaderFullscreen)
+  syncReaderFullscreen()
   window.addEventListener('keydown', onReaderEscape)
   window.addEventListener('resize', syncViewportWidth)
   document.addEventListener('focusin', keepPanelFieldVisible)
@@ -10769,7 +10841,19 @@ onMounted(async () => {
           <button v-else class="mo-btn danger" data-testid="clear-all-media" @click="storageClearAllOpen = true">清空媒体</button>
         </div>
       </section>
-      <section v-if="view === 'reader'" class="mo-reader" :style="{ '--reader-accent': readerAccent || undefined }">
+      <section
+        v-if="view === 'reader'"
+        class="mo-reader"
+        :class="{ 'is-desktop-rail': showDesktopRail }"
+        :style="{
+          '--reader-accent': readerAccent || undefined,
+          '--mo-rail-bg': readerThemeColors.bg,
+          '--mo-rail-text': readerThemeColors.text,
+          '--mo-rail-line': readerThemeColors.line,
+        }"
+        @pointermove="onReaderPointerMove"
+        @pointerleave="onReaderPointerLeave"
+      >
         <div v-if="readerBgStyle" class="mo-reader-bg" data-testid="reader-bg" :style="readerBgStyle" />
         <p
           v-if="readerMediaNotice"
@@ -11044,7 +11128,11 @@ onMounted(async () => {
         </div>
 
         <transition name="mo-fade">
-          <div v-if="chrome && !showTouchReaderBar" class="mo-chrome">
+          <div
+            v-if="showDesktopRail || (chrome && !showTouchReaderBar)"
+            class="mo-chrome"
+            :class="{ 'mo-chrome-desktop': showDesktopRail, 'is-top-visible': showDesktopRail && desktopTopBarVisible }"
+          >
             <div class="mo-chrome-top">
               <button class="mo-icon-btn" data-testid="reader-back" @click="view = 'detail'">‹</button>
               <div class="mo-chrome-title">
@@ -11117,7 +11205,7 @@ onMounted(async () => {
                 {{ readerKind === 'pdf' ? '文本' : '原版' }}
               </button>
             </div>
-            <div class="mo-chrome-bottom">
+            <div v-if="!showDesktopRail" class="mo-chrome-bottom">
               <span class="mo-chrome-today" :aria-label="`今日阅读 ${formatReadingDuration(todayReadingMs)}`">今日 {{ formatReadingDuration(todayReadingMs) }}</span>
               <button v-if="settings.menuItems.includes('prev')" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('prev') }" :disabled="chapterIndex <= 0" @click="openAdjacent(-1)">上一章</button>
               <button v-if="settings.menuItems.includes('settings') && readerKind === 'text'" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('settings') }" data-testid="reader-settings" @click="openSettings($event)">Aa</button>
@@ -11178,6 +11266,48 @@ onMounted(async () => {
             </footer>
           </div>
         </transition>
+
+        <!-- 电脑右侧工具条（#183）：常驻竖排四图标；底边 2px 只读进度线；窄屏或触屏自动消失回底栏。 -->
+        <nav v-if="showDesktopRail" class="mo-reader-rail" aria-label="阅读工具" data-testid="reader-rail">
+          <button type="button" aria-label="目录" title="目录" data-testid="reader-rail-toc" @click="openToc($event)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+          </button>
+          <button type="button" aria-label="设置" title="设置" data-testid="reader-rail-settings" @click="openSettings($event)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 16h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><circle cx="9" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.7" /><circle cx="15" cy="16" r="2" fill="none" stroke="currentColor" stroke-width="1.7" /></svg>
+          </button>
+          <button
+            type="button"
+            aria-label="夜间"
+            :title="readerNightActive ? '切回白天' : '夜间'"
+            :aria-pressed="readerNightActive"
+            data-testid="reader-rail-night"
+            @click="toggleNightTheme"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" /></svg>
+          </button>
+          <button
+            type="button"
+            :aria-label="readerFullscreenState.label"
+            :title="readerFullscreenState.label"
+            :aria-pressed="readerFullscreenState.active"
+            data-testid="reader-rail-fullscreen"
+            @click="toggleReaderFullscreen"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+        </nav>
+        <i
+          v-if="showDesktopRail"
+          class="mo-reader-rail-progress"
+          role="progressbar"
+          aria-label="全书进度"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-valuenow="readerBarPercentValue"
+          :aria-valuetext="readerBarPercent"
+          data-testid="reader-rail-progress"
+          :style="{ width: readerRailProgress }"
+        />
 
         <div v-if="readerHint" class="mo-reader-hint" data-testid="reader-hint">{{ readerHint }}</div>
         <div class="mo-sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="reader-hint-live">
@@ -14013,6 +14143,87 @@ textarea {
   font-size: 12px;
   color: rgba(236, 231, 218, 0.85);
   font-variant-numeric: tabular-nums;
+}
+/* 电脑右侧工具条（#183）：常驻竖排四图标，随主题取色，悬停加深。 */
+.mo-reader.is-desktop-rail {
+  /* 工具条悬浮在右侧，正文留出安全边距，末行不被压住。 */
+  --mo-rail-safe: 88px;
+}
+.mo-reader-rail {
+  position: absolute;
+  top: 50%;
+  right: 18px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--mo-rail-line, rgba(255, 255, 255, 0.14));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--mo-rail-bg, #1b1d22) 92%, transparent);
+  color: var(--mo-rail-text, #d8d4c8);
+  backdrop-filter: blur(10px);
+  transform: translateY(-50%);
+}
+.mo-reader-rail button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  opacity: 0.72;
+  cursor: pointer;
+}
+.mo-reader-rail button:hover,
+.mo-reader-rail button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--mo-rail-text, #d8d4c8) 10%, transparent);
+  opacity: 1;
+}
+.mo-reader-rail button:active {
+  background: color-mix(in srgb, var(--mo-rail-text, #d8d4c8) 18%, transparent);
+}
+.mo-reader-rail button:focus-visible {
+  outline: 2px solid var(--mo-rail-text, #d8d4c8);
+  outline-offset: 2px;
+  opacity: 1;
+}
+.mo-reader-rail svg {
+  width: 20px;
+  height: 20px;
+}
+/* 底边 2px 只读进度线：宽度就是全书百分比，不接收指针事件，拖不动。 */
+.mo-reader-rail-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 2;
+  display: block;
+  height: 2px;
+  background: var(--mo-rail-text, #d8d4c8);
+  opacity: 0.5;
+  pointer-events: none;
+  transition: width 160ms ease;
+}
+.mo-chrome-desktop {
+  /* 电脑顶栏默认收起：鼠标靠近顶部或键盘焦点进入时滑出，正文保持清爽。 */
+  pointer-events: none;
+}
+.mo-chrome-desktop .mo-chrome-top {
+  opacity: 0;
+  transform: translateY(calc(-100% - 12px));
+  transition: opacity 180ms ease, transform 220ms ease;
+  pointer-events: none;
+}
+.mo-chrome-desktop.is-top-visible .mo-chrome-top,
+.mo-chrome-desktop .mo-chrome-top:focus-within {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
 }
 .mo-sheet-mask {
   position: absolute;
