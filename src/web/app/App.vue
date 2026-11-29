@@ -8,6 +8,13 @@ import VideoReader from '../reader/VideoReader.vue'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import {
+  filterRssArticles,
+  normalizeRssGroup,
+  rssGroups,
+  type RssArticleFilter,
+  type RssArticleSort,
+} from '../../core/rss/library'
+import {
   buildSpeechPlan,
   classifySpeechError,
   segmentIndexForOffset,
@@ -161,6 +168,44 @@ const rssActive = ref<any>(null)
 const rssFeed = ref<any>(null)
 const rssArticles = ref<any[]>([])
 const article = ref<any>(null)
+const rssGroup = ref('')
+const rssFilter = ref<RssArticleFilter>('all')
+const rssSort = ref<RssArticleSort>('newest')
+const rssQuery = ref('')
+const rssSourceSort = ref<'updated' | 'name' | 'unread'>('updated')
+const rssEdit = ref<any>(null)
+const rssEditError = ref('')
+const rssGroupPanel = ref(false)
+const rssGroupDraft = ref<Record<string, string>>({})
+const rssArticleLoading = ref(false)
+const rssArticleError = ref('')
+const rssGroupNames = computed(() => rssGroups(rssSources.value))
+const rssVisibleSources = computed(() => {
+  const query = rssQuery.value.trim().toLowerCase()
+  const list = rssSources.value.filter((source) => {
+    const group = normalizeRssGroup(source.sourceGroup)
+    if (rssGroup.value === '未分组' ? group !== '' : rssGroup.value && group !== rssGroup.value) return false
+    if (!query) return true
+    return `${source.sourceName} ${group} ${source.sourceUrl}`.toLowerCase().includes(query)
+  })
+  return list.sort((a, b) => {
+    if (rssSourceSort.value === 'name') return String(a.sourceName).localeCompare(String(b.sourceName), 'zh')
+    if (rssSourceSort.value === 'unread') return rssSourceUnread(b) - rssSourceUnread(a)
+    return String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))
+  })
+})
+const rssVisibleArticles = computed(() =>
+  filterRssArticles(rssArticles.value, {
+    filter: rssFilter.value,
+    sort: rssSort.value,
+    query: rssQuery.value,
+  }),
+)
+const rssUnreadCount = computed(() =>
+  rssActive.value
+    ? rssArticles.value.filter((item) => !item.read).length
+    : rssSources.value.reduce((total, source) => total + rssSourceUnread(source), 0),
+)
 const importMessage = ref('')
 const sourceFilter = ref('')
 const sourceGroup = ref('')
@@ -6877,6 +6922,90 @@ function focusRssImport() {
   rssImportInput.value?.focus()
 }
 
+function rssSourceUnread(source: any): number {
+  if (typeof source?.unreadCount === 'number') return source.unreadCount
+  const articles = Array.isArray(source?.articles) ? source.articles : []
+  return articles.filter((item: any) => !item.read).length
+}
+
+function syncRssSourceCounts() {
+  const entry = rssSources.value.find((item) => item.id === rssActive.value?.id)
+  if (!entry) return
+  entry.unreadCount = rssArticles.value.filter((item) => !item.read).length
+  entry.articleCount = rssArticles.value.length
+}
+
+function selectRssGroup(name: string) {
+  rssGroup.value = name
+}
+
+async function toggleRssEnabled(source: any) {
+  const next = source.enabled === false
+  try {
+    await call('updateRssSource', { id: source.id, enabled: next })
+    source.enabled = next
+    rssMessage.value = next ? '已启用订阅源' : '已停用订阅源'
+  } catch (error) {
+    rssMessage.value = errorText(error)
+  }
+}
+
+function beginRssEdit(source: any) {
+  rssEditError.value = ''
+  rssEdit.value = {
+    id: source.id,
+    sourceName: source.sourceName ?? '',
+    sourceGroup: source.sourceGroup ?? '',
+    sourceUrl: source.sourceUrl ?? '',
+    enabled: source.enabled !== false,
+  }
+}
+
+async function saveRssEdit() {
+  if (!rssEdit.value) return
+  const edit = rssEdit.value
+  try {
+    const result = await call('updateRssSource', {
+      id: edit.id,
+      sourceName: edit.sourceName,
+      sourceGroup: edit.sourceGroup,
+      sourceUrl: edit.sourceUrl,
+      enabled: edit.enabled,
+    })
+    const index = rssSources.value.findIndex((item) => item.id === edit.id)
+    if (index >= 0) {
+      const prior = rssSources.value[index]
+      rssSources.value[index] = {
+        ...result.source,
+        unreadCount: prior.unreadCount ?? 0,
+        articleCount: prior.articleCount ?? 0,
+      }
+    }
+    if (rssActive.value?.id === edit.id) rssActive.value = result.source
+    rssEdit.value = null
+    rssMessage.value = '订阅源已保存'
+  } catch (error) {
+    rssEditError.value = errorText(error)
+  }
+}
+
+async function applyRssGroupRename(from: string) {
+  const to = normalizeRssGroup(rssGroupDraft.value[from] ?? '')
+  if (to === from) return
+  try {
+    const result = await call('renameRssGroup', { from, to })
+    rssMessage.value = `已把 ${result.updated ?? 0} 个源移到「${to || '未分组'}」`
+    for (const source of rssSources.value) {
+      if (normalizeRssGroup(source.sourceGroup) === from) source.sourceGroup = to
+    }
+    if (rssGroup.value === from) rssGroup.value = to
+    delete rssGroupDraft.value[from]
+    await loadRssSources()
+  } catch (error) {
+    rssMessage.value = errorText(error)
+  }
+}
+
 async function removeRssSource(source: any) {
   try {
     await call('deleteRssSource', { id: source.id })
@@ -6894,10 +7023,19 @@ async function removeRssSource(source: any) {
 async function openRssSource(source: any) {
   rssActive.value = source
   rssBusy.value = true
+  rssMessage.value = ''
   try {
     const result = await call('getRssArticles', { id: source.id })
     rssFeed.value = result.feed ?? null
-    rssArticles.value = result.feed?.articles ?? []
+    rssArticles.value = result.articles ?? result.feed?.articles ?? []
+    rssActive.value = { ...source, ...(result.source ?? {}), hasContentRule: result.hasContentRule === true }
+    const entry = rssSources.value.find((item) => item.id === source.id)
+    if (entry) {
+      entry.unreadCount = result.unreadCount ?? rssArticles.value.filter((item) => !item.read).length
+      entry.articleCount = rssArticles.value.length
+      entry.lastFetchedAt = result.source?.lastFetchedAt ?? entry.lastFetchedAt
+    }
+    if (result.error) rssMessage.value = `刷新失败，显示上次内容：${result.error}`
   } catch (error) {
     rssFeed.value = null
     rssArticles.value = []
@@ -6907,8 +7045,95 @@ async function openRssSource(source: any) {
   }
 }
 
-function openArticle(item: any) {
+async function refreshAllRssSources() {
+  const enabled = rssSources.value.filter((source) => source.enabled !== false)
+  if (enabled.length === 0) {
+    rssMessage.value = '没有启用的订阅源'
+    return
+  }
+  rssBusy.value = true
+  let ok = 0
+  let failed = 0
+  for (const source of enabled) {
+    try {
+      const result = await call('getRssArticles', { id: source.id })
+      ok += 1
+      if (rssActive.value?.id === source.id) {
+        rssFeed.value = result.feed ?? null
+        rssArticles.value = result.articles ?? []
+        rssActive.value = { ...source, ...(result.source ?? {}), hasContentRule: result.hasContentRule === true }
+      }
+    } catch {
+      failed += 1
+    }
+  }
+  await loadRssSources()
+  rssMessage.value = `刷新完成：${ok} 个成功${failed ? `，${failed} 个失败` : ''}`
+  rssBusy.value = false
+}
+
+async function openArticle(item: any) {
   article.value = item
+  rssArticleError.value = ''
+  rssArticleLoading.value = false
+  if (!item.read) {
+    item.read = true
+    syncRssSourceCounts()
+    void call('markRssArticle', { id: rssActive.value?.id, articleId: item.id, read: true }).catch(() => {
+      item.read = false
+      syncRssSourceCounts()
+    })
+  }
+  if (item.content) return
+  if (rssActive.value?.hasContentRule !== true) return
+  await fetchRssArticleContent()
+}
+
+async function fetchRssArticleContent() {
+  if (!article.value || !rssActive.value || rssArticleLoading.value) return
+  rssArticleError.value = ''
+  rssArticleLoading.value = true
+  try {
+    const result = await call('getRssArticleContent', {
+      id: rssActive.value.id,
+      articleId: article.value.id,
+    })
+    article.value.content = result.content ?? ''
+    rssArticles.value = rssArticles.value.map((item) =>
+      item.id === article.value.id ? { ...item, content: article.value.content } : item,
+    )
+  } catch (error) {
+    rssArticleError.value = errorText(error)
+  } finally {
+    rssArticleLoading.value = false
+  }
+}
+
+async function toggleRssFavorite(item: any) {
+  const next = !item.favorite
+  item.favorite = next
+  try {
+    await call('markRssArticle', {
+      id: rssActive.value?.id,
+      articleId: item.id,
+      favorite: next,
+    })
+  } catch (error) {
+    item.favorite = !next
+    rssMessage.value = errorText(error)
+  }
+}
+
+async function markAllRssRead() {
+  if (!rssActive.value) return
+  try {
+    await call('markAllRssRead', { id: rssActive.value.id })
+    for (const item of rssArticles.value) item.read = true
+    syncRssSourceCounts()
+    rssMessage.value = '已把本订阅全部标为已读'
+  } catch (error) {
+    rssMessage.value = errorText(error)
+  }
 }
 
 function syncViewportWidth() {
@@ -8255,13 +8480,27 @@ onMounted(async () => {
       <section v-if="view === 'rss'" class="mo-pane">
         <div class="mo-section-head">
           <h2>订阅</h2>
-          <span class="muted">{{ rssSources.length }} 个</span>
+          <span class="muted">{{ rssSources.length }} 个源 · {{ rssUnreadCount }} 篇未读</span>
+        </div>
+
+        <div class="mo-rss-groups" data-testid="rss-groups">
+          <button :class="{ on: rssGroup === '' }" data-testid="rss-group-all" @click="selectRssGroup('')">全部</button>
+          <button
+            v-for="group in rssGroupNames"
+            :key="group"
+            :class="{ on: rssGroup === group }"
+            :data-testid="`rss-group-${group}`"
+            @click="selectRssGroup(group)"
+          >
+            {{ group }}
+          </button>
+          <button :class="{ on: rssGroup === '未分组' }" data-testid="rss-group-none" @click="selectRssGroup('未分组')">未分组</button>
         </div>
 
         <div class="mo-card">
           <h3 class="mo-card-title">导入订阅源</h3>
-          <p class="muted">粘贴「阅读」RssSource JSON，或选择文件；当前支持 RSS 2.0 / Atom。</p>
-          <textarea ref="rssImportInput" v-model="rssImportText" rows="4" data-testid="rss-import-text" placeholder='[{"sourceUrl":"https://…/rss.xml","sourceName":"…"}]' />
+          <p class="muted">粘贴「阅读」RssSource / sourceSub JSON，或选择文件；支持 RSS 2.0 / Atom。</p>
+          <textarea ref="rssImportInput" v-model="rssImportText" rows="4" data-testid="rss-import-text" placeholder='[{"sourceUrl":"https://…/rss.xml","sourceName":"…","sourceGroup":"…"}]' />
           <div class="mo-row">
             <label class="mo-file" title="选择订阅源 JSON">
               <input type="file" accept=".json,application/json" data-testid="rss-import-file" @change="onRssImportFile" />
@@ -8273,7 +8512,29 @@ onMounted(async () => {
         </div>
 
         <div class="mo-card">
-          <h3 class="mo-card-title">订阅源</h3>
+          <div class="mo-card-head">
+            <h3 class="mo-card-title">订阅源</h3>
+            <button class="mo-btn small" :disabled="rssBusy" data-testid="rss-refresh-all" @click="refreshAllRssSources">
+              {{ rssBusy ? '刷新中…' : '刷新全部' }}
+            </button>
+            <button class="mo-btn small" data-testid="rss-group-manage" @click="rssGroupPanel = !rssGroupPanel">管理分组</button>
+          </div>
+          <div class="mo-row mo-rss-tools">
+            <select v-model="rssSourceSort" data-testid="rss-source-sort" aria-label="订阅源排序">
+              <option value="updated">按更新时间</option>
+              <option value="name">按名称</option>
+              <option value="unread">按未读数</option>
+            </select>
+            <input v-model="rssQuery" type="search" placeholder="搜索订阅源/文章" data-testid="rss-search" />
+          </div>
+          <div v-if="rssGroupPanel" class="mo-rss-group-panel" data-testid="rss-group-panel">
+            <p v-if="rssGroupNames.length === 0" class="muted">还没有分组，先编辑订阅源填一个分组名。</p>
+            <div v-for="group in rssGroupNames" :key="group" class="mo-rss-group-row">
+              <strong>{{ group }}</strong>
+              <input v-model="rssGroupDraft[group]" :placeholder="group" maxlength="40" />
+              <button class="mo-btn small" @click="applyRssGroupRename(group)">改名</button>
+            </div>
+          </div>
           <StatePanel
             v-if="rssSources.length === 0"
             glyph="订"
@@ -8283,10 +8544,21 @@ onMounted(async () => {
           >
             <button class="mo-btn" data-testid="rss-empty-import" @click="focusRssImport">导入订阅源</button>
           </StatePanel>
+          <p v-else-if="rssVisibleSources.length === 0" class="muted">这个分组或搜索词下没有订阅源。</p>
           <ul v-else class="mo-sources">
-            <li v-for="source in rssSources" :key="source.id" data-testid="rss-source">
+            <li v-for="source in rssVisibleSources" :key="source.id" data-testid="rss-source">
+              <button
+                class="mo-icon-btn"
+                :title="source.enabled === false ? '启用' : '停用'"
+                :aria-label="source.enabled === false ? '启用' : '停用'"
+                @click="toggleRssEnabled(source)"
+              >
+                {{ source.enabled === false ? '○' : '●' }}
+              </button>
               <button class="mo-source-name" @click="openRssSource(source)">{{ source.sourceName }}</button>
               <span class="muted">{{ source.sourceGroup || '未分组' }}</span>
+              <span v-if="rssSourceUnread(source)" class="mo-unread" data-testid="rss-source-unread">{{ rssSourceUnread(source) }}</span>
+              <button class="mo-icon-btn" title="编辑" @click="beginRssEdit(source)">✎</button>
               <button class="mo-icon-btn" title="删除" @click="removeRssSource(source)">✕</button>
             </li>
           </ul>
@@ -8295,15 +8567,39 @@ onMounted(async () => {
         <div v-if="rssActive" class="mo-card">
           <div class="mo-card-head">
             <h3 class="mo-card-title">{{ rssFeed?.title || rssActive.sourceName }}</h3>
-            <span class="muted">{{ rssArticles.length }} 篇</span>
+            <span class="muted">{{ rssArticles.length }} 篇 · {{ rssUnreadCount }} 未读</span>
             <button class="mo-btn" @click="openRssSource(rssActive)">刷新</button>
+            <button class="mo-btn small" data-testid="rss-mark-all-read" @click="markAllRssRead">全部已读</button>
+          </div>
+          <div class="mo-row mo-rss-tools">
+            <select v-model="rssFilter" data-testid="rss-filter" aria-label="文章筛选">
+              <option value="all">全部</option>
+              <option value="unread">未读</option>
+              <option value="favorite">收藏</option>
+              <option value="read">已读</option>
+            </select>
+            <select v-model="rssSort" data-testid="rss-sort" aria-label="文章排序">
+              <option value="newest">最新在前</option>
+              <option value="oldest">最早在前</option>
+              <option value="unread">未读优先</option>
+            </select>
           </div>
           <p v-if="rssBusy" class="muted">加载中…</p>
           <p v-else-if="rssArticles.length === 0" class="muted">没有解析到文章。</p>
+          <p v-else-if="rssVisibleArticles.length === 0" class="muted">这个筛选下没有文章。</p>
           <ul v-else class="mo-articles">
-            <li v-for="(item, index) in rssArticles" :key="index">
+            <li v-for="item in rssVisibleArticles" :key="item.id" :class="{ read: item.read }" data-testid="rss-article">
+              <button
+                class="mo-star"
+                :class="{ on: item.favorite }"
+                :title="item.favorite ? '取消收藏' : '收藏'"
+                :aria-label="item.favorite ? '取消收藏' : '收藏'"
+                @click="toggleRssFavorite(item)"
+              >
+                {{ item.favorite ? '★' : '☆' }}
+              </button>
               <button class="mo-article-title" @click="openArticle(item)">{{ item.title || '（无标题）' }}</button>
-              <span class="muted">{{ item.date }}</span>
+              <span class="muted">{{ item.date }}<span v-if="!item.read"> · 未读</span></span>
             </li>
           </ul>
         </div>
@@ -8316,8 +8612,65 @@ onMounted(async () => {
                 <button class="mo-icon-btn" @click="article = null">✕</button>
               </div>
               <p class="muted">{{ article.date }}<span v-if="article.author"> · {{ article.author }}</span></p>
-              <p class="mo-article-body">{{ article.summary || '（无摘要）' }}</p>
-              <a v-if="article.link" class="mo-btn" :href="article.link" target="_blank" rel="noreferrer">原文</a>
+              <p v-if="rssArticleLoading" class="muted">正在抓取正文…</p>
+              <p v-else-if="article.content" class="mo-article-body" data-testid="rss-article-content">{{ article.content }}</p>
+              <template v-else>
+                <p class="mo-article-body">{{ article.summary || '（无摘要）' }}</p>
+                <StatePanel
+                  v-if="rssArticleError"
+                  kind="error"
+                  glyph="!"
+                  compact
+                  title="正文没抓到"
+                  :message="rssArticleError"
+                  data-testid="rss-article-error"
+                >
+                  <button class="mo-btn" data-testid="rss-article-retry" @click="fetchRssArticleContent">重试</button>
+                </StatePanel>
+              </template>
+              <div class="mo-row">
+                <button
+                  class="mo-btn"
+                  :class="{ primary: article.favorite }"
+                  data-testid="rss-article-favorite"
+                  @click="toggleRssFavorite(article)"
+                >
+                  {{ article.favorite ? '已收藏' : '收藏' }}
+                </button>
+                <a v-if="article.link" class="mo-btn" :href="article.link" target="_blank" rel="noreferrer">原文</a>
+              </div>
+            </div>
+          </div>
+        </transition>
+
+        <transition name="mo-fade">
+          <div v-if="rssEdit" class="mo-sheet-mask" @click.self="rssEdit = null">
+            <div class="mo-sheet mo-sheet-scroll">
+              <div class="mo-sheet-head">
+                <strong>编辑订阅源</strong>
+                <button class="mo-icon-btn" @click="rssEdit = null">✕</button>
+              </div>
+              <label class="mo-form-row">
+                <span>名称</span>
+                <input v-model="rssEdit.sourceName" maxlength="80" data-testid="rss-edit-name" />
+              </label>
+              <label class="mo-form-row">
+                <span>分组</span>
+                <input v-model="rssEdit.sourceGroup" maxlength="40" placeholder="留空为未分组" data-testid="rss-edit-group" />
+              </label>
+              <label class="mo-form-row">
+                <span>订阅地址</span>
+                <input v-model="rssEdit.sourceUrl" inputmode="url" data-testid="rss-edit-url" />
+              </label>
+              <label class="mo-switch">
+                <input v-model="rssEdit.enabled" type="checkbox" data-testid="rss-edit-enabled" />
+                <span>启用（停用后不在刷新列表里抓取）</span>
+              </label>
+              <p v-if="rssEditError" class="muted" data-testid="rss-edit-error">{{ rssEditError }}</p>
+              <div class="mo-row">
+                <button class="mo-btn primary" data-testid="rss-edit-save" @click="saveRssEdit">保存</button>
+                <button class="mo-btn" @click="rssEdit = null">取消</button>
+              </div>
             </div>
           </div>
         </transition>
@@ -12415,6 +12768,105 @@ textarea {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+.mo-articles li .mo-article-title {
+  flex: 1;
+  min-width: 0;
+}
+.mo-articles li.read {
+  opacity: 0.62;
+}
+.mo-star {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--mo-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mo-star.on {
+  color: #d99a1b;
+}
+.mo-rss-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+.mo-rss-groups button {
+  border: 1px solid var(--mo-line);
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.mo-rss-groups button.on {
+  border-color: var(--mo-accent);
+  color: var(--mo-accent);
+  background: var(--mo-accent-soft, rgba(0, 0, 0, 0.05));
+}
+.mo-rss-tools {
+  margin: 8px 0;
+}
+.mo-rss-tools select,
+.mo-rss-tools input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--mo-line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+.mo-unread {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--mo-accent);
+  color: #fff;
+  font-size: 11px;
+  line-height: 20px;
+  text-align: center;
+}
+.mo-rss-group-panel {
+  margin: 8px 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--mo-line);
+  border-bottom: 1px solid var(--mo-line);
+}
+.mo-rss-group-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+}
+.mo-rss-group-row strong {
+  flex: 0 0 auto;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mo-rss-group-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--mo-line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+.mo-btn.small {
+  padding: 4px 9px;
+  font-size: 12px;
 }
 .mo-article-body {
   white-space: pre-wrap;

@@ -27,6 +27,8 @@ function normalizeList(input: unknown): unknown[] {
   if (Array.isArray(input)) return input
   if (input && typeof input === 'object') {
     const record = input as Record<string, unknown>
+    // Legado 备份里的 sourceSub 就是订阅源列表，和 rssSources 等价。
+    if (Array.isArray(record.sourceSub)) return record.sourceSub
     if (Array.isArray(record.sources)) return record.sources
     if (Array.isArray(record.rssSources)) return record.rssSources
     if (record.sourceUrl) return [record]

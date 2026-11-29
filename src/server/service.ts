@@ -21,6 +21,12 @@ import { isExploreEnabled } from '../core/source/filter.js'
 import { parseRssSources } from '../core/rss/source.js'
 import { parseFeed } from '../core/rss/feed.js'
 import {
+  mergeRssArticles,
+  normalizeRssGroup,
+  RSS_CONTENT_MAX,
+  type RssArticle,
+} from '../core/rss/library.js'
+import {
   fetchBinary,
   fetchText,
   openMediaStream,
@@ -289,6 +295,23 @@ function stringArg(args: Args, name: string): string {
     throw new Error(`缺少参数 ${name}`)
   }
   return value.trim()
+}
+
+/** 订阅文章 id 按链接稳定生成；没有链接时退到标题+日期+序号。 */
+function rssArticleId(sourceId: string, link: string, title: string, date: string, index: number): string {
+  const seed = link || `${title}|${date}|${index}`
+  return createHash('sha1').update(`${sourceId}|${seed}`).digest('hex').slice(0, 16)
+}
+
+/** Legado 的 RssSource 里正文规则可能是字符串，也可能是 { content }。 */
+function rssContentRule(record: Record<string, unknown>): string {
+  const raw = record.ruleContent ?? record.ruleArticleContent
+  if (typeof raw === 'string') return raw.trim()
+  if (raw && typeof raw === 'object') {
+    const content = (raw as Record<string, unknown>).content
+    if (typeof content === 'string') return content.trim()
+  }
+  return ''
 }
 
 /** 取消搜索会中断 fetch，不同运行时抛出的中止错误统一按 AbortError 识别。 */
@@ -3057,7 +3080,13 @@ export class ReaderService extends TypertRemoteService {
   async listRssSources() {
     const rssSources: Array<Record<string, unknown>> = []
     for (const [, value] of this.requireDb().subscriptions.entries()) {
-      rssSources.push(value as Record<string, unknown>)
+      const record = { ...(value as Record<string, unknown>) }
+      const articles = Array.isArray(record.articles) ? (record.articles as RssArticle[]) : []
+      // 列表只带计数，正文缓存留在记录里，避免一次下发几 MB。
+      record.unreadCount = articles.filter((article) => !article.read).length
+      record.articleCount = articles.length
+      delete record.articles
+      rssSources.push(record)
     }
     rssSources.sort((a, b) => String(a.sourceName ?? '').localeCompare(String(b.sourceName ?? ''), 'zh'))
     return { rssSources }
@@ -3078,6 +3107,8 @@ export class ReaderService extends TypertRemoteService {
           id,
           sourceGroup: source.sourceGroup ?? '',
           enabled: source.enabled !== false,
+          articles: Array.isArray(existing?.articles) ? existing.articles : [],
+          lastFetchedAt: existing?.lastFetchedAt ?? '',
           updatedAt: new Date().toISOString(),
           createdAt: existing?.createdAt ?? new Date().toISOString(),
         }
@@ -3091,6 +3122,59 @@ export class ReaderService extends TypertRemoteService {
     return { added, updated, errors }
   }
 
+  async updateRssSource(args: Args) {
+    const id = stringArg(args, 'id')
+    const existing = this.requireDb().subscriptions.get(id) as Record<string, unknown> | undefined
+    if (!existing) throw new Error('订阅源不存在')
+    const patch: Record<string, unknown> = {}
+    if (args?.sourceName !== undefined) {
+      const name = String(args.sourceName).trim().slice(0, 80)
+      if (!name) throw new Error('订阅名称不能为空')
+      patch.sourceName = name
+    }
+    if (args?.sourceGroup !== undefined) patch.sourceGroup = normalizeRssGroup(args.sourceGroup)
+    if (args?.sourceUrl !== undefined) {
+      const url = String(args.sourceUrl).trim()
+      let parsed: URL
+      try {
+        parsed = new URL(url)
+      } catch {
+        throw new Error('订阅地址不是有效网址')
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('订阅地址必须是 http(s)')
+      if (url !== existing.sourceUrl) {
+        // 地址换了，旧文章与旧正文不再可信，清空缓存等下次刷新。
+        patch.articles = []
+        patch.lastFetchedAt = ''
+      }
+      patch.sourceUrl = url
+    }
+    if (args?.enabled !== undefined) patch.enabled = args.enabled !== false
+    const record = { ...existing, ...patch, updatedAt: new Date().toISOString() }
+    await this.requireDb().subscriptions.put(id, record)
+    return { source: record }
+  }
+
+  /** 批量改分组名；to 为空表示移回未分组。 */
+  async renameRssGroup(args: Args) {
+    const from = normalizeRssGroup(args?.from)
+    const to = normalizeRssGroup(args?.to)
+    if (!from) throw new Error('先选择要改名的分组')
+    if (from === to) return { updated: 0 }
+    let updated = 0
+    for (const [id, value] of this.requireDb().subscriptions.entries()) {
+      const record = value as Record<string, unknown>
+      if (normalizeRssGroup(record.sourceGroup) !== from) continue
+      await this.requireDb().subscriptions.put(id, {
+        ...record,
+        sourceGroup: to,
+        updatedAt: new Date().toISOString(),
+      })
+      updated += 1
+    }
+    return { updated }
+  }
+
   async deleteRssSource(args: Args) {
     const id = stringArg(args, 'id')
     const deleted = await this.requireDb().subscriptions.delete(id)
@@ -3101,10 +3185,113 @@ export class ReaderService extends TypertRemoteService {
     const id = stringArg(args, 'id')
     const record = this.requireDb().subscriptions.get(id) as Record<string, unknown> | undefined
     if (!record) throw new Error('订阅源不存在')
+    const cached = Array.isArray(record.articles) ? (record.articles as RssArticle[]) : []
     const headers = parseHeaders(typeof record.header === 'string' ? record.header : '')
-    const result = await fetchText(String(record.sourceUrl), { headers })
-    const feed = parseFeed(result.text, result.url)
-    return { feed, sourceName: String(record.sourceName ?? '') }
+    try {
+      const result = await fetchText(String(record.sourceUrl), { headers })
+      const parsed = parseFeed(result.text, result.url)
+      const articles = mergeRssArticles(cached, parsed.articles, (article, index) =>
+        rssArticleId(id, article.link, article.title, article.date, index),
+      )
+      const now = new Date().toISOString()
+      const updated = {
+        ...record,
+        articles,
+        feedTitle: parsed.title,
+        lastFetchedAt: now,
+        updatedAt: now,
+      }
+      await this.requireDb().subscriptions.put(id, updated)
+      return {
+        feed: { title: parsed.title, link: parsed.link, description: parsed.description, articles },
+        source: updated,
+        articles,
+        unreadCount: articles.filter((article) => !article.read).length,
+        favoriteCount: articles.filter((article) => article.favorite).length,
+        hasContentRule: rssContentRule(record) !== '',
+      }
+    } catch (error) {
+      if (cached.length === 0) throw error
+      // 刷新失败时保留上次抓到的文章，离线也能继续读。
+      return {
+        feed: {
+          title: String(record.feedTitle ?? record.sourceName ?? ''),
+          link: String(record.sourceUrl ?? ''),
+          description: '',
+          articles: cached,
+        },
+        source: record,
+        articles: cached,
+        unreadCount: cached.filter((article) => !article.read).length,
+        favoriteCount: cached.filter((article) => article.favorite).length,
+        hasContentRule: rssContentRule(record) !== '',
+        error: (error as Error).message,
+      }
+    }
+  }
+
+  async markRssArticle(args: Args) {
+    const id = stringArg(args, 'id')
+    const articleId = stringArg(args, 'articleId')
+    const record = this.requireDb().subscriptions.get(id) as Record<string, unknown> | undefined
+    if (!record) throw new Error('订阅源不存在')
+    const articles = Array.isArray(record.articles) ? (record.articles as RssArticle[]) : []
+    const article = articles.find((item) => item.id === articleId)
+    if (!article) throw new Error('文章不存在，先刷新订阅')
+    if (args?.read !== undefined) article.read = args.read === true
+    if (args?.favorite !== undefined) article.favorite = args.favorite === true
+    await this.requireDb().subscriptions.put(id, {
+      ...record,
+      articles,
+      updatedAt: new Date().toISOString(),
+    })
+    return { article }
+  }
+
+  async markAllRssRead(args: Args) {
+    const id = stringArg(args, 'id')
+    const record = this.requireDb().subscriptions.get(id) as Record<string, unknown> | undefined
+    if (!record) throw new Error('订阅源不存在')
+    const articles = Array.isArray(record.articles) ? (record.articles as RssArticle[]) : []
+    for (const article of articles) article.read = true
+    await this.requireDb().subscriptions.put(id, {
+      ...record,
+      articles,
+      updatedAt: new Date().toISOString(),
+    })
+    return { updated: articles.length }
+  }
+
+  /** 摘要型 RSS：首次打开时按源里的正文规则抓一次，之后读缓存。 */
+  async getRssArticleContent(args: Args) {
+    const id = stringArg(args, 'id')
+    const articleId = stringArg(args, 'articleId')
+    const record = this.requireDb().subscriptions.get(id) as Record<string, unknown> | undefined
+    if (!record) throw new Error('订阅源不存在')
+    const articles = Array.isArray(record.articles) ? (record.articles as RssArticle[]) : []
+    const article = articles.find((item) => item.id === articleId)
+    if (!article) throw new Error('文章不存在，先刷新订阅')
+    if (article.content) return { content: article.content, cached: true, article }
+    if (!article.link) throw new Error('这篇文章没有原文地址，只能看摘要')
+    const rule = rssContentRule(record)
+    if (!rule) throw new Error('这个订阅源没有正文规则，先看摘要或原文')
+    const headers = parseHeaders(typeof record.header === 'string' ? record.header : '')
+    const result = await fetchText(article.link, { headers, timeoutMs: 20_000 })
+    const source = {
+      ...record,
+      bookSourceUrl: String(record.sourceUrl ?? ''),
+      ruleContent: { content: rule },
+    } as unknown as BookSource
+    const text = analyzeContent(result.text, source, article.link).trim()
+    if (!text) throw new Error('正文规则没有取到内容，先看摘要或原文')
+    article.content = text.slice(0, RSS_CONTENT_MAX)
+    article.contentFetchedAt = new Date().toISOString()
+    await this.requireDb().subscriptions.put(id, {
+      ...record,
+      articles,
+      updatedAt: new Date().toISOString(),
+    })
+    return { content: article.content, cached: false, article }
   }
 
   /** 读取设置：不带 bookId 读全局；带 bookId 返回全局与本书覆盖合并后的结果。 */
