@@ -60,6 +60,16 @@ const props = withDefaults(
     /** 朗读/搜索高亮：原文绝对字符范围（#127 起不再用子串匹配） */
     highlight?: { start: number; end: number } | null
     underlines?: string[]
+    underlineStyle?: import('../../core/reader/reader-details.js').UnderlineStyleId
+    underlineWidth?: number
+    underlineOffset?: number
+    accent?: string
+    showPinyin?: boolean
+    textShadow?: boolean
+    progressMode?: import('../../core/reader/reader-details.js').ProgressMode
+    animationSpeed?: number
+    translucentBg?: boolean
+    gestureThreshold?: number
     /** 字距（px），加在相邻两个字之间 */
     letterSpacing?: number
     bold?: boolean
@@ -100,6 +110,16 @@ const props = withDefaults(
     batteryPercent: null,
     highlight: null,
     underlines: () => [],
+    underlineStyle: 'solid',
+    underlineWidth: 2,
+    underlineOffset: 3,
+    accent: '',
+    showPinyin: false,
+    textShadow: false,
+    progressMode: 'footer',
+    animationSpeed: 1,
+    translucentBg: false,
+    gestureThreshold: 60,
     letterSpacing: 0,
     bold: false,
     titleMode: 0,
@@ -424,7 +444,7 @@ function fillBackground() {
   const canvas = canvasRef.value
   if (!canvas || !ctx) return
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.fillStyle = palette.value.bg
+  ctx.fillStyle = props.translucentBg ? withAlpha(palette.value.bg, 0.8) : palette.value.bg
   ctx.fillRect(0, 0, width, height)
 }
 
@@ -468,17 +488,89 @@ function gapBefore(line: PaginateLine, index: number, previous: string, char: st
 }
 
 /** 画一行（逐字画，才能带上字距、压缩与对齐）；返回行宽。 */
+/** 7 种划线：双线/点线/虚线/波浪/点划线/长虚线都在画布上原样画。 */
+function drawUnderline(left: number, y: number, width: number) {
+  if (!ctx || props.underlineWidth <= 0 || width <= 0) return
+  const weight = props.underlineWidth
+  const step = Math.max(2, weight * 2)
+  ctx.lineWidth = Math.max(1, weight)
+  ctx.setLineDash([])
+  const line = (offsetY: number) => {
+    ctx.beginPath()
+    ctx.moveTo(left, y + offsetY)
+    ctx.lineTo(left + width, y + offsetY)
+    ctx.stroke()
+  }
+  switch (props.underlineStyle) {
+    case 'double':
+      line(0)
+      line(weight + 2)
+      break
+    case 'dotted':
+      ctx.setLineDash([1, step])
+      line(0)
+      break
+    case 'dashed':
+      ctx.setLineDash([step * 2, step])
+      line(0)
+      break
+    case 'dash-dot':
+      ctx.setLineDash([step * 2, step, 1, step])
+      line(0)
+      break
+    case 'long-dash':
+      ctx.setLineDash([step * 4, step * 2])
+      line(0)
+      break
+    case 'wavy': {
+      ctx.beginPath()
+      const amplitude = Math.max(1, weight)
+      const segment = Math.max(4, weight * 3)
+      for (let x = 0; x <= width; x += 1) {
+        const yOffset = Math.sin((x / segment) * Math.PI * 2) * amplitude
+        if (x === 0) ctx.moveTo(left, y + yOffset)
+        else ctx.lineTo(left + x, y + yOffset)
+      }
+      ctx.stroke()
+      break
+    }
+    default:
+      line(0)
+  }
+  ctx.setLineDash([])
+}
+
+const canvasFading = ref(false)
+
 function drawLine(line: PaginateLine, left: number, top: number): number {
   if (!ctx || !line.text) return 0
   const chars = Array.from(line.text)
   let x = left
   let previous = ''
+  if (props.textShadow) {
+    ctx.shadowColor = darkTheme.value ? 'rgba(0,0,0,0.45)' : 'rgba(90,78,60,0.22)'
+    ctx.shadowBlur = 2
+    ctx.shadowOffsetY = 1
+  }
+  const pinyinFont = Math.max(8, Math.round(props.fontSize * 0.5))
   for (let index = 0; index < chars.length; index += 1) {
     x += gapBefore(line, index, previous, chars[index])
+    if (props.showPinyin) {
+      const pinyinText = pinyinForChar(chars[index])
+      if (pinyinText) {
+        ctx.save()
+        ctx.font = `${pinyinFont}px ${props.fontFamily || defaultFont}`
+        ctx.textAlign = 'center'
+        ctx.fillText(pinyinText, x + charWidth(chars[index]) / 2, top - props.fontSize * 0.72)
+        ctx.restore()
+      }
+    }
     ctx.fillText(chars[index], x, top)
     x += charWidth(chars[index])
     previous = chars[index]
   }
+  ctx.shadowBlur = 0
+  ctx.shadowOffsetY = 0
   return x - left
 }
 
@@ -635,17 +727,12 @@ function render() {
         if (props.underlines.some((quote) => quote && bodyLine.text.includes(quote))) {
           const textWidth = prefixWidth(bodyLine, Array.from(bodyLine.text).length)
           ctx.save()
-          ctx.strokeStyle = props.inkMode
+          ctx.strokeStyle = props.accent || (props.inkMode
             ? 'rgba(0,0,0,0.55)'
             : darkTheme.value
               ? 'rgba(214,193,148,0.55)'
-              : 'rgba(61,107,83,0.45)'
-          ctx.lineWidth = 2
-          const underlineY = lineTop + lineHeight - 5
-          ctx.beginPath()
-          ctx.moveTo(left, underlineY)
-          ctx.lineTo(left + textWidth, underlineY)
-          ctx.stroke()
+              : 'rgba(61,107,83,0.45)')
+          drawUnderline(left, lineTop + lineHeight - 5 + props.underlineOffset, textWidth)
           ctx.restore()
         }
       }
@@ -666,7 +753,7 @@ function render() {
     ctx.textAlign = align
     ctx.fillText(text, x, height - 20 - pad.bottom)
   })
-  if (props.showFooterLine) {
+  if (props.progressMode !== 'hidden' && (props.progressMode === 'always' || props.showFooterLine)) {
     ctx.fillStyle = line
     ctx.fillRect(pad.left, height - 12 - pad.bottom, width - pad.left - pad.right, 1)
     const ratio = total.value <= 1 ? 1 : (page.value + 1) / total.value
@@ -1023,7 +1110,7 @@ function onWindowPointerEnd(event: PointerEvent) {
     return
   }
 
-  const gesture = resolveReaderGesture({ dx, dy, durationMs, mode: gestureMode.value })
+  const gesture = resolveReaderGesture({ dx, dy, durationMs, mode: gestureMode.value, threshold: props.gestureThreshold })
   if (gesture === 'longpress') {
     // 浏览器把 500ms 计时器压后时，由抬手补齐一次选词
     active.x = event.clientX
@@ -1122,6 +1209,14 @@ watch(
 )
 
 watch(
+  () => page.value,
+  () => {
+    canvasFading.value = true
+    requestAnimationFrame(() => requestAnimationFrame(() => { canvasFading.value = false }))
+  },
+)
+
+watch(
   () => props.initialPage,
   (value) => {
     if (scrollView.value) return
@@ -1156,6 +1251,13 @@ watch(
     props.footerMode,
     props.showHeaderLine,
     props.showFooterLine,
+    props.underlineStyle,
+    props.underlineWidth,
+    props.underlineOffset,
+    props.accent,
+    props.showPinyin,
+    props.textShadow,
+    props.progressMode,
   ],
   () => {
     // 滚动视图自己按设置重排，避免 canvas 与滚动视图两套排版互相覆盖
@@ -1264,11 +1366,13 @@ defineExpose({
 </script>
 
 <template>
-  <div class="mo-canvas-host" data-testid="canvas-reader" :style="{ background: palette.bg }">
+  <div class="mo-canvas-host" data-testid="canvas-reader" :style="{ background: translucentBg ? withAlpha(palette.bg, 0.8) : palette.bg }">
     <canvas
       v-show="!scrollView"
       ref="canvasRef"
       class="mo-canvas"
+      :class="{ 'mo-canvas-fade': canvasFading }"
+      :style="{ transitionDuration: `${Math.round(240 / Math.max(0.5, animationSpeed))}ms` }"
       @click="onCanvasClick"
       @pointerdown="onCanvasPointerDown"
       @contextmenu="onCanvasContextMenu"
@@ -1295,6 +1399,13 @@ defineExpose({
       :footer-mode="footerMode"
       :show-header-line="showHeaderLine"
       :show-footer-line="showFooterLine"
+      :underline-style="underlineStyle"
+      :underline-width="underlineWidth"
+      :underline-offset="underlineOffset"
+      :accent="accent"
+      :show-pinyin="showPinyin"
+      :text-shadow="textShadow"
+      :progress-mode="progressMode"
       :tap-zones="tapZones"
       :book-percent="bookPercent"
       :battery-percent="batteryPercent"
@@ -1310,6 +1421,7 @@ defineExpose({
       :dual-column="dualColumn"
       :ink-mode="inkMode"
       :paragraph-mode="animation === 'paragraph'"
+      :translucent-bg="translucentBg"
       @page="onScrollPage"
       @tap-action="onScrollTapAction"
       @select="onScrollSelect"
@@ -1374,4 +1486,6 @@ defineExpose({
   opacity: 0.85;
   pointer-events: none;
 }
+.mo-canvas { transition-property: opacity; transition-timing-function: ease-out; }
+.mo-canvas-fade { opacity: 0.55; }
 </style>

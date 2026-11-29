@@ -94,6 +94,15 @@ import { swapDictOrder } from '../../core/dict/order'
 import jsQR from 'jsqr'
 import { filterSources, hasExplore, needsLogin, sourceHost } from '../../core/source/filter'
 import { sortSources } from '../../core/source/sort'
+import { convertChinese } from '../../core/reader/chinese'
+import {
+  ANIMATION_SPEEDS,
+  CHINESE_MODES,
+  PROGRESS_MODES,
+  UNDERLINE_STYLES,
+  brightnessOverlay,
+  lowContrastWarning,
+} from '../../core/reader/reader-details'
 import { parseQrSource, parseSourceJs } from '../../core/source/source-import'
 import { groupExploreBySourceGroup } from '../../core/source/group'
 import { dedupeSearchResults } from '../../core/source/search-results'
@@ -1109,16 +1118,22 @@ const activeThemeColors = computed<ThemeColors>(() =>
 const activeCustomTheme = computed<CustomTheme | undefined>(() =>
   settings.value.customThemes.find((item) => item.id === settings.value.theme),
 )
+const systemPrefersDark = ref(false)
+const readerThemeId = computed(() => {
+  const current = effectiveSettings.value
+  if (current.autoNightTheme && systemPrefersDark.value) return current.nightThemeId || 'dark'
+  return current.theme === 'system' ? 'light' : current.theme
+})
 // 阅读区跟随生效设置；主题编辑仍用面板当前作用域。
 const readerTheme = computed<Theme>(() => {
-  const value = effectiveSettings.value.theme === 'system' ? 'light' : effectiveSettings.value.theme
+  const value = readerThemeId.value
   return isBuiltinThemeName(value) ? value : 'light'
 })
 const readerThemeColors = computed<ThemeColors>(() => {
-  const base = resolveThemeColors(effectiveSettings.value.theme, effectiveSettings.value.customThemes)
+  const base = resolveThemeColors(readerThemeId.value, effectiveSettings.value.customThemes)
   const palette = presetPalette(effectiveSettings.value.presetPalette)
   // 预设配色只覆盖纸白主题；夜读/米黄与自定义主题优先，不被预设改写。
-  if (!palette || effectiveSettings.value.theme !== 'light') return base
+  if (!palette || readerThemeId.value !== 'light') return base
   const dark = palette.bg === '#1f2430'
   return {
     bg: palette.bg,
@@ -1127,6 +1142,25 @@ const readerThemeColors = computed<ThemeColors>(() => {
     line: dark ? 'rgba(216,211,200,0.16)' : 'rgba(47,42,36,0.16)',
   }
 })
+const readerAccent = computed(() => effectiveSettings.value.themeAccent || '')
+const renderContent = computed(() =>
+  convertChinese(replacedContent.value, effectiveSettings.value.chineseMode),
+)
+const readerBgStyle = computed(() => {
+  const image = effectiveSettings.value.themeBgImage
+  if (!image) return null
+  return {
+    backgroundImage: `url(${JSON.stringify(image)})`,
+    filter: `blur(${effectiveSettings.value.themeBgBlur}px)`,
+    transform: effectiveSettings.value.themeBgBlur > 0 ? 'scale(1.04)' : 'none',
+  }
+})
+const readerBrightnessStyle = computed(() => ({
+  filter: effectiveSettings.value.readerBrightness < 100 ? `brightness(${effectiveSettings.value.readerBrightness}%)` : undefined,
+}))
+const readerContrastNotice = computed(() =>
+  lowContrastWarning(readerThemeColors.value.text, readerThemeColors.value.bg),
+)
 const sourceGroups = computed(() => {
   const groups = new Set<string>()
   for (const group of sourceGroupEntities.value) {
@@ -3166,6 +3200,7 @@ watch(view, (next) => {
 })
 
 onUnmounted(() => {
+  if (systemDarkQuery) systemDarkQuery.removeEventListener('change', onSystemDarkChange)
   window.removeEventListener('focus', syncReadingTimer)
   window.removeEventListener('blur', syncReadingTimer)
   window.removeEventListener('pagehide', flushReadingTimer)
@@ -4691,6 +4726,40 @@ async function selectTheme(themeId: string) {
     ? BUILTIN_THEMES[themeId].name
     : settings.value.customThemes.find((item) => item.id === themeId)?.name ?? '主题'
   await commitThemeState(themeId, settings.value.customThemes, `已应用「${name}」`)
+}
+
+async function onThemeBgFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (!file.type.startsWith('image/')) {
+    themeMessage.value = '请选择图片文件'
+    return
+  }
+  if (file.size > 1_500_000) {
+    themeMessage.value = '背景图不能超过 1.5MB，先压缩再上传'
+    return
+  }
+  try {
+    settings.value.themeBgImage = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result ?? ''))
+      reader.onerror = () => reject(reader.error ?? new Error('读取图片失败'))
+      reader.readAsDataURL(file)
+    })
+    await persistSettings()
+    themeMessage.value = '背景图已应用'
+  } catch (error) {
+    themeMessage.value = errorText(error)
+  }
+}
+
+async function clearThemeBg() {
+  settings.value.themeBgImage = ''
+  settings.value.themeBgBlur = 0
+  await persistSettings()
+  themeMessage.value = '已移除背景图'
 }
 
 function startThemeCreate() {
@@ -6469,7 +6538,7 @@ async function finishSpeechChapter() {
     return
   }
   await nextTick()
-  speechPlan = buildSpeechPlan(readerTitle.value, replacedContent.value)
+  speechPlan = buildSpeechPlan(readerTitle.value, renderContent.value)
   speechCursor = new SpeechCursor(speechPlan)
   speechChapterTitle.value = readerTitle.value
   if (speechCursor.segment?.kind === 'title') speechCursor.setIndex(1)
@@ -6505,7 +6574,7 @@ function startSpeech() {
     showReaderHint(SPEECH_NO_VOICE_MESSAGE)
     return
   }
-  if (!replacedContent.value.trim()) {
+  if (!renderContent.value.trim()) {
     showReaderHint('本章没有可朗读的内容')
     return
   }
@@ -6515,7 +6584,7 @@ function startSpeech() {
   speechNotAllowed = false
   speechHttpFailed.value = false
   speechHttpBusy.value = false
-  speechPlan = buildSpeechPlan(readerTitle.value, replacedContent.value)
+  speechPlan = buildSpeechPlan(readerTitle.value, renderContent.value)
   speechCursor = new SpeechCursor(speechPlan)
   speechChapterTitle.value = readerTitle.value
   if (speechPlan.segments.length === 0) {
@@ -7712,7 +7781,17 @@ function keepPanelFieldVisible(event: FocusEvent) {
   }, 260)
 }
 
+let systemDarkQuery: MediaQueryList | null = null
+function onSystemDarkChange(event: MediaQueryListEvent) {
+  systemPrefersDark.value = event.matches
+}
+
 onMounted(async () => {
+  if (typeof window.matchMedia === 'function') {
+    systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)')
+    systemPrefersDark.value = systemDarkQuery.matches
+    systemDarkQuery.addEventListener('change', onSystemDarkChange)
+  }
   window.addEventListener('keydown', onReaderEscape)
   window.addEventListener('resize', syncViewportWidth)
   document.addEventListener('focusin', keepPanelFieldVisible)
@@ -10027,7 +10106,8 @@ onMounted(async () => {
           <button v-else class="mo-btn danger" data-testid="clear-all-media" @click="storageClearAllOpen = true">清空媒体</button>
         </div>
       </section>
-      <section v-if="view === 'reader'" class="mo-reader">
+      <section v-if="view === 'reader'" class="mo-reader" :style="{ '--reader-accent': readerAccent || undefined }">
+        <div v-if="readerBgStyle" class="mo-reader-bg" data-testid="reader-bg" :style="readerBgStyle" />
         <p
           v-if="readerMediaNotice"
           class="mo-media-notice"
@@ -10045,11 +10125,12 @@ onMounted(async () => {
             {{ readerMediaRetryBusy ? '重下中…' : '重下本章' }}
           </button>
         </p>
-        <div class="mo-reader-canvas" data-testid="reader-content">
+        <p v-if="readerContrastNotice" class="mo-reader-contrast" data-testid="reader-contrast-notice" role="status">{{ readerContrastNotice }}</p>
+        <div class="mo-reader-canvas" data-testid="reader-content" :style="readerBrightnessStyle">
           <CanvasReader
             v-if="readerKind === 'text' && content"
             ref="readerRef"
-            :text="replacedContent"
+            :text="renderContent"
             :title="readerTitle"
             :book-name="currentBook?.name || ''"
             :font-size="effectiveSettings.fontSize"
@@ -10077,6 +10158,16 @@ onMounted(async () => {
             :title-font-family="activeTitleFontFamily"
             :header-slots="effectiveSettings.headerSlots"
             :footer-slots="effectiveSettings.footerSlots"
+            :underline-style="effectiveSettings.underlineStyle"
+            :underline-width="effectiveSettings.underlineWidth"
+            :underline-offset="effectiveSettings.underlineOffset"
+            :accent="readerAccent"
+            :show-pinyin="effectiveSettings.showPinyin"
+            :text-shadow="effectiveSettings.textShadow"
+            :progress-mode="effectiveSettings.progressMode"
+            :animation-speed="effectiveSettings.animationSpeed"
+            :translucent-bg="!!readerBgStyle"
+            :gesture-threshold="effectiveSettings.gestureThreshold"
             :header-mode="effectiveSettings.headerMode"
             :footer-mode="effectiveSettings.footerMode"
             :show-header-line="effectiveSettings.showHeaderLine"
@@ -10778,6 +10869,87 @@ onMounted(async () => {
                 </p>
               </details>
               
+              <details class="mo-settings-group" data-testid="reader-details">
+                <summary>阅读细节</summary>
+                <div class="mo-group-bar">
+                  <span class="muted">背景、划线、动画与中文排版</span>
+                </div>
+                <div class="mo-theme-row">
+                  <span>背景图</span>
+                  <label class="mo-font-upload">
+                    选择图片
+                    <input type="file" accept="image/*" data-testid="theme-bg-file" @change="onThemeBgFile" />
+                  </label>
+                  <button v-if="settings.themeBgImage" class="mo-btn tiny" data-testid="theme-bg-clear" @click="clearThemeBg">移除</button>
+                </div>
+                <label class="mo-slider">
+                  <span>背景模糊</span>
+                  <input v-model.number="settings.themeBgBlur" type="range" min="0" max="30" step="1" data-testid="theme-bg-blur" @input="schedulePersistSettings" />
+                  <b>{{ settings.themeBgBlur }}px</b>
+                </label>
+                <label class="mo-theme-row">
+                  <span>强调色</span>
+                  <input v-model="settings.themeAccent" type="color" data-testid="theme-accent" @change="persistSettings" />
+                  <button class="mo-btn tiny" @click="settings.themeAccent = ''; persistSettings()">跟随正文</button>
+                </label>
+                <label class="mo-theme-row">
+                  <span>夜间主题</span>
+                  <select v-model="settings.nightThemeId" class="mo-select" data-testid="night-theme" @change="persistSettings">
+                    <option v-for="item in [{ value: 'light', label: '纸白' }, { value: 'sepia', label: '米黄' }, { value: 'dark', label: '夜读' }]" :key="item.value" :value="item.value">{{ item.label }}</option>
+                    <option v-for="item in settings.customThemes" :key="item.id" :value="item.id">{{ item.name }}</option>
+                  </select>
+                </label>
+                <label class="mo-switch"><input v-model="settings.autoNightTheme" type="checkbox" data-testid="auto-night" @change="persistSettings" />跟随系统夜间</label>
+                <p v-if="readerContrastNotice" class="mo-settings-tip" data-testid="settings-contrast-notice">{{ readerContrastNotice }}</p>
+                <label class="mo-theme-row">
+                  <span>划线</span>
+                  <select v-model="settings.underlineStyle" class="mo-select" data-testid="underline-style" @change="persistSettings">
+                    <option v-for="item in UNDERLINE_STYLES" :key="item.id" :value="item.id">{{ item.label }}</option>
+                  </select>
+                </label>
+                <label class="mo-slider">
+                  <span>划线粗细</span>
+                  <input v-model.number="settings.underlineWidth" type="range" min="0" max="10" step="1" data-testid="underline-width" @input="schedulePersistSettings" />
+                  <b>{{ settings.underlineWidth }}</b>
+                </label>
+                <label class="mo-slider">
+                  <span>划线距离</span>
+                  <input v-model.number="settings.underlineOffset" type="range" min="0" max="30" step="1" data-testid="underline-offset" @input="schedulePersistSettings" />
+                  <b>{{ settings.underlineOffset }}px</b>
+                </label>
+                <label class="mo-theme-row">
+                  <span>翻页动画</span>
+                  <select v-model.number="settings.animationSpeed" class="mo-select" data-testid="animation-speed" @change="persistSettings">
+                    <option v-for="speed in ANIMATION_SPEEDS" :key="speed" :value="speed">{{ speed }}×</option>
+                  </select>
+                </label>
+                <label class="mo-theme-row">
+                  <span>进度条</span>
+                  <select v-model="settings.progressMode" class="mo-select" data-testid="progress-mode" @change="persistSettings">
+                    <option v-for="item in PROGRESS_MODES" :key="item.id" :value="item.id">{{ item.label }}</option>
+                  </select>
+                </label>
+                <label class="mo-slider">
+                  <span>阅读亮度</span>
+                  <input v-model.number="settings.readerBrightness" type="range" min="20" max="100" step="1" data-testid="reader-brightness" @input="schedulePersistSettings" />
+                  <b>{{ settings.readerBrightness }}%</b>
+                </label>
+                <label class="mo-theme-row">
+                  <span>中文</span>
+                  <select v-model="settings.chineseMode" class="mo-select" data-testid="chinese-mode" @change="persistSettings">
+                    <option v-for="item in CHINESE_MODES" :key="item.id" :value="item.id">{{ item.label }}</option>
+                  </select>
+                </label>
+                <label class="mo-switch"><input v-model="settings.showPinyin" type="checkbox" data-testid="show-pinyin" @change="persistSettings" />拼音注音</label>
+                <label class="mo-switch"><input v-model="settings.textShadow" type="checkbox" data-testid="text-shadow" @change="persistSettings" />文字阴影</label>
+                <label class="mo-slider">
+                  <span>滑动阈值</span>
+                  <input v-model.number="settings.gestureThreshold" type="range" min="30" max="120" step="5" data-testid="gesture-threshold" @input="schedulePersistSettings" />
+                  <b>{{ settings.gestureThreshold }}px</b>
+                </label>
+                <p class="muted">亮度是阅读区遮罩，不改系统亮度；拼音在分页/滚动都可显示，字体太小可能拥挤。</p>
+              </details>
+
               <details class="mo-settings-group">
                 <summary>操作</summary>
                 <div class="mo-group-bar">
@@ -13987,4 +14159,7 @@ textarea {
 .mo-source-js { margin-top: 10px; }
 .mo-source-js summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .mo-source-js textarea { width: 100%; margin-top: 6px; }
+.mo-reader-bg { position: absolute; inset: -8px; background-size: cover; background-position: center; opacity: 0.62; pointer-events: none; z-index: 0; transition: opacity 160ms ease; }
+.mo-reader-contrast { position: relative; z-index: 5; margin: 0; padding: 6px 12px; font-size: 12px; color: #8a5a1f; background: rgba(255, 244, 220, 0.94); border-bottom: 1px solid rgba(138, 90, 31, 0.18); }
+.mo-pinyin rt { font-size: 0.52em; color: var(--mo-muted); font-weight: 400; letter-spacing: 0; }
 </style>

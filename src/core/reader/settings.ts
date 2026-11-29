@@ -16,6 +16,21 @@ import {
 import { createCustomTheme, isKnownTheme, type CustomTheme } from './theme.js'
 import { normalizeTxtTocRules, type TxtTocRule } from '../import/txt-rules.js'
 import {
+  CHINESE_MODE_IDS,
+  PROGRESS_MODE_IDS,
+  UNDERLINE_STYLE_IDS,
+  brightnessOverlay,
+  clampNumber as clampReaderNumber,
+  normalizeAnimationSpeed,
+  normalizeChineseMode,
+  normalizeGestureThreshold,
+  normalizeProgressMode,
+  normalizeUnderlineStyle,
+  type ChineseMode,
+  type ProgressMode,
+  type UnderlineStyleId,
+} from './reader-details.js'
+import {
   TTS_ENGINES,
   TTS_RATE_MAX,
   TTS_RATE_MIN,
@@ -106,6 +121,21 @@ export interface ReaderSettings {
   replaceRules: ReaderReplaceRule[]
   /** 替换规则总开关；九宫格「替换开关」动作也改它。 */
   replaceEnabled: boolean
+  themeBgImage: string
+  themeBgBlur: number
+  themeAccent: string
+  nightThemeId: string
+  autoNightTheme: boolean
+  underlineStyle: UnderlineStyleId
+  underlineWidth: number
+  underlineOffset: number
+  animationSpeed: number
+  progressMode: ProgressMode
+  readerBrightness: number
+  chineseMode: ChineseMode
+  showPinyin: boolean
+  textShadow: boolean
+  gestureThreshold: number
   /** 媒体缓存配额（字节）；只保存在全局层。 */
   mediaQuotaBytes: number
   /** 书架皮肤；只保存在全局层，默认封面网格。 */
@@ -113,6 +143,23 @@ export interface ReaderSettings {
 }
 
 /** 每书覆盖层可以改的字段；主题只存 id，自定义主题列表与媒体配额属于全局。 */
+/** 背景图只收 http(s) 或 data:image，且限制大小，避免把任意串写进 CSS。 */
+export function normalizeBgImage(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const input = value.trim()
+  if (!input || input.length > 2_000_000) return ''
+  if (/^https?:\/\//i.test(input)) return input
+  if (/^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(input)) return input
+  return ''
+}
+
+/** 强调色只接受十六进制，空串表示跟随正文色。 */
+export function normalizeThemeColor(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const input = value.trim()
+  return /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(input) ? input : ''
+}
+
 export const BOOK_OVERRIDE_FIELDS = [
   'fontId', 'fontFamily', 'fontSize', 'letterSpacing', 'lineSpacing',
   'paragraphSpacing', 'indent', 'bold', 'titleMode', 'titleSize', 'align',
@@ -127,7 +174,7 @@ export const BOOK_OVERRIDE_FIELDS = [
 
 export const READER_SETTING_FIELDS = [
   ...BOOK_OVERRIDE_FIELDS,
-  'customThemes', 'ttsHttpRules', 'txtTocRules', 'mediaQuotaBytes', 'shelfSkin',
+  'customThemes', 'ttsHttpRules', 'txtTocRules', 'mediaQuotaBytes', 'shelfSkin', 'themeBgImage', 'themeBgBlur', 'themeAccent', 'nightThemeId', 'autoNightTheme', 'underlineStyle', 'underlineWidth', 'underlineOffset', 'animationSpeed', 'progressMode', 'readerBrightness', 'chineseMode', 'showPinyin', 'textShadow', 'gestureThreshold',
 ] as const satisfies readonly (keyof ReaderSettings)[]
 
 export type SettingsGroupKey = 'layout' | 'page' | 'operate' | 'speak' | 'replace'
@@ -156,6 +203,9 @@ export const READER_SETTING_GROUPS: SettingsGroup[] = [
       'theme', 'customThemes', 'padding', 'headerSlots', 'footerSlots',
       'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode',
       'comicBrightness', 'comicContrast', 'comicGrayscale', 'comicInkMode', 'pageAnimation',
+      'themeBgImage', 'themeBgBlur', 'themeAccent', 'nightThemeId', 'autoNightTheme',
+      'underlineStyle', 'underlineWidth', 'underlineOffset', 'animationSpeed', 'progressMode',
+      'readerBrightness', 'chineseMode', 'showPinyin', 'textShadow', 'gestureThreshold',
     ],
   },
   { key: 'operate', label: '操作', fields: ['tapZones', 'menuItems', 'topMenuItems', 'autoPageSeconds'] },
@@ -222,6 +272,21 @@ export function defaultReaderSettings(): ReaderSettings {
     txtTocRules: [],
     replaceRules: [],
     replaceEnabled: true,
+    themeBgImage: '',
+    themeBgBlur: 0,
+    themeAccent: '',
+    nightThemeId: 'dark',
+    autoNightTheme: false,
+    underlineStyle: 'solid',
+    underlineWidth: 2,
+    underlineOffset: 3,
+    animationSpeed: 1,
+    progressMode: 'footer',
+    readerBrightness: 100,
+    chineseMode: 'off',
+    showPinyin: false,
+    textShadow: false,
+    gestureThreshold: 60,
     mediaQuotaBytes: 0,
     shelfSkin: 'grid',
   }
@@ -433,6 +498,21 @@ export function normalizeReaderSettings(
     txtTocRules: normalizeTxtTocRules(source.txtTocRules),
     replaceRules: normalizeReplaceRules(source.replaceRules),
     replaceEnabled: boolOr(source.replaceEnabled, defaults.replaceEnabled),
+    themeBgImage: normalizeBgImage(source.themeBgImage),
+    themeBgBlur: clampReaderNumber(source.themeBgBlur, 0, 30, defaults.themeBgBlur),
+    themeAccent: normalizeThemeColor(source.themeAccent),
+    nightThemeId: stringOr(source.nightThemeId, defaults.nightThemeId, 80),
+    autoNightTheme: boolOr(source.autoNightTheme, defaults.autoNightTheme),
+    underlineStyle: normalizeUnderlineStyle(source.underlineStyle),
+    underlineWidth: clampReaderNumber(source.underlineWidth, 0, 10, defaults.underlineWidth),
+    underlineOffset: clampReaderNumber(source.underlineOffset, 0, 30, defaults.underlineOffset),
+    animationSpeed: normalizeAnimationSpeed(source.animationSpeed),
+    progressMode: normalizeProgressMode(source.progressMode),
+    readerBrightness: Math.round(clampReaderNumber(source.readerBrightness, 20, 100, defaults.readerBrightness)),
+    chineseMode: normalizeChineseMode(source.chineseMode),
+    showPinyin: boolOr(source.showPinyin, defaults.showPinyin),
+    textShadow: boolOr(source.textShadow, defaults.textShadow),
+    gestureThreshold: normalizeGestureThreshold(source.gestureThreshold),
     mediaQuotaBytes: clampInt(source.mediaQuotaBytes, 0, Number.MAX_SAFE_INTEGER, defaults.mediaQuotaBytes),
     shelfSkin: enumOr(source.shelfSkin, SHELF_SKINS, defaults.shelfSkin),
   }
@@ -486,6 +566,11 @@ const canNormalizePatchField = (
     return Array.isArray(value) && value.length === 3
   }
   if (key === 'replaceRules' || key === 'customThemes') return Array.isArray(value)
+  if (key === 'themeBgImage') return typeof value === 'string' && value.length <= 2_000_000
+  if (key === 'themeAccent') return typeof value === 'string' && (value === '' || /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value))
+  if (key === 'underlineStyle') return UNDERLINE_STYLE_IDS.includes(value as UnderlineStyleId)
+  if (key === 'progressMode') return PROGRESS_MODE_IDS.includes(value as ProgressMode)
+  if (key === 'chineseMode') return CHINESE_MODE_IDS.includes(value as ChineseMode)
   if (key === 'ttsHttpRules') return Array.isArray(value)
   if (key === 'txtTocRules') return Array.isArray(value)
   return false

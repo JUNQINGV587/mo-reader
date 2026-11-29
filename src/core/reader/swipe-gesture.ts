@@ -21,6 +21,8 @@ export interface ReaderGestureInput {
   durationMs: number
   /** 当前翻页形态归一化后的手势模式 */
   mode: ReaderGestureMode
+  /** 用户可调的翻页距离阈值（px），缺省 60 */
+  threshold?: number
 }
 
 /** 长按判定：按住 ≥500ms 且位移 <10px 进入选词/查字典。 */
@@ -77,6 +79,8 @@ export function resolveReaderGesture(input: ReaderGestureInput): ReaderGesture {
 
   // 分页形态只认水平：纵向与对角线不误翻页
   if (!horizontal) return 'none'
-  if (ax >= SWIPE_DISTANCE || (fast && ax >= SWIPE_MIN_DISTANCE)) return dx < 0 ? 'next' : 'prev'
+  const threshold = finite(input.threshold ?? 0) > 0 ? finite(input.threshold ?? 0) : SWIPE_DISTANCE
+  const minimum = Math.min(SWIPE_MIN_DISTANCE, threshold)
+  if (ax >= threshold || (fast && ax >= minimum)) return dx < 0 ? 'next' : 'prev'
   return 'none'
 }

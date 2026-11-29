@@ -50,6 +50,14 @@ const props = withDefaults(
     footerMode?: number
     showHeaderLine?: boolean
     showFooterLine?: boolean
+    underlineStyle?: import('../../core/reader/reader-details.js').UnderlineStyleId
+    underlineWidth?: number
+    underlineOffset?: number
+    accent?: string
+    showPinyin?: boolean
+    textShadow?: boolean
+    progressMode?: import('../../core/reader/reader-details.js').ProgressMode
+    translucentBg?: boolean
     tapZones?: number[]
     bookPercent?: number
     batteryPercent?: number | null
@@ -85,6 +93,14 @@ const props = withDefaults(
     footerMode: 6,
     showHeaderLine: true,
     showFooterLine: true,
+    underlineStyle: 'solid',
+    underlineWidth: 2,
+    underlineOffset: 3,
+    accent: '',
+    showPinyin: false,
+    textShadow: false,
+    progressMode: 'footer',
+    translucentBg: false,
     tapZones: () => DEFAULT_TAP_ZONES,
     bookPercent: 0,
     batteryPercent: null,
@@ -175,7 +191,7 @@ function headerHeight(): number {
 }
 
 function footerHeight(): number {
-  return footerTexts.value.length === 0 && !props.showFooterLine ? 18 : 44
+  return footerTexts.value.length === 0 && props.progressMode === 'hidden' ? 18 : 44
 }
 
 function contentBox() {
@@ -219,7 +235,7 @@ const underlineColor = computed(() =>
 )
 
 const hostStyle = computed(() => ({
-  background: props.palette.bg,
+  background: props.translucentBg ? withAlpha(props.palette.bg, 0.8) : props.palette.bg,
   color: props.palette.text,
   '--mo-bg': props.palette.bg,
   '--mo-text': props.palette.text,
@@ -254,14 +270,18 @@ const footerStyle = computed(() => ({ height: footerHeight() + 'px' }))
 const progressFillStyle = computed(() => ({ width: Math.max(0, Math.min(1, progressRatio.value)) * 100 + '%' }))
 
 function segmentStyle(segment: ScrollSegment) {
+  const decoration = segment.underline
+    ? underlineCss(props.underlineStyle, props.underlineWidth, props.underlineOffset, props.accent || underlineColor.value)
+    : {}
   return {
     backgroundColor: segment.highlight ? highlightColor.value : undefined,
-    textDecorationLine: segment.underline ? 'underline' : undefined,
-    textDecorationThickness: segment.underline ? '2px' : undefined,
-    textDecorationColor: segment.underline ? underlineColor.value : undefined,
-    textUnderlineOffset: segment.underline ? '3px' : undefined,
+    textShadow: props.textShadow ? (props.darkTheme ? '0 1px 2px rgba(0,0,0,0.45)' : '0 1px 2px rgba(90,78,60,0.22)') : undefined,
+    ...decoration,
   }
 }
+
+const charsOf = (text: string) => Array.from(text)
+const pinyinOf = (char: string) => pinyinForChar(char)
 
 function ensureMeasure() {
   if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d')
@@ -911,7 +931,12 @@ defineExpose({
             :data-scroll-paragraph="index"
             :data-start="paragraph.start"
           >
-            <span v-for="(segment, segmentIndex) in paragraph.segments" :key="segmentIndex" :style="segmentStyle(segment)">{{ segment.text }}</span>
+            <span v-for="(segment, segmentIndex) in paragraph.segments" :key="segmentIndex" :style="segmentStyle(segment)">
+              <template v-if="showPinyin">
+                <ruby v-for="(char, charIndex) in charsOf(segment.text)" :key="charIndex" class="mo-pinyin">{{ char }}<rt>{{ pinyinOf(char) }}</rt></ruby>
+              </template>
+              <template v-else>{{ segment.text }}</template>
+            </span>
           </p>
           <div v-else class="mo-scroll-blank" :data-scroll-paragraph="index" :data-start="paragraph.start"></div>
         </template>
@@ -934,7 +959,7 @@ defineExpose({
         class="mo-scroll-tip mo-scroll-footer-text"
         :class="`mo-tip-slot-${footerTexts.length === 1 ? 2 : index}`"
       >{{ text }}</span>
-      <span v-if="props.showFooterLine" class="mo-scroll-progress">
+      <span v-if="props.progressMode !== 'hidden'" class="mo-scroll-progress">
         <span class="mo-scroll-progress-fill" :style="progressFillStyle"></span>
       </span>
     </div>
