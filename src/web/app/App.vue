@@ -80,6 +80,10 @@ import {
   usesReaderRailChrome,
 } from '../../core/reader/reader-bar'
 import {
+  morePanelEntries,
+  type ReaderMoreAction,
+} from '../../core/reader/reader-more'
+import {
   BUILTIN_THEMES,
   BUILTIN_THEME_NAMES,
   createCustomTheme,
@@ -549,6 +553,8 @@ const audioAutoPlay = ref(false)
 const audioPlaying = ref(false)
 const tocFilter = ref('')
 const tocOpen = ref(false)
+/** 触屏底栏与电脑工具条共用的「更多」面板（#185）：书签、笔记、朗读、换源、上下章。 */
+const morePanelOpen = ref(false)
 const chrome = ref(true)
 /** 手指指针（手机/平板）；配合视口宽度决定走底栏还是电脑工具条。 */
 const coarsePointer = ref(false)
@@ -629,6 +635,7 @@ function releaseOverlayTrigger(name: string) {
 }
 
 const tocPanelRef = ref<HTMLElement | null>(null)
+const morePanelRef = ref<HTMLElement | null>(null)
 const bookmarksPanelRef = ref<HTMLElement | null>(null)
 const notesPanelRef = ref<HTMLElement | null>(null)
 const readerSearchPanelRef = ref<HTMLElement | null>(null)
@@ -652,6 +659,7 @@ function focusableIn(root: HTMLElement): HTMLElement[] {
 function activeDialogPanel(): { name: string; root: HTMLElement } | null {
   const candidates: Array<[string, boolean, HTMLElement | null]> = [
     ['confirm', Boolean(pendingConfirm.value), confirmPanelRef.value],
+    ['more', morePanelOpen.value, morePanelRef.value],
     ['underline', underlineOpen.value, underlinePanelRef.value],
     ['search', readerSearchOpen.value, readerSearchPanelRef.value],
     ['toc', tocOpen.value, tocPanelRef.value],
@@ -1100,6 +1108,11 @@ function closeReaderOverlays(): boolean {
     closeSettings()
     return true
   }
+  // 更多面板从底栏/工具条打开，先收它再收底栏。
+  if (morePanelOpen.value) {
+    closeReaderMore()
+    return true
+  }
   // 先收最上层：划线是从笔记里打开的二级面板，Esc 不能先关掉下面的笔记。
   if (underlineOpen.value) {
     underlineOpen.value = false
@@ -1143,9 +1156,9 @@ function onReaderEscape(event: KeyboardEvent) {
 }
 
 watch(
-  [chrome, bookmarksOpen, notesOpen, readerSearchOpen, dictPanelOpen, underlineOpen],
-  ([bar, bookmarks, notes, search, dict, underline]) => {
-    if (view.value === 'reader') setAutoScrollPause('chrome', Boolean(bar || bookmarks || notes || search || dict || underline))
+  [chrome, bookmarksOpen, notesOpen, readerSearchOpen, dictPanelOpen, underlineOpen, morePanelOpen],
+  ([bar, bookmarks, notes, search, dict, underline, more]) => {
+    if (view.value === 'reader') setAutoScrollPause('chrome', Boolean(bar || bookmarks || notes || search || dict || underline || more))
   },
 )
 watch(tocOpen, (open) => {
@@ -1167,11 +1180,14 @@ watch(notesOpen, (open) => {
 watch(readerSearchOpen, (open) => {
   if (!open) releaseOverlayTrigger('search')
 })
+watch(morePanelOpen, (open) => {
+  if (!open) releaseOverlayTrigger('more')
+})
 watch(underlineOpen, (open) => {
   if (!open) releaseOverlayTrigger('underline')
 })
 // 面板打开/关闭时同步背景 inert；次级面板（划线）关闭后焦点回到笔记里的触发按钮。
-watch([tocOpen, bookmarksOpen, notesOpen, readerSearchOpen, underlineOpen, pendingConfirm], () => {
+watch([tocOpen, bookmarksOpen, notesOpen, readerSearchOpen, underlineOpen, pendingConfirm, morePanelOpen], () => {
   nextTick(syncDialogInert)
 })
 watch(
@@ -6786,6 +6802,19 @@ watch([view, readerKind, speechBlockedReason], ([current, kind, reason]) => {
 /** 阅读页高亮：朗读范围优先，其次搜索命中范围 */
 const readerHighlight = computed(() => speechHighlight.value ?? highlightText.value)
 
+/** 更多面板的入口：底栏/工具条只放「更多」，具体能力由纯模块列清单（#185）。 */
+const readerMoreEntries = computed(() =>
+  morePanelEntries({
+    readerKind: readerKind.value,
+    canSwitchSource: Boolean(currentBook.value) && String(currentBook.value?.origin ?? '') !== 'local',
+    chapterIndex: chapterIndex.value,
+    chapterCount: chapters.value.length,
+    bookmarked: bookmarkedHere.value,
+    speechStatus: speechStatus.value,
+    speechBlocked: speechBlockedReason.value !== '',
+  }),
+)
+
 function clearSpeechVoiceWait() {
   if (speechVoiceWaitTimer) {
     window.clearTimeout(speechVoiceWaitTimer)
@@ -7551,6 +7580,53 @@ function openReaderSearch(event?: Event) {
 
 function closeReaderSearch() {
   readerSearchOpen.value = false
+}
+
+function openReaderMore(event?: Event) {
+  rememberOverlayTrigger('more', event)
+  morePanelOpen.value = true
+  focusDialogPanel('more')
+}
+
+function closeReaderMore() {
+  morePanelOpen.value = false
+}
+
+/** 更多面板只做入口分发，具体逻辑全部复用既有按钮的处理函数。 */
+function runReaderMore(action: ReaderMoreAction) {
+  morePanelOpen.value = false
+  switch (action) {
+    case 'bookmark':
+      void toggleBookmark()
+      break
+    case 'bookmarks':
+      openBookmarks()
+      break
+    case 'notes':
+      openNotes()
+      break
+    case 'review':
+      void openReview()
+      break
+    case 'edit':
+      openChapterEdit()
+      break
+    case 'speech':
+      toggleSpeechPlay()
+      break
+    case 'speech-stop':
+      stopSpeech()
+      break
+    case 'switch-source':
+      void openSwitchPanel()
+      break
+    case 'prev-chapter':
+      openAdjacent(-1)
+      break
+    case 'next-chapter':
+      openAdjacent(1)
+      break
+  }
 }
 
 async function runReaderSearch(fromIndex: number, reset: boolean) {
@@ -11166,6 +11242,9 @@ onMounted(async () => {
               <button class="mo-bar-icon" data-testid="reader-bar-search" aria-label="书内搜索" @click="openReaderSearch($event)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="m15.8 15.8 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
               </button>
+              <button class="mo-bar-icon" data-testid="reader-bar-more" aria-label="更多" title="更多" @click="openReaderMore($event)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor" /><circle cx="12" cy="12" r="1.8" fill="currentColor" /><circle cx="19" cy="12" r="1.8" fill="currentColor" /></svg>
+              </button>
             </header>
             <footer class="mo-reader-bar-bottom">
               <button class="mo-bar-item" data-testid="reader-bar-toc" aria-label="目录" @click="openToc($event)">
@@ -11220,6 +11299,9 @@ onMounted(async () => {
             @click="toggleReaderFullscreen"
           >
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+          <button type="button" aria-label="更多" title="更多" data-testid="reader-rail-more" @click="openReaderMore($event)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor" /><circle cx="12" cy="12" r="1.8" fill="currentColor" /><circle cx="19" cy="12" r="1.8" fill="currentColor" /></svg>
           </button>
         </nav>
         <i
@@ -11370,6 +11452,47 @@ onMounted(async () => {
                 <p class="muted">{{ readerSearchDone ? '换个关键词试试。' : '可继续搜索后面的章节。' }}</p>
               </div>
               <p v-else-if="!readerSearchStarted" class="muted">输入关键词，逐章查找正文。</p>
+            </div>
+          </div>
+        </transition>
+
+        <!-- 更多面板（#185）：触屏底栏与电脑工具条共用，底栏形态不变。 -->
+        <transition name="mo-fade">
+          <div
+            v-if="morePanelOpen"
+            class="mo-sheet-mask"
+            data-testid="reader-more-mask"
+            @click.self="closeReaderMore"
+          >
+            <div
+              ref="morePanelRef"
+              class="mo-sheet mo-sheet-scroll mo-reader-more"
+              data-testid="reader-more-panel"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mo-reader-more-title"
+              tabindex="-1"
+              @pointerdown.stop
+              @click.stop
+              @keydown.tab="trapDialogFocus($event, 'more')"
+            >
+              <div class="mo-sheet-head">
+                <strong id="mo-reader-more-title">更多</strong>
+                <span class="muted">不常驻，用完即收</span>
+                <button class="mo-icon-btn" data-testid="reader-more-close" title="关闭" @click="closeReaderMore">✕</button>
+              </div>
+              <div class="mo-reader-more-grid">
+                <button
+                  v-for="entry in readerMoreEntries"
+                  :key="entry.action"
+                  class="mo-btn"
+                  :class="{ 'is-active': entry.active }"
+                  :disabled="entry.disabled"
+                  :aria-pressed="entry.active ? 'true' : undefined"
+                  :data-testid="`reader-more-${entry.action}`"
+                  @click="runReaderMore(entry.action)"
+                >{{ entry.label }}</button>
+              </div>
             </div>
           </div>
         </transition>
@@ -14159,6 +14282,23 @@ textarea {
   max-height: 78vh;
   max-height: 78dvh;
   overflow-y: auto;
+}
+/* 更多面板（#185）：两列按钮，底栏形态不变；用完整子能力不常驻正文。 */
+.mo-reader-more-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+.mo-reader-more-grid .mo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+}
+.mo-reader-more-grid .mo-btn.is-active {
+  border-color: var(--mo-accent);
+  color: var(--mo-accent);
 }
 .mo-confirm-mask {
   z-index: 6;
