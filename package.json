@@ -49,6 +49,7 @@
     "hls.js": "^1.7.4",
     "iconv-lite": "^0.6.3",
     "jsonpath-plus": "^10.4.0",
+    "jsqr": "^1.4.0",
     "jszip": "^3.10.2",
     "node-unrar-js": "^2.0.2",
     "pdfjs-dist": "^6.5.438",

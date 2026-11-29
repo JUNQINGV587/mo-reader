@@ -125,6 +125,7 @@ test('client：bundle 可加载并注册 main 与 sidebar', async () => {
     }),
     listBooks: async () => ({ books: [] }),
     listBookGroups: async () => ({ groups: [] }),
+    listSourceGroups: async () => ({ groups: [] }),
     getSettings: async () => ({ settings: { fontSize: 24, lineSpacing: 1.8 } }),
   }
   const ctx = {

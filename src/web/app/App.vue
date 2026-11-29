@@ -91,7 +91,10 @@ import { ReadingTimer, formatReadingDuration, localDateKey, shouldCountReading, 
 import { KeepAwake } from '../../core/reader/wake-lock'
 import { enabledDictRules, lookupAll, type DictLookupOutcome } from '../../core/dict/lookup-all'
 import { swapDictOrder } from '../../core/dict/order'
+import jsQR from 'jsqr'
 import { filterSources, hasExplore, needsLogin, sourceHost } from '../../core/source/filter'
+import { sortSources } from '../../core/source/sort'
+import { parseQrSource, parseSourceJs } from '../../core/source/source-import'
 import { groupExploreBySourceGroup } from '../../core/source/group'
 import { dedupeSearchResults } from '../../core/source/search-results'
 
@@ -212,7 +215,20 @@ const importMessage = ref('')
 const sourceFilter = ref('')
 const sourceGroup = ref('')
 const sourceDomain = ref('')
-const sourceSort = ref<'name' | 'url' | 'updated' | 'enabled'>('name')
+const sourceSort = ref<'name' | 'url' | 'updated' | 'enabled' | 'group' | 'type' | 'explore'>('name')
+const sourceGroupEntities = ref<any[]>([])
+const sourceGroupDrafts = ref<Record<string, string>>({})
+const newSourceGroupName = ref('')
+const sourceGroupNotice = ref('')
+const sourceJsText = ref('')
+const sourceJsMessage = ref('')
+const qrOpen = ref(false)
+const qrStatus = ref('')
+const qrVideo = ref<HTMLVideoElement | null>(null)
+const qrCanvas = ref<HTMLCanvasElement | null>(null)
+const qrImageInput = ref<HTMLInputElement | null>(null)
+let qrStream: MediaStream | null = null
+let qrTimer: ReturnType<typeof setInterval> | null = null
 const SOURCE_PAGE_SIZE = 50
 const sourcePage = ref(1)
 const selectedSourceIds = ref<Set<string>>(new Set())
@@ -1111,9 +1127,18 @@ const readerThemeColors = computed<ThemeColors>(() => {
     line: dark ? 'rgba(216,211,200,0.16)' : 'rgba(47,42,36,0.16)',
   }
 })
-const sourceGroups = computed(() =>
-  [...new Set(sources.value.map((source) => source.bookSourceGroup).filter((group): group is string => typeof group === 'string' && group.length > 0))].sort((a, b) => a.localeCompare(b, 'zh')),
-)
+const sourceGroups = computed(() => {
+  const groups = new Set<string>()
+  for (const group of sourceGroupEntities.value) {
+    const name = String(group.name ?? '').trim()
+    if (name) groups.add(name)
+  }
+  for (const source of sources.value) {
+    const group = typeof source.bookSourceGroup === 'string' ? source.bookSourceGroup.trim() : ''
+    if (group) groups.add(group)
+  }
+  return [...groups]
+})
 const sourceDomains = computed(() => [...new Set(sources.value.map((source) => sourceHost(source.bookSourceUrl)).filter(Boolean))].sort())
 const filteredSortedSources = computed(() => {
   const filtered = filterSources(sources.value, {
@@ -1123,17 +1148,7 @@ const filteredSortedSources = computed(() => {
     login: sourceLogin.value,
     exploreOnly: sourceExploreOnly.value,
   })
-  const sorted = [...filtered]
-  if (sourceSort.value === 'url') {
-    sorted.sort((a, b) => String(a.bookSourceUrl ?? '').localeCompare(String(b.bookSourceUrl ?? '')))
-  } else if (sourceSort.value === 'updated') {
-    sorted.sort((a, b) => Number(b.lastUpdateTime ?? 0) - Number(a.lastUpdateTime ?? 0))
-  } else if (sourceSort.value === 'enabled') {
-    sorted.sort((a, b) => Number(b.enabled !== false) - Number(a.enabled !== false) || String(a.bookSourceName ?? '').localeCompare(String(b.bookSourceName ?? ''), 'zh'))
-  } else {
-    sorted.sort((a, b) => String(a.bookSourceName ?? '').localeCompare(String(b.bookSourceName ?? ''), 'zh'))
-  }
-  return sorted
+  return sortSources(filtered, sourceSort.value)
 })
 const sourcePageCount = computed(() => Math.max(1, Math.ceil(filteredSortedSources.value.length / SOURCE_PAGE_SIZE)))
 const pagedSources = computed(() =>
@@ -1253,15 +1268,18 @@ async function refresh() {
     const state = await call('state')
     version.value = state?.version ?? ''
     dataDir.value = state?.dataDir ?? ''
-    const [sourceResult, bookResult, groupResult] = await Promise.all([
+    const [sourceResult, bookResult, groupResult, sourceGroupResult] = await Promise.all([
       call('listSources'),
       call('listBooks'),
       call('listBookGroups'),
+      call('listSourceGroups'),
     ])
     sources.value = sourceResult?.sources ?? []
     shelfBooks.value = bookResult?.books ?? []
     bookGroups.value = groupResult?.groups ?? []
     groupDrafts.value = Object.fromEntries(bookGroups.value.map((group: any) => [group.id, group.name]))
+    sourceGroupEntities.value = sourceGroupResult?.groups ?? []
+    sourceGroupDrafts.value = Object.fromEntries(sourceGroupEntities.value.map((group: any) => [group.id, group.name]))
     shelfLoaded = true
     shelfError.value = ''
     await loadDictRules()
@@ -3158,6 +3176,7 @@ onUnmounted(() => {
   stopBackupTimer()
   stopWebdavTransferTimer()
   stopSearchTimer()
+  stopQrCamera()
   if (settingsPersistTimer) clearTimeout(settingsPersistTimer)
   if (autoPageTimer) {
     clearInterval(autoPageTimer)
@@ -3645,6 +3664,217 @@ async function exportSelectedSources() {
     downloadJson(`mo-reader-sources-${exportStamp()}.json`, JSON.parse(result.json))
     sourceMessage.value = `已导出 ${result.count} 个书源`
   } catch (error) {
+    sourceMessage.value = errorText(error)
+  }
+}
+
+async function createSourceGroup() {
+  const name = newSourceGroupName.value.trim()
+  if (!name) return
+  try {
+    const result = await call('saveSourceGroup', { name })
+    sourceGroupEntities.value = result?.groups ?? []
+    sourceGroupDrafts.value = Object.fromEntries(sourceGroupEntities.value.map((group: any) => [group.id, group.name]))
+    newSourceGroupName.value = ''
+    sourceGroupNotice.value = `已新建分组「${name}」`
+    await refresh()
+  } catch (error) {
+    sourceGroupNotice.value = errorText(error)
+  }
+}
+
+async function saveSourceGroupRow(group: any) {
+  const name = String(sourceGroupDrafts.value[group.id] ?? group.name ?? '').trim()
+  try {
+    const result = await call('saveSourceGroup', { id: group.id, name, order: group.order })
+    sourceGroupEntities.value = result?.groups ?? []
+    sourceGroupDrafts.value = Object.fromEntries(sourceGroupEntities.value.map((item: any) => [item.id, item.name]))
+    sourceGroupNotice.value = `已保存分组「${name}」`
+    await refresh()
+  } catch (error) {
+    sourceGroupNotice.value = errorText(error)
+  }
+}
+
+async function removeSourceGroup(group: any) {
+  try {
+    const result = await call('removeSourceGroup', { id: group.id })
+    sourceGroupEntities.value = result?.groups ?? []
+    sourceGroupDrafts.value = Object.fromEntries(sourceGroupEntities.value.map((item: any) => [item.id, item.name]))
+    sourceGroupNotice.value = `已删除分组「${group.name}」，书源回到未分组`
+    await refresh()
+  } catch (error) {
+    sourceGroupNotice.value = errorText(error)
+  }
+}
+
+async function moveSourceGroup(index: number, delta: number) {
+  const target = index + delta
+  if (target < 0 || target >= sourceGroupEntities.value.length) return
+  const list = [...sourceGroupEntities.value]
+  const [item] = list.splice(index, 1)
+  list.splice(target, 0, item)
+  try {
+    const result = await call('reorderSourceGroups', { ids: list.map((group: any) => group.id) })
+    sourceGroupEntities.value = result?.groups ?? []
+    sourceGroupNotice.value = '分组顺序已保存'
+  } catch (error) {
+    sourceGroupNotice.value = errorText(error)
+  }
+}
+
+/** 批量开启/关闭发现的入口：逐条走现有 saveSource，保留其余字段。 */
+async function batchSetExplore(enabled: boolean) {
+  const ids = [...selectedSourceIds.value]
+  if (!ids.length) return
+  busy.value = true
+  let ok = 0
+  try {
+    for (const id of ids) {
+      const source = sources.value.find((item) => item.id === id)
+      if (!source) continue
+      try {
+        await call('saveSource', { source: { ...source, enabledExplore: enabled } })
+        ok += 1
+      } catch {
+        // 单条失败继续，最后报成功数
+      }
+    }
+    await refresh()
+    sourceMessage.value = `已${enabled ? '开启' : '关闭'} ${ok}/${ids.length} 个书源的发现`
+  } catch (error) {
+    sourceMessage.value = errorText(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 单条书源先进编辑器核对再保存；数组仍走批量导入并逐条报错。 */
+async function openParsedSource(parsed: unknown, prefix: string) {
+  if (Array.isArray(parsed)) {
+    importText.value = JSON.stringify(parsed)
+    await importSources()
+    return importMessage.value || `${prefix}：已导入`
+  }
+  beginEdit(parsed)
+  const name = String((parsed as Record<string, unknown>)?.bookSourceName ?? '未命名书源')
+  return `${prefix}：已打开「${name}」编辑器，检查后点保存`
+}
+
+async function importSourceJs() {
+  sourceJsMessage.value = ''
+  try {
+    const parsed = parseSourceJs(sourceJsText.value)
+    sourceJsMessage.value = await openParsedSource(parsed, 'JS 导入')
+    sourceJsText.value = ''
+  } catch (error) {
+    sourceJsMessage.value = errorText(error)
+  }
+}
+
+async function importQrText(text: string) {
+  try {
+    const payload = parseQrSource(text)
+    if (payload.kind === 'url') {
+      importText.value = payload.value
+      await importSources()
+      qrStatus.value = importMessage.value || '导入完成'
+    } else {
+      qrStatus.value = await openParsedSource(payload.value, '扫码导入')
+    }
+    closeQrImport(false)
+  } catch (error) {
+    qrStatus.value = errorText(error)
+  }
+}
+
+function stopQrCamera() {
+  if (qrTimer) clearInterval(qrTimer)
+  qrTimer = null
+  for (const track of qrStream?.getTracks() ?? []) track.stop()
+  qrStream = null
+}
+
+async function startQrCamera() {
+  if (!navigator.mediaDevices?.getUserMedia || !qrVideo.value) {
+    qrStatus.value = '当前环境没有相机，改用「选二维码图片」'
+    return
+  }
+  try {
+    qrStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+    qrVideo.value.srcObject = qrStream
+    await qrVideo.value.play()
+    qrStatus.value = '把二维码放进取景框'
+    qrTimer = setInterval(scanQrFrame, 350)
+  } catch (error) {
+    qrStatus.value = `相机打不开：${errorText(error)}；可以改用「选二维码图片」`
+  }
+}
+
+function scanQrFrame() {
+  const video = qrVideo.value
+  const canvas = qrCanvas.value
+  if (!video || !canvas || video.readyState < 2) return
+  const width = video.videoWidth
+  const height = video.videoHeight
+  if (!width || !height) return
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d')
+  if (!context) return
+  context.drawImage(video, 0, 0, width, height)
+  const data = context.getImageData(0, 0, width, height)
+  const code = jsQR(data.data, data.width, data.height)
+  if (code?.data) void importQrText(code.data)
+}
+
+async function onQrImagePicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    const bitmap = await createImageBitmap(file)
+    const canvas = qrCanvas.value ?? document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('无法读取图片')
+    context.drawImage(bitmap, 0, 0)
+    const data = context.getImageData(0, 0, bitmap.width, bitmap.height)
+    const code = jsQR(data.data, data.width, data.height)
+    if (!code?.data) throw new Error('图片里没有识别到二维码')
+    await importQrText(code.data)
+  } catch (error) {
+    qrStatus.value = errorText(error)
+  }
+}
+
+async function openQrImport() {
+  qrOpen.value = true
+  qrStatus.value = ''
+  await startQrCamera()
+}
+
+function closeQrImport(reset = true) {
+  stopQrCamera()
+  qrOpen.value = false
+  if (reset) qrStatus.value = ''
+}
+
+async function shareSource(source: any) {
+  try {
+    const result = await call('exportSources', { ids: [source.id] })
+    const json = result.json
+    if (navigator.share) {
+      await navigator.share({ title: `书源 ${source.bookSourceName || ''}`, text: json })
+      sourceMessage.value = '已打开系统分享'
+      return
+    }
+    await writeClipboard(json)
+    sourceMessage.value = '已复制书源 JSON'
+  } catch (error) {
+    if ((error as { name?: string })?.name === 'AbortError') return
     sourceMessage.value = errorText(error)
   }
 }
@@ -8605,8 +8835,15 @@ onMounted(async () => {
               <span class="mo-btn">选择文件</span>
             </label>
             <button class="mo-btn primary" :disabled="busy || !importText.trim()" data-testid="import" @click="importSources">导入</button>
+            <button class="mo-btn" data-testid="source-qr-import" @click="openQrImport">扫码导入</button>
             <span class="muted">{{ importMessage }}</span>
           </div>
+          <details class="mo-source-js" data-testid="source-js-import">
+            <summary>JS 导入</summary>
+            <textarea v-model="sourceJsText" rows="4" placeholder='var bookSource = {"bookSourceName":"…","bookSourceUrl":"…"}' data-testid="source-js-text" />
+            <button class="mo-btn" :disabled="!sourceJsText.trim()" data-testid="source-js-submit" @click="importSourceJs">解析并导入</button>
+            <span v-if="sourceJsMessage" class="muted" data-testid="source-js-message">{{ sourceJsMessage }}</span>
+          </details>
         </div>
 
         <div class="mo-card">
@@ -8629,6 +8866,9 @@ onMounted(async () => {
               <option value="url">按地址</option>
               <option value="updated">按更新时间</option>
               <option value="enabled">按启用状态</option>
+              <option value="group">按分组</option>
+              <option value="type">按类型</option>
+              <option value="explore">按发现</option>
             </select>
             <select v-model="sourceLogin" class="mo-select" aria-label="登录要求">
               <option value="all">全部</option>
@@ -8641,12 +8881,30 @@ onMounted(async () => {
             </label>
             <button class="mo-btn" data-testid="source-check" @click="runSourceCheck">结构检查</button>
           </div>
+          <details class="mo-source-group-manager" data-testid="source-group-manager">
+            <summary>分组管理</summary>
+            <div v-for="(group, index) in sourceGroupEntities" :key="group.id" class="mo-group-manage-row">
+              <input v-model="sourceGroupDrafts[group.id]" class="mo-group-input" :aria-label="`书源分组 ${group.name}`" />
+              <button class="mo-btn tiny" data-testid="source-group-save" @click="saveSourceGroupRow(group)">保存</button>
+              <button class="mo-btn tiny" :disabled="index === 0" @click="moveSourceGroup(index, -1)">↑</button>
+              <button class="mo-btn tiny" :disabled="index === sourceGroupEntities.length - 1" @click="moveSourceGroup(index, 1)">↓</button>
+              <button class="mo-btn tiny danger" data-testid="source-group-remove" @click="removeSourceGroup(group)">删除</button>
+            </div>
+            <div class="mo-group-manage-row">
+              <input v-model="newSourceGroupName" class="mo-group-input" placeholder="新分组名" data-testid="source-group-new" @keyup.enter="createSourceGroup" />
+              <button class="mo-btn" data-testid="source-group-create" :disabled="!newSourceGroupName.trim()" @click="createSourceGroup">新建分组</button>
+            </div>
+            <p v-if="sourceGroupNotice" class="muted" data-testid="source-group-notice">{{ sourceGroupNotice }}</p>
+            <p class="muted">删除分组只把书源移回未分组，不删书源。</p>
+          </details>
           <div class="mo-source-bulk">
             <label class="mo-switch"><input type="checkbox" :checked="allPageSelected" @change="toggleSelectPage" />本页全选</label>
             <span class="muted">已选 {{ selectedCount }} 个</span>
             <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-enable" @click="batchSetEnabled(true)">批量启用</button>
             <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-disable" @click="batchSetEnabled(false)">批量禁用</button>
             <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-export" @click="exportSelectedSources">导出选中</button>
+            <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-explore-on" @click="batchSetExplore(true)">开启发现</button>
+            <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-explore-off" @click="batchSetExplore(false)">关闭发现</button>
             <span v-if="sourceMessage" class="muted" data-testid="source-message">{{ sourceMessage }}</span>
           </div>
           <div v-if="checkReport" class="mo-check-report" data-testid="source-check-report">
@@ -8704,6 +8962,7 @@ onMounted(async () => {
               <span v-else-if="source.enabledCookieJar" class="mo-tag soft">Cookie</span>
               <div class="mo-source-actions">
                 <button class="mo-btn tiny" :disabled="busy" title="导出为 Legado JSON" data-testid="source-export" @click="exportSource(source)">导出</button>
+                <button class="mo-btn tiny" :disabled="busy" title="系统分享或复制 JSON" data-testid="source-share" @click="shareSource(source)">分享</button>
                 <button class="mo-icon-btn" title="编辑" data-testid="source-edit" @click="beginEdit(source)">✎</button>
                 <button class="mo-icon-btn danger" title="删除" data-testid="source-delete" @click="removeSource(source)">✕</button>
               </div>
@@ -8713,6 +8972,23 @@ onMounted(async () => {
             <button class="mo-btn" :disabled="sourcePage <= 1" @click="sourcePage -= 1">上一页</button>
             <span class="muted">第 {{ sourcePage }} / {{ sourcePageCount }} 页</span>
             <button class="mo-btn" :disabled="sourcePage >= sourcePageCount" @click="sourcePage += 1">下一页</button>
+          </div>
+        </div>
+
+        <div v-if="qrOpen" class="mo-sheet-mask" data-testid="source-qr-mask" @click.self="closeQrImport()">
+          <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="扫码导入书源">
+            <div class="mo-sheet-head">
+              <h3>扫码导入</h3>
+              <button class="mo-icon-btn" data-testid="source-qr-close" @click="closeQrImport()">✕</button>
+            </div>
+            <video ref="qrVideo" class="mo-qr-video" muted playsinline data-testid="source-qr-video" />
+            <canvas ref="qrCanvas" class="mo-qr-canvas" />
+            <div class="mo-row">
+              <input ref="qrImageInput" type="file" accept="image/*" style="display: none" data-testid="source-qr-image-input" @change="onQrImagePicked" />
+              <button class="mo-btn" data-testid="source-qr-image" @click="qrImageInput?.click()">选二维码图片</button>
+              <span v-if="qrStatus" class="muted" data-testid="source-qr-status">{{ qrStatus }}</span>
+            </div>
+            <p class="muted">二维码里可以是书源 JSON，也可以是书源地址。</p>
           </div>
         </div>
 
@@ -13704,4 +13980,11 @@ textarea {
 .mo-sheet .mo-form-row { display: grid; gap: 4px; margin: 10px 0; }
 .mo-sheet .mo-form-row span { font-size: 12px; color: var(--muted); }
 .mo-sheet textarea { width: 100%; resize: vertical; }
+.mo-qr-video { width: 100%; max-height: 320px; background: #111; border-radius: 10px; object-fit: cover; }
+.mo-qr-canvas { display: none; }
+.mo-source-group-manager { margin: 10px 0; border-top: 1px solid var(--line); padding-top: 10px; }
+.mo-source-group-manager summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.mo-source-js { margin-top: 10px; }
+.mo-source-js summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.mo-source-js textarea { width: 100%; margin-top: 6px; }
 </style>

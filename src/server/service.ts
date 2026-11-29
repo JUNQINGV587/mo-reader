@@ -3031,6 +3031,79 @@ export class ReaderService extends TypertRemoteService {
     return this.listBookGroups()
   }
 
+  /** 书源分组：显式记录 + 只存在书源上的旧字符串，跟书架分组共用同一套纯逻辑。 */
+  async listSourceGroups() {
+    const db = this.requireDb()
+    const names = new Set<string>()
+    for (const [, value] of db.sources.entries()) {
+      const group = normalizeBookGroupName((value as Record<string, unknown>).bookSourceGroup)
+      if (group) names.add(group)
+    }
+    return { groups: mergeBookGroups([...db.sourceGroups.entries()].map(([, value]) => value), names) }
+  }
+
+  async saveSourceGroup(args: Args) {
+    const db = this.requireDb()
+    const name = normalizeBookGroupName(args?.name)
+    if (!name) throw new Error('分组名不能为空')
+    const id = typeof args?.id === 'string' && args.id.trim() ? args.id.trim() : name
+    const existing = db.sourceGroups.get(id) as Record<string, unknown> | undefined
+    const records = [...db.sourceGroups.entries()]
+    const duplicate = records.find(([, value]) => {
+      const group = normalizeBookGroup(value)
+      return group && group.name === name && group.id !== id
+    })
+    if (duplicate) throw new Error(`分组「${name}」已经存在`)
+    const oldName = existing ? normalizeBookGroupName(existing.name) : ''
+    if (oldName && oldName !== name) {
+      for (const [sourceId, value] of db.sources.entries()) {
+        const source = value as Record<string, unknown>
+        if (normalizeBookGroupName(source.bookSourceGroup) === oldName) {
+          await db.sources.put(sourceId, { ...source, bookSourceGroup: name })
+        }
+      }
+      await db.sourceGroups.delete(id)
+    }
+    const record = {
+      id: name,
+      name,
+      order: typeof args?.order === 'number' && Number.isFinite(args.order) ? Math.max(0, Math.trunc(args.order)) : existing ? Number(existing.order) || 0 : records.length,
+    }
+    await db.sourceGroups.put(name, record)
+    return this.listSourceGroups()
+  }
+
+  async removeSourceGroup(args: Args) {
+    const db = this.requireDb()
+    const id = stringArg(args, 'id')
+    const existing = db.sourceGroups.get(id) as Record<string, unknown> | undefined
+    if (!existing) throw new Error(`分组不存在：${id}`)
+    const name = normalizeBookGroupName(existing.name)
+    for (const [sourceId, value] of db.sources.entries()) {
+      const source = value as Record<string, unknown>
+      if (normalizeBookGroupName(source.bookSourceGroup) === name) {
+        await db.sources.put(sourceId, { ...source, bookSourceGroup: '' })
+      }
+    }
+    await db.sourceGroups.delete(id)
+    return this.listSourceGroups()
+  }
+
+  async reorderSourceGroups(args: Args) {
+    const db = this.requireDb()
+    const ids = Array.isArray(args?.ids) ? args.ids.filter((id): id is string => typeof id === 'string') : []
+    for (const [index, id] of ids.entries()) {
+      const existing = db.sourceGroups.get(id) as Record<string, unknown> | undefined
+      if (!existing) {
+        if (!id.trim()) continue
+        await db.sourceGroups.put(id, { id, name: id, order: index })
+        continue
+      }
+      await db.sourceGroups.put(id, { ...existing, order: index })
+    }
+    return this.listSourceGroups()
+  }
+
   /** 分组刷新策略给前端复用：禁刷/只更新已读的判断只写一处。 */
   groupAllowsRefresh(groupId: string, hasProgress: boolean) {
     const db = this.requireDb()
