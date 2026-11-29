@@ -77,7 +77,7 @@ export interface WebdavTransferHost {
   /** 当前（或指定）备份作业的产物；没有可上传的备份时抛可读错误。 */
   backupArtifact(jobId?: string): Promise<{ id: string; fileName: string; filePath: string; size: number }>
   /** 把下载好的临时文件交给本地导入（导入侧接管文件，不再复制）。 */
-  importFromFile(input: { fileName: string; filePath: string }): Promise<{ job: { id: string } }>
+  importFromFile(input: { fileName: string; filePath: string; password?: string }): Promise<{ job: { id: string } }>
 }
 
 function errorMessage(error: unknown): string {
@@ -104,6 +104,8 @@ export class WebdavTransferCoordinator {
   private readonly live = new Map<string, WebdavTransferJob>()
   private readonly runners = new Map<string, Promise<void>>()
   private readonly controllers = new Map<string, AbortController>()
+  /** 加密备份密码：只在内存里等下载完成，不写作业表。 */
+  private readonly downloadPasswords = new Map<string, string>()
   private readonly flushMs: number
   private lastPutAt = 0
 
@@ -144,7 +146,7 @@ export class WebdavTransferCoordinator {
   }
 
   /** 发起下载：先落临时文件，完成后交给导入协调器生成预览。 */
-  async startDownload(input: { fileName?: string } = {}): Promise<{ job: WebdavTransferJob }> {
+  async startDownload(input: { fileName?: string; password?: string } = {}): Promise<{ job: WebdavTransferJob }> {
     const db = this.host.db()
     try {
       await cleanupExpiredWebdavTransfers(db.jobs)
@@ -158,6 +160,7 @@ export class WebdavTransferCoordinator {
       return this.startDownload({ fileName: latest.fileName })
     }
     const job = this.createJob({ direction: 'download', fileName })
+    if (input.password) this.downloadPasswords.set(job.id, input.password)
     this.live.set(job.id, job)
     await this.put(job)
     this.launch(job.id, this.runDownload(job))
@@ -449,7 +452,11 @@ export class WebdavTransferCoordinator {
       job.bytes = info.size
       job.completed = info.size
       job.total = Math.max(job.total, info.size)
-      const started = await this.host.importFromFile({ fileName, filePath: tempFile })
+      const started = await this.host.importFromFile({
+        fileName,
+        filePath: tempFile,
+        password: this.downloadPasswords.get(job.id) ?? '',
+      })
       job.importJobId = started.job.id
       job.status = 'done'
       job.stage = 'done'
@@ -465,6 +472,7 @@ export class WebdavTransferCoordinator {
       await this.fail(job, error, config, cancelled, '取回失败')
     } finally {
       this.controllers.delete(job.id)
+      this.downloadPasswords.delete(job.id)
       this.live.delete(job.id)
     }
   }

@@ -7,6 +7,12 @@
  */
 
 import { withoutTtsSecrets } from './tts.js'
+import {
+  BACKUP_CIPHER_FILE,
+  BACKUP_CRYPTO_FILE,
+  decryptBackupBuffer,
+  parseBackupCryptoHeader,
+} from './backup-crypto.js'
 import { createHash } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import {
@@ -35,6 +41,8 @@ export const IMPORT_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 export const IMPORT_MAX_ENTRIES = 20000
 /** 上传的备份文件上限；远程调用以 base64 传输，再大内存不可控。 */
 export const IMPORT_MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
+/** 加密备份的密文是单个 zip 条目，允许到上传上限；解出的内层再按普通规则校验。 */
+export const IMPORT_MAX_CIPHER_BYTES = IMPORT_MAX_ARCHIVE_BYTES
 
 /** 导入来源。 */
 export type ImportKind = 'mo-reader-backup' | 'legado-backup' | 'shelf-json'
@@ -102,6 +110,13 @@ export interface ImportedThemeConfig {
   customThemes: Record<string, unknown>[]
 }
 
+export interface ImportedFont {
+  name: string
+  fileName: string
+  /** 字体二进制，base64；导入时再交给字体库校验并写盘。 */
+  dataBase64: string
+}
+
 export interface ImportedBackup {
   kind: ImportKind
   version: number | null
@@ -125,11 +140,17 @@ export interface ImportedBackup {
   warnings: string[]
   /** 备份里有、但这版暂不导入的数据文件。 */
   skippedSections: string[]
+  /** 自定义字体；旧备份没有这一项。 */
+  fonts?: ImportedFont[]
+  /** manifest 声明的未包含项。 */
+  notIncluded?: string[]
 }
 
 export interface BackupImportInput {
   data: Uint8Array | string
   fileName?: string
+  /** 加密备份的密码；未加密的备份不需要。 */
+  password?: string
 }
 
 /** 导入预览里的一类数据计数。 */
@@ -160,6 +181,10 @@ export interface BackupImportPreview {
   /** 实际会补进本机设置的字段（机器名，界面用 backupImportSettingLabel 显示）。 */
   settings: { added: string[]; skipped: number }
   covers: number
+  /** 备份里带的自定义字体数量；旧备份为 0。 */
+  fonts: number
+  /** manifest 声明的未包含项；界面据此说明「不是漏导，是本来就没带」。 */
+  notIncluded?: string[]
   warnings: string[]
 }
 
@@ -440,8 +465,9 @@ function validateZipEntries(entries: ZipEntry[]): void {
     if (!name.endsWith('/') && ((entry.externalAttrs >>> 16) & 0o170000) === 0o120000) {
       throw new Error(`备份里有符号链接：${rawName}`)
     }
-    if (entry.size > IMPORT_MAX_ENTRY_BYTES) {
-      throw new Error(`备份里的 ${name} 解压后超过单条目上限（64 MB）`)
+    const entryLimit = name === BACKUP_CIPHER_FILE ? IMPORT_MAX_CIPHER_BYTES : IMPORT_MAX_ENTRY_BYTES
+    if (entry.size > entryLimit) {
+      throw new Error(`备份里的 ${name} 解压后超过单条目上限（${Math.round(entryLimit / 1024 / 1024)} MB）`)
     }
     total += entry.size
     if (total > IMPORT_MAX_TOTAL_BYTES) {
@@ -685,6 +711,31 @@ function readMoReaderBackup(buffer: Buffer, entries: ZipEntry[]): ImportedBackup
     covers: {},
     warnings: [],
     skippedSections: [],
+    fonts: [],
+    notIncluded: Array.isArray(manifest.notIncluded) ? manifest.notIncluded.filter((item) => typeof item === 'string') : [],
+  }
+
+  // 字体按 fonts.json 的 entry 读二进制；缺文件只记 warning，不让整个备份失败。
+  const fontsEntry = byName.get('fonts.json')
+  if (fontsEntry) {
+    for (const item of recordsOf(readZipJson(buffer, fontsEntry))) {
+      const entry = text(item.entry)
+      const fileName = text(item.fileName)
+      const fontEntry = entry ? byName.get(entry) : undefined
+      if (!entry || !fontEntry) {
+        backup.warnings.push(`字体 ${fileName || entry || '未知'} 缺少文件，已跳过`)
+        continue
+      }
+      if (fontEntry.size > 20 * 1024 * 1024) {
+        backup.warnings.push(`字体 ${fileName || entry} 超过 20MB，已跳过`)
+        continue
+      }
+      backup.fonts!.push({
+        name: text(item.name) || fileName,
+        fileName,
+        dataBase64: extractZipEntry(buffer, fontEntry).toString('base64'),
+      })
+    }
   }
 
   // 封面只认清单声明的、且书目里存在的；单张仍受 2 MB 上限约束。
@@ -889,8 +940,37 @@ export function parseBackupImport(input: BackupImportInput): ImportedBackup {
 
   const entries = readZipEntries(raw)
   validateZipEntries(entries)
-  const hasManifest = entries.some((entry) => entry.name.replace(/\\/g, '/') === BACKUP_MANIFEST_FILE)
-  return hasManifest ? readMoReaderBackup(raw, entries) : readLegadoBackup(raw, entries)
+  const byName = new Map<string, ZipEntry>()
+  for (const entry of entries) byName.set(entry.name.replace(/\\/g, '/'), entry)
+  const manifestEntry = byName.get(BACKUP_MANIFEST_FILE)
+  if (manifestEntry) {
+    const parsed = parseBackupManifest(readZipJson(raw, manifestEntry))
+    if (parsed.ok && parsed.manifest.encrypted) {
+      return readEncryptedBackup(raw, byName, input.password ?? '')
+    }
+    return readMoReaderBackup(raw, entries)
+  }
+  return readLegadoBackup(raw, entries)
+}
+
+/** 加密备份：manifest 只是明文封面，真正的数据在 backup.enc 里。 */
+function readEncryptedBackup(outer: Buffer, byName: Map<string, ZipEntry>, password: string): ImportedBackup {
+  const cryptoEntry = byName.get(BACKUP_CRYPTO_FILE)
+  const cipherEntry = byName.get(BACKUP_CIPHER_FILE)
+  if (!cryptoEntry || !cipherEntry) throw new Error('加密备份缺少 crypto.json 或 backup.enc，文件不完整')
+  const header = parseBackupCryptoHeader(readZipJson(outer, cryptoEntry))
+  const ciphertext = extractZipEntry(outer, cipherEntry)
+  const inner = decryptBackupBuffer(ciphertext, password, header)
+  const innerEntries = readZipEntries(inner)
+  validateZipEntries(innerEntries)
+  const innerManifest = innerEntries.find(
+    (entry) => entry.name.replace(/\\/g, '/') === BACKUP_MANIFEST_FILE,
+  )
+  if (!innerManifest) throw new Error('加密备份里缺少 manifest.json')
+  const parsed = parseBackupManifest(readZipJson(inner, innerManifest))
+  if (!parsed.ok) throw new Error(parsed.error)
+  if (parsed.manifest.encrypted) throw new Error('加密备份嵌套层数过多')
+  return readMoReaderBackup(inner, innerEntries)
 }
 
 function bookRecordFields(book: ImportedBook, base: Record<string, unknown>): Record<string, unknown> {
@@ -957,6 +1037,8 @@ export function mergeBackupImport(input: BackupImportMergeInput): BackupImportPl
     themes: { total: backup.themes?.customThemes.length ?? 0, added: 0, skipped: 0 },
     settings: { added: [], skipped: 0 },
     covers: 0,
+    fonts: backup.fonts?.length ?? 0,
+    notIncluded: backup.notIncluded ?? [],
     warnings,
   }
 

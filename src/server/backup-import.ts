@@ -21,6 +21,7 @@ import {
   type BackupImportPreview,
   type ImportedBackup,
 } from '../core/reader/backup-import.js'
+import { saveCustomFont } from './fonts.js'
 import type { JobStatus } from './download.js'
 import { ensureExportRoot, exportRoot } from './exports.js'
 
@@ -82,6 +83,8 @@ interface UploadSession {
   expectedBytes: number
   received: number
   nextIndex: number
+  /** 加密备份密码：只在内存里，传完/失败即丢。 */
+  password: string
 }
 
 function errorMessage(error: unknown): string {
@@ -207,7 +210,7 @@ export class BackupImportCoordinator {
   }
 
   /** 上传一个备份并生成预览；返回后作业先排队，等 waitIdle()/轮询到 paused 即预览就绪。 */
-  async start(input: { fileName?: string; dataBase64: string }): Promise<{ job: BackupImportJob }> {
+  async start(input: { fileName?: string; dataBase64: string; password?: string }): Promise<{ job: BackupImportJob }> {
     const db = this.host.db()
     try {
       await cleanupExpiredBackupImports(db.jobs)
@@ -226,7 +229,7 @@ export class BackupImportCoordinator {
    * 从磁盘上的备份文件发起导入（#133 下载后走这里）：文件先移进导入自己的临时目录，
    * 之后的校验、预览、确认与回滚和本地上传完全同一条通路。
    */
-  async startFromFile(input: { fileName?: string; filePath: string }): Promise<{ job: BackupImportJob }> {
+  async startFromFile(input: { fileName?: string; filePath: string; password?: string }): Promise<{ job: BackupImportJob }> {
     const db = this.host.db()
     try {
       await cleanupExpiredBackupImports(db.jobs)
@@ -250,7 +253,7 @@ export class BackupImportCoordinator {
     }
     this.live.set(job.id, job)
     await this.put(job)
-    this.launchPreview(job, { fileName: job.fileName, sourcePath: target })
+    this.launchPreview(job, { fileName: job.fileName, sourcePath: target, password: input.password })
     return { job: { ...job } }
   }
 
@@ -258,7 +261,7 @@ export class BackupImportCoordinator {
    * 分块上传第一步（#137）：建作业和空文件，返回作业 id。之后每块只落盘，
    * 内存里始终只有一个分块，不再拼整包 base64。
    */
-  async beginUpload(input: { fileName?: string; size?: number }): Promise<{ job: BackupImportJob }> {
+  async beginUpload(input: { fileName?: string; size?: number; password?: string }): Promise<{ job: BackupImportJob }> {
     const db = this.host.db()
     try {
       await cleanupExpiredBackupImports(db.jobs)
@@ -284,6 +287,7 @@ export class BackupImportCoordinator {
       expectedBytes: size,
       received: 0,
       nextIndex: 0,
+      password: typeof input.password === 'string' ? input.password : '',
     })
     this.live.set(job.id, job)
     await this.put(job)
@@ -363,7 +367,7 @@ export class BackupImportCoordinator {
     job.stage = 'queued'
     job.stageText = '读取备份文件'
     await this.put(job)
-    this.launchPreview(job, { fileName: job.fileName, sourcePath: upload.filePath })
+    this.launchPreview(job, { fileName: job.fileName, sourcePath: upload.filePath, password: upload.password })
     return { job: { ...job } }
   }
 
@@ -511,7 +515,7 @@ export class BackupImportCoordinator {
 
   private launchPreview(
     job: BackupImportJob,
-    input: { fileName?: string; dataBase64?: string; sourcePath?: string },
+    input: { fileName?: string; dataBase64?: string; sourcePath?: string; password?: string },
   ): void {
     const abort = new AbortController()
     const runner = this.runPreview(job, input, abort).finally(() => {
@@ -524,7 +528,7 @@ export class BackupImportCoordinator {
 
   private async runPreview(
     job: BackupImportJob,
-    input: { fileName?: string; dataBase64?: string; sourcePath?: string },
+    input: { fileName?: string; dataBase64?: string; sourcePath?: string; password?: string },
     abort: AbortController,
   ): Promise<void> {
     const tempDir = backupImportTempDir(job.id)
@@ -547,7 +551,7 @@ export class BackupImportCoordinator {
         await writeFile(join(tempDir, UPLOAD_FILE), data)
       }
       if (abort.signal.aborted) throw new Error('已取消')
-      const backup = parseBackupImport({ data, fileName: job.fileName })
+      const backup = parseBackupImport({ data, fileName: job.fileName, password: input.password })
       job.importKind = backup.kind
       job.stage = 'preview'
       job.stageText = '生成导入预览'
@@ -594,6 +598,15 @@ export class BackupImportCoordinator {
       for (const operation of session.plan.operations) {
         this.assertRunning(job, session.abort.signal)
         await this.applyOperation(job, operation, undo)
+      }
+      // 字体不在表里，走字体库的校验/去重；坏字体只记提示，不让整包倒回。
+      for (const font of session.backup.fonts ?? []) {
+        this.assertRunning(job, session.abort.signal)
+        try {
+          await saveCustomFont(font.fileName, Buffer.from(font.dataBase64, 'base64'))
+        } catch (error) {
+          job.warnings.push(`字体 ${font.name || font.fileName} 未能导入：${errorMessage(error)}`)
+        }
       }
       if (session.plan.settings) {
         this.assertRunning(job, session.abort.signal)

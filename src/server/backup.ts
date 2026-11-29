@@ -12,16 +12,26 @@
 import { withoutTtsSecrets } from '../core/reader/tts.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, open, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
+import { extname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { Readable } from 'node:stream'
 import JSZip from 'jszip'
+import {
+  BACKUP_CIPHER_FILE,
+  BACKUP_CRYPTO_FILE,
+  backupPasswordError,
+  encryptBackupFile,
+  normalizeBackupPassword,
+} from '../core/reader/backup-crypto.js'
 import {
   BACKUP_COVERS_DIR,
   BACKUP_MANIFEST_FILE,
   BACKUP_MAX_COVER_BYTES,
   BACKUP_MAX_COVERS_TOTAL_BYTES,
+  BACKUP_FONT_MANIFEST,
+  BACKUP_FONTS_DIR,
+  BACKUP_MAX_FONTS_TOTAL_BYTES,
   BACKUP_SECTION_FILES,
   BACKUP_TOKEN_TTL_MS,
   backupCoverEntry,
@@ -34,6 +44,7 @@ import {
   type BackupSectionCounts,
 } from '../core/reader/backup.js'
 import { VERSION } from '../core/version.js'
+import { listCustomFonts, readCustomFont } from './fonts.js'
 import type { EpubCover } from './epub-export.js'
 import type { JobStatus } from './download.js'
 import { ensureExportRoot, exportRoot, isArtifactFileName } from './exports.js'
@@ -194,6 +205,8 @@ export class BackupCoordinator {
   private readonly live = new Map<string, BackupJob>()
   private readonly runners = new Map<string, Promise<void>>()
   private readonly aborts = new Map<string, AbortController>()
+  /** 只活在内存里：密码不写 jobs 表，作业结束即丢。 */
+  private readonly passwords = new Map<string, string>()
   private readonly flushMs: number
   private lastPutAt = 0
   private lastPutJob: BackupJob | null = null
@@ -205,10 +218,16 @@ export class BackupCoordinator {
   }
 
   /** 开始一次备份；已有进行中的备份时返回 existing，不重复开工。 */
-  async start(input: { light?: boolean } = {}): Promise<{ job: BackupJob; existing: boolean }> {
+  async start(input: { light?: boolean; password?: string } = {}): Promise<{ job: BackupJob; existing: boolean }> {
     const db = this.host.db()
     const active = this.findActive()
     if (active) return { job: { ...active }, existing: true }
+    const password = normalizeBackupPassword(input.password)
+    const passwordError = backupPasswordError(password)
+    if (passwordError) throw new Error(passwordError)
+    if (!password && (await sourcesHaveSecrets(db))) {
+      throw new Error('书源里有登录 Cookie，请设置备份密码后再导出')
+    }
     try {
       await cleanupExpiredBackups(db.jobs)
     } catch {
@@ -225,7 +244,7 @@ export class BackupCoordinator {
       light,
       stage: 'prepare',
       stageText: '准备数据',
-      total: backupSectionsFor(light).length + (light ? 0 : 1) + 2,
+      total: backupSectionsFor(light).length + (light ? 0 : 2) + 2,
       completed: 0,
       failed: 0,
       skipped: 0,
@@ -240,6 +259,7 @@ export class BackupCoordinator {
       createdAt: now,
       updatedAt: now,
     }
+    if (password) this.passwords.set(job.id, password)
     this.live.set(job.id, job)
     await this.put(job)
     this.launch(job)
@@ -283,6 +303,7 @@ export class BackupCoordinator {
   async cancel(id: string): Promise<{ job: BackupJob }> {
     const job = await this.requireJob(id)
     if (isActiveStatus(job.status)) {
+      this.passwords.delete(job.id)
       job.status = 'cancelled'
       job.stage = 'cancelled'
       job.stageText = '已取消'
@@ -330,6 +351,7 @@ export class BackupCoordinator {
     }
     await this.waitIdle()
     for (const job of pending) await this.removePartial(job.id)
+    this.passwords.clear()
     this.tickets.clear()
     this.live.clear()
     this.runners.clear()
@@ -385,6 +407,7 @@ export class BackupCoordinator {
     const tempDir = backupTempDir(job.id)
     const counts: BackupSectionCounts = {}
     let files: string[] = []
+    const fonts = { total: 0, bytes: 0, skipped: 0 }
     const covers: BackupCoverSummary = {
       total: 0,
       bytes: 0,
@@ -423,6 +446,12 @@ export class BackupCoordinator {
         await this.collectCovers(job, db, tempDir, covers, files)
         job.completed += 1
         await this.progress(job, true)
+        this.assertRunning(job)
+        job.stage = 'fonts'
+        job.stageText = '打包自定义字体'
+        await this.collectFonts(job, tempDir, fonts, files)
+        job.completed += 1
+        await this.progress(job, true)
       }
       this.assertRunning(job)
       job.stage = 'manifest'
@@ -432,6 +461,7 @@ export class BackupCoordinator {
         light: job.light,
         counts,
         covers,
+        fonts,
         files: [BACKUP_MANIFEST_FILE, ...files],
       })
       await writeText(join(tempDir, BACKUP_MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`)
@@ -447,7 +477,31 @@ export class BackupCoordinator {
       const root = await ensureExportRoot()
       const relative = backupArtifactName(job.id)
       const output = join(root, relative)
-      await this.pack(tempDir, files, output, job, abort.signal)
+      const password = this.passwords.get(job.id) ?? ''
+      this.passwords.delete(job.id)
+      if (password) {
+        // 先打内层完整 zip，再整包加密，最后用外层 zip 装 crypto.json 与密文；
+        // 这样文件扩展名仍是 .zip，旧版导入也能从 manifest 看出「这是加密备份」。
+        const inner = join(tempDir, 'inner.zip')
+        await this.pack(tempDir, files, inner, job, abort.signal)
+        const encrypted = join(tempDir, 'backup.enc')
+        const header = await encryptBackupFile(inner, encrypted, password)
+        const outerDir = join(tempDir, 'encrypted')
+        await mkdir(outerDir, { recursive: true })
+        const outerFiles = [BACKUP_MANIFEST_FILE, BACKUP_CRYPTO_FILE, BACKUP_CIPHER_FILE]
+        const outerManifest = {
+          ...manifest,
+          encrypted: true,
+          files: outerFiles,
+        }
+        await writeText(join(outerDir, BACKUP_MANIFEST_FILE), `${JSON.stringify(outerManifest, null, 2)}\n`)
+        await writeText(join(outerDir, BACKUP_CRYPTO_FILE), `${JSON.stringify(header, null, 2)}\n`)
+        await rename(encrypted, join(outerDir, BACKUP_CIPHER_FILE))
+        await this.pack(outerDir, outerFiles, output, job, abort.signal)
+        await rm(inner, { force: true })
+      } else {
+        await this.pack(tempDir, files, output, job, abort.signal)
+      }
       const info = await stat(output)
       this.assertRunning(job)
       // 压缩阶段也占一格进度：打包完成前不显示 100%。
@@ -535,12 +589,47 @@ export class BackupCoordinator {
         return Array.isArray(rules) ? rules : []
       },
       dictRule: () => recordsOf(db.dictRules),
-      rssSource: async () => (await subscriptions()).filter((record) => Boolean(record.sourceUrl)),
-      subscription: async () => (await subscriptions()).filter((record) => !record.sourceUrl),
+      rssSource: async () => stripRssContent((await subscriptions()).filter((record) => Boolean(record.sourceUrl))),
+      subscription: async () => stripRssContent((await subscriptions()).filter((record) => !record.sourceUrl)),
     }
     const picked: Record<string, () => Promise<any[]>> = {}
     for (const section of sections) picked[section] = all[section]
     return picked as Record<BackupSection, () => Promise<any[]>>
+  }
+
+  /** 字体二进制按内容 hash 命名；同名不会冲突，恢复时字体库自己去重。 */
+  private async collectFonts(
+    job: BackupJob,
+    tempDir: string,
+    summary: { total: number; bytes: number; skipped: number },
+    files: string[],
+  ): Promise<void> {
+    const fonts = await listCustomFonts().catch(() => [])
+    if (fonts.length === 0) return
+    const fontsDir = join(tempDir, BACKUP_FONTS_DIR)
+    await mkdir(fontsDir, { recursive: true })
+    const records: Record<string, unknown>[] = []
+    for (const font of fonts) {
+      this.assertRunning(job)
+      try {
+        const { data } = await readCustomFont(font.id)
+        if (data.length > 20 * 1024 * 1024 || summary.bytes + data.length > BACKUP_MAX_FONTS_TOTAL_BYTES) {
+          summary.skipped += 1
+          continue
+        }
+        const extension = extname(font.fileName) || `.${font.format === 'opentype' ? 'otf' : 'ttf'}`
+        const entry = `${BACKUP_FONTS_DIR}/${font.id}${extension}`
+        await writeBuffer(join(fontsDir, `${font.id}${extension}`), data)
+        files.push(entry)
+        records.push({ ...font, entry })
+        summary.total += 1
+        summary.bytes += data.length
+      } catch {
+        summary.skipped += 1
+      }
+    }
+    await writeJsonArray(join(tempDir, BACKUP_FONT_MANIFEST), records)
+    if (records.length > 0) files.push(BACKUP_FONT_MANIFEST)
   }
 
   private async collectCovers(
@@ -627,6 +716,30 @@ async function recordsOf(table: any): Promise<any[]> {
   }
   if (typeof table.values === 'function') return [...(await table.values())]
   return []
+}
+
+/** 订阅正文是缓存，不进备份；已读/收藏/抓取时间保留，恢复后列表仍完整。 */
+function stripRssContent(records: any[]): any[] {
+  return records.map((record) => {
+    if (!Array.isArray(record?.articles)) return record
+    return {
+      ...record,
+      articles: record.articles.map((article: any) => {
+        if (!article || typeof article !== 'object') return article
+        const { content: _content, contentFetchedAt, ...rest } = article
+        return { ...rest, ...(contentFetchedAt ? { contentFetchedAt } : {}) }
+      }),
+    }
+  })
+}
+
+/** 书源里的 Cookie 属于登录凭据：不带密码的备份包可能被拷走，必须拦住。 */
+async function sourcesHaveSecrets(db: any): Promise<boolean> {
+  const sources = await recordsOf(db.sources)
+  return sources.some((source) => {
+    const cookie = typeof source?.cookie === 'string' ? source.cookie.trim() : ''
+    return cookie.length > 0
+  })
 }
 
 async function writeJsonArray(path: string, items: any[]): Promise<void> {

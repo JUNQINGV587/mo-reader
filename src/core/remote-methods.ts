@@ -47,6 +47,7 @@ export const REMOTE_METHODS = Object.freeze([
   'exportBook',
   'startExport',
   'getExportDownload',
+  'uploadExportToWebdav',
   'startBackup',
   'previewBackupImport',
   'beginBackupImportUpload',

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { Service } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { stat } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { VERSION } from '../core/version.js'
 import { bookSourceStorageKey as sourceKey } from '../core/reader/storage-key.js'
@@ -2231,6 +2232,40 @@ export class ReaderService extends TypertRemoteService {
     }
   }
 
+  /**
+   * 把已完成的 TXT/EPUB/PDF 成品直接 PUT 到 WebDAV（#171）。
+   * 远端同名文件不覆盖：先让用户改名或自己清理，避免把旧成品冲掉。
+   */
+  async uploadExportToWebdav(args: Args) {
+    const jobId = stringArg(args, 'jobId')
+    const record = this.requireDb().jobs.get(jobId) as Record<string, unknown> | undefined
+    if (!record || record.kind !== EXPORT_KIND) throw new Error('作业不存在')
+    if (record.status !== 'done') throw new Error('导出尚未完成')
+    const filePath = String(record.filePath ?? '')
+    if (!filePath || !(await exportArtifactExists(filePath))) throw new Error('导出文件已过期，请重新导出')
+    const config = normalizeWebdavConfig(this.requireDb().settings.get())
+    if (!config.url) throw new Error('还没配置 WebDAV，请先填写地址并保存')
+    const format = String(record.format ?? 'txt')
+    const contentType = format === 'pdf' ? 'application/pdf' : format === 'epub' ? 'application/epub+zip' : 'text/plain'
+    const rawName = String(record.fileName || `mo-reader.${format}`).replace(/[\\/]/g, '_').slice(0, 120)
+    const client = this.webdavClient(config)
+    await client.prepareDirectory()
+    const remoteUrl = client.fileUrl(rawName)
+    const head = await client.headFile(remoteUrl)
+    if (head.status === 200 || head.status === 204) {
+      throw new Error(`远端已有同名文件：${rawName}，请先改名或删除`)
+    }
+    const info = await stat(join(exportRoot(), filePath))
+    const response = await client.send('PUT', remoteUrl, {
+      headers: { 'Content-Type': contentType, 'Content-Length': String(info.size) },
+      body: createReadStream(join(exportRoot(), filePath)),
+    })
+    if (response.status !== 200 && response.status !== 201 && response.status !== 204) {
+      throw new Error(`上传成品失败：HTTP ${response.status}`)
+    }
+    return { fileName: rawName, bytes: info.size }
+  }
+
   /** 失败章节完整清单的受保护下载地址；只有失败数超过界面展示上限时才存在。 */
   async getExportFailedDownload(args: Args) {
     const jobId = stringArg(args, 'jobId')
@@ -2246,7 +2281,8 @@ export class ReaderService extends TypertRemoteService {
 
   /** 发起整包备份；light=true 只导书目与进度。已有进行中的备份时返回 existing。 */
   async startBackup(args: Args) {
-    return this.backupManager().start({ light: args?.light === true })
+    const password = typeof args?.password === 'string' ? args.password : ''
+    return this.backupManager().start({ light: args?.light === true, password })
   }
 
   /** 上传备份文件并生成导入预览（#132）；预览阶段不写任何业务数据。 */
@@ -2254,13 +2290,15 @@ export class ReaderService extends TypertRemoteService {
     const dataBase64 = typeof args?.dataBase64 === 'string' ? args.dataBase64 : ''
     if (!dataBase64) throw new Error('没有选择备份文件')
     const fileName = typeof args?.fileName === 'string' ? args.fileName.trim() : ''
-    return this.backupImportManager().start({ fileName, dataBase64 })
+    const password = typeof args?.password === 'string' ? args.password : ''
+    return this.backupImportManager().start({ fileName, dataBase64, password })
   }
 
   /** 分块上传第一步（#137）：建导入作业并返回 id，之后按块追加，不再整包 base64。 */
   async beginBackupImportUpload(args: Args) {
     const fileName = typeof args?.fileName === 'string' ? args.fileName.trim() : ''
-    return this.backupImportManager().beginUpload({ fileName, size: Number(args?.size) })
+    const password = typeof args?.password === 'string' ? args.password : ''
+    return this.backupImportManager().beginUpload({ fileName, size: Number(args?.size), password })
   }
 
   /** 分块上传：index 从 0 递增，单块 ≤ 4 MB；越界、乱序、超量都报可读错误。 */
@@ -2338,7 +2376,8 @@ export class ReaderService extends TypertRemoteService {
   /** 从 WebDAV 取回备份；取回后先预览，确认前不写库。 */
   async downloadBackupFromWebdav(args: Args) {
     const fileName = typeof args?.fileName === 'string' ? args.fileName.trim() : ''
-    return this.webdavTransferManager().startDownload({ fileName })
+    const password = typeof args?.password === 'string' ? args.password : ''
+    return this.webdavTransferManager().startDownload({ fileName, password })
   }
 
   async cancelBackupJob(args: Args) {

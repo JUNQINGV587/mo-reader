@@ -10,6 +10,7 @@ process.env.MO_READER_EXPORT_ROOT = EXPORT_ROOT
 
 const { ReaderService } = await import('../dist/server/service.js')
 const { BACKUP_TOKEN_TTL_MS } = await import('../dist/core/reader/backup.js')
+const { parseBackupImport } = await import('../dist/core/reader/backup-import.js')
 
 /**
  * 整包备份（#130）的服务端测试：假数据表 + 临时导出目录，不联网、不起端口。
@@ -73,10 +74,12 @@ function seedBooks() {
 
 async function makeService(overrides = {}) {
   const books = fakeTable(overrides.books ?? seedBooks())
-  const sources = fakeTable([
-    { id: 'src-a', bookSourceUrl: 'https://a.example', bookSourceName: '源 A' },
-    { id: 'src-b', bookSourceUrl: 'https://b.example', bookSourceName: '源 B' },
-  ])
+  const sources =
+    overrides.sources ??
+    fakeTable([
+      { id: 'src-a', bookSourceUrl: 'https://a.example', bookSourceName: '源 A' },
+      { id: 'src-b', bookSourceUrl: 'https://b.example', bookSourceName: '源 B' },
+    ])
   const db = {
     books,
     chapters: fakeTable(),
@@ -147,6 +150,83 @@ async function readZip(job) {
   return { zip, names }
 }
 
+test('自定义字体随完整备份导出，导入后写回字体库', async () => {
+  const fontRoot = await mkdtemp(join(tmpdir(), 'mo-reader-fonts-'))
+  process.env.MO_READER_FONT_ROOT = fontRoot
+  const { saveCustomFont, listCustomFonts } = await import('../dist/server/fonts.js')
+  const fontBytes = Buffer.concat([Buffer.from('true'), Buffer.alloc(64, 1)])
+  await saveCustomFont('测试字体.ttf', fontBytes)
+
+  const { service } = await makeService()
+  const started = await service.startBackup({})
+  await service.waitForBackups()
+  const { job } = await service.getBackupJob({ jobId: started.job.id })
+  const data = await readFile(join(EXPORT_ROOT, job.filePath))
+  const zip = await JSZip.loadAsync(data)
+  const names = Object.keys(zip.files).filter((name) => !zip.files[name].dir)
+  assert.ok(names.includes('fonts.json'))
+  assert.ok(names.some((name) => /^fonts\/font-[a-f0-9]{24}\.ttf$/.test(name)))
+  const backup = parseBackupImport({ data })
+  assert.equal(backup.fonts.length, 1)
+  assert.equal(backup.fonts[0].name, '测试字体')
+
+  // 清空字体库后再导入，证明字体确实从备份恢复，而不是本机原有。
+  await rm(fontRoot, { recursive: true, force: true })
+  const target = await mkdtemp(join(tmpdir(), 'mo-reader-fonts-'))
+  process.env.MO_READER_FONT_ROOT = target
+  const fresh = await makeService()
+  const preview = await fresh.service.previewBackupImport({
+    fileName: job.fileName,
+    dataBase64: data.toString('base64'),
+    password: '',
+  })
+  await fresh.service.waitForBackupImports()
+  const previewJob = await fresh.service.getBackupJob({ jobId: preview.job.id })
+  assert.equal(previewJob.job.status, 'paused')
+  assert.equal(previewJob.job.preview.fonts, 1)
+  await fresh.service.applyBackupImport({ jobId: preview.job.id })
+  const fonts = await listCustomFonts()
+  assert.equal(fonts.length, 1)
+  assert.equal(fonts[0].name, '测试字体')
+  await rm(target, { recursive: true, force: true })
+  await rm(fontRoot, { recursive: true, force: true })
+})
+
+test('加密备份：外层是 zip、内层需密码，错误密码给可读原因', async () => {
+  const { service } = await makeService()
+  const started = await service.startBackup({ password: 'pass-1234' })
+  await service.waitForBackups()
+  const { job } = await service.getBackupJob({ jobId: started.job.id })
+  assert.equal(job.status, 'done')
+  const data = await readFile(join(EXPORT_ROOT, job.filePath))
+  const zip = await JSZip.loadAsync(data)
+  const names = Object.keys(zip.files).filter((name) => !zip.files[name].dir).sort()
+  assert.deepEqual(names, ['backup.enc', 'crypto.json', 'manifest.json'])
+  const manifest = JSON.parse(await zip.file('manifest.json').async('string'))
+  assert.equal(manifest.encrypted, true)
+  assert.ok(manifest.notIncluded.includes('自动任务（功能尚未实现）'))
+  assert.throws(
+    () => parseBackupImport({ data, password: 'wrong-pass' }),
+    /密码不对，无法解密备份/,
+  )
+  assert.throws(() => parseBackupImport({ data }), /请输入导出时设置的密码/)
+  const backup = parseBackupImport({ data, password: 'pass-1234' })
+  assert.equal(backup.kind, 'mo-reader-backup')
+  assert.equal(backup.books.length, 3)
+  assert.equal(backup.fonts.length, 0)
+})
+
+test('书源含 Cookie 时拒绝无密码备份，设了密码才放行', async () => {
+  const { service } = await makeService({
+    sources: fakeTable([{ id: 'src-login', bookSourceName: '登录源', cookie: 'sid=secret' }]),
+  })
+  await assert.rejects(() => service.startBackup({}), /书源里有登录 Cookie/)
+  const started = await service.startBackup({ password: 'pass-1234' })
+  await service.waitForBackups()
+  const { job } = await service.getBackupJob({ jobId: started.job.id })
+  assert.equal(job.status, 'done')
+})
+
 test.after(async () => {
   await rm(EXPORT_ROOT, { recursive: true, force: true })
 })
@@ -162,8 +242,8 @@ test('整包备份：zip 含 manifest 与全部数据文件、封面按约定命
   assert.equal(job.kind, 'backup')
   assert.match(job.fileName, /^mo-reader-backup-\d{4}-\d{2}-\d{2}\.zip$/)
   assert.equal(job.completed, job.total)
-  // 13 类数据 + 封面 + 清单 + 压缩；压缩完成前不显示 100%。
-  assert.equal(job.total, 16)
+  // 13 类数据 + 封面 + 字体 + 清单 + 压缩；压缩完成前不显示 100%。
+  assert.equal(job.total, 17)
   assert.ok(job.bytes > 0)
 
   const { zip, names } = await readZip(job)

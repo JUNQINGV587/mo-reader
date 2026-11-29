@@ -22,6 +22,11 @@ export const BACKUP_TOKEN_TTL_MS = 10 * 60 * 1000
 export const BACKUP_MANIFEST_FILE = 'manifest.json'
 /** 封面目录名。 */
 export const BACKUP_COVERS_DIR = 'covers'
+/** 自定义字体目录与清单；字体文件按内容 hash 命名。 */
+export const BACKUP_FONTS_DIR = 'fonts'
+export const BACKUP_FONT_MANIFEST = 'fonts.json'
+export const BACKUP_MAX_FONT_BYTES = 20 * 1024 * 1024
+export const BACKUP_MAX_FONTS_TOTAL_BYTES = 100 * 1024 * 1024
 
 /** 备份里的数据文件；顺序即打包与 manifest 里的文件顺序。 */
 export const FULL_BACKUP_SECTIONS = [
@@ -85,11 +90,17 @@ export interface BackupManifest {
   app: { name: string; version: string }
   /** true 表示轻量备份，只有书目与进度。 */
   light: boolean
+  /** 自定义字体汇总；旧备份没有这一项。 */
+  fonts?: { total: number; bytes: number; skipped: number }
   /** 每类数据条数；轻量备份只列实际导出的两类。 */
   counts: BackupSectionCounts
   covers: BackupCoverSummary
   /** zip 里的文件名（含 manifest 与封面），导入端可据此判断缺了哪些文件。 */
   files: string[]
+  /** true 表示数据文件都在 backup.enc 里，manifest 本身仍是明文。 */
+  encrypted?: boolean
+  /** 这次备份明确没有包含的数据；界面直接展示，避免用户以为「备份了全部」。 */
+  notIncluded?: string[]
 }
 
 export interface BackupManifestInput {
@@ -97,8 +108,11 @@ export interface BackupManifestInput {
   appVersion: string
   light: boolean
   counts: BackupSectionCounts
+  fonts?: { total?: number; bytes?: number; skipped?: number }
   covers?: Partial<BackupCoverSummary>
   files: string[]
+  encrypted?: boolean
+  notIncluded?: string[]
 }
 
 export type BackupManifestParseResult =
@@ -111,6 +125,12 @@ export function backupFileName(now: Date = new Date()): string {
   const month = String(now.getMonth() + 1).padStart(2, '0')
   const day = String(now.getDate()).padStart(2, '0')
   return `${BACKUP_FILE_PREFIX}-${year}-${month}-${day}.zip`
+}
+
+/** 完整备份明确不带走的运行数据；功能上线后在这里改说明，而不是假装全能导。 */
+export function defaultNotIncluded(light: boolean): string[] {
+  if (light) return ['章节正文', '在线缓存与媒体', '自定义字体', '自动任务', '背景图']
+  return ['章节正文', '在线缓存与媒体', '自动任务（功能尚未实现）', '背景图（功能尚未实现）']
 }
 
 /** 某次备份包含哪些数据文件；轻量备份只含书目与进度。 */
@@ -136,6 +156,15 @@ export function buildBackupManifest(input: BackupManifestInput): BackupManifest 
     exportedAt: input.exportedAt ?? new Date().toISOString(),
     app: { name: '墨读', version: input.appVersion },
     light: input.light,
+    ...(input.fonts
+      ? {
+          fonts: {
+            total: Math.max(0, Math.trunc(Number(input.fonts.total ?? 0))),
+            bytes: Math.max(0, Math.trunc(Number(input.fonts.bytes ?? 0))),
+            skipped: Math.max(0, Math.trunc(Number(input.fonts.skipped ?? 0))),
+          },
+        }
+      : {}),
     counts,
     covers: {
       total: Math.max(0, Math.trunc(Number(covers.total ?? 0))),
@@ -145,6 +174,10 @@ export function buildBackupManifest(input: BackupManifestInput): BackupManifest 
       maxTotalBytes: Number(covers.maxTotalBytes ?? BACKUP_MAX_COVERS_TOTAL_BYTES),
     },
     files: input.files.filter((name) => typeof name === 'string' && name.length > 0),
+    ...(input.encrypted ? { encrypted: true } : {}),
+    notIncluded: (input.notIncluded ?? defaultNotIncluded(input.light)).filter(
+      (item) => typeof item === 'string' && item.length > 0,
+    ),
   }
 }
 

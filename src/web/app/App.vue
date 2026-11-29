@@ -1321,6 +1321,7 @@ const exportFailedDownload = ref<{ url: string; fileName: string } | null>(null)
 /** PDF 导出用的中文字体 id；空值交给服务端提示「请先上传中文字体」。 */
 const exportFontId = ref('')
 const exportMessage = ref('')
+const exportWebdavMessage = ref('')
 let exportTimer: ReturnType<typeof setInterval> | null = null
 
 function isExportRunning(job: any) {
@@ -1387,6 +1388,21 @@ function syncExportTimer() {
 /** 导出收尾的两种终态：只有它们才有可下载的东西（产物或失败清单）。 */
 function isExportFinished(job: any): boolean {
   return job?.status === 'done' || job?.status === 'failed'
+}
+
+async function uploadExportToWebdav() {
+  const job = exportJob.value
+  if (!job?.id || exportBusy.value) return
+  exportBusy.value = true
+  exportWebdavMessage.value = ''
+  try {
+    const result: any = await call('uploadExportToWebdav', { jobId: job.id })
+    exportWebdavMessage.value = `已上传到 WebDAV：${result?.fileName ?? ''}`
+  } catch (error) {
+    exportWebdavMessage.value = errorText(error)
+  } finally {
+    exportBusy.value = false
+  }
 }
 
 async function loadExportDownload() {
@@ -1518,6 +1534,9 @@ async function cancelExport() {
 const backupJob = ref<any>(null)
 const backupBusy = ref(false)
 const backupMessage = ref('')
+/** 加密备份密码：只随本次请求发给服务端，不写进设置。 */
+const backupPassword = ref('')
+const backupImportPassword = ref('')
 const backupDownload = ref<{ url: string; fileName: string; expiresAt: number } | null>(null)
 let backupTimer: ReturnType<typeof setInterval> | null = null
 
@@ -1656,7 +1675,7 @@ async function startBackup(light = false) {
   backupMessage.value = ''
   backupDownload.value = null
   try {
-    const result: any = await call('startBackup', { light })
+    const result: any = await call('startBackup', { light, password: backupPassword.value })
     backupJob.value = result?.job ?? null
     latestBackup.value = backupJob.value
     backupMessage.value = result?.existing ? '已有备份在进行，完成后会给出下载链接' : '已开始备份'
@@ -1816,7 +1835,11 @@ async function previewBackupImportFile(file: File) {
   let startedJobId = ''
   try {
     if (!file.size) throw new Error('没有选择备份文件')
-    const started: any = await call('beginBackupImportUpload', { fileName: file.name, size: file.size })
+    const started: any = await call('beginBackupImportUpload', {
+      fileName: file.name,
+      size: file.size,
+      password: backupImportPassword.value,
+    })
     const jobId = String(started?.job?.id ?? '')
     startedJobId = jobId
     if (!jobId) throw new Error('上传没有开始，请重新选择文件')
@@ -2145,6 +2168,7 @@ const webdavTransferJob = ref<any>(null)
 const webdavTransferBusy = ref(false)
 const webdavTransferMessage = ref('')
 const webdavDownloadName = ref('')
+const webdavImportPassword = ref('')
 let webdavTransferTimer: ReturnType<typeof setInterval> | null = null
 
 function isWebdavTransferRunning(job: any) {
@@ -2302,7 +2326,7 @@ async function startWebdavDownload() {
   webdavTransferBusy.value = true
   webdavTransferMessage.value = ''
   try {
-    const result: any = await call('downloadBackupFromWebdav', { fileName })
+    const result: any = await call('downloadBackupFromWebdav', { fileName, password: webdavImportPassword.value })
     webdavTransferJob.value = result?.job ?? null
     webdavTransferMessage.value = '正在取回备份'
     syncWebdavTransferTimer()
@@ -8033,6 +8057,7 @@ onMounted(async () => {
             未导出章节：{{ exportFailedChapters(exportJob) }}
           </p>
           <p v-if="exportJob?.error && exportJob.status !== 'paused'" class="muted">{{ exportJob.error }}</p>
+          <p v-if="exportWebdavMessage" class="muted" data-testid="export-webdav-message">{{ exportWebdavMessage }}</p>
           <div v-if="exportJob" class="mo-download-actions">
             <a
               v-if="exportDownload?.url"
@@ -8043,6 +8068,13 @@ onMounted(async () => {
             >
               下载文件
             </a>
+            <button
+              v-if="exportDownload?.url"
+              class="mo-btn"
+              :disabled="exportBusy"
+              data-testid="export-webdav"
+              @click="uploadExportToWebdav"
+            >上传到 WebDAV</button>
             <a
               v-if="exportFailedDownload?.url"
               class="mo-btn"
@@ -8772,9 +8804,21 @@ onMounted(async () => {
             <span class="muted">整包导出 · 一次性下载</span>
           </div>
           <p class="muted" data-testid="backup-note">
-            打包书目、阅读进度、书签、笔记、书源、订阅、分组、设置、主题、替换规则、字典规则和封面，不含正文、缓存与字体。
+            打包书目、进度、书签、笔记、书源、订阅历史与收藏、分组、设置（含朗读与 TXT 目录规则）、主题、替换规则、字典规则、封面和自定义字体。
           </p>
+          <p v-if="!customFonts.length" class="muted" data-testid="backup-no-font">本机没有自定义字体，这次备份不会包含字体文件。</p>
           <p class="muted">备份生成后提供一次性下载链接，10 分钟内有效，只能下载一次。</p>
+          <div class="mo-row">
+            <input
+              v-model="backupPassword"
+              class="mo-input"
+              type="password"
+              autocomplete="new-password"
+              placeholder="加密密码（留空不加密）"
+              data-testid="backup-password"
+            />
+            <span class="muted">书源含登录 Cookie 时必须设密码</span>
+          </div>
           <div class="mo-row">
             <button class="mo-btn primary" :disabled="backupBusy || isBackupRunning(backupJob)" data-testid="backup-start-full" @click="startBackup(false)">
               {{ backupBusy ? '处理中…' : '完整备份' }}
@@ -8803,6 +8847,16 @@ onMounted(async () => {
               @click="startBackupImport"
             >导入备份</button>
             <span class="muted">支持墨读备份、阅读备份与旧书架 JSON</span>
+          </div>
+          <div class="mo-row">
+            <input
+              v-model="backupImportPassword"
+              class="mo-input"
+              type="password"
+              autocomplete="off"
+              placeholder="加密备份密码（未加密留空）"
+              data-testid="backup-import-password"
+            />
           </div>
 
           <p v-if="backupImportMessage" class="muted" data-testid="backup-import-message" role="status">{{ backupImportMessage }}</p>
@@ -8886,11 +8940,18 @@ onMounted(async () => {
                 <strong>封面</strong>
                 <span class="muted">{{ backupImportJob.preview.covers }} 张</span>
               </li>
+              <li v-if="backupImportJob.preview.fonts">
+                <strong>自定义字体</strong>
+                <span class="muted">{{ backupImportJob.preview.fonts }} 个</span>
+              </li>
               <li>
                 <strong>补齐设置</strong>
                 <span class="muted">{{ backupImportSettingLabels(backupImportJob).length ? backupImportSettingLabels(backupImportJob).join('、') : '没有缺项' }}</span>
               </li>
             </ul>
+            <p v-if="backupImportJob.preview.notIncluded?.length" class="muted" data-testid="backup-not-included">
+              未包含：{{ backupImportJob.preview.notIncluded.join('、') }}
+            </p>
             <p v-for="warning in backupImportJob.preview.warnings || []" :key="warning" class="muted">· {{ warning }}</p>
             <div class="mo-row">
               <button class="mo-btn" :disabled="backupImportBusy" data-testid="backup-import-dismiss" @click="cancelBackupImport">取消</button>
@@ -9031,6 +9092,17 @@ onMounted(async () => {
                 @click="startWebdavDownload"
               >取回备份</button>
             </div>
+            <label class="mo-webdav-field">
+              <span>加密密码</span>
+              <input
+                v-model="webdavImportPassword"
+                class="mo-input"
+                type="password"
+                autocomplete="off"
+                placeholder="加密备份填写，未加密留空"
+                data-testid="webdav-download-password"
+              />
+            </label>
             <p class="muted">只读这个文件名对应的备份，不会列出或改动网盘上的其他文件。</p>
 
             <div v-if="webdavTransferJob" class="mo-backup-progress" data-testid="webdav-transfer-progress">
