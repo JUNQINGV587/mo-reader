@@ -33,6 +33,35 @@ export interface ScrollMetrics {
 
 export type ScrollAppendPhase = 'idle' | 'loading' | 'failed'
 
+/** 一次窗口裁剪中被移出窗口的章。 */
+export interface ScrollWindowTrim {
+  /** 从窗口首部裁掉的章序号，按阅读顺序。 */
+  droppedStart: readonly number[]
+  /** 从窗口末尾裁掉的章序号，按阅读顺序。 */
+  droppedEnd: readonly number[]
+  /** 从首部裁掉的章的正文字符数（归一化口径）。 */
+  droppedStartChars: number
+  /** 从末尾裁掉的章的正文字符数（归一化口径）。 */
+  droppedEndChars: number
+}
+
+/** 一次成功的窗口插入；宿主据此校正滚动位置（#180）。 */
+export interface ScrollWindowChange {
+  /** 新章插在窗口首部还是末尾。 */
+  inserted: 'start' | 'end'
+  /** 插入的章序号。 */
+  chapter: number
+  /** 同一次插入后的裁剪结果；没裁剪时各项为空。 */
+  trim: ScrollWindowTrim
+}
+
+/** 宿主 → 阅读页的窗口变化通知：版本号用于去重，阅读页据此校正滚动位置（#180）。 */
+export interface ScrollWindowNotice {
+  /** 与 ScrollSessionSnapshot.version 同源。 */
+  version: number
+  change: ScrollWindowChange
+}
+
 /** 段落锚点：书的章序号 + 章内段落序号 + 段内字符偏移（段首起算）。 */
 export interface ParagraphAnchor {
   chapterIndex: number
@@ -72,6 +101,24 @@ export interface ScrollSessionSnapshot {
   next: number | null
   /** 距底部几屏触发追加（宿主透传给阅读页做同一判断）。 */
   screensBeforeRequest: number
+  /** 回补请求状态；和追加状态各自独立。 */
+  prependPhase: ScrollAppendPhase
+  /** 正在加载或上次失败的上一章序号；idle 时为 null。 */
+  prependPending: number | null
+  /** 还能否向上回补；首章为 false。 */
+  canPrepend: boolean
+  /** 上一章序号；没有上一章为 null。 */
+  previous: number | null
+  /** 窗口章数上限（含当前章）。 */
+  maxChapters: number
+  /** 窗口正文总字符上限（归一化口径）。 */
+  maxChars: number
+  /** 当前窗口正文字符总数（归一化口径）。 */
+  windowChars: number
+  /** 窗口版本号，每成功插入一次 +1；宿主用它去重补偿。 */
+  version: number
+  /** 最近一次成功插入及其裁剪；还没插入过为 null。 */
+  lastChange: ScrollWindowChange | null
 }
 
 export interface ScrollSessionOptions {
@@ -83,6 +130,10 @@ export interface ScrollSessionOptions {
   chapter?: ScrollChapter
   /** 距底部几屏触发追加，默认 2。 */
   screensBeforeRequest?: number
+  /** 窗口章数上限（含当前章），默认 7。 */
+  maxChapters?: number
+  /** 窗口正文总字符上限（归一化口径），默认 120000。 */
+  maxChars?: number
 }
 
 export interface ScrollSession {
@@ -91,14 +142,26 @@ export interface ScrollSession {
    * 把取到的章追加到窗口末尾。只接受紧接末章的下一章，重复或乱序返回 false。
    */
   appendChapter(chapter: ScrollChapter): boolean
+  /**
+   * 把取到的章插到窗口首部（#180）。只接受紧接首章的上一章，重复或乱序返回 false。
+   */
+  prependChapter(chapter: ScrollChapter): boolean
   /** 滚动位置是否已进入距底触发区（只在 idle 时为 true）。 */
   shouldRequestNext(metrics: ScrollMetrics): boolean
+  /** 滚动位置是否已进入距顶触发区（只在回补 idle 时为 true）。 */
+  shouldRequestPrevious(metrics: ScrollMetrics): boolean
   /** 登记一次「在飞」请求并返回要请求的章序号；在飞/失败/末章时返回 null。 */
   requestNext(): number | null
+  /** 登记一次向上回补的「在飞」请求并返回上一章序号；在飞/失败/首章时返回 null。 */
+  requestPrevious(): number | null
   /** 把在飞请求标记为失败；没有在飞请求时返回 false。 */
   failNext(): boolean
+  /** 把在飞的回补请求标记为失败；没有在飞请求时返回 false。 */
+  failPrevious(): boolean
   /** 失败后重试，重新标记 loading 并返回章序号；非失败态返回 null。 */
   retryNext(): number | null
+  /** 回补失败后重试；非失败态返回 null。 */
+  retryPrevious(): number | null
   /** 章界在窗口正文流里的字符偏移（前面各章正文长度之和）；不在窗口内返回 null。 */
   streamOffsetOf(index: number): number | null
   /** 某章的段落范围（章内绝对偏移）；章不在窗口内返回 null。 */
@@ -147,9 +210,19 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
       ? requestedScreens
       : 2
 
+  const requestedMaxChapters = Number(options.maxChapters)
+  const maxChapters =
+    Number.isFinite(requestedMaxChapters) && requestedMaxChapters >= 1 ? Math.trunc(requestedMaxChapters) : 7
+  const requestedMaxChars = Number(options.maxChars)
+  const maxChars = Number.isFinite(requestedMaxChars) && requestedMaxChars >= 1 ? Math.trunc(requestedMaxChars) : 120000
+
   let chapters: ScrollChapter[] = options.chapter ? [normalizeChapter(options.chapter)] : []
   let phase: ScrollAppendPhase = 'idle'
   let pending: number | null = null
+  let prependPhase: ScrollAppendPhase = 'idle'
+  let prependPending: number | null = null
+  let version = 0
+  let lastChange: ScrollWindowChange | null = null
   // 段落范围/章长度按章缓存：一屏滚动会每帧问一次，长章不能反复重新切段。
   const paragraphCache = new Map<number, ParagraphRange[]>()
   const lengthCache = new Map<number, number>()
@@ -168,9 +241,70 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
     return fallback ?? null
   }
 
+  function previousBefore(index: number): number | null {
+    const position = order.indexOf(index)
+    if (position > 0) return order[position - 1]
+    if (position === 0) return null
+    // 起始章不在 order 时按序号向前兜底：取最大的更小序号。
+    let fallback: number | null = null
+    for (const candidate of order) {
+      if (candidate < index && (fallback === null || candidate > fallback)) fallback = candidate
+    }
+    return fallback
+  }
+
+  /** 窗口正文字符总数（归一化口径，和锚点同一把尺）。 */
+  function windowChars(): number {
+    return chapters.reduce((sum, chapter) => sum + chapterLengthOf(chapter.index), 0)
+  }
+
+  function overWindowLimit(): boolean {
+    return chapters.length > maxChapters || windowChars() > maxChars
+  }
+
+  /**
+   * 超上限时从「远端」裁章（#180）：向后追加时用户在下滑，首部是远端；
+   * 向上回补时用户在顶部，末尾是远端。读者当时所在的章不裁；
+   * 单章本身超过字符上限时保留该章、允许窗口暂时超限（至少留读者所在章）。
+   */
+  function trimFarEnd(direction: 'start' | 'end', protectedChapter: ScrollChapter): ScrollWindowTrim {
+    const droppedStart: number[] = []
+    const droppedEnd: number[] = []
+    let droppedStartChars = 0
+    let droppedEndChars = 0
+    const canDrop = (chapter: ScrollChapter) => chapter.index !== protectedChapter.index
+    while (chapters.length > 1 && overWindowLimit()) {
+      if (direction === 'start') {
+        const first = chapters[0]
+        if (!canDrop(first)) break
+        chapters.shift()
+        droppedStart.push(first.index)
+        droppedStartChars += chapterLengthOf(first.index)
+      } else {
+        const last = chapters[chapters.length - 1]
+        if (!canDrop(last)) break
+        chapters.pop()
+        droppedEnd.unshift(last.index)
+        droppedEndChars += chapterLengthOf(last.index)
+      }
+    }
+    return {
+      droppedStart: Object.freeze(droppedStart),
+      droppedEnd: Object.freeze(droppedEnd),
+      droppedStartChars,
+      droppedEndChars,
+    }
+  }
+
+  function recordChange(inserted: 'start' | 'end', chapter: number, trim: ScrollWindowTrim): void {
+    version += 1
+    lastChange = { inserted, chapter, trim }
+  }
+
   function snapshot(): ScrollSessionSnapshot {
     const end = endIndex()
     const next = nextAfter(end)
+    const previous = chapters.length ? previousBefore(chapters[0].index) : null
     return {
       chapters: chapters.slice(),
       start: chapters.length ? chapters[0].index : startChapter,
@@ -180,6 +314,15 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
       canAppend: chapters.length > 0 && next !== null,
       next,
       screensBeforeRequest,
+      prependPhase,
+      prependPending,
+      canPrepend: chapters.length > 0 && previous !== null,
+      previous,
+      maxChapters,
+      maxChars,
+      windowChars: windowChars(),
+      version,
+      lastChange,
     }
   }
 
@@ -190,13 +333,31 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
       chapters = [normalized]
       phase = 'idle'
       pending = null
+      recordChange('end', normalized.index, trimFarEnd('start', normalized))
       return true
     }
     if (chapters.some((item) => item.index === normalized.index)) return false
     if (normalized.index !== nextAfter(endIndex())) return false
+    const protectedChapter = chapters[chapters.length - 1]
     chapters = [...chapters, normalized]
+    const trim = trimFarEnd('start', protectedChapter)
     phase = 'idle'
     pending = null
+    recordChange('end', normalized.index, trim)
+    return true
+  }
+
+  function prependChapter(chapter: ScrollChapter): boolean {
+    const normalized = normalizeChapter(chapter)
+    if (!chapters.length) return appendChapter(normalized)
+    if (chapters.some((item) => item.index === normalized.index)) return false
+    if (normalized.index !== previousBefore(chapters[0].index)) return false
+    const protectedChapter = chapters[0]
+    chapters = [normalized, ...chapters]
+    const trim = trimFarEnd('end', protectedChapter)
+    prependPhase = 'idle'
+    prependPending = null
+    recordChange('start', normalized.index, trim)
     return true
   }
 
@@ -223,6 +384,45 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
     return next
   }
 
+  function shouldRequestPrevious(metrics: ScrollMetrics): boolean {
+    if (prependPhase !== 'idle' || !chapters.length) return false
+    if (previousBefore(chapters[0].index) === null) return false
+    const scrollTop = Number(metrics?.scrollTop)
+    const viewportHeight = Number(metrics?.viewportHeight)
+    if (!Number.isFinite(scrollTop) || !Number.isFinite(viewportHeight)) return false
+    if (viewportHeight <= 0) return false
+    // 距顶两屏（screensBeforeRequest 屏）：scrollTop <= N * viewportHeight。
+    return scrollTop <= screensBeforeRequest * viewportHeight
+  }
+
+  function requestPrevious(): number | null {
+    if (prependPhase !== 'idle' || !chapters.length) return null
+    const previous = previousBefore(chapters[0].index)
+    if (previous === null) return null
+    prependPhase = 'loading'
+    prependPending = previous
+    return previous
+  }
+
+  function failPrevious(): boolean {
+    if (prependPhase !== 'loading') return false
+    prependPhase = 'failed'
+    return true
+  }
+
+  function retryPrevious(): number | null {
+    if (prependPhase !== 'failed') return null
+    const previous = previousBefore(chapters[0].index)
+    if (previous === null) {
+      prependPhase = 'idle'
+      prependPending = null
+      return null
+    }
+    prependPhase = 'loading'
+    prependPending = previous
+    return previous
+  }
+
   function failNext(): boolean {
     if (phase !== 'loading') return false
     phase = 'failed'
@@ -246,7 +446,8 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
     const position = chapters.findIndex((item) => item.index === index)
     if (position < 0) return null
     let offset = 0
-    for (let i = 0; i < position; i += 1) offset += chapters[i].text.length
+    // 和锚点/章长同一口径（归一化后长度），否则 CRLF 正文的章界会错位。
+    for (let i = 0; i < position; i += 1) offset += chapterLengthOf(chapters[i].index)
     return offset
   }
 
@@ -353,10 +554,15 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
   return {
     snapshot,
     appendChapter,
+    prependChapter,
     shouldRequestNext,
+    shouldRequestPrevious,
     requestNext,
+    requestPrevious,
     failNext,
+    failPrevious,
     retryNext,
+    retryPrevious,
     streamOffsetOf,
     paragraphRangesOf,
     anchorToOffset,

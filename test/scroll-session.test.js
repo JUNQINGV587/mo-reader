@@ -314,3 +314,254 @@ test('全书进度：按目录字数累计，章界单调不减，末章末尾�
     100,
   )
 })
+
+// ---------------------------------------------------------------------------
+// #180 向上回补与窗口上限
+// ---------------------------------------------------------------------------
+
+test('回补触发：距顶部两屏内请求上一章，在飞不重复，首章不再请求', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2],
+    startChapter: 2,
+    chapter: chapter(2),
+  })
+
+  let snap = session.snapshot()
+  assert.equal(snap.canPrepend, true)
+  assert.equal(snap.previous, 1)
+  assert.equal(snap.prependPhase, 'idle')
+  assert.equal(snap.prependPending, null)
+
+  // 视口 800、阈值 2 屏 = 1600px：scrollTop 在 1600 以内才算进入触发区。
+  assert.equal(session.shouldRequestPrevious(metrics(1601)), false)
+  assert.equal(session.shouldRequestPrevious(metrics(1600)), true)
+  assert.equal(session.shouldRequestPrevious(metrics(0)), true)
+
+  assert.equal(session.requestPrevious(), 1)
+  snap = session.snapshot()
+  assert.equal(snap.prependPhase, 'loading')
+  assert.equal(snap.prependPending, 1)
+  // 在飞时不再发第二次，也不自动触发。
+  assert.equal(session.requestPrevious(), null)
+  assert.equal(session.shouldRequestPrevious(metrics(0)), false)
+
+  // 视口无效时不做边界判断。
+  const fresh = createScrollSession({ order: [0, 1], startChapter: 1, chapter: chapter(1) })
+  assert.equal(fresh.shouldRequestPrevious(metrics(0, 0)), false)
+  assert.equal(fresh.shouldRequestPrevious(metrics(0, Number.NaN)), false)
+
+  // 首章：没有上一章，到顶也不请求。
+  const first = createScrollSession({ order: [0, 1], startChapter: 0, chapter: chapter(0) })
+  const firstSnap = first.snapshot()
+  assert.equal(firstSnap.canPrepend, false)
+  assert.equal(firstSnap.previous, null)
+  assert.equal(first.shouldRequestPrevious(metrics(0)), false)
+  assert.equal(first.requestPrevious(), null)
+})
+
+test('回补去重与顺序：只接受紧接首章的上一章，重复或跳章不收', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2, 3],
+    startChapter: 2,
+    chapter: chapter(2),
+  })
+
+  // 中间夹着 1 时 0 不是「紧接首章的上一章」。
+  assert.equal(session.prependChapter(chapter(0)), false)
+  assert.equal(session.prependChapter(chapter(2)), false)
+  assert.equal(session.prependChapter(chapter(3)), false)
+
+  assert.equal(session.prependChapter(chapter(1)), true)
+  assert.deepEqual(session.snapshot().chapters.map((item) => item.index), [1, 2])
+  assert.equal(session.snapshot().start, 1)
+  assert.equal(session.snapshot().previous, 0)
+
+  assert.equal(session.prependChapter(chapter(1)), false)
+  assert.equal(session.prependChapter(chapter(0)), true)
+  assert.deepEqual(session.snapshot().chapters.map((item) => item.index), [0, 1, 2])
+  assert.equal(session.snapshot().canPrepend, false)
+
+  // 回补后向后追加照常工作。
+  assert.equal(session.appendChapter(chapter(3)), true)
+  assert.deepEqual(session.snapshot().chapters.map((item) => item.index), [0, 1, 2, 3])
+})
+
+test('回补失败与重试：不影响向后追加的在飞位，窗口不清空', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2, 3],
+    startChapter: 2,
+    chapter: chapter(2),
+  })
+
+  assert.equal(session.requestPrevious(), 1)
+  assert.equal(session.failPrevious(), true)
+  let snap = session.snapshot()
+  assert.equal(snap.prependPhase, 'failed')
+  assert.equal(snap.prependPending, 1)
+  assert.deepEqual(snap.chapters.map((item) => item.index), [2])
+
+  // 回补失败不影响追加：两个方向各自一个在飞位。
+  assert.equal(session.requestNext(), 3)
+  snap = session.snapshot()
+  assert.equal(snap.phase, 'loading')
+  assert.equal(snap.pending, 3)
+  assert.equal(snap.prependPhase, 'failed')
+
+  // 追加在飞时仍可重试回补。
+  assert.equal(session.retryPrevious(), 1)
+  snap = session.snapshot()
+  assert.equal(snap.prependPhase, 'loading')
+  assert.equal(snap.phase, 'loading')
+
+  assert.equal(session.prependChapter(chapter(1)), true)
+  snap = session.snapshot()
+  assert.equal(snap.prependPhase, 'idle')
+  assert.equal(snap.prependPending, null)
+  // 回补成功没有动追加的在飞状态。
+  assert.equal(snap.phase, 'loading')
+  assert.equal(snap.pending, 3)
+
+  assert.equal(session.appendChapter(chapter(3)), true)
+  snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [1, 2, 3])
+  assert.equal(snap.phase, 'idle')
+  assert.equal(snap.append, undefined)
+})
+
+test('插入上方章：锚点仍指向同一段，窗口偏移整体后移', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2],
+    startChapter: 1,
+    chapter: chapter(1, '第二章', '六七八'),
+  })
+  session.appendChapter(chapter(2, '第三章', '九十'))
+
+  const anchor = { chapterIndex: 2, paragraphIndex: 0, charOffset: 1 }
+  assert.equal(session.anchorToOffset(anchor), 3 + 1)
+  assert.equal(session.chapterOffsetOf(anchor), 1)
+
+  assert.equal(session.prependChapter(chapter(0, '第一章', '一二三四五')), true)
+  // 同一锚点：绝对偏移后移前一章的长度，章内偏移与反向换算都不变。
+  assert.equal(session.anchorToOffset(anchor), 5 + 3 + 1)
+  assert.equal(session.chapterOffsetOf(anchor), 1)
+  assert.deepEqual(session.offsetToAnchor(5 + 3 + 1), anchor)
+  assert.equal(session.streamOffsetOf(2), 5 + 3)
+})
+
+test('章数上限：追加超限从首部裁掉，报告被裁章与长度', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2, 3, 4],
+    startChapter: 0,
+    chapter: chapter(0, '一章', '正文零'),
+    maxChapters: 3,
+  })
+  assert.equal(session.snapshot().maxChapters, 3)
+
+  assert.equal(session.appendChapter(chapter(1, '二章', '正文一')), true)
+  assert.equal(session.appendChapter(chapter(2, '三章', '正文二')), true)
+  const before = session.snapshot()
+  assert.deepEqual(before.chapters.map((item) => item.index), [0, 1, 2])
+  assert.equal(before.lastChange.inserted, 'end')
+  assert.deepEqual([...before.lastChange.trim.droppedStart], [])
+
+  // 第 4 章进来后超章数：从远端（首部）裁掉最老的一章。
+  assert.equal(session.appendChapter(chapter(3, '四章', '正文三')), true)
+  const snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [1, 2, 3])
+  assert.equal(snap.start, 1)
+  assert.equal(snap.lastChange.inserted, 'end')
+  assert.equal(snap.lastChange.chapter, 3)
+  assert.deepEqual([...snap.lastChange.trim.droppedStart], [0])
+  assert.deepEqual([...snap.lastChange.trim.droppedEnd], [])
+  assert.equal(snap.lastChange.trim.droppedStartChars, 3)
+  assert.equal(snap.version, before.version + 1)
+
+  // 被裁掉的章不再能换算锚点。
+  assert.equal(session.anchorToOffset({ chapterIndex: 0, paragraphIndex: 0, charOffset: 0 }), null)
+  assert.equal(session.streamOffsetOf(0), null)
+})
+
+test('字符上限：追加与回补各自触发裁剪，报告被裁端长度', () => {
+  const text = (length) => '字'.repeat(length)
+  const appendSide = createScrollSession({
+    order: [0, 1, 2],
+    startChapter: 0,
+    chapter: { index: 0, title: '一章', text: text(5) },
+    maxChars: 12,
+  })
+  assert.equal(appendSide.snapshot().maxChars, 12)
+  assert.equal(appendSide.appendChapter({ index: 1, title: '二章', text: text(5) }), true)
+  assert.equal(appendSide.snapshot().windowChars, 10)
+
+  assert.equal(appendSide.appendChapter({ index: 2, title: '三章', text: text(5) }), true)
+  let snap = appendSide.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [1, 2])
+  assert.equal(snap.windowChars, 10)
+  assert.equal(snap.lastChange.trim.droppedStartChars, 5)
+  assert.deepEqual([...snap.lastChange.trim.droppedStart], [0])
+  assert.deepEqual([...snap.lastChange.trim.droppedEnd], [])
+
+  // 回补：超限从尾部裁，保护刚回补的阅读位置。
+  const prependSide = createScrollSession({
+    order: [0, 1, 2],
+    startChapter: 2,
+    chapter: { index: 2, title: '三章', text: text(5) },
+    maxChars: 10,
+  })
+  assert.equal(prependSide.prependChapter({ index: 1, title: '二章', text: text(5) }), true)
+  assert.equal(prependSide.snapshot().windowChars, 10)
+  assert.equal(prependSide.prependChapter({ index: 0, title: '一章', text: text(5) }), true)
+  snap = prependSide.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [0, 1])
+  assert.equal(snap.windowChars, 10)
+  assert.equal(snap.lastChange.inserted, 'start')
+  assert.deepEqual([...snap.lastChange.trim.droppedEnd], [2])
+  assert.equal(snap.lastChange.trim.droppedEndChars, 5)
+  assert.equal(snap.start, 0)
+})
+
+test('裁剪后锚点仍可换算：窗口内偏移整体前移，已裁章返回 null', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2],
+    startChapter: 0,
+    chapter: chapter(0, '第一章', '一二三四五'),
+    maxChapters: 2,
+  })
+  assert.equal(session.appendChapter(chapter(1, '第二章', '六七八')), true)
+  assert.equal(session.appendChapter(chapter(2, '第三章', '九十')), true)
+
+  const anchor = { chapterIndex: 2, paragraphIndex: 0, charOffset: 1 }
+  const snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [1, 2])
+  // 前缀从 5 变成 3：绝对偏移整体前移 2，锚点本身与反向换算不变。
+  assert.equal(session.anchorToOffset(anchor), 3 + 1)
+  assert.deepEqual(session.offsetToAnchor(3 + 1), anchor)
+  assert.equal(session.chapterOffsetOf(anchor), 1)
+  assert.equal(session.chapterLengthOf(2), 2)
+  assert.deepEqual(session.anchorOfChapterStart(2), { chapterIndex: 2, paragraphIndex: 0, charOffset: 0 })
+  // 被裁掉的首章：锚点与章长都不可换算。
+  assert.equal(session.anchorToOffset({ chapterIndex: 0, paragraphIndex: 0, charOffset: 0 }), null)
+  assert.equal(session.streamOffsetOf(0), null)
+})
+
+test('窗口上限参数可调可读，默认 7 章 / 12 万字符，未插入前无变化报告', () => {
+  const session = createScrollSession({ order: [0], startChapter: 0, chapter: chapter(0) })
+  const snap = session.snapshot()
+  assert.equal(snap.maxChapters, 7)
+  assert.equal(snap.maxChars, 120000)
+  assert.equal(snap.lastChange, null)
+  assert.equal(snap.version, 0)
+  assert.equal(snap.windowChars, chapter(0).text.length)
+})
+
+test('章界偏移与锚点同一把尺：CRLF 按归一化长度累计', () => {
+  const session = createScrollSession({
+    order: [0, 1],
+    startChapter: 0,
+    chapter: { index: 0, title: '一', text: '甲\r\n乙' },
+  })
+  assert.equal(session.appendChapter({ index: 1, title: '二', text: '丙' }), true)
+  // 归一化后首章是 3 个字符（甲、\n、乙），章界偏移与锚点口径一致。
+  assert.equal(session.streamOffsetOf(1), 3)
+  assert.equal(session.chapterLengthOf(0), 3)
+})

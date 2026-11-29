@@ -23,7 +23,7 @@ import {
   resolveReaderGesture,
 } from '../../core/reader/swipe-gesture'
 import { BUILTIN_THEMES, isDarkColor, type ThemeColors } from '../../core/reader/theme'
-import type { ParagraphAnchor, ScrollChapter, ScrollMetrics } from '../../core/reader/scroll-session'
+import type { ParagraphAnchor, ScrollChapter, ScrollMetrics, ScrollWindowNotice } from '../../core/reader/scroll-session'
 import { TurnAnimator } from '../../core/reader/turn-animator'
 import type { TurnCancelReason, TurnState } from '../../core/reader/turn-animator'
 import ScrollReader from './ScrollReader.vue'
@@ -92,12 +92,20 @@ const props = withDefaults(
     keysEnabled?: boolean
     /** 章滚动窗：已装的章；空时由 ScrollReader 只渲染当前章。 */
     chapters?: ScrollChapter[]
+    /** 宿主正在读的章序号；高亮/下划线归属它。 */
+    currentChapter?: number | null
     /** 章滚动窗追加状态。 */
     appendState?: 'idle' | 'loading' | 'failed'
     /** 还能否向后追加。 */
     canAppend?: boolean
+    /** 还能否向上回补。 */
+    canPrepend?: boolean
+    /** 向上回补请求状态。 */
+    prependState?: 'idle' | 'loading' | 'failed'
     /** 距底部几屏触发追加。 */
     requestScreens?: number
+    /** 宿主插入/裁剪窗口后的变化通知。 */
+    windowNotice?: ScrollWindowNotice | null
   }>(),
   {
     title: '',
@@ -147,9 +155,13 @@ const props = withDefaults(
     inkMode: false,
     keysEnabled: true,
     chapters: () => [],
+    currentChapter: null,
     appendState: 'idle',
     canAppend: false,
+    canPrepend: false,
+    prependState: 'idle',
     requestScreens: 2,
+    windowNotice: null,
   },
 )
 
@@ -176,6 +188,10 @@ const emit = defineEmits<{
   appendRequest: [metrics: ScrollMetrics]
   /** 滚动模式加载失败后重试。 */
   appendRetry: []
+  /** 滚动模式已滑到距顶两屏：宿主取上一章插进窗口。 */
+  prependRequest: [metrics: ScrollMetrics]
+  /** 向上回补失败后重试。 */
+  prependRetry: []
   /** 滚动模式视口顶部段落变化，宿主防抖落盘。 */
   anchor: [anchor: ParagraphAnchor]
   /** 翻页动画开始/结束，自动翻页据此暂停计时 */
@@ -1379,6 +1395,14 @@ function onScrollAppendRetry() {
   emit('appendRetry')
 }
 
+function onScrollPrependRequest(metrics: ScrollMetrics) {
+  emit('prependRequest', metrics)
+}
+
+function onScrollPrependRetry() {
+  emit('prependRetry')
+}
+
 function currentPageLines() {
   if (scrollView.value) return scrollRef.value?.currentPageLines() ?? []
   const pageData = result.value?.layout[page.value]
@@ -1462,15 +1486,21 @@ defineExpose({
       :paragraph-mode="animation === 'paragraph'"
       :translucent-bg="translucentBg"
       :chapters="chapters"
+      :current-chapter="currentChapter"
       :append-state="appendState"
       :can-append="canAppend"
+      :can-prepend="canPrepend"
+      :prepend-state="prependState"
       :request-screens="requestScreens"
+      :window-notice="windowNotice"
       @page="onScrollPage"
       @anchor="onScrollAnchor"
       @tap-action="onScrollTapAction"
       @select="onScrollSelect"
       @append-request="onScrollAppendRequest"
       @append-retry="onScrollAppendRetry"
+      @prepend-request="onScrollPrependRequest"
+      @prepend-retry="onScrollPrependRetry"
     />
     <div
       v-if="loading && !scrollView"

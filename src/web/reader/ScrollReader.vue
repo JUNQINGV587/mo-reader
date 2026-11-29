@@ -23,7 +23,7 @@ import {
   type ScrollParagraph,
   type ScrollSegment,
 } from '../../core/reader/scroll-text'
-import type { ParagraphAnchor, ScrollChapter, ScrollMetrics } from '../../core/reader/scroll-session'
+import type { ParagraphAnchor, ScrollChapter, ScrollMetrics, ScrollWindowNotice } from '../../core/reader/scroll-session'
 import { LONG_PRESS_MS, LONG_PRESS_TOLERANCE, resolveReaderGesture } from '../../core/reader/swipe-gesture'
 import type { ThemeColors } from '../../core/reader/theme'
 
@@ -82,12 +82,20 @@ const props = withDefaults(
     paragraphMode?: boolean
     /** 章滚动窗里已装的章；空时退回只渲染当前章（text/title）。 */
     chapters?: ScrollChapter[]
+    /** 宿主正在读的章序号；回补后它可能不在窗口首位，高亮/下划线据此归属。 */
+    currentChapter?: number | null
     /** 章滚动窗的追加状态。 */
     appendState?: 'idle' | 'loading' | 'failed'
     /** 还能否向后追加；末章为 false，不显示加载行。 */
     canAppend?: boolean
+    /** 还能否向上回补；首章为 false，不显示顶部加载行。 */
+    canPrepend?: boolean
+    /** 向上回补的请求状态。 */
+    prependState?: 'idle' | 'loading' | 'failed'
     /** 距底部几屏触发追加。 */
     requestScreens?: number
+    /** 宿主插入/裁剪窗口后的变化通知；阅读页据此补偿滚动位置（#180）。 */
+    windowNotice?: ScrollWindowNotice | null
   }>(),
   {
     title: '',
@@ -133,9 +141,13 @@ const props = withDefaults(
     inkMode: false,
     paragraphMode: false,
     chapters: () => [],
+    currentChapter: null,
     appendState: 'idle',
     canAppend: false,
+    canPrepend: false,
+    prependState: 'idle',
     requestScreens: 2,
+    windowNotice: null,
   },
 )
 
@@ -159,6 +171,10 @@ const emit = defineEmits<{
   appendRequest: [metrics: ScrollMetrics]
   /** 加载失败后点「加载失败，点重试」。 */
   appendRetry: []
+  /** 滚到距顶触发区：宿主去取上一章，取到后通过 chapters 插入。 */
+  prependRequest: [metrics: ScrollMetrics]
+  /** 向上回补失败后点「加载失败，点重试」。 */
+  prependRetry: []
   /** 视口顶部段落变化：宿主防抖落盘，用于「存哪读哪」。 */
   anchor: [anchor: ParagraphAnchor]
 }>()
@@ -250,14 +266,17 @@ const windowChapters = computed<ScrollWindowChapter[]>(() => {
   const list: ScrollChapter[] = props.chapters.length
     ? props.chapters
     : [{ index: 0, title: props.title, text: props.text }]
+  // 高亮/下划线属于宿主正在读的那一章；向上回补后它不再排在首位，按章号认。
+  const readerIndex = props.currentChapter ?? list[0].index
   return list.map((chapter, position) => {
     const title = chapter.title || (position === 0 ? props.title : '')
+    const isReaderChapter = chapter.index === readerIndex
     return {
       index: chapter.index,
       title,
       paragraphs: buildScrollParagraphs(chapter.text, {
-        highlight: position === 0 ? props.highlight : null,
-        underlines: position === 0 ? props.underlines : [],
+        highlight: isReaderChapter ? props.highlight : null,
+        underlines: isReaderChapter ? props.underlines : [],
       }),
       titleVisible: showScrollTitle(chapter.text, title, props.titleMode),
     }
@@ -409,6 +428,7 @@ function syncPage(force: boolean) {
     emitPage(force)
   }
   emitAnchor(force)
+  cacheChapterTops()
 }
 
 function onScroll() {
@@ -418,10 +438,12 @@ function onScroll() {
     scrollFrame = 0
     syncPage(false)
     maybeRequestAppend()
+    maybeRequestPrepend()
   })
 }
 
 let appendLatch = false
+let prependLatch = false
 
 function bottomMetrics(): ScrollMetrics | null {
   const scroller = scrollerRef.value
@@ -461,12 +483,90 @@ function onAppendRowClick() {
   else if (props.appendState === 'idle') maybeRequestAppend(true)
 }
 
+/**
+ * 距顶两屏内只发一次回补请求；失败态等用户点重试。
+ * 视口离开触发区（超过 1.5 倍阈值）后解锁下一次。
+ */
+function maybeRequestPrepend(force = false) {
+  if (!props.canPrepend) {
+    prependLatch = false
+    return
+  }
+  if (props.prependState !== 'idle') return
+  const metrics = bottomMetrics()
+  if (!metrics || metrics.viewportHeight <= 0) return
+  const threshold = Math.max(0, props.requestScreens) * metrics.viewportHeight
+  if (metrics.scrollTop > threshold) {
+    if (metrics.scrollTop > threshold * 1.5) prependLatch = false
+    return
+  }
+  if (prependLatch && !force) return
+  prependLatch = true
+  emit('prependRequest', metrics)
+}
+
+function onPrependRowClick() {
+  if (props.prependState === 'failed') emit('prependRetry')
+  else if (props.prependState === 'idle') maybeRequestPrepend(true)
+}
+
 /** 窗口末尾那一行：待加载 / 在飞 / 失败三种说法，成功接上后行随新章下移。 */
 const appendRowText = computed(() => {
   if (props.appendState === 'failed') return '加载失败，点重试'
   if (props.appendState === 'loading') return '正在加载下一章…'
   return '继续滑动加载本章'
 })
+
+/** 窗口顶部那一行：和末尾对称的三态。 */
+const prependRowText = computed(() => {
+  if (props.prependState === 'failed') return '加载失败，点重试'
+  if (props.prependState === 'loading') return '正在加载上一章…'
+  return '继续上滑加载上一章'
+})
+
+/**
+ * 章首在滚动内容里的位置缓存：窗口插入/裁剪的 DOM 补丁发生在别处，
+ * 阅读页在新窗渲染后拿同一章的旧位置对比，差值就是内容整体位移。
+ */
+const chapterTopCache = new Map<number, number>()
+
+function cacheChapterTops() {
+  const content = contentRef.value
+  if (!content) return
+  const elements = content.querySelectorAll<HTMLElement>('[data-scroll-chapter]')
+  for (const element of Array.from(elements)) {
+    const index = Number(element.dataset.scrollChapter)
+    if (Number.isFinite(index)) chapterTopCache.set(index, element.offsetTop)
+  }
+}
+
+/**
+ * 插入上方章或裁掉前缀后，内容整体位移 delta。把 scrollTop 一起挪 delta，
+ * 视口里的文字就停在原处。整窗换章（没有公共章）不补偿，交给锚点恢复。
+ */
+function compensateWindow(notice: ScrollWindowNotice): void {
+  const scroller = scrollerRef.value
+  const content = contentRef.value
+  if (!scroller || !content) return
+  const dropped = new Set([...notice.change.trim.droppedStart, ...notice.change.trim.droppedEnd])
+  for (const index of dropped) chapterTopCache.delete(index)
+  let delta = 0
+  let measured = false
+  for (const element of Array.from(content.querySelectorAll<HTMLElement>('[data-scroll-chapter]'))) {
+    const index = Number(element.dataset.scrollChapter)
+    const before = chapterTopCache.get(index)
+    if (before === undefined) continue
+    delta = element.offsetTop - before
+    measured = true
+    break
+  }
+  if (!measured || !Number.isFinite(delta) || Math.abs(delta) < 1) return
+  markProgrammatic()
+  scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
+  syncPage(true)
+  // 补偿后若仍贴着窗口顶部（补入的是短章），继续向上回补，和向下的行为对称。
+  maybeRequestPrepend()
+}
 
 function paragraphElements(): HTMLElement[] {
   const content = contentRef.value
@@ -623,6 +723,7 @@ function applyLayout(next: PaginateResult) {
       emitPage(true)
     }
     maybeRequestAppend()
+    maybeRequestPrepend()
   })
 }
 
@@ -749,8 +850,11 @@ function next() {
 function prev() {
   const scroller = scrollerRef.value
   if (!scroller) return
-  // 向上回补属于 #180；到顶就停住。
-  if (scroller.scrollTop <= 1) return
+  // 到顶再上一页：交给宿主回补上一章；没有上一章就停住。
+  if (scroller.scrollTop <= 1) {
+    maybeRequestPrepend(true)
+    return
+  }
   scroller.scrollBy({ top: -contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
 }
 
@@ -1028,6 +1132,7 @@ watch(
   () => props.text,
   () => {
     appendLatch = false
+    prependLatch = false
     if (props.initialAnchor) {
       restoreAnchor(props.initialAnchor)
       return
@@ -1041,8 +1146,25 @@ watch(
   () => props.chapters.length,
   () => {
     appendLatch = false
-    // 追加成功后若仍在距底两屏内（短章），继续向后要；章滚动窗上限由 #180 收口。
+    prependLatch = false
+    // 追加成功后若仍在距底两屏内（短章），继续向后要；向上回补由窗口补偿后接着判断。
     nextTick(() => maybeRequestAppend())
+  },
+)
+
+let lastWindowVersion = 0
+
+watch(
+  () => props.windowNotice,
+  (notice) => {
+    if (!notice) {
+      lastWindowVersion = 0
+      return
+    }
+    if (notice.version === lastWindowVersion) return
+    lastWindowVersion = notice.version
+    // 等新窗渲染完再量位置；旧位置来自滚动时缓存的章首偏移。
+    nextTick(() => compensateWindow(notice))
   },
 )
 
@@ -1165,6 +1287,16 @@ defineExpose({
         :data-paragraph-mode="props.paragraphMode ? 'on' : 'off'"
         :style="contentStyle"
       >
+        <div
+          v-if="props.canPrepend"
+          class="mo-scroll-more mo-scroll-more-top"
+          :class="{ 'is-failed': props.prependState === 'failed', 'is-loading': props.prependState === 'loading' }"
+          :role="props.prependState === 'failed' ? 'button' : 'status'"
+          :tabindex="props.prependState === 'failed' ? 0 : undefined"
+          @click.stop="onPrependRowClick"
+          @keydown.enter.prevent="onPrependRowClick"
+          @keydown.space.prevent="onPrependRowClick"
+        >{{ prependRowText }}</div>
         <div
           v-for="(chapter, chapterIndex) in windowChapters"
           :key="chapter.index"
@@ -1315,6 +1447,9 @@ defineExpose({
   color: var(--mo-accent, var(--mo-muted));
   opacity: 1;
   cursor: pointer;
+}
+.mo-scroll-more-top {
+  padding: 8px 0 20px;
 }
 .mo-scroll-header {
   position: absolute;

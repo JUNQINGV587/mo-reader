@@ -16,6 +16,7 @@ import {
   type ScrollChapter,
   type ScrollMetrics,
   type ScrollSession,
+  type ScrollWindowNotice,
 } from '../../core/reader/scroll-session'
 import { normalizeScrollText } from '../../core/reader/scroll-text'
 import { isScrollReading } from '../../core/reader/swipe-gesture'
@@ -1347,9 +1348,12 @@ watch(
  */
 const scrollSession = shallowRef<ScrollSession | null>(null)
 const scrollAppendKind = ref<'idle' | 'loading' | 'failed'>('idle')
+const scrollPrependKind = ref<'idle' | 'loading' | 'failed'>('idle')
 const scrollCanAppend = ref(false)
+const scrollCanPrepend = ref(false)
 const scrollRequestScreens = ref(2)
 const scrollWindowRevision = ref(0)
+const scrollWindowNotice = ref<ScrollWindowNotice | null>(null)
 const scrollDisplayTexts = ref<Record<number, string>>({})
 let scrollWindowToken = 0
 let scrollTextToken = 0
@@ -1358,12 +1362,13 @@ const scrollChapters = computed<ScrollChapter[]>(() => {
   void scrollWindowRevision.value
   const session = scrollSession.value
   if (!session) return []
-  return session.snapshot().chapters.map((chapter, position) => {
+  return session.snapshot().chapters.map((chapter) => {
     const replaced = applyReaderReplaceRules(chapter.text, 'content')
-    // 第一章的正文来自 renderContent（已做简繁转换）；其余章等异步转换结果，
-    // 未完成前先用替换规则处理过的原文，保证追加后立刻可见。
+    // 当前章的正文来自 renderContent（已做简繁转换）；其余章等异步转换结果，
+    // 未完成前先用替换规则处理过的原文，保证插入后立刻可见。
+    // 回补后当前章可能不在窗口首位，所以按章号判断而不是位置。
     const text =
-      position === 0
+      chapter.index === chapterIndex.value
         ? renderSource.value === replaced
           ? renderContent.value || replaced
           : replaced
@@ -1382,7 +1387,9 @@ function buildScrollWindow(): void {
   if (readerKind.value !== 'text' || !content.value || start < 0) {
     scrollSession.value = null
     scrollAppendKind.value = 'idle'
+    scrollPrependKind.value = 'idle'
     scrollCanAppend.value = false
+    scrollCanPrepend.value = false
     scrollWindowRevision.value += 1
     return
   }
@@ -1396,8 +1403,11 @@ function buildScrollWindow(): void {
   })
   scrollSession.value = session
   scrollAppendKind.value = session.snapshot().phase
+  scrollPrependKind.value = session.snapshot().prependPhase
   scrollCanAppend.value = session.snapshot().canAppend
+  scrollCanPrepend.value = session.snapshot().canPrepend
   scrollRequestScreens.value = session.snapshot().screensBeforeRequest
+  scrollWindowNotice.value = null
   scrollWindowRevision.value += 1
 }
 
@@ -1409,7 +1419,10 @@ function resetScrollWindow(): void {
   scrollDisplayTexts.value = {}
   scrollSession.value = null
   scrollAppendKind.value = 'idle'
+  scrollPrependKind.value = 'idle'
   scrollCanAppend.value = false
+  scrollCanPrepend.value = false
+  scrollWindowNotice.value = null
   scrollWindowRevision.value += 1
 }
 
@@ -1430,10 +1443,19 @@ async function buildScrollDisplayText(raw: string): Promise<string> {
   }
 }
 
-/** 取相邻章并追加进窗口；失败只标失败行，不动已读内容与滚动位置。 */
-async function fetchScrollChapter(session: ScrollSession, index: number): Promise<void> {
+/** 取相邻章并插入窗口（next 追加 / previous 回补）；失败只标失败行，不动已读内容与滚动位置。 */
+async function fetchScrollChapter(
+  session: ScrollSession,
+  index: number,
+  direction: 'next' | 'previous',
+): Promise<void> {
   const token = scrollWindowToken
   const stale = () => token !== scrollWindowToken || session !== scrollSession.value
+  const markFailed = () => {
+    if (direction === 'next') scrollAppendKind.value = 'failed'
+    else scrollPrependKind.value = 'failed'
+    scrollWindowRevision.value += 1
+  }
   try {
     const target = chapters.value[index]
     if (!target || target.isVolume || !target.url) throw new Error('相邻章节不可读')
@@ -1447,15 +1469,21 @@ async function fetchScrollChapter(session: ScrollSession, index: number): Promis
     if (stale()) return
     if ((result.kind ?? 'text') !== 'text') throw new Error('相邻章节不是文本')
     const raw = String(result.content ?? '')
-    const appended = session.appendChapter({ index, title: String(target.title ?? ''), text: raw })
-    if (!appended) {
-      session.failNext()
-      scrollAppendKind.value = 'failed'
-      scrollWindowRevision.value += 1
+    const chapter = { index, title: String(target.title ?? ''), text: raw }
+    const inserted = direction === 'next' ? session.appendChapter(chapter) : session.prependChapter(chapter)
+    if (!inserted) {
+      if (direction === 'next') session.failNext()
+      else session.failPrevious()
+      markFailed()
       return
     }
-    scrollAppendKind.value = 'idle'
-    scrollCanAppend.value = session.snapshot().canAppend
+    const snap = session.snapshot()
+    if (direction === 'next') scrollAppendKind.value = 'idle'
+    else scrollPrependKind.value = 'idle'
+    scrollCanAppend.value = snap.canAppend
+    scrollCanPrepend.value = snap.canPrepend
+    // 插入/裁剪后的窗口变化交给阅读页做滚动补偿，保证视口内文字不动。
+    scrollWindowNotice.value = snap.lastChange ? { version: snap.version, change: snap.lastChange } : null
     scrollWindowRevision.value += 1
     const textToken = ++scrollTextToken
     scrollTextTokens.set(index, textToken)
@@ -1465,9 +1493,9 @@ async function fetchScrollChapter(session: ScrollSession, index: number): Promis
     }
   } catch {
     if (stale()) return
-    session.failNext()
-    scrollAppendKind.value = 'failed'
-    scrollWindowRevision.value += 1
+    if (direction === 'next') session.failNext()
+    else session.failPrevious()
+    markFailed()
   }
 }
 
@@ -1481,7 +1509,7 @@ async function requestScrollAppend(metrics?: ScrollMetrics): Promise<void> {
   if (index === null) return
   scrollAppendKind.value = 'loading'
   scrollWindowRevision.value += 1
-  await fetchScrollChapter(session, index)
+  await fetchScrollChapter(session, index, 'next')
 }
 
 /** 加载失败后点「加载失败，点重试」：重试同一章。 */
@@ -1492,7 +1520,31 @@ async function retryScrollAppend(): Promise<void> {
   if (index === null) return
   scrollAppendKind.value = 'loading'
   scrollWindowRevision.value += 1
-  await fetchScrollChapter(session, index)
+  await fetchScrollChapter(session, index, 'next')
+}
+
+/** ScrollReader 已滑到距顶两屏：请求并插入上一章。 */
+async function requestScrollPrepend(metrics?: ScrollMetrics): Promise<void> {
+  const session = scrollSession.value
+  if (!session) return
+  // 触发区判断走纯模块，和 ScrollReader 的入口条件保持同一份规则。
+  if (metrics && !session.shouldRequestPrevious(metrics)) return
+  const index = session.requestPrevious()
+  if (index === null) return
+  scrollPrependKind.value = 'loading'
+  scrollWindowRevision.value += 1
+  await fetchScrollChapter(session, index, 'previous')
+}
+
+/** 向上回补失败后点「加载失败，点重试」：重试同一章。 */
+async function retryScrollPrepend(): Promise<void> {
+  const session = scrollSession.value
+  if (!session) return
+  const index = session.retryPrevious()
+  if (index === null) return
+  scrollPrependKind.value = 'loading'
+  scrollWindowRevision.value += 1
+  await fetchScrollChapter(session, index, 'previous')
 }
 
 /** 滚动阅读（含段落模式）：这时位置只认段落锚点，不再写旧页码。 */
@@ -10719,9 +10771,13 @@ onMounted(async () => {
             :text="renderContent"
             :title="readerDisplayTitle"
             :chapters="scrollChapters"
+            :current-chapter="chapterIndex"
             :append-state="scrollAppendKind"
             :can-append="scrollCanAppend"
+            :can-prepend="scrollCanPrepend"
+            :prepend-state="scrollPrependKind"
             :request-screens="scrollRequestScreens"
+            :window-notice="scrollWindowNotice"
             :book-name="currentBook?.name || ''"
             :font-size="effectiveSettings.fontSize"
             :font-family="activeFontFamily"
@@ -10774,6 +10830,8 @@ onMounted(async () => {
             @select="onReaderSelect"
             @append-request="requestScrollAppend"
             @append-retry="retryScrollAppend"
+            @prepend-request="requestScrollPrepend"
+            @prepend-retry="retryScrollPrepend"
             @chapter-boundary="onChapterBoundary"
             @turn-state="onReaderTurnState"
           />
