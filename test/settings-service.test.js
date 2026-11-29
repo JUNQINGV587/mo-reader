@@ -371,3 +371,17 @@ test('ttsSynthesize：本地接口分片合成，POST 带表单、token 与语�
     await new Promise((resolve) => server.close(resolve))
   }
 })
+
+test('简繁转换与拼音表在服务端按需提供', async () => {
+  const { service } = await makeService()
+  assert.equal((await service.convertChinese({ text: '汉字转换', mode: 'traditional' })).text, '漢字轉換')
+  assert.equal((await service.convertChinese({ text: '漢字轉換', mode: 'simplified' })).text, '汉字转换')
+  assert.equal((await service.convertChinese({ text: '正文', mode: 'off' })).text, '正文')
+  const pinyin = await service.getPinyinMap({ chars: ['你', '，', '好'] })
+  assert.equal(pinyin.entries['你'], 'nǐ')
+  assert.equal(pinyin.entries['好'], 'hǎo')
+  assert.equal(pinyin.entries['，'], undefined)
+  await assert.rejects(() => service.convertChinese({ text: 1, mode: 'traditional' }), /要转换的正文/)
+  await assert.rejects(() => service.convertChinese({ text: 'x', mode: 'bad' }), /转换方式/)
+  await assert.rejects(() => service.getPinyinMap({ chars: '你' }), /注音的字/)
+})

@@ -65,6 +65,7 @@ const props = withDefaults(
     underlineOffset?: number
     accent?: string
     showPinyin?: boolean
+    pinyinMap?: Record<string, string>
     textShadow?: boolean
     progressMode?: import('../../core/reader/reader-details.js').ProgressMode
     animationSpeed?: number
@@ -115,6 +116,7 @@ const props = withDefaults(
     underlineOffset: 3,
     accent: '',
     showPinyin: false,
+    pinyinMap: () => ({}),
     textShadow: false,
     progressMode: 'footer',
     animationSpeed: 1,
@@ -556,7 +558,7 @@ function drawLine(line: PaginateLine, left: number, top: number): number {
   for (let index = 0; index < chars.length; index += 1) {
     x += gapBefore(line, index, previous, chars[index])
     if (props.showPinyin) {
-      const pinyinText = pinyinForChar(chars[index])
+      const pinyinText = props.pinyinMap?.[chars[index]] ?? ''
       if (pinyinText) {
         ctx.save()
         ctx.font = `${pinyinFont}px ${props.fontFamily || defaultFont}`
@@ -1256,6 +1258,7 @@ watch(
     props.underlineOffset,
     props.accent,
     props.showPinyin,
+    () => props.pinyinMap,
     props.textShadow,
     props.progressMode,
   ],
@@ -1404,6 +1407,7 @@ defineExpose({
       :underline-offset="underlineOffset"
       :accent="accent"
       :show-pinyin="showPinyin"
+      :pinyin-map="pinyinMap"
       :text-shadow="textShadow"
       :progress-mode="progressMode"
       :tap-zones="tapZones"

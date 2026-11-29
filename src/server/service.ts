@@ -58,6 +58,7 @@ import { buildReviewSummaryRequest, parseReviewSummary, reviewRule, summaryIsCon
 import { dedupeSearchResults } from '../core/source/search-results.js'
 import { mapSwitchProgress, matchBookName, sameAuthorName } from '../core/source/switch.js'
 import { openReaderStorage } from './storage.js'
+import { convertChineseText, pinyinEntries } from './chinese.js'
 import { clearAllChapterCache, clearChapterCache, readCachedChapter, writeCachedChapter } from './cache.js'
 import {
   DEFAULT_RETRY_BASE_MS,
@@ -3722,6 +3723,14 @@ export class ReaderService extends TypertRemoteService {
   }
 
   /** 读取设置：不带 bookId 读全局；带 bookId 返回全局与本书覆盖合并后的结果。 */
+  async convertChinese(args?: { text?: unknown; mode?: unknown }) {
+    return { text: convertChineseText(args?.text, args?.mode) }
+  }
+
+  async getPinyinMap(args?: { chars?: unknown }) {
+    return { entries: pinyinEntries(args?.chars) }
+  }
+
   async getSettings(args?: Args) {
     const db = this.requireDb()
     const global = normalizeReaderSettings(db.settings.get())

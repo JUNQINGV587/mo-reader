@@ -95,7 +95,7 @@ import { swapDictOrder } from '../../core/dict/order'
 import jsQR from 'jsqr'
 import { filterSources, hasExplore, needsLogin, sourceHost } from '../../core/source/filter'
 import { sortSources } from '../../core/source/sort'
-import { convertChinese } from '../../core/reader/chinese'
+import { isHanChar } from '../../core/reader/chinese'
 import {
   ANIMATION_SPEEDS,
   CHINESE_MODES,
@@ -1285,8 +1285,43 @@ const readerThemeColors = computed<ThemeColors>(() => {
   }
 })
 const readerAccent = computed(() => effectiveSettings.value.themeAccent || '')
-const renderContent = computed(() =>
-  convertChinese(replacedContent.value, effectiveSettings.value.chineseMode),
+// 简繁词典在服务端：只在开启转换时请求一次，客户端 bundle 不背词典。
+const renderContent = ref('')
+const pinyinMap = ref<Record<string, string>>({})
+let chineseToken = 0
+watch(
+  [replacedContent, () => effectiveSettings.value.chineseMode],
+  async ([text, mode]) => {
+    const token = ++chineseToken
+    if (!text || mode === 'off') {
+      renderContent.value = text
+      return
+    }
+    try {
+      const result = await call<{ text: string }>('convertChinese', { text, mode })
+      if (token === chineseToken) renderContent.value = result.text
+    } catch {
+      if (token === chineseToken) renderContent.value = text
+    }
+  },
+  { immediate: true },
+)
+watch(
+  [renderContent, () => effectiveSettings.value.showPinyin],
+  async ([text, enabled]) => {
+    if (!enabled || !text) return
+    const chars = [...new Set(Array.from(text).filter((char) => isHanChar(char) && !(char in pinyinMap.value)))]
+    if (!chars.length) return
+    try {
+      const result = await call<{ entries: Record<string, string> }>('getPinyinMap', {
+        chars: chars.slice(0, 2000),
+      })
+      pinyinMap.value = { ...pinyinMap.value, ...result.entries }
+    } catch {
+      // 取不到拼音时正文照常显示，只是不注音。
+    }
+  },
+  { immediate: true },
 )
 const readerBgStyle = computed(() => {
   const image = effectiveSettings.value.themeBgImage
@@ -10355,6 +10390,7 @@ onMounted(async () => {
             :underline-offset="effectiveSettings.underlineOffset"
             :accent="readerAccent"
             :show-pinyin="effectiveSettings.showPinyin"
+            :pinyin-map="pinyinMap"
             :text-shadow="effectiveSettings.textShadow"
             :progress-mode="effectiveSettings.progressMode"
             :animation-speed="effectiveSettings.animationSpeed"
@@ -11997,8 +12033,11 @@ onMounted(async () => {
 .mo-shelf-tools {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   margin-left: auto;
+  min-width: 0;
 }
 .mo-shelf-transfer {
   display: flex;

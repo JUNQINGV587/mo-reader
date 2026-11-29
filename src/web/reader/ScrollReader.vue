@@ -55,6 +55,7 @@ const props = withDefaults(
     underlineOffset?: number
     accent?: string
     showPinyin?: boolean
+    pinyinMap?: Record<string, string>
     textShadow?: boolean
     progressMode?: import('../../core/reader/reader-details.js').ProgressMode
     translucentBg?: boolean
@@ -98,6 +99,7 @@ const props = withDefaults(
     underlineOffset: 3,
     accent: '',
     showPinyin: false,
+    pinyinMap: () => ({}),
     textShadow: false,
     progressMode: 'footer',
     translucentBg: false,
@@ -281,7 +283,7 @@ function segmentStyle(segment: ScrollSegment) {
 }
 
 const charsOf = (text: string) => Array.from(text)
-const pinyinOf = (char: string) => pinyinForChar(char)
+const pinyinOf = (char: string) => props.pinyinMap?.[char] ?? ''
 
 function ensureMeasure() {
   if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d')
