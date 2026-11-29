@@ -3204,6 +3204,21 @@ export class ReaderService extends TypertRemoteService {
     if (typeof args?.chapterTitle === 'string') record.chapterTitle = args.chapterTitle
     if (typeof args?.chapterUrl === 'string') record.chapterUrl = args.chapterUrl
     if (args?.position !== undefined) record.position = Number(args.position ?? 0) || 0
+    // 段落锚点（#179）：位置以「章序号 + 段序号 + 段内字符偏移」记，
+    // 旧页码字段保留不动，旧客户端/旧备份仍能读。
+    const anchorArg = args?.anchor as Record<string, unknown> | undefined
+    if (anchorArg && typeof anchorArg === 'object') {
+      const chapter = Math.trunc(Number(anchorArg.chapterIndex))
+      const paragraph = Math.trunc(Number(anchorArg.paragraphIndex))
+      const charOffset = Math.trunc(Number(anchorArg.charOffset))
+      if (Number.isFinite(chapter) && Number.isFinite(paragraph) && Number.isFinite(charOffset)) {
+        record.anchor = {
+          chapterIndex: Math.max(0, chapter),
+          paragraphIndex: Math.max(0, paragraph),
+          charOffset: Math.max(0, charOffset),
+        }
+      }
+    }
     // PDF 原版进度：页码 0 起、缩放百分比限制在 50–300、是否适应宽度。
     if (args?.pdfPage !== undefined) {
       const page = Math.floor(Number(args.pdfPage))
@@ -3419,6 +3434,9 @@ export class ReaderService extends TypertRemoteService {
     bookmarks.sort((a, b) => {
       const chapter = Number(a.chapterIndex ?? 0) - Number(b.chapterIndex ?? 0)
       if (chapter !== 0) return chapter
+      const paragraphA = a.anchor ? Number((a.anchor as Record<string, unknown>).paragraphIndex ?? 0) : -1
+      const paragraphB = b.anchor ? Number((b.anchor as Record<string, unknown>).paragraphIndex ?? 0) : -1
+      if (paragraphA !== paragraphB) return paragraphA - paragraphB
       return Number(a.page ?? 0) - Number(b.page ?? 0)
     })
     return { bookmarks }
@@ -3429,8 +3447,18 @@ export class ReaderService extends TypertRemoteService {
     const chapterIndex = Number(args?.chapterIndex ?? 0) || 0
     const page = Number(args?.page ?? 0) || 0
     const type = typeof args?.type === 'string' && args.type ? args.type : 'bookmark'
+    // 段落锚点书签（#179）：同一章里不同段落页码可能相同，id 要把段序号算进去。
+    const anchorArg = args?.anchor as Record<string, unknown> | undefined
+    const anchor =
+      anchorArg && typeof anchorArg === 'object' && Number.isFinite(Number(anchorArg.paragraphIndex))
+        ? {
+            chapterIndex: Math.max(0, Math.trunc(Number(anchorArg.chapterIndex) || 0)),
+            paragraphIndex: Math.max(0, Math.trunc(Number(anchorArg.paragraphIndex) || 0)),
+            charOffset: Math.max(0, Math.trunc(Number(anchorArg.charOffset) || 0)),
+          }
+        : null
     const id = createHash('sha1')
-      .update(`${bookId}|${chapterIndex}|${page}|${type}`)
+      .update(anchor ? `${bookId}|a${chapterIndex}|${anchor.paragraphIndex}|${type}` : `${bookId}|${chapterIndex}|${page}|${type}`)
       .digest('hex')
       .slice(0, 24)
     const existing = this.requireDb().bookmarks.get(id) as Record<string, unknown> | undefined
@@ -3444,6 +3472,7 @@ export class ReaderService extends TypertRemoteService {
       page,
       text: typeof args?.text === 'string' ? args.text : '',
       note: typeof args?.note === 'string' ? args.note : '',
+      ...(anchor ? { anchor } : {}),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
     }
     await this.requireDb().bookmarks.put(id, record)

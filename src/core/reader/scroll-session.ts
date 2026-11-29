@@ -5,10 +5,13 @@
  * 不碰 DOM、不排版、不发请求；宿主（阅读页）负责按它给出的章序号取内容，
  * 取到后再 appendChapter 回来。
  *
- * 扩展位（#179 / #180，本票不实现）：
- * - 段落锚点与进度换算会用到 streamOffsetOf 提供的章界字符偏移；
- * - 向上回补与裁剪会在此增加向后插章与窗口上限，当前只有向前追加。
+ * 扩展位（#180）：
+ * - 向上回补与裁剪会在此增加向前插章与窗口上限，当前只有向前追加；
+ *   段落锚点与偏移换算按「前面各章长度 + 本章段首 + 段内偏移」的前缀式计算，
+ *   前缀随窗口内容变化自动平移，插章/裁章后同一段落的锚点不变。
  */
+
+import { buildScrollParagraphs, normalizeScrollText } from './scroll-text.js'
 
 export interface ScrollChapter {
   /** 全书目录里的章序号（chapters 数组下标）。 */
@@ -29,6 +32,28 @@ export interface ScrollMetrics {
 }
 
 export type ScrollAppendPhase = 'idle' | 'loading' | 'failed'
+
+/** 段落锚点：书的章序号 + 章内段落序号 + 段内字符偏移（段首起算）。 */
+export interface ParagraphAnchor {
+  chapterIndex: number
+  paragraphIndex: number
+  charOffset: number
+}
+
+/** 段落范围：章内绝对字符偏移（归一化后正文）。 */
+export interface ParagraphRange {
+  start: number
+  end: number
+}
+
+function normalizeAnchorInt(value: unknown, fallback = 0): number {
+  const parsed = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
 
 export interface ScrollSessionSnapshot {
   /** 窗口内已装的章，按阅读顺序。 */
@@ -76,6 +101,18 @@ export interface ScrollSession {
   retryNext(): number | null
   /** 章界在窗口正文流里的字符偏移（前面各章正文长度之和）；不在窗口内返回 null。 */
   streamOffsetOf(index: number): number | null
+  /** 某章的段落范围（章内绝对偏移）；章不在窗口内返回 null。 */
+  paragraphRangesOf(index: number): readonly ParagraphRange[] | null
+  /** 锚点 → 窗口绝对偏移；章不在窗口内返回 null。段落/字符越界时钳到段尾。 */
+  anchorToOffset(anchor: ParagraphAnchor): number | null
+  /** 窗口绝对偏移 → 锚点；偏移落在段间空行时钳到前一段段尾。 */
+  offsetToAnchor(offset: number): ParagraphAnchor | null
+  /** 章首锚点；章不在窗口内返回 null。 */
+  anchorOfChapterStart(index: number): ParagraphAnchor | null
+  /** 锚点在章内的绝对偏移（段首 + 段内偏移）；章不在窗口内返回 null。 */
+  chapterOffsetOf(anchor: ParagraphAnchor): number | null
+  /** 某章正文长度（归一化口径，和锚点同一把尺）；章不在窗口内返回 null。 */
+  chapterLengthOf(index: number): number | null
 }
 
 function normalizeIndex(value: unknown): number | null {
@@ -113,6 +150,9 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
   let chapters: ScrollChapter[] = options.chapter ? [normalizeChapter(options.chapter)] : []
   let phase: ScrollAppendPhase = 'idle'
   let pending: number | null = null
+  // 段落范围/章长度按章缓存：一屏滚动会每帧问一次，长章不能反复重新切段。
+  const paragraphCache = new Map<number, ParagraphRange[]>()
+  const lengthCache = new Map<number, number>()
 
   function endIndex(): number {
     return chapters.length ? chapters[chapters.length - 1].index : startChapter
@@ -210,6 +250,106 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
     return offset
   }
 
+  function chapterOf(index: number): ScrollChapter | null {
+    return chapters.find((item) => item.index === index) ?? null
+  }
+
+  /** 章内正文长度（归一化后），和段落范围同一口径。 */
+  function chapterLengthOf(index: number): number {
+    const cached = lengthCache.get(index)
+    if (cached !== undefined) return cached
+    const chapter = chapterOf(index)
+    if (!chapter) return 0
+    const length = normalizeScrollText(chapter.text).length
+    lengthCache.set(index, length)
+    return length
+  }
+
+  function paragraphRangesOf(index: number): readonly ParagraphRange[] | null {
+    if (!chapterOf(index)) return null
+    const cached = paragraphCache.get(index)
+    if (cached) return cached
+    const chapter = chapterOf(index) as ScrollChapter
+    const ranges = buildScrollParagraphs(chapter.text).map((paragraph) => ({
+      start: paragraph.start,
+      end: paragraph.end,
+    }))
+    paragraphCache.set(index, ranges)
+    return ranges
+  }
+
+  /** 前面各章归一化正文字数之和（窗口绝对偏移的章前缀）。 */
+  function chapterPrefixOf(index: number): number {
+    const position = chapters.findIndex((item) => item.index === index)
+    if (position < 0) return 0
+    let prefix = 0
+    for (let i = 0; i < position; i += 1) prefix += chapterLengthOf(chapters[i].index)
+    return prefix
+  }
+
+  function anchorToOffset(anchor: ParagraphAnchor): number | null {
+    const chapterIndex = normalizeAnchorInt(anchor?.chapterIndex, Number.NaN)
+    if (!Number.isFinite(chapterIndex) || !chapterOf(chapterIndex)) return null
+    const ranges = paragraphRangesOf(chapterIndex) ?? []
+    const prefix = chapterPrefixOf(chapterIndex)
+    if (ranges.length === 0) return prefix
+    const paragraphIndex = clamp(normalizeAnchorInt(anchor?.paragraphIndex), 0, ranges.length - 1)
+    const range = ranges[paragraphIndex]
+    const charOffset = clamp(normalizeAnchorInt(anchor?.charOffset), 0, Math.max(0, range.end - range.start))
+    return prefix + range.start + charOffset
+  }
+
+  function chapterOffsetOf(anchor: ParagraphAnchor): number | null {
+    const chapterIndex = normalizeAnchorInt(anchor?.chapterIndex, Number.NaN)
+    if (!Number.isFinite(chapterIndex) || !chapterOf(chapterIndex)) return null
+    const ranges = paragraphRangesOf(chapterIndex) ?? []
+    if (ranges.length === 0) return 0
+    const paragraphIndex = clamp(normalizeAnchorInt(anchor?.paragraphIndex), 0, ranges.length - 1)
+    const range = ranges[paragraphIndex]
+    const charOffset = clamp(normalizeAnchorInt(anchor?.charOffset), 0, Math.max(0, range.end - range.start))
+    return clamp(range.start + charOffset, 0, chapterLengthOf(chapterIndex))
+  }
+
+  function offsetToAnchor(offset: number): ParagraphAnchor | null {
+    const raw = typeof offset === 'number' ? offset : Number(offset)
+    if (!Number.isFinite(raw)) return null
+    if (!chapters.length) return null
+    const target = Math.max(0, raw)
+    // 定位到章：选中「章首 <= target < 章首+章长」的章，超出全书则落末章末尾。
+    let position = chapters.length - 1
+    let prefix = 0
+    let accumulated = 0
+    for (let i = 0; i < chapters.length; i += 1) {
+      const length = chapterLengthOf(chapters[i].index)
+      if (target < accumulated + length || i === chapters.length - 1) {
+        position = i
+        prefix = accumulated
+        break
+      }
+      accumulated += length
+    }
+    const chapterIndex = chapters[position].index
+    const length = chapterLengthOf(chapterIndex)
+    const ranges = paragraphRangesOf(chapterIndex) ?? []
+    const local = clamp(target - prefix, 0, length)
+    if (ranges.length === 0) return { chapterIndex, paragraphIndex: 0, charOffset: 0 }
+    // 落在段间空行/空白里时用前一段，并把偏移钳到段尾。
+    let paragraphIndex = 0
+    for (let i = 0; i < ranges.length; i += 1) {
+      if (ranges[i].start <= local) paragraphIndex = i
+      else break
+    }
+    const range = ranges[paragraphIndex]
+    const charOffset = clamp(local - range.start, 0, Math.max(0, range.end - range.start))
+    return { chapterIndex, paragraphIndex, charOffset }
+  }
+
+  function anchorOfChapterStart(index: number): ParagraphAnchor | null {
+    const chapterIndex = normalizeAnchorInt(index, Number.NaN)
+    if (!Number.isFinite(chapterIndex) || !chapterOf(chapterIndex)) return null
+    return { chapterIndex, paragraphIndex: 0, charOffset: 0 }
+  }
+
   return {
     snapshot,
     appendChapter,
@@ -218,5 +358,142 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
     failNext,
     retryNext,
     streamOffsetOf,
+    paragraphRangesOf,
+    anchorToOffset,
+    offsetToAnchor,
+    anchorOfChapterStart,
+    chapterOffsetOf,
+    chapterLengthOf: (index: number) => (chapterOf(index) ? chapterLengthOf(index) : null),
+  }
+}
+
+/** 旧页码迁移的输入：有锚点用锚点，否则用章内页码比例折算一次。 */
+export interface ReadingAnchorInput {
+  chapterIndex: number
+  /** 章节正文原文（内部按归一化口径切段）。 */
+  chapterText: string
+  /** 已存的段落锚点；缺省或不可用时回退旧页码。 */
+  anchor?: ParagraphAnchor | null
+  /** 旧存储里的章内页码（0 基）。 */
+  legacyPosition?: number | null
+  /** 当前排版下本章总页数（旧格式没有单独存总页数）。 */
+  legacyTotalPages?: number | null
+}
+
+export interface ReadingAnchorResolution {
+  anchor: ParagraphAnchor
+  /** true 表示这次是从旧页码折算出来的，宿主应落盘新锚点。 */
+  migrated: boolean
+}
+
+function chapterParagraphRanges(text: string): ParagraphRange[] {
+  try {
+    return buildScrollParagraphs(text).map((paragraph) => ({ start: paragraph.start, end: paragraph.end }))
+  } catch {
+    return []
+  }
+}
+
+function anchorWithinRanges(
+  chapterIndex: number,
+  ranges: readonly ParagraphRange[],
+  paragraphIndex: number,
+  charOffset: number,
+): ParagraphAnchor {
+  if (ranges.length === 0) return { chapterIndex, paragraphIndex: 0, charOffset: 0 }
+  const index = clamp(normalizeAnchorInt(paragraphIndex), 0, ranges.length - 1)
+  const range = ranges[index]
+  return {
+    chapterIndex,
+    paragraphIndex: index,
+    charOffset: clamp(normalizeAnchorInt(charOffset), 0, Math.max(0, range.end - range.start)),
+  }
+}
+
+function anchorAtChapterOffset(
+  chapterIndex: number,
+  ranges: readonly ParagraphRange[],
+  chapterLength: number,
+  offset: number,
+): ParagraphAnchor {
+  if (ranges.length === 0) return { chapterIndex, paragraphIndex: 0, charOffset: 0 }
+  const local = clamp(Number.isFinite(offset) ? offset : 0, 0, chapterLength)
+  let index = 0
+  for (let i = 0; i < ranges.length; i += 1) {
+    if (ranges[i].start <= local) index = i
+    else break
+  }
+  const range = ranges[index]
+  return {
+    chapterIndex,
+    paragraphIndex: index,
+    charOffset: clamp(Math.trunc(local - range.start), 0, Math.max(0, range.end - range.start)),
+  }
+}
+
+/**
+ * 恢复位置（#179）：锚点优先，锚点不可用时才读旧页码，按章内比例折到最近段落。
+ * 只有返回 migrated=true 时才需要把结果落盘；此后调用一律只认锚点，保证只迁一次。
+ */
+export function resolveReadingAnchor(input: ReadingAnchorInput): ReadingAnchorResolution {
+  const chapterIndex = normalizeAnchorInt(input?.chapterIndex)
+  const ranges = chapterParagraphRanges(String(input?.chapterText ?? ''))
+  const chapterLength = normalizeScrollText(String(input?.chapterText ?? '')).length
+  const raw = input?.anchor
+  if (raw && ranges.length > 0) {
+    // 锚点存在就只认锚点：段落变少/偏移超长都被钳制，不回退旧页码（保证只迁一次）。
+    return {
+      anchor: anchorWithinRanges(chapterIndex, ranges, raw.paragraphIndex, raw.charOffset),
+      migrated: false,
+    }
+  }
+
+  const position = Number(input?.legacyPosition)
+  const total = Number(input?.legacyTotalPages)
+  if (Number.isFinite(position) && position >= 0 && Number.isFinite(total) && total >= 1) {
+    const ratio = clamp(position / total, 0, 1)
+    return {
+      anchor: anchorAtChapterOffset(chapterIndex, ranges, chapterLength, ratio * chapterLength),
+      migrated: true,
+    }
+  }
+
+  return { anchor: anchorWithinRanges(chapterIndex, ranges, 0, 0), migrated: false }
+}
+
+/** 全书进度（#179）：前面各章字数之和 + 本章内偏移 / 全书字数。 */
+export interface BookProgress {
+  /** 全书百分比 0-100；章界处单调不减，末章末尾为 100。 */
+  bookPercent: number
+  /** 本章内百分比 0-100，只用于提示。 */
+  chapterPercent: number
+}
+
+export function bookProgressOf(input: {
+  /** 全书各章正文字符数，按阅读顺序。 */
+  chapterLengths: readonly number[]
+  /** 当前章在 chapterLengths 中的下标。 */
+  chapterIndex: number
+  /** 章内绝对字符偏移（归一化口径）。 */
+  offsetInChapter: number
+}): BookProgress {
+  const lengths = (input?.chapterLengths ?? []).map((value) => {
+    const length = Number(value)
+    return Number.isFinite(length) && length > 0 ? length : 0
+  })
+  const total = lengths.reduce((sum, length) => sum + length, 0)
+  if (total <= 0) return { bookPercent: 0, chapterPercent: 0 }
+  const index = clamp(normalizeAnchorInt(input?.chapterIndex), 0, lengths.length - 1)
+  const chapterLength = lengths[index] ?? 0
+  const offset = clamp(
+    Number.isFinite(Number(input?.offsetInChapter)) ? Number(input.offsetInChapter) : 0,
+    0,
+    chapterLength,
+  )
+  let prefix = 0
+  for (let i = 0; i < index; i += 1) prefix += lengths[i] ?? 0
+  return {
+    bookPercent: clamp(((prefix + offset) / total) * 100, 0, 100),
+    chapterPercent: chapterLength > 0 ? clamp((offset / chapterLength) * 100, 0, 100) : 0,
   }
 }

@@ -23,7 +23,7 @@ import {
   resolveReaderGesture,
 } from '../../core/reader/swipe-gesture'
 import { BUILTIN_THEMES, isDarkColor, type ThemeColors } from '../../core/reader/theme'
-import type { ScrollChapter, ScrollMetrics } from '../../core/reader/scroll-session'
+import type { ParagraphAnchor, ScrollChapter, ScrollMetrics } from '../../core/reader/scroll-session'
 import { TurnAnimator } from '../../core/reader/turn-animator'
 import type { TurnCancelReason, TurnState } from '../../core/reader/turn-animator'
 import ScrollReader from './ScrollReader.vue'
@@ -44,6 +44,8 @@ const props = withDefaults(
     indent?: number
     padding?: { left: number; top: number; right: number; bottom: number }
     initialPage?: number
+    /** 滚动模式的段落锚点；有它时恢复位置优先于 initialPage。 */
+    initialAnchor?: ParagraphAnchor | null
     theme?: Theme
     themeColors?: ThemeColors | null
     animation?: Turn
@@ -57,6 +59,8 @@ const props = withDefaults(
     showFooterLine?: boolean
     tapZones?: number[]
     bookPercent?: number
+    /** 本章内百分比，只做提示；滑杆/进度文案用 bookPercent。 */
+    chapterPercent?: number
     batteryPercent?: number | null
     /** 朗读/搜索高亮：原文绝对字符范围（#127 起不再用子串匹配） */
     highlight?: { start: number; end: number } | null
@@ -117,6 +121,7 @@ const props = withDefaults(
     showFooterLine: true,
     tapZones: () => DEFAULT_TAP_ZONES,
     bookPercent: 0,
+    chapterPercent: 0,
     batteryPercent: null,
     highlight: null,
     underlines: () => [],
@@ -171,6 +176,8 @@ const emit = defineEmits<{
   appendRequest: [metrics: ScrollMetrics]
   /** 滚动模式加载失败后重试。 */
   appendRetry: []
+  /** 滚动模式视口顶部段落变化，宿主防抖落盘。 */
+  anchor: [anchor: ParagraphAnchor]
   /** 翻页动画开始/结束，自动翻页据此暂停计时 */
   turnState: [animating: boolean]
 }>()
@@ -186,6 +193,7 @@ interface ScrollReaderApi {
   pageForOffset(offset: number): number
   currentPageRange(): { start: number; end: number } | null
   currentPageLines(): string[]
+  currentAnchor(): ParagraphAnchor | null
   isAnimating(): boolean
 }
 
@@ -1351,6 +1359,10 @@ function onScrollPage(payload: { page: number; total: number }) {
   emit('page', payload)
 }
 
+function onScrollAnchor(anchor: ParagraphAnchor) {
+  emit('anchor', anchor)
+}
+
 function onScrollTapAction(code: number) {
   emit('tapAction', code)
 }
@@ -1414,6 +1426,7 @@ defineExpose({
       :indent="indent"
       :padding="padding"
       :initial-page="initialPage"
+      :initial-anchor="initialAnchor"
       :palette="palette"
       :dark-theme="darkTheme"
       :header-slots="headerSlots"
@@ -1433,6 +1446,7 @@ defineExpose({
       :progress-mode="progressMode"
       :tap-zones="tapZones"
       :book-percent="bookPercent"
+      :chapter-percent="chapterPercent"
       :battery-percent="batteryPercent"
       :highlight="highlight"
       :underlines="underlines"
@@ -1452,6 +1466,7 @@ defineExpose({
       :can-append="canAppend"
       :request-screens="requestScreens"
       @page="onScrollPage"
+      @anchor="onScrollAnchor"
       @tap-action="onScrollTapAction"
       @select="onScrollSelect"
       @append-request="onScrollAppendRequest"

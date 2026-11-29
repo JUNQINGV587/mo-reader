@@ -8,7 +8,17 @@ import VideoReader from '../reader/VideoReader.vue'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
-import { createScrollSession, type ScrollChapter, type ScrollMetrics, type ScrollSession } from '../../core/reader/scroll-session'
+import {
+  bookProgressOf,
+  createScrollSession,
+  resolveReadingAnchor,
+  type ParagraphAnchor,
+  type ScrollChapter,
+  type ScrollMetrics,
+  type ScrollSession,
+} from '../../core/reader/scroll-session'
+import { normalizeScrollText } from '../../core/reader/scroll-text'
+import { isScrollReading } from '../../core/reader/swipe-gesture'
 import {
   filterRssArticles,
   normalizeRssGroup,
@@ -457,14 +467,6 @@ const isPdfBook = computed(() => Boolean(localPdfStatus.value?.isPdf))
 const isPdfReadable = computed(() => Boolean(localPdfStatus.value?.isPdf && localPdfStatus.value?.hasOriginal && localPdfStatus.value?.originalUrl))
 const hasPdfProgress = computed(() => progress.value?.pdfPage !== undefined || progress.value?.pdfZoom !== undefined)
 const batteryPercent = ref<number | null>(null)
-const bookPercent = computed(() => {
-  const total = chapters.value.length
-  if (!total) return 0
-  const chapter = currentChapter.value
-  const index = chapter ? chapters.value.findIndex((item: any) => item.url && item.url === chapter.url) : -1
-  const done = index >= 0 ? index : Number(progress.value?.chapterIndex ?? 0)
-  return Math.min(100, Math.max(0, ((done + 1) / total) * 100))
-})
 
 async function loadBattery() {
   const getBattery = (navigator as any).getBattery
@@ -528,6 +530,12 @@ let settingsPersistTimer: ReturnType<typeof setTimeout> | null = null
 let panelFocusTimer: ReturnType<typeof setTimeout> | undefined
 const readerRef = ref<any>(null)
 const initialPage = ref(0)
+/** 滚动阅读的位置锚点：章序号 + 段序号 + 段内字符偏移（#179，存哪读哪）。 */
+const readingAnchor = ref<ParagraphAnchor | null>(null)
+/** 首次用旧页码打开：等排版拿到真实总页数后折算成锚点，只迁一次。 */
+const pendingLegacyAnchor = ref(false)
+let anchorSaveTimer: ReturnType<typeof setTimeout> | undefined
+let queuedAnchor: ParagraphAnchor | null = null
 /** 音频本章播完后自动进下一章并继续播放；只在该次切换时置 true。 */
 const audioAutoPlay = ref(false)
 const audioPlaying = ref(false)
@@ -1086,7 +1094,11 @@ function onReaderVisibilityChange() {
   syncReadingTimer()
   setAutoPause('hidden', hidden)
   if (keepAwake) void keepAwake.visibilityChanged(!hidden)
-  if (hidden) return
+  if (hidden) {
+    // 切后台前把最后读到的段落落盘，回来才能存哪读哪。
+    flushReadingAnchor()
+    return
+  }
   // 后台朗读可能被系统打断：回前台发现已不在 speaking 就显示「朗读已暂停」，位置保留可继续。
   if (speechStatus.value === 'speaking' && !window.speechSynthesis?.speaking) {
     speechStatus.value = 'paused'
@@ -1481,6 +1493,143 @@ async function retryScrollAppend(): Promise<void> {
   scrollAppendKind.value = 'loading'
   scrollWindowRevision.value += 1
   await fetchScrollChapter(session, index)
+}
+
+/** 滚动阅读（含段落模式）：这时位置只认段落锚点，不再写旧页码。 */
+const scrollReading = computed(() => isScrollReading(effectiveSettings.value.pageAnimation))
+
+/** 全书可读章在目录里的下标，按阅读顺序。 */
+const scrollReadingOrder = computed(() =>
+  chapters.value.map((chapter: any, index: number) => (!chapter.isVolume && chapter.url ? index : -1)).filter((index: number) => index >= 0),
+)
+
+/** 曾经装进窗口的章的实际字数，重开后用来稳定全书百分比（避免估算值反复漂移）。 */
+const scrollKnownLengths = ref<Record<number, number>>({})
+
+watch(scrollWindowRevision, () => {
+  const session = scrollSession.value
+  if (!session) return
+  const next = { ...scrollKnownLengths.value }
+  let changed = false
+  for (const chapter of session.snapshot().chapters) {
+    const length = session.chapterLengthOf(chapter.index)
+    if (length && length > 0 && next[chapter.index] !== length) {
+      next[chapter.index] = length
+      changed = true
+    }
+  }
+  if (changed) scrollKnownLengths.value = next
+})
+
+watch(
+  () => currentBook.value?.id,
+  () => {
+    scrollKnownLengths.value = {}
+  },
+)
+
+/**
+ * 全书各章字数估算（按阅读顺序）：已装进窗口的章用正文字数，
+ * 还没加载的章先用已加载章的平均字数顶上，窗口长到哪算到哪。
+ */
+const scrollBookLengths = computed(() => {
+  void scrollWindowRevision.value
+  const session = scrollSession.value
+  const lengths = scrollReadingOrder.value.map((index: number) => {
+    const known = scrollKnownLengths.value[index]
+    if (known && known > 0) return known
+    if (index === chapterIndex.value && content.value) return normalizeScrollText(content.value).length
+    const length = session?.chapterLengthOf(index) ?? null
+    return length && length > 0 ? length : null
+  })
+  const known = lengths.filter((length): length is number => typeof length === 'number' && length > 0)
+  const average = known.length ? Math.round(known.reduce((sum, length) => sum + length, 0) / known.length) : 1000
+  return lengths.map((length) => length ?? Math.max(1, average))
+})
+
+/** 锚点 → 全书/章内百分比；章不在窗口内时返回 null。 */
+function scrollProgressForAnchor(anchor: ParagraphAnchor | null | undefined) {
+  if (!anchor) return null
+  const position = scrollReadingOrder.value.indexOf(anchor.chapterIndex)
+  if (position < 0) return null
+  const lengths = scrollBookLengths.value
+  if (!lengths.length) return null
+  // 章不在窗口里（如详情页/书架）时交给旧的章节序号估算，避免进度显示突然回退。
+  const offset = scrollSession.value ? scrollSession.value.chapterOffsetOf(anchor) : null
+  if (offset === null) return null
+  return bookProgressOf({ chapterLengths: lengths, chapterIndex: position, offsetInChapter: offset })
+}
+
+function currentProgressAnchor(): ParagraphAnchor | null {
+  return readingAnchor.value ?? (progress.value?.anchor as ParagraphAnchor | null | undefined) ?? null
+}
+
+const bookPercent = computed(() => {
+  const anchor = currentProgressAnchor()
+  const progressPercent = scrollProgressForAnchor(anchor)
+  if (progressPercent) return progressPercent.bookPercent
+  // 兼容：还没拿到锚点的旧记录按章节序号估算。
+  const total = chapters.value.length
+  if (!total) return 0
+  const chapter = currentChapter.value
+  const index = chapter ? chapters.value.findIndex((item: any) => item.url && item.url === chapter.url) : -1
+  const done = index >= 0 ? index : Number(progress.value?.chapterIndex ?? 0)
+  return Math.min(100, Math.max(0, ((done + 1) / total) * 100))
+})
+
+/** 本章内百分比：只做进度提示用，滑杆与百分比文案仍用全书百分比。 */
+const chapterPercent = computed(() => scrollProgressForAnchor(currentProgressAnchor())?.chapterPercent ?? 0)
+
+/** 防抖保存锚点；退出/切后台/切章时用 immediate 立刻落盘。 */
+function saveReadingAnchor(anchor: ParagraphAnchor | null | undefined, immediate = false): void {
+  if (!anchor || !currentBook.value?.id || !currentChapter.value) return
+  queuedAnchor = {
+    chapterIndex: Math.max(0, Math.trunc(Number(anchor.chapterIndex) || 0)),
+    paragraphIndex: Math.max(0, Math.trunc(Number(anchor.paragraphIndex) || 0)),
+    charOffset: Math.max(0, Math.trunc(Number(anchor.charOffset) || 0)),
+  }
+  if (anchorSaveTimer) {
+    clearTimeout(anchorSaveTimer)
+    anchorSaveTimer = undefined
+  }
+  const flush = () => {
+    const value = queuedAnchor
+    queuedAnchor = null
+    if (!value || !currentBook.value?.id || !currentChapter.value) return
+    // 锚点可能已经滚到下一章：进度记在锚点所在的章，别记成窗口起始章。
+    const anchorChapter = chapters.value[Number(value.chapterIndex)]
+    const targetChapterIndex = Number.isFinite(Number(value.chapterIndex)) ? Number(value.chapterIndex) : chapterIndex.value
+    const targetTitle = anchorChapter?.title ?? currentChapter.value.title
+    const targetUrl = anchorChapter?.url ?? currentChapter.value.url
+    // 同会话内重开本章时直接读这条锚点，避免再走一次页码折算。
+    if (progress.value) {
+      progress.value = {
+        ...progress.value,
+        chapterIndex: targetChapterIndex,
+        chapterTitle: targetTitle,
+        chapterUrl: targetUrl,
+        anchor: value,
+      }
+    }
+    call('saveProgress', {
+      bookId: currentBook.value.id,
+      chapterIndex: targetChapterIndex,
+      chapterTitle: targetTitle,
+      chapterUrl: targetUrl,
+      anchor: value,
+    }).catch(() => undefined)
+  }
+  if (immediate) {
+    flush()
+    return
+  }
+  anchorSaveTimer = setTimeout(flush, 600)
+}
+
+/** 离开阅读页/切后台/切章：把最后一次锚点立刻落盘。 */
+function flushReadingAnchor(): void {
+  if (!scrollReading.value || !readingAnchor.value) return
+  saveReadingAnchor(readingAnchor.value, true)
 }
 
 const readerBgStyle = computed(() => {
@@ -3535,6 +3684,7 @@ async function deleteMediaDownloaded() {
 }
 
 watch(view, (next) => {
+  if (next !== 'reader') flushReadingAnchor()
   if (next === 'search') {
     if (searchJobId.value) void refreshSearchJob()
   } else {
@@ -3556,6 +3706,7 @@ onUnmounted(() => {
   window.removeEventListener('focus', syncReadingTimer)
   window.removeEventListener('blur', syncReadingTimer)
   window.removeEventListener('pagehide', flushReadingTimer)
+  window.removeEventListener('pagehide', flushReaderProgress)
   readingTimer?.stop()
   stopDownloadTimer()
   stopMediaTimer()
@@ -5735,9 +5886,11 @@ async function addToShelf(): Promise<boolean> {
 async function openChapter(
   chapter: any,
   page?: number,
-  options: { afterMediaRetry?: boolean; keepSpeech?: boolean; retry?: boolean } = {},
+  options: { afterMediaRetry?: boolean; keepSpeech?: boolean; retry?: boolean; anchor?: ParagraphAnchor | null } = {},
 ) {
   if (!chapter || chapter.isVolume || !chapter.url) return false
+  // 切章前先把上一章最后读到的段落落盘，别被新章的进度覆盖。
+  flushReadingAnchor()
   if (!options.afterMediaRetry) {
     // 用户重新打开章节时重置「本章只重下一次」额度；重下后的自动重开不重置。
     readerMediaRetryUsed = false
@@ -5755,12 +5908,22 @@ async function openChapter(
   // 重试同一章时保留错误面板直到有结果；普通换章立即清掉上次的章节错误。
   if (!options.retry) clearChapterError()
   pdfError.value = ''
-  initialPage.value =
-    typeof page === 'number'
-      ? page
-      : progress.value?.chapterUrl === chapter.url
-        ? Number(progress.value.position ?? 0)
-        : 0
+  const sameChapter = progress.value?.chapterUrl === chapter.url
+  const savedAnchor =
+    options.anchor ??
+    (sameChapter && progress.value?.anchor && Number.isFinite(Number(progress.value.anchor.chapterIndex))
+      ? (progress.value.anchor as ParagraphAnchor)
+      : null)
+  readingAnchor.value = savedAnchor
+    ? {
+        chapterIndex: Math.max(0, Math.trunc(Number(savedAnchor.chapterIndex) || 0)),
+        paragraphIndex: Math.max(0, Math.trunc(Number(savedAnchor.paragraphIndex) || 0)),
+        charOffset: Math.max(0, Math.trunc(Number(savedAnchor.charOffset) || 0)),
+      }
+    : null
+  pendingLegacyAnchor.value =
+    !readingAnchor.value && sameChapter && Number(progress.value?.position ?? 0) > 0 && scrollReading.value
+  initialPage.value = typeof page === 'number' ? page : sameChapter ? Number(progress.value.position ?? 0) : 0
   const index = chapters.value.indexOf(chapter)
   try {
     const result = await call('getContent', {
@@ -5793,8 +5956,11 @@ async function openChapter(
         chapterIndex: index,
         chapterTitle: chapter.title,
         chapterUrl: chapter.url,
-        // 跳章末时是 MAX_SAFE_INTEGER，先按 0 记，等页面渲染后由 onPage 写入真实页码。
-        position: initialPage.value === Number.MAX_SAFE_INTEGER ? 0 : initialPage.value,
+        // 有锚点时只写锚点，旧页码字段保持迁移前的值不再回写；
+        // 没锚点时沿用旧逻辑（跳章末的 MAX_SAFE_INTEGER 先按 0 记，等 onPage 写入真实页码）。
+        ...(readingAnchor.value
+          ? { anchor: readingAnchor.value }
+          : { position: initialPage.value === Number.MAX_SAFE_INTEGER ? 0 : initialPage.value }),
       }).catch(() => undefined)
     }
     buildScrollWindow()
@@ -5944,33 +6110,33 @@ async function loadNotes() {
   }
 }
 
-const bookmarkedHere = computed(() =>
-  bookmarks.value.some(
-    (item) =>
-      (item.type ?? 'bookmark') === 'bookmark' &&
-      Number(item.chapterIndex) === chapterIndex.value &&
-      Number(item.page) === initialPage.value,
-  ),
-)
+/** 当前阅读位置的书签：有锚点时按「同章同段」算，旧书签仍按页码算。 */
+function isBookmarkAtCurrentPosition(item: any): boolean {
+  if ((item.type ?? 'bookmark') !== 'bookmark') return false
+  const anchor = readingAnchor.value
+  if (Number(item.chapterIndex) !== (anchor ? Number(anchor.chapterIndex) : chapterIndex.value)) return false
+  if (anchor && item.anchor) return Number(item.anchor.paragraphIndex) === anchor.paragraphIndex
+  return Number(item.page) === initialPage.value
+}
+
+const bookmarkedHere = computed(() => bookmarks.value.some((item: any) => isBookmarkAtCurrentPosition(item)))
 
 async function toggleBookmark() {
   if (!currentBook.value?.id || !currentChapter.value) return
   try {
-    const existing = bookmarks.value.find(
-      (item) =>
-        (item.type ?? 'bookmark') === 'bookmark' &&
-        Number(item.chapterIndex) === chapterIndex.value &&
-        Number(item.page) === initialPage.value,
-    )
+    const existing = bookmarks.value.find((item: any) => isBookmarkAtCurrentPosition(item))
     if (existing) {
       askDeleteBookmark(existing)
     } else {
+      const anchor = readingAnchor.value
+      const bookmarkChapter = anchor ? chapters.value[Number(anchor.chapterIndex)] : currentChapter.value
       await call('saveBookmark', {
         bookId: currentBook.value.id,
-        chapterIndex: chapterIndex.value,
-        chapterTitle: currentChapter.value.title,
-        chapterUrl: currentChapter.value.url,
+        chapterIndex: anchor ? Number(anchor.chapterIndex) : chapterIndex.value,
+        chapterTitle: bookmarkChapter?.title ?? currentChapter.value.title,
+        chapterUrl: bookmarkChapter?.url ?? currentChapter.value.url,
         page: initialPage.value,
+        ...(anchor ? { anchor } : {}),
       })
       status.value = '已加书签'
     }
@@ -5983,7 +6149,9 @@ async function toggleBookmark() {
 
 function askDeleteBookmark(bookmark: any) {
   const chapter = bookmark?.chapterTitle || `第 ${Number(bookmark?.chapterIndex ?? 0) + 1} 章`
-  const page = `第 ${Number(bookmark?.page ?? 0) + 1} 页`
+  const page = bookmark?.anchor
+    ? `第 ${Number(bookmark.anchor.paragraphIndex ?? 0) + 1} 段`
+    : `第 ${Number(bookmark?.page ?? 0) + 1} 页`
   requestConfirm({
     kind: 'bookmark',
     title: '删除书签',
@@ -6151,6 +6319,10 @@ async function jumpBookmark(bookmark: any) {
   const chapter = chapters.value[Number(bookmark.chapterIndex)]
   if (!chapter) return
   bookmarksOpen.value = false
+  if (bookmark.anchor) {
+    await openChapter(chapter, undefined, { anchor: bookmark.anchor })
+    return
+  }
   await openChapter(chapter, Number(bookmark.page ?? 0))
 }
 
@@ -6417,7 +6589,21 @@ async function confirmSwitch() {
 function onPage(payload: { page: number; total: number }) {
   onReaderPageState(payload)
   initialPage.value = payload.page
+  // 旧记录只有页码：拿到当前排版的真实总页数后折算一次锚点，此后只认锚点。
+  if (pendingLegacyAnchor.value && readerKind.value === 'text' && content.value) {
+    pendingLegacyAnchor.value = false
+    const resolution = resolveReadingAnchor({
+      chapterIndex: chapterIndex.value,
+      chapterText: content.value,
+      legacyPosition: Number(progress.value?.position ?? 0),
+      legacyTotalPages: payload.total,
+    })
+    readingAnchor.value = resolution.anchor
+    if (resolution.migrated) saveReadingAnchor(resolution.anchor, true)
+  }
   if (!currentBook.value?.id) return
+  // 滚动路径不再回写旧页码；位置由 ScrollReader 的 anchor 事件防抖保存。
+  if (scrollReading.value) return
   if (pageTimer) clearTimeout(pageTimer)
   pageTimer = setTimeout(() => {
     if (!currentBook.value?.id || !currentChapter.value) return
@@ -6429,6 +6615,14 @@ function onPage(payload: { page: number; total: number }) {
       position: payload.page,
     }).catch(() => undefined)
   }, 600)
+}
+
+/** ScrollReader 视口顶部段落变化：滚动阅读的唯一位置来源。 */
+function onReaderAnchor(anchor: ParagraphAnchor) {
+  if (!anchor) return
+  readingAnchor.value = anchor
+  pendingLegacyAnchor.value = false
+  saveReadingAnchor(anchor)
 }
 
 let comicQualityTimer: ReturnType<typeof setTimeout> | null = null
@@ -7128,12 +7322,15 @@ function stopSpeech(
 
 /** 离开阅读页立即落一次进度，避免 600ms 防抖丢掉最后一次翻页 */
 function flushReaderProgress() {
+  flushReadingAnchor()
   if (pageTimer) {
     clearTimeout(pageTimer)
     pageTimer = undefined
   }
   if (!currentBook.value?.id || !currentChapter.value) return
   if (readerKind.value === 'pdf') return
+  // 滚动阅读的位置已经由锚点落盘，旧页码字段不再回写（#179）。
+  if (scrollReading.value) return
   const raw = Number(initialPage.value)
   const position = Number.isFinite(raw) && raw >= 0 && raw !== Number.MAX_SAFE_INTEGER ? raw : 0
   call('saveProgress', {
@@ -8157,6 +8354,7 @@ onMounted(async () => {
   window.addEventListener('focus', syncReadingTimer)
   window.addEventListener('blur', syncReadingTimer)
   window.addEventListener('pagehide', flushReadingTimer)
+  window.addEventListener('pagehide', flushReaderProgress)
   loadSpeechVoices()
   window.speechSynthesis?.addEventListener?.('voiceschanged', loadSpeechVoices)
   autoPage.setSeconds(effectiveSettings.value.autoPageSeconds)
@@ -10567,8 +10765,11 @@ onMounted(async () => {
             :show-footer-line="effectiveSettings.showFooterLine"
             :tap-zones="effectiveSettings.tapZones"
             :book-percent="bookPercent"
+            :chapter-percent="chapterPercent"
             :battery-percent="batteryPercent"
+            :initial-anchor="readingAnchor"
             @page="onPage"
+            @anchor="onReaderAnchor"
             @tap-action="onTapAction"
             @select="onReaderSelect"
             @append-request="requestScrollAppend"
@@ -11545,7 +11746,7 @@ onMounted(async () => {
                 <li v-for="item in bookmarks" :key="item.id">
                   <button class="mo-bookmark-jump" @click="jumpBookmark(item)">
                     {{ item.chapterTitle || `第 ${Number(item.chapterIndex) + 1} 章` }}
-                    <span class="muted">· 第 {{ Number(item.page) + 1 }} 页</span>
+                    <span class="muted">· {{ item.anchor ? `第 ${Number(item.anchor.paragraphIndex) + 1} 段` : `第 ${Number(item.page) + 1} 页` }}</span>
                   </button>
                   <button class="mo-icon-btn" title="删除" data-testid="bookmark-delete" @click="removeBookmark(item)">✕</button>
                 </li>
@@ -11583,7 +11784,7 @@ onMounted(async () => {
                   <button class="mo-bookmark-jump" @click="jumpNote(item)">
                     <template v-if="item.type === 'underline'">划线：{{ item.quote }}</template>
                     <template v-else>{{ item.quote || '笔记' }}<span class="muted"> · {{ item.content }}</span></template>
-                    <span class="muted"> · 第 {{ Number(item.page) + 1 }} 页</span>
+                    <span class="muted"> · {{ item.anchor ? `第 ${Number(item.anchor.paragraphIndex) + 1} 段` : `第 ${Number(item.page) + 1} 页` }}</span>
                   </button>
                   <button class="mo-icon-btn" title="删除" data-testid="note-delete" @click="removeNote(item)">✕</button>
                 </li>

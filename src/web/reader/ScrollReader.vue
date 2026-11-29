@@ -23,7 +23,7 @@ import {
   type ScrollParagraph,
   type ScrollSegment,
 } from '../../core/reader/scroll-text'
-import type { ScrollChapter, ScrollMetrics } from '../../core/reader/scroll-session'
+import type { ParagraphAnchor, ScrollChapter, ScrollMetrics } from '../../core/reader/scroll-session'
 import { LONG_PRESS_MS, LONG_PRESS_TOLERANCE, resolveReaderGesture } from '../../core/reader/swipe-gesture'
 import type { ThemeColors } from '../../core/reader/theme'
 
@@ -43,6 +43,8 @@ const props = withDefaults(
     indent?: number
     padding?: { left: number; top: number; right: number; bottom: number }
     initialPage?: number
+    /** 恢复位置用的段落锚点；有它时优先于 initialPage（旧页码迁移由宿主完成）。 */
+    initialAnchor?: ParagraphAnchor | null
     palette: ThemeColors
     darkTheme?: boolean
     headerSlots?: number[]
@@ -62,6 +64,8 @@ const props = withDefaults(
     translucentBg?: boolean
     tapZones?: number[]
     bookPercent?: number
+    /** 本章内百分比，只做提示；滑杆/百分比文案用 bookPercent。 */
+    chapterPercent?: number
     batteryPercent?: number | null
     highlight?: { start: number; end: number } | null
     underlines?: string[]
@@ -114,6 +118,7 @@ const props = withDefaults(
     translucentBg: false,
     tapZones: () => DEFAULT_TAP_ZONES,
     bookPercent: 0,
+    chapterPercent: 0,
     batteryPercent: null,
     highlight: null,
     underlines: () => [],
@@ -154,6 +159,8 @@ const emit = defineEmits<{
   appendRequest: [metrics: ScrollMetrics]
   /** 加载失败后点「加载失败，点重试」。 */
   appendRetry: []
+  /** 视口顶部段落变化：宿主防抖落盘，用于「存哪读哪」。 */
+  anchor: [anchor: ParagraphAnchor]
 }>()
 
 const SERIF = "'Noto Serif SC', 'Songti SC', 'Noto Sans SC', serif"
@@ -176,8 +183,9 @@ let layoutJob: LayoutJob<PaginateResult> | null = null
 let layoutToken = 0
 let settingsTimer = 0
 let scrollFrame = 0
-let pendingMode: 'page' | 'offset' = 'page'
+let pendingMode: 'page' | 'offset' | 'anchor' = 'page'
 let pendingOffset = 0
+let pendingAnchor: ParagraphAnchor | null = null
 let measureCtx: CanvasRenderingContext2D | null = null
 let observer: ResizeObserver | null = null
 let motionQuery: MediaQueryList | null = null
@@ -186,6 +194,7 @@ const reducedMotion = ref(false)
 let programmatic = false
 let programmaticTimer = 0
 let lastEmittedPage = -1
+let lastEmittedAnchor = ''
 
 const fontStack = computed(() => (props.fontFamily ? "'" + props.fontFamily.replace(/'/g, '') + "', " + SERIF : SERIF))
 const titleStack = computed(() =>
@@ -271,7 +280,11 @@ const headerTexts = computed(() =>
 const footerTexts = computed(() =>
   (props.footerSlots ?? []).map((slot) => tipText(slot, tipContext.value)).filter(Boolean),
 )
-const progressRatio = computed(() => (total.value <= 1 ? 1 : (page.value + 1) / total.value))
+// 滚动模式进度条显示全书百分比（#179）；分页模式仍按当前章页数。
+const progressRatio = computed(() => {
+  if (props.chapters.length > 0) return Math.min(1, Math.max(0, props.bookPercent / 100))
+  return total.value <= 1 ? 1 : (page.value + 1) / total.value
+})
 const highlightColor = computed(() =>
   props.inkMode ? 'rgba(0,0,0,0.12)' : props.darkTheme ? 'rgba(214,193,148,0.24)' : 'rgba(61,107,83,0.18)',
 )
@@ -395,6 +408,7 @@ function syncPage(force: boolean) {
     page.value = next
     emitPage(force)
   }
+  emitAnchor(force)
 }
 
 function onScroll() {
@@ -488,6 +502,85 @@ function scrollToOffset(offset: number) {
   scroller.scrollTop = Math.max(0, target.offsetTop - inset)
 }
 
+/** 段落正文字数（不把拼音/注音算进去）。 */
+function paragraphLengthOf(element: HTMLElement): number {
+  const value = Number(element.dataset.length)
+  if (Number.isFinite(value) && value > 0) return value
+  return (element.textContent ?? '').length
+}
+
+/** 视口顶部（正文起点）落在哪个段落的第几个字符。 */
+function visibleAnchor(): ParagraphAnchor | null {
+  const scroller = scrollerRef.value
+  if (!scroller) return null
+  const elements = paragraphElements()
+  if (elements.length === 0) return null
+  const top = scroller.getBoundingClientRect().top + headerHeight() + props.padding.top
+  let element = elements[elements.length - 1]
+  for (const candidate of elements) {
+    if (candidate.getBoundingClientRect().bottom > top + 1) {
+      element = candidate
+      break
+    }
+  }
+  const chapterElement = element.closest('[data-scroll-chapter]') as HTMLElement | null
+  const chapterIndex = Number(chapterElement?.dataset.scrollChapter ?? 0)
+  const paragraphIndex = Number(element.dataset.scrollParagraph ?? 0)
+  const length = paragraphLengthOf(element)
+  const rect = element.getBoundingClientRect()
+  const inside = rect.height > 0 ? Math.max(0, Math.min(1, (top - rect.top) / rect.height)) : 0
+  return {
+    chapterIndex: Number.isFinite(chapterIndex) ? chapterIndex : 0,
+    paragraphIndex: Number.isFinite(paragraphIndex) ? paragraphIndex : 0,
+    charOffset: Math.max(0, Math.min(length, Math.floor(inside * length))),
+  }
+}
+
+function paragraphElementFor(anchor: ParagraphAnchor): HTMLElement | null {
+  const elements = paragraphElements()
+  for (const element of elements) {
+    const chapterElement = element.closest('[data-scroll-chapter]') as HTMLElement | null
+    const chapterIndex = Number(chapterElement?.dataset.scrollChapter ?? 0)
+    const paragraphIndex = Number(element.dataset.scrollParagraph ?? 0)
+    if (chapterIndex === anchor.chapterIndex && paragraphIndex === anchor.paragraphIndex) return element
+  }
+  return null
+}
+
+/** 滚到段落锚点：段首对齐正文起点，再按段内字符比例补一点偏移。 */
+function scrollToAnchor(anchor: ParagraphAnchor): boolean {
+  const scroller = scrollerRef.value
+  if (!scroller) return false
+  const element = paragraphElementFor(anchor)
+  if (!element) return false
+  const length = paragraphLengthOf(element)
+  const fraction = length > 0 ? Math.max(0, Math.min(1, anchor.charOffset / length)) : 0
+  const rect = element.getBoundingClientRect()
+  const extra = rect.height > 0 ? rect.height * fraction : 0
+  const inset = headerHeight() + props.padding.top
+  scroller.scrollTop = Math.max(0, element.offsetTop - inset + extra)
+  return true
+}
+
+function emitAnchor(force = false) {
+  const anchor = visibleAnchor()
+  if (!anchor) return
+  const key = `${anchor.chapterIndex}:${anchor.paragraphIndex}:${anchor.charOffset}`
+  if (!force && key === lastEmittedAnchor) return
+  lastEmittedAnchor = key
+  emit('anchor', anchor)
+}
+
+/** 重排/换字号后按当前视口锚点复位，绝不拿页码猜位置。 */
+function scheduleAnchorLayout() {
+  pendingAnchor = visibleAnchor() ?? props.initialAnchor ?? null
+  if (!pendingAnchor) {
+    scheduleLayout('offset', visibleOffset())
+    return
+  }
+  scheduleLayout('anchor', 0)
+}
+
 function scrollToPage(target: number) {
   const scroller = scrollerRef.value
   if (!scroller) return
@@ -512,8 +605,13 @@ function applyLayout(next: PaginateResult) {
   result.value = next
   const mode = pendingMode
   const offset = pendingOffset
+  const anchor = pendingAnchor
   nextTick(() => {
-    if (mode === 'offset') {
+    if (mode === 'anchor' && anchor) {
+      markProgrammatic()
+      if (!scrollToAnchor(anchor)) scrollToOffset(0)
+      syncPage(true)
+    } else if (mode === 'offset') {
       markProgrammatic()
       scrollToOffset(offset)
       syncPage(true)
@@ -590,7 +688,7 @@ function runLayout() {
     })
 }
 
-function scheduleLayout(mode: 'page' | 'offset', offset = 0, immediate = false) {
+function scheduleLayout(mode: 'page' | 'offset' | 'anchor', offset = 0, immediate = false) {
   pendingMode = mode
   pendingOffset = offset
   window.clearTimeout(settingsTimer)
@@ -612,6 +710,24 @@ function goto(target: number) {
   markProgrammatic()
   scrollToPage(next)
   emitPage(true)
+}
+
+/** 恢复段落锚点：段落已在 DOM 里就直接滚，否则等下一次排版。 */
+function restoreAnchor(anchor: ParagraphAnchor | null | undefined): boolean {
+  if (!anchor || !Number.isFinite(anchor.chapterIndex)) return false
+  pendingAnchor = {
+    chapterIndex: Math.max(0, Math.trunc(anchor.chapterIndex)),
+    paragraphIndex: Math.max(0, Math.trunc(Number(anchor.paragraphIndex) || 0)),
+    charOffset: Math.max(0, Math.trunc(Number(anchor.charOffset) || 0)),
+  }
+  if (result.value && scrollToAnchor(pendingAnchor)) {
+    markProgrammatic()
+    syncPage(true)
+    emitAnchor(true)
+    return true
+  }
+  scheduleLayout('anchor', 0, true)
+  return false
 }
 
 function atBottom(): boolean {
@@ -905,13 +1021,17 @@ function handleResize() {
     scheduleLayout('page', 0, true)
     return
   }
-  scheduleLayout('offset', visibleOffset())
+  scheduleAnchorLayout()
 }
 
 watch(
   () => props.text,
   () => {
     appendLatch = false
+    if (props.initialAnchor) {
+      restoreAnchor(props.initialAnchor)
+      return
+    }
     page.value = Math.max(0, Number.isFinite(props.initialPage) ? Math.trunc(props.initialPage) : 0)
     scheduleLayout('page', 0, true)
   },
@@ -929,6 +1049,7 @@ watch(
 watch(
   () => props.initialPage,
   (value) => {
+    if (props.initialAnchor) return
     const target = Math.max(0, Number.isFinite(value) ? Math.trunc(value) : 0)
     if (result.value) {
       if (clampPage(target) !== page.value) goto(target)
@@ -936,6 +1057,19 @@ watch(
     }
     page.value = target
   },
+)
+
+watch(
+  () => props.initialAnchor,
+  (value) => {
+    if (!value) return
+    // 自己发出的锚点会原样回传成 prop；这时不能再滚一次，否则每帧互相拉扯。
+    const key = `${value.chapterIndex}:${value.paragraphIndex}:${value.charOffset}`
+    if (key === lastEmittedAnchor) return
+    lastEmittedAnchor = ''
+    restoreAnchor(value)
+  },
+  { deep: true },
 )
 
 watch(
@@ -961,7 +1095,7 @@ watch(
       scheduleLayout('page', 0, true)
       return
     }
-    scheduleLayout('offset', visibleOffset())
+    scheduleAnchorLayout()
   },
   { deep: true },
 )
@@ -979,7 +1113,12 @@ onMounted(() => {
     observer = new ResizeObserver(handleResize)
     observer.observe(wrapperRef.value)
   }
-  scheduleLayout('page', 0, true)
+  if (props.initialAnchor) {
+    pendingAnchor = props.initialAnchor
+    scheduleLayout('anchor', 0, true)
+  } else {
+    scheduleLayout('page', 0, true)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -1011,6 +1150,7 @@ defineExpose({
   pageForOffset,
   currentPageRange,
   currentPageLines,
+  currentAnchor: () => visibleAnchor(),
   isAnimating: () => false,
 })
 </script>
@@ -1037,8 +1177,9 @@ defineExpose({
             <p
               v-if="paragraph.text"
               class="mo-scroll-paragraph"
-              :data-scroll-paragraph="chapterIndex === 0 ? index : undefined"
-              :data-start="chapterIndex === 0 ? paragraph.start : undefined"
+              :data-scroll-paragraph="index"
+              :data-start="paragraph.start"
+              :data-length="paragraph.end - paragraph.start"
             >
               <span v-for="(segment, segmentIndex) in paragraph.segments" :key="segmentIndex" :style="segmentStyle(segment)">
                 <template v-if="showPinyin">
@@ -1050,8 +1191,9 @@ defineExpose({
             <div
               v-else
               class="mo-scroll-blank"
-              :data-scroll-paragraph="chapterIndex === 0 ? index : undefined"
-              :data-start="chapterIndex === 0 ? paragraph.start : undefined"
+              :data-scroll-paragraph="index"
+              :data-start="paragraph.start"
+              :data-length="paragraph.end - paragraph.start"
             ></div>
           </template>
         </div>
@@ -1083,7 +1225,11 @@ defineExpose({
         class="mo-scroll-tip mo-scroll-footer-text"
         :class="`mo-tip-slot-${footerTexts.length === 1 ? 2 : index}`"
       >{{ text }}</span>
-      <span v-if="props.progressMode !== 'hidden'" class="mo-scroll-progress">
+      <span
+        v-if="props.progressMode !== 'hidden'"
+        class="mo-scroll-progress"
+        :title="props.chapters.length ? `本章 ${Math.round(props.chapterPercent)}%` : undefined"
+      >
         <span class="mo-scroll-progress-fill" :style="progressFillStyle"></span>
       </span>
     </div>
