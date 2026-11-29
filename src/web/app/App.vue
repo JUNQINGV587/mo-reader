@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import CanvasReader from '../reader/CanvasReader.vue'
 import ComicReader from '../reader/ComicReader.vue'
 import PdfReader from '../reader/PdfReader.vue'
@@ -8,6 +8,7 @@ import VideoReader from '../reader/VideoReader.vue'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
+import { createScrollSession, type ScrollChapter, type ScrollMetrics, type ScrollSession } from '../../core/reader/scroll-session'
 import {
   filterRssArticles,
   normalizeRssGroup,
@@ -415,35 +416,28 @@ const readerMediaRetryAvailable = ref(false)
 const readerMediaRetryBusy = ref(false)
 const readerMediaRetryChapter = ref<number | null>(null)
 let mediaFallbackBusy = false
-const replacedContent = computed(() => {
-  let text = content.value
+/** 替换规则按作用域应用到一段文本；标题只跑标题规则，正文只跑正文规则。 */
+function applyReaderReplaceRules(text: string, kind: 'title' | 'content'): string {
   if (!effectiveSettings.value.replaceEnabled) return text
+  let result = text
   for (const rule of effectiveSettings.value.replaceRules) {
-    if (!rule.enabled || !rule.pattern || rule.scope === 'title') continue
+    if (!rule.enabled || !rule.pattern) continue
+    const scope = rule.scope ?? 'content'
+    if (kind === 'title' ? scope === 'content' : scope === 'title') continue
     try {
-      if (rule.regex) text = text.replace(new RegExp(rule.pattern, 'g'), rule.replacement ?? '')
-      else text = text.split(rule.pattern).join(rule.replacement ?? '')
+      result = rule.regex
+        ? result.replace(new RegExp(rule.pattern, 'g'), rule.replacement ?? '')
+        : result.split(rule.pattern).join(rule.replacement ?? '')
     } catch {
       // 非法正则跳过
     }
   }
-  return text
-})
+  return result
+}
+const replacedContent = computed(() => applyReaderReplaceRules(content.value, 'content'))
 const readerTitle = ref('')
 /** 书名/章节标题替换：只作用于标题，不动正文。 */
-const readerDisplayTitle = computed(() => {
-  let text = readerTitle.value
-  if (!effectiveSettings.value.replaceEnabled) return text
-  for (const rule of effectiveSettings.value.replaceRules) {
-    if (!rule.enabled || !rule.pattern || (rule.scope ?? 'content') === 'content') continue
-    try {
-      text = rule.regex ? text.replace(new RegExp(rule.pattern, 'g'), rule.replacement ?? '') : text.split(rule.pattern).join(rule.replacement ?? '')
-    } catch {
-      // 非法正则跳过
-    }
-  }
-  return text
-})
+const readerDisplayTitle = computed(() => applyReaderReplaceRules(readerTitle.value, 'title'))
 const chapterEditOpen = ref(false)
 const chapterEditTitle = ref('')
 const chapterEditText = ref('')
@@ -1027,7 +1021,10 @@ function runAutoPageTick() {
   }
 }
 
-/** 翻页到章边界：先加载相邻章，成功后再落到新章首页/末页。 */
+/**
+ * 分页模式翻到章边界：先加载相邻章，成功后再落到新章首页/末页。
+ * 滚动模式不再走这里（由滚动会话在同一流里追加章节）。
+ */
 async function onChapterBoundary(payload: { direction: 1 | -1 }) {
   if (boundaryLoading.value || busy.value) return
   const target = chapters.value[chapterIndex.value + payload.direction]
@@ -1287,6 +1284,8 @@ const readerThemeColors = computed<ThemeColors>(() => {
 const readerAccent = computed(() => effectiveSettings.value.themeAccent || '')
 // 简繁词典在服务端：只在开启转换时请求一次，客户端 bundle 不背词典。
 const renderContent = ref('')
+/** renderContent 对应的替换后原文，避免换章时把上一章的转换结果当成本章正文。 */
+const renderSource = ref('')
 const pinyinMap = ref<Record<string, string>>({})
 let chineseToken = 0
 watch(
@@ -1295,13 +1294,20 @@ watch(
     const token = ++chineseToken
     if (!text || mode === 'off') {
       renderContent.value = text
+      renderSource.value = text
       return
     }
     try {
       const result = await call<{ text: string }>('convertChinese', { text, mode })
-      if (token === chineseToken) renderContent.value = result.text
+      if (token === chineseToken) {
+        renderContent.value = result.text
+        renderSource.value = text
+      }
     } catch {
-      if (token === chineseToken) renderContent.value = text
+      if (token === chineseToken) {
+        renderContent.value = text
+        renderSource.value = text
+      }
     }
   },
   { immediate: true },
@@ -1323,6 +1329,160 @@ watch(
   },
   { immediate: true },
 )
+/**
+ * 滚动会话窗口：当前章 + 已追加的相邻章，宿主只负责接线与取内容。
+ * 窗口的边界、去重、在飞与末章判断都在纯模块 scroll-session 里。
+ */
+const scrollSession = shallowRef<ScrollSession | null>(null)
+const scrollAppendKind = ref<'idle' | 'loading' | 'failed'>('idle')
+const scrollCanAppend = ref(false)
+const scrollRequestScreens = ref(2)
+const scrollWindowRevision = ref(0)
+const scrollDisplayTexts = ref<Record<number, string>>({})
+let scrollWindowToken = 0
+let scrollTextToken = 0
+const scrollTextTokens = new Map<number, number>()
+const scrollChapters = computed<ScrollChapter[]>(() => {
+  void scrollWindowRevision.value
+  const session = scrollSession.value
+  if (!session) return []
+  return session.snapshot().chapters.map((chapter, position) => {
+    const replaced = applyReaderReplaceRules(chapter.text, 'content')
+    // 第一章的正文来自 renderContent（已做简繁转换）；其余章等异步转换结果，
+    // 未完成前先用替换规则处理过的原文，保证追加后立刻可见。
+    const text =
+      position === 0
+        ? renderSource.value === replaced
+          ? renderContent.value || replaced
+          : replaced
+        : (scrollDisplayTexts.value[chapter.index] ?? replaced)
+    return { index: chapter.index, title: applyReaderReplaceRules(chapter.title, 'title'), text }
+  })
+})
+
+/** 换章时重建滚动窗口：当前章为第一章，可继续向后追加。 */
+function buildScrollWindow(): void {
+  scrollWindowToken += 1
+  scrollTextToken += 1
+  scrollTextTokens.clear()
+  scrollDisplayTexts.value = {}
+  const start = chapterIndex.value
+  if (readerKind.value !== 'text' || !content.value || start < 0) {
+    scrollSession.value = null
+    scrollAppendKind.value = 'idle'
+    scrollCanAppend.value = false
+    scrollWindowRevision.value += 1
+    return
+  }
+  const readableOrder = chapters.value
+    .map((chapter: any, index: number) => (!chapter.isVolume && chapter.url ? index : -1))
+    .filter((index: number) => index >= 0)
+  const session = createScrollSession({
+    order: readableOrder,
+    startChapter: start,
+    chapter: { index: start, title: readerTitle.value, text: content.value },
+  })
+  scrollSession.value = session
+  scrollAppendKind.value = session.snapshot().phase
+  scrollCanAppend.value = session.snapshot().canAppend
+  scrollRequestScreens.value = session.snapshot().screensBeforeRequest
+  scrollWindowRevision.value += 1
+}
+
+/** 离开阅读页（回详情/书架）时丢弃窗口，下次进入重新建。 */
+function resetScrollWindow(): void {
+  scrollWindowToken += 1
+  scrollTextToken += 1
+  scrollTextTokens.clear()
+  scrollDisplayTexts.value = {}
+  scrollSession.value = null
+  scrollAppendKind.value = 'idle'
+  scrollCanAppend.value = false
+  scrollWindowRevision.value += 1
+}
+
+watch(view, (next) => {
+  if (next !== 'reader') resetScrollWindow()
+})
+
+/** 追加章节的正文显示：先替换规则，再按当前简繁设置异步转换。 */
+async function buildScrollDisplayText(raw: string): Promise<string> {
+  const text = applyReaderReplaceRules(raw, 'content')
+  const mode = effectiveSettings.value.chineseMode
+  if (!text || mode === 'off') return text
+  try {
+    const result = await call<{ text: string }>('convertChinese', { text, mode })
+    return result.text || text
+  } catch {
+    return text
+  }
+}
+
+/** 取相邻章并追加进窗口；失败只标失败行，不动已读内容与滚动位置。 */
+async function fetchScrollChapter(session: ScrollSession, index: number): Promise<void> {
+  const token = scrollWindowToken
+  const stale = () => token !== scrollWindowToken || session !== scrollSession.value
+  try {
+    const target = chapters.value[index]
+    if (!target || target.isVolume || !target.url) throw new Error('相邻章节不可读')
+    const result = await call('getContent', {
+      sourceUrl: currentBook.value.origin,
+      chapterUrl: target.url,
+      bookId: currentBook.value?.id,
+      chapterIndex: index,
+      chapterTitle: target.title,
+    })
+    if (stale()) return
+    if ((result.kind ?? 'text') !== 'text') throw new Error('相邻章节不是文本')
+    const raw = String(result.content ?? '')
+    const appended = session.appendChapter({ index, title: String(target.title ?? ''), text: raw })
+    if (!appended) {
+      session.failNext()
+      scrollAppendKind.value = 'failed'
+      scrollWindowRevision.value += 1
+      return
+    }
+    scrollAppendKind.value = 'idle'
+    scrollCanAppend.value = session.snapshot().canAppend
+    scrollWindowRevision.value += 1
+    const textToken = ++scrollTextToken
+    scrollTextTokens.set(index, textToken)
+    const display = await buildScrollDisplayText(raw)
+    if (!stale() && scrollTextTokens.get(index) === textToken) {
+      scrollDisplayTexts.value = { ...scrollDisplayTexts.value, [index]: display }
+    }
+  } catch {
+    if (stale()) return
+    session.failNext()
+    scrollAppendKind.value = 'failed'
+    scrollWindowRevision.value += 1
+  }
+}
+
+/** ScrollReader 已滑到距底两屏：请求并追加下一章。 */
+async function requestScrollAppend(metrics?: ScrollMetrics): Promise<void> {
+  const session = scrollSession.value
+  if (!session) return
+  // 触发区判断也走纯模块，和 ScrollReader 的入口条件保持同一份规则。
+  if (metrics && !session.shouldRequestNext(metrics)) return
+  const index = session.requestNext()
+  if (index === null) return
+  scrollAppendKind.value = 'loading'
+  scrollWindowRevision.value += 1
+  await fetchScrollChapter(session, index)
+}
+
+/** 加载失败后点「加载失败，点重试」：重试同一章。 */
+async function retryScrollAppend(): Promise<void> {
+  const session = scrollSession.value
+  if (!session) return
+  const index = session.retryNext()
+  if (index === null) return
+  scrollAppendKind.value = 'loading'
+  scrollWindowRevision.value += 1
+  await fetchScrollChapter(session, index)
+}
+
 const readerBgStyle = computed(() => {
   const image = effectiveSettings.value.themeBgImage
   if (!image) return null
@@ -5637,6 +5797,7 @@ async function openChapter(
         position: initialPage.value === Number.MAX_SAFE_INTEGER ? 0 : initialPage.value,
       }).catch(() => undefined)
     }
+    buildScrollWindow()
     return true
   } catch (error) {
     const message = readableNetworkError(errorText(error))
@@ -10359,6 +10520,10 @@ onMounted(async () => {
             ref="readerRef"
             :text="renderContent"
             :title="readerDisplayTitle"
+            :chapters="scrollChapters"
+            :append-state="scrollAppendKind"
+            :can-append="scrollCanAppend"
+            :request-screens="scrollRequestScreens"
             :book-name="currentBook?.name || ''"
             :font-size="effectiveSettings.fontSize"
             :font-family="activeFontFamily"
@@ -10406,6 +10571,8 @@ onMounted(async () => {
             @page="onPage"
             @tap-action="onTapAction"
             @select="onReaderSelect"
+            @append-request="requestScrollAppend"
+            @append-retry="retryScrollAppend"
             @chapter-boundary="onChapterBoundary"
             @turn-state="onReaderTurnState"
           />

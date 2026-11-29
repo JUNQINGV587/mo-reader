@@ -23,6 +23,7 @@ import {
   type ScrollParagraph,
   type ScrollSegment,
 } from '../../core/reader/scroll-text'
+import type { ScrollChapter, ScrollMetrics } from '../../core/reader/scroll-session'
 import { LONG_PRESS_MS, LONG_PRESS_TOLERANCE, resolveReaderGesture } from '../../core/reader/swipe-gesture'
 import type { ThemeColors } from '../../core/reader/theme'
 
@@ -75,6 +76,14 @@ const props = withDefaults(
     inkMode?: boolean
     /** 段落模式：连续滚动排版，段间距略大，页码进度不变 */
     paragraphMode?: boolean
+    /** 章滚动窗里已装的章；空时退回只渲染当前章（text/title）。 */
+    chapters?: ScrollChapter[]
+    /** 章滚动窗的追加状态。 */
+    appendState?: 'idle' | 'loading' | 'failed'
+    /** 还能否向后追加；末章为 false，不显示加载行。 */
+    canAppend?: boolean
+    /** 距底部几屏触发追加。 */
+    requestScreens?: number
   }>(),
   {
     title: '',
@@ -118,6 +127,10 @@ const props = withDefaults(
     dualColumn: false,
     inkMode: false,
     paragraphMode: false,
+    chapters: () => [],
+    appendState: 'idle',
+    canAppend: false,
+    requestScreens: 2,
   },
 )
 
@@ -137,7 +150,10 @@ const emit = defineEmits<{
   page: [payload: { page: number; total: number }]
   tapAction: [code: number]
   select: [selection: ReaderSelection]
-  chapterBoundary: [payload: { direction: 1 | -1 }]
+  /** 滚到距底触发区：宿主去取下一章，取到后通过 chapters 追加。 */
+  appendRequest: [metrics: ScrollMetrics]
+  /** 加载失败后点「加载失败，点重试」。 */
+  appendRetry: []
 }>()
 
 const SERIF = "'Noto Serif SC', 'Songti SC', 'Noto Sans SC', serif"
@@ -210,7 +226,34 @@ const paragraphs = computed<ScrollParagraph[]>(() =>
   buildScrollParagraphs(props.text, { highlight: props.highlight, underlines: props.underlines }),
 )
 
-const titleVisible = computed(() => showScrollTitle(props.text, props.title, props.titleMode))
+interface ScrollWindowChapter {
+  index: number
+  title: string
+  paragraphs: ScrollParagraph[]
+  titleVisible: boolean
+}
+
+/**
+ * 章滚动窗里要连续渲染的章。宿主没给窗口时退回只渲染当前章，
+ * 让段落模式 / 单章状态保持原样。
+ */
+const windowChapters = computed<ScrollWindowChapter[]>(() => {
+  const list: ScrollChapter[] = props.chapters.length
+    ? props.chapters
+    : [{ index: 0, title: props.title, text: props.text }]
+  return list.map((chapter, position) => {
+    const title = chapter.title || (position === 0 ? props.title : '')
+    return {
+      index: chapter.index,
+      title,
+      paragraphs: buildScrollParagraphs(chapter.text, {
+        highlight: position === 0 ? props.highlight : null,
+        underlines: position === 0 ? props.underlines : [],
+      }),
+      titleVisible: showScrollTitle(chapter.text, title, props.titleMode),
+    }
+  })
+})
 
 const tipContext = computed(() => ({
   bookName: props.bookName,
@@ -360,8 +403,56 @@ function onScroll() {
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
     syncPage(false)
+    maybeRequestAppend()
   })
 }
+
+let appendLatch = false
+
+function bottomMetrics(): ScrollMetrics | null {
+  const scroller = scrollerRef.value
+  if (!scroller) return null
+  return {
+    scrollTop: scroller.scrollTop,
+    viewportHeight: scroller.clientHeight,
+    contentHeight: scroller.scrollHeight,
+  }
+}
+
+/**
+ * 距底两屏内只发一次追加请求；失败态必须等用户点重试，
+ * 窗口追加成功后再由 chapters 侦听器解锁下一次。
+ */
+function maybeRequestAppend(force = false) {
+  if (!props.canAppend) {
+    appendLatch = false
+    return
+  }
+  if (props.appendState !== 'idle') return
+  const metrics = bottomMetrics()
+  if (!metrics || metrics.viewportHeight <= 0) return
+  const distanceToBottom = metrics.contentHeight - metrics.scrollTop - metrics.viewportHeight
+  const threshold = Math.max(0, props.requestScreens) * metrics.viewportHeight
+  if (distanceToBottom > threshold) {
+    if (distanceToBottom > threshold * 1.5) appendLatch = false
+    return
+  }
+  if (appendLatch && !force) return
+  appendLatch = true
+  emit('appendRequest', metrics)
+}
+
+function onAppendRowClick() {
+  if (props.appendState === 'failed') emit('appendRetry')
+  else if (props.appendState === 'idle') maybeRequestAppend(true)
+}
+
+/** 窗口末尾那一行：待加载 / 在飞 / 失败三种说法，成功接上后行随新章下移。 */
+const appendRowText = computed(() => {
+  if (props.appendState === 'failed') return '加载失败，点重试'
+  if (props.appendState === 'loading') return '正在加载下一章…'
+  return '继续滑动加载本章'
+})
 
 function paragraphElements(): HTMLElement[] {
   const content = contentRef.value
@@ -433,6 +524,7 @@ function applyLayout(next: PaginateResult) {
       scrollToPage(target)
       emitPage(true)
     }
+    maybeRequestAppend()
   })
 }
 
@@ -532,7 +624,7 @@ function next() {
   const scroller = scrollerRef.value
   if (!scroller) return
   if (atBottom()) {
-    emit('chapterBoundary', { direction: 1 })
+    maybeRequestAppend(true)
     return
   }
   scroller.scrollBy({ top: contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
@@ -541,10 +633,8 @@ function next() {
 function prev() {
   const scroller = scrollerRef.value
   if (!scroller) return
-  if (scroller.scrollTop <= 1) {
-    emit('chapterBoundary', { direction: -1 })
-    return
-  }
+  // 向上回补属于 #180；到顶就停住。
+  if (scroller.scrollTop <= 1) return
   scroller.scrollBy({ top: -contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
 }
 
@@ -821,8 +911,18 @@ function handleResize() {
 watch(
   () => props.text,
   () => {
+    appendLatch = false
     page.value = Math.max(0, Number.isFinite(props.initialPage) ? Math.trunc(props.initialPage) : 0)
     scheduleLayout('page', 0, true)
+  },
+)
+
+watch(
+  () => props.chapters.length,
+  () => {
+    appendLatch = false
+    // 追加成功后若仍在距底两屏内（短章），继续向后要；章滚动窗上限由 #180 收口。
+    nextTick(() => maybeRequestAppend())
   },
 )
 
@@ -925,24 +1025,46 @@ defineExpose({
         :data-paragraph-mode="props.paragraphMode ? 'on' : 'off'"
         :style="contentStyle"
       >
-        <h2 v-if="titleVisible" class="mo-scroll-title" :style="{ fontFamily: titleStack }">{{ props.title }}</h2>
-        <template v-for="(paragraph, index) in paragraphs" :key="index">
-          <p
-            v-if="paragraph.text"
-            class="mo-scroll-paragraph"
-            :data-scroll-paragraph="index"
-            :data-start="paragraph.start"
-          >
-            <span v-for="(segment, segmentIndex) in paragraph.segments" :key="segmentIndex" :style="segmentStyle(segment)">
-              <template v-if="showPinyin">
-                <ruby v-for="(char, charIndex) in charsOf(segment.text)" :key="charIndex" class="mo-pinyin">{{ char }}<rt>{{ pinyinOf(char) }}</rt></ruby>
-              </template>
-              <template v-else>{{ segment.text }}</template>
-            </span>
-          </p>
-          <div v-else class="mo-scroll-blank" :data-scroll-paragraph="index" :data-start="paragraph.start"></div>
-        </template>
-        <div class="mo-scroll-end">本章完 · 点下一页继续</div>
+        <div
+          v-for="(chapter, chapterIndex) in windowChapters"
+          :key="chapter.index"
+          class="mo-scroll-chapter"
+          :class="{ 'is-first': chapterIndex === 0 }"
+          :data-scroll-chapter="chapter.index"
+        >
+          <h2 v-if="chapter.titleVisible" class="mo-scroll-title" :style="{ fontFamily: titleStack }">{{ chapter.title }}</h2>
+          <template v-for="(paragraph, index) in chapter.paragraphs" :key="index">
+            <p
+              v-if="paragraph.text"
+              class="mo-scroll-paragraph"
+              :data-scroll-paragraph="chapterIndex === 0 ? index : undefined"
+              :data-start="chapterIndex === 0 ? paragraph.start : undefined"
+            >
+              <span v-for="(segment, segmentIndex) in paragraph.segments" :key="segmentIndex" :style="segmentStyle(segment)">
+                <template v-if="showPinyin">
+                  <ruby v-for="(char, charIndex) in charsOf(segment.text)" :key="charIndex" class="mo-pinyin">{{ char }}<rt>{{ pinyinOf(char) }}</rt></ruby>
+                </template>
+                <template v-else>{{ segment.text }}</template>
+              </span>
+            </p>
+            <div
+              v-else
+              class="mo-scroll-blank"
+              :data-scroll-paragraph="chapterIndex === 0 ? index : undefined"
+              :data-start="chapterIndex === 0 ? paragraph.start : undefined"
+            ></div>
+          </template>
+        </div>
+        <div
+          v-if="props.canAppend"
+          class="mo-scroll-more"
+          :class="{ 'is-failed': props.appendState === 'failed', 'is-loading': props.appendState === 'loading' }"
+          :role="props.appendState === 'failed' ? 'button' : 'status'"
+          :tabindex="props.appendState === 'failed' ? 0 : undefined"
+          @click.stop="onAppendRowClick"
+          @keydown.enter.prevent="onAppendRowClick"
+          @keydown.space.prevent="onAppendRowClick"
+        >{{ appendRowText }}</div>
       </div>
     </div>
     <div class="mo-scroll-header" :style="headerStyle">
@@ -998,14 +1120,19 @@ defineExpose({
   min-height: 100%;
 }
 .mo-scroll-title {
-  margin: 0 0 var(--mo-para-gap);
+  margin: 0 0 1.4em;
   font-family: var(--mo-font-family);
   font-size: var(--mo-title-size);
   font-weight: var(--mo-font-weight);
   line-height: var(--mo-title-line-height);
   letter-spacing: var(--mo-letter-spacing);
-  text-align: var(--mo-title-align);
+  /* 章滚动窗的章界标题统一居中；显隐仍按「标题位置」设置。 */
+  text-align: center;
   text-indent: 0;
+}
+.mo-scroll-chapter + .mo-scroll-chapter {
+  /* 章前留白：即使标题隐藏，章界也有呼吸空间。 */
+  padding-top: 8vh;
 }
 .mo-scroll-content.paragraph-mode .mo-scroll-paragraph {
   margin-bottom: calc(var(--mo-para-gap) + 0.25em);
@@ -1030,13 +1157,18 @@ defineExpose({
 .mo-scroll-blank {
   height: var(--mo-line-height);
 }
-.mo-scroll-end {
-  margin: 18px 0 8px;
+.mo-scroll-more {
+  padding: 28px 0 8px;
   text-align: center;
   font-family: var(--mo-font-family);
   font-size: calc(var(--mo-font-size) - 4px);
   color: var(--mo-muted);
   opacity: 0.7;
+}
+.mo-scroll-more.is-failed {
+  color: var(--mo-accent, var(--mo-muted));
+  opacity: 1;
+  cursor: pointer;
 }
 .mo-scroll-header {
   position: absolute;

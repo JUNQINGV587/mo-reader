@@ -23,6 +23,7 @@ import {
   resolveReaderGesture,
 } from '../../core/reader/swipe-gesture'
 import { BUILTIN_THEMES, isDarkColor, type ThemeColors } from '../../core/reader/theme'
+import type { ScrollChapter, ScrollMetrics } from '../../core/reader/scroll-session'
 import { TurnAnimator } from '../../core/reader/turn-animator'
 import type { TurnCancelReason, TurnState } from '../../core/reader/turn-animator'
 import ScrollReader from './ScrollReader.vue'
@@ -85,6 +86,14 @@ const props = withDefaults(
     inkMode?: boolean
     /** 设置/目录等面板打开时由宿主关掉键盘翻页，避免按键穿透 */
     keysEnabled?: boolean
+    /** 章滚动窗：已装的章；空时由 ScrollReader 只渲染当前章。 */
+    chapters?: ScrollChapter[]
+    /** 章滚动窗追加状态。 */
+    appendState?: 'idle' | 'loading' | 'failed'
+    /** 还能否向后追加。 */
+    canAppend?: boolean
+    /** 距底部几屏触发追加。 */
+    requestScreens?: number
   }>(),
   {
     title: '',
@@ -132,6 +141,10 @@ const props = withDefaults(
     dualColumn: false,
     inkMode: false,
     keysEnabled: true,
+    chapters: () => [],
+    appendState: 'idle',
+    canAppend: false,
+    requestScreens: 2,
   },
 )
 
@@ -154,6 +167,10 @@ const emit = defineEmits<{
   select: [selection: ReaderSelection]
   /** 到章边界：交宿主加载相邻章，成功后再 goto，失败留原页 */
   chapterBoundary: [payload: { direction: 1 | -1 }]
+  /** 滚动模式章界：宿主取下一章追加进窗口。 */
+  appendRequest: [metrics: ScrollMetrics]
+  /** 滚动模式加载失败后重试。 */
+  appendRetry: []
   /** 翻页动画开始/结束，自动翻页据此暂停计时 */
   turnState: [animating: boolean]
 }>()
@@ -1342,8 +1359,12 @@ function onScrollSelect(selection: ReaderSelection) {
   emit('select', selection)
 }
 
-function onScrollChapterBoundary(payload: { direction: 1 | -1 }) {
-  emit('chapterBoundary', payload)
+function onScrollAppendRequest(metrics: ScrollMetrics) {
+  emit('appendRequest', metrics)
+}
+
+function onScrollAppendRetry() {
+  emit('appendRetry')
 }
 
 function currentPageLines() {
@@ -1426,10 +1447,15 @@ defineExpose({
       :ink-mode="inkMode"
       :paragraph-mode="animation === 'paragraph'"
       :translucent-bg="translucentBg"
+      :chapters="chapters"
+      :append-state="appendState"
+      :can-append="canAppend"
+      :request-screens="requestScreens"
       @page="onScrollPage"
       @tap-action="onScrollTapAction"
       @select="onScrollSelect"
-      @chapter-boundary="onScrollChapterBoundary"
+      @append-request="onScrollAppendRequest"
+      @append-retry="onScrollAppendRetry"
     />
     <div
       v-if="loading && !scrollView"
