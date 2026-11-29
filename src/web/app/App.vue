@@ -70,6 +70,12 @@ import {
   visibleTapActions,
 } from '../../core/reader/reader-config'
 import {
+  chapterStartAnchor,
+  formatBookPercent,
+  readerBarTitle,
+  usesReaderBarChrome,
+} from '../../core/reader/reader-bar'
+import {
   BUILTIN_THEMES,
   BUILTIN_THEME_NAMES,
   createCustomTheme,
@@ -543,6 +549,12 @@ const audioPlaying = ref(false)
 const tocFilter = ref('')
 const tocOpen = ref(false)
 const chrome = ref(true)
+/** 手指指针（手机/平板）；配合视口宽度决定走底栏还是电脑工具条。 */
+const coarsePointer = ref(false)
+let coarsePointerQuery: MediaQueryList | null = null
+function onCoarsePointerChange(event: MediaQueryListEvent) {
+  coarsePointer.value = event.matches
+}
 
 /** 浮层触发按钮：关闭（Esc、✕ 或遮罩）后把焦点还回去，键盘用户不用重走一遍 Tab。 */
 const overlayTriggers = new Map<string, HTMLElement | null>()
@@ -1047,6 +1059,8 @@ function onReaderPageState(payload: { page: number; total: number }) {
 
 /** 任何非程序性滚动（手动或平滑下滚）都重置计时，避免紧接着再滚一屏。 */
 function onReaderScrollActivity() {
+  // 开始滚正文就把底栏收起来，把正文还回去。
+  if (showTouchReaderBar.value) chrome.value = false
   autoScroll.notifyManualScroll()
   refreshAutoScrollState()
 }
@@ -1596,6 +1610,33 @@ const bookPercent = computed(() => {
 
 /** 本章内百分比：只做进度提示用，滑杆与百分比文案仍用全书百分比。 */
 const chapterPercent = computed(() => scrollProgressForAnchor(currentProgressAnchor())?.chapterPercent ?? 0)
+
+/** 手机/平板阅读页：底栏路径（电脑宽屏精确指针仍走旧工具条，留给 #183）。 */
+const touchReaderChrome = computed(() =>
+  usesReaderBarChrome({ coarsePointer: coarsePointer.value, viewportWidth: viewportWidth.value }),
+)
+/** 只有文字滚动阅读在触屏上换新底栏；漫画/PDF/音视频保持原工具条，免得没有返回入口。 */
+const showTouchReaderBar = computed(() => touchReaderChrome.value && readerKind.value === 'text')
+/** 触屏点击只认中间格，其余位置无动作，不跟随电脑的九宫格自定义。 */
+const readerTapZones = computed(() =>
+  showTouchReaderBar.value ? DEFAULT_TAP_ZONES : effectiveSettings.value.tapZones,
+)
+/** 顶栏章名取当前锚点所在章（滚动跨章后跟着变），不是窗口首章。 */
+const readerBarAnchorIndex = computed(() => {
+  const raw = readingAnchor.value ? Number(readingAnchor.value.chapterIndex) : chapterIndex.value
+  return Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : Math.max(0, chapterIndex.value)
+})
+const readerBarChapter = computed(() => chapters.value[readerBarAnchorIndex.value] ?? currentChapter.value)
+const readerBarText = computed(() =>
+  readerBarTitle(
+    currentBook.value?.name ?? '',
+    String(readerBarChapter.value?.title ?? readerDisplayTitle.value ?? ''),
+    readerBarAnchorIndex.value,
+  ),
+)
+/** 底栏中间只读滑杆：显示全书百分比。 */
+const readerBarPercent = computed(() => formatBookPercent(bookPercent.value))
+const readerBarPercentValue = computed(() => Number.parseInt(readerBarPercent.value, 10) || 0)
 
 /** 防抖保存锚点；退出/切后台/切章时用 immediate 立刻落盘。 */
 function saveReadingAnchor(anchor: ParagraphAnchor | null | undefined, immediate = false): void {
@@ -3720,6 +3761,7 @@ watch(view, (next) => {
 
 onUnmounted(() => {
   if (systemDarkQuery) systemDarkQuery.removeEventListener('change', onSystemDarkChange)
+  if (coarsePointerQuery) coarsePointerQuery.removeEventListener('change', onCoarsePointerChange)
   window.removeEventListener('focus', syncReadingTimer)
   window.removeEventListener('blur', syncReadingTimer)
   window.removeEventListener('pagehide', flushReadingTimer)
@@ -6379,6 +6421,21 @@ async function openTocChapter(chapter: any) {
   await openChapter(chapter)
 }
 
+/** 阅读页目录选章：滚动阅读用锚点落在该章第一段，openChapter 顺手收起底栏。 */
+async function openChapterInReader(chapter: any) {
+  if (!scrollReading.value) {
+    await openChapter(chapter)
+    return
+  }
+  const raw = typeof chapter?.index === 'number' ? chapter.index : chapters.value.indexOf(chapter)
+  // 认不出章号就按原来的方式打开，别把书首章当成落点。
+  if (!(raw >= 0)) {
+    await openChapter(chapter)
+    return
+  }
+  await openChapter(chapter, undefined, { anchor: chapterStartAnchor(raw) })
+}
+
 /** 打开 PDF 原版视图：指定页优先，否则从阅读进度里恢复页码与缩放。 */
 async function openPdfReader(page?: number) {
   const book = currentBook.value as any
@@ -7632,6 +7689,11 @@ function onMediaProgress(seconds: number) {
 }
 
 function onTapAction(code: number) {
+  // 触屏底栏路径：只有正文正中间开合底栏，其余位置一律无动作（不翻页、不误触）。
+  if (showTouchReaderBar.value) {
+    if (code === 0) chrome.value = !chrome.value
+    return
+  }
   // 无动作与尚未开放的隐藏动作都按「什么都不做」处理。
   if (code === -1 || isHiddenTapAction(code)) return
   if (code === 0) {
@@ -8357,6 +8419,9 @@ onMounted(async () => {
     systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)')
     systemPrefersDark.value = systemDarkQuery.matches
     systemDarkQuery.addEventListener('change', onSystemDarkChange)
+    coarsePointerQuery = window.matchMedia('(pointer: coarse)')
+    coarsePointer.value = coarsePointerQuery.matches
+    coarsePointerQuery.addEventListener('change', onCoarsePointerChange)
   }
   window.addEventListener('keydown', onReaderEscape)
   window.addEventListener('resize', syncViewportWidth)
@@ -10779,7 +10844,7 @@ onMounted(async () => {
             :footer-mode="effectiveSettings.footerMode"
             :show-header-line="effectiveSettings.showHeaderLine"
             :show-footer-line="effectiveSettings.showFooterLine"
-            :tap-zones="effectiveSettings.tapZones"
+            :tap-zones="readerTapZones"
             :book-percent="bookPercent"
             :chapter-percent="chapterPercent"
             :battery-percent="batteryPercent"
@@ -10979,7 +11044,7 @@ onMounted(async () => {
         </div>
 
         <transition name="mo-fade">
-          <div v-if="chrome" class="mo-chrome">
+          <div v-if="chrome && !showTouchReaderBar" class="mo-chrome">
             <div class="mo-chrome-top">
               <button class="mo-icon-btn" data-testid="reader-back" @click="view = 'detail'">‹</button>
               <div class="mo-chrome-title">
@@ -11075,6 +11140,42 @@ onMounted(async () => {
               </button>
               <button v-if="settings.menuItems.includes('next')" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('next') }" :disabled="chapterIndex >= chapters.length - 1" @click="openAdjacent(1)">下一章</button>
             </div>
+          </div>
+        </transition>
+
+        <!-- 手机/平板底栏（#182）：浮在正文上，默认隐藏；点正文中间开合，开始滚动自动收起。 -->
+        <transition name="mo-fade">
+          <div v-if="chrome && showTouchReaderBar" class="mo-reader-bars" data-testid="reader-bars">
+            <header class="mo-reader-bar-top">
+              <button class="mo-bar-icon" data-testid="reader-bar-back" aria-label="返回详情" @click="view = 'detail'">‹</button>
+              <span class="mo-bar-title" data-testid="reader-bar-title" :title="readerBarText">{{ readerBarText }}</span>
+              <button class="mo-bar-icon" data-testid="reader-bar-search" aria-label="书内搜索" @click="openReaderSearch($event)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="m15.8 15.8 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+              </button>
+            </header>
+            <footer class="mo-reader-bar-bottom">
+              <button class="mo-bar-item" data-testid="reader-bar-toc" aria-label="目录" @click="openToc($event)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+                <span>目录</span>
+              </button>
+              <div
+                class="mo-bar-progress"
+                role="progressbar"
+                aria-label="全书进度"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                :aria-valuenow="readerBarPercentValue"
+                :aria-valuetext="readerBarPercent"
+                data-testid="reader-bar-progress"
+              >
+                <i class="mo-bar-track" :style="{ '--mo-bar-fill': readerBarPercent }"><b /></i>
+                <span class="mo-bar-pct" data-testid="reader-bar-percent">{{ readerBarPercent }}</span>
+              </div>
+              <button class="mo-bar-item" data-testid="reader-bar-settings" aria-label="设置" @click="openSettings($event)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="M12 3.6v2.2M12 18.2v2.2M4.6 12h2.2M17.2 12h2.2M6.7 6.7l1.6 1.6M15.7 15.7l1.6 1.6M17.3 6.7l-1.6 1.6M8.3 15.7l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+                <span>设置</span>
+              </button>
+            </footer>
           </div>
         </transition>
 
@@ -11906,7 +12007,7 @@ onMounted(async () => {
                   <button class="mo-btn tiny" @click="cancelTocEdit">取消</button>
                 </template>
                 <template v-else>
-                  <button v-if="!chapter.isVolume" @click="openChapter(chapter)">{{ chapter.title }}</button>
+                  <button v-if="!chapter.isVolume" @click="openChapterInReader(chapter)">{{ chapter.title }}</button>
                   <span v-else>{{ chapter.title }}</span>
                   <button
                     v-if="localBookOpen"
@@ -13792,6 +13893,126 @@ textarea {
 }
 .mo-chrome .mo-icon-btn {
   color: #d8d4c8;
+}
+/* 手机/平板底栏（#182）：叠加层浮在正文上，不占排版高度，展开时正文不跳。 */
+.mo-reader-bars {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.mo-reader-bar-top,
+.mo-reader-bar-bottom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #ece7da;
+  background: rgba(20, 21, 24, 0.82);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+.mo-reader-bar-top {
+  min-height: calc(44px + var(--mo-safe-top));
+  padding: calc(6px + var(--mo-safe-top)) 10px 6px;
+}
+.mo-reader-bar-bottom {
+  gap: 10px;
+  padding: 8px 12px calc(8px + var(--mo-safe-bottom));
+}
+.mo-bar-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mo-bar-icon svg {
+  width: 22px;
+  height: 22px;
+}
+.mo-bar-title {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mo-bar-item {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mo-bar-item svg {
+  width: 22px;
+  height: 22px;
+}
+.mo-bar-icon:focus-visible,
+.mo-bar-item:focus-visible {
+  outline: 2px solid #ece7da;
+  outline-offset: 2px;
+}
+.mo-bar-icon:active,
+.mo-bar-item:active {
+  background: rgba(255, 255, 255, 0.12);
+}
+.mo-bar-progress {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mo-bar-track {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(236, 231, 218, 0.28);
+  overflow: hidden;
+}
+.mo-bar-track b {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--mo-bar-fill, 0%);
+  border-radius: 2px;
+  background: #ece7da;
+}
+.mo-bar-pct {
+  min-width: 38px;
+  text-align: right;
+  font-size: 12px;
+  color: rgba(236, 231, 218, 0.85);
+  font-variant-numeric: tabular-nums;
 }
 .mo-sheet-mask {
   position: absolute;
