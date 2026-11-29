@@ -10891,7 +10891,7 @@ onMounted(async () => {
                 <button class="mo-btn tiny" data-testid="settings-reload" @click="loadSettings">还原</button>
               </div>
               
-              <div class="mo-theme-row">
+              <div class="mo-theme-row mo-preset-row">
                 <span>预设</span>
                 <button v-for="preset in READER_PRESETS" :key="preset.key" @click="applyPreset(preset)">{{ preset.name }}</button>
               </div>
@@ -13353,6 +13353,19 @@ textarea {
 .mo-chrome-top {
   padding-top: calc(10px + var(--mo-safe-top));
 }
+.mo-chrome-top button,
+.mo-chrome-bottom button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+@media (max-width: 430px) {
+  .mo-chrome-top,
+  .mo-chrome-bottom {
+    gap: 4px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
 .mo-chrome-title {
   flex: 1;
   display: flex;
@@ -13823,7 +13836,25 @@ textarea {
   color: var(--mo-ink-2);
 }
 .mo-theme-row > span {
-  width: 34px;
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 34px;
+  white-space: nowrap;
+}
+.mo-preset-row {
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.mo-preset-row::-webkit-scrollbar {
+  display: none;
+}
+.mo-preset-row button {
+  padding: 6px 8px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .mo-theme-row button {
   padding: 6px 16px;
