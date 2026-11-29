@@ -11,11 +11,7 @@ import {
   type PaginateResult,
 } from '../../core/reader/paginate'
 import { DEFAULT_TAP_ZONES, tapZoneIndex, tipText } from '../../core/reader/reader-config'
-import {
-  pageForScrollRatio,
-  scrollRatio,
-  scrollTopForPage,
-} from '../../core/reader/scroll-progress'
+import { scrollTopForPage } from '../../core/reader/scroll-progress'
 import {
   buildScrollParagraphs,
   normalizeScrollText,
@@ -78,7 +74,7 @@ const props = withDefaults(
     kinsoku?: boolean
     dualColumn?: boolean
     inkMode?: boolean
-    /** 段落模式：连续滚动排版，段间距略大，页码进度不变 */
+    /** 段落模式：连续滚动排版，段间距略大 */
     paragraphMode?: boolean
     /** 章滚动窗里已装的章；空时退回只渲染当前章（text/title）。 */
     chapters?: ScrollChapter[]
@@ -110,9 +106,9 @@ const props = withDefaults(
     initialPage: 0,
     darkTheme: false,
     headerSlots: () => [1, 0, 0],
-    footerSlots: () => [6, 0, 0],
+    footerSlots: () => [0, 0, 0],
     headerMode: 1,
-    footerMode: 6,
+    footerMode: 0,
     showHeaderLine: true,
     showFooterLine: true,
     underlineStyle: 'solid',
@@ -164,7 +160,6 @@ interface ReaderSelection {
 }
 
 const emit = defineEmits<{
-  page: [payload: { page: number; total: number }]
   tapAction: [code: number]
   select: [selection: ReaderSelection]
   /** 滚到距底触发区：宿主去取下一章，取到后通过 chapters 追加。 */
@@ -211,7 +206,6 @@ const reducedMotion = ref(false)
 
 let programmatic = false
 let programmaticTimer = 0
-let lastEmittedPage = -1
 let lastEmittedAnchor = ''
 
 const fontStack = computed(() => (props.fontFamily ? "'" + props.fontFamily.replace(/'/g, '') + "', " + SERIF : SERIF))
@@ -288,8 +282,6 @@ const windowChapters = computed<ScrollWindowChapter[]>(() => {
 const tipContext = computed(() => ({
   bookName: props.bookName,
   chapterTitle: props.title,
-  page: page.value + 1,
-  totalPages: total.value,
   bookPercent: props.bookPercent,
   batteryPercent: props.batteryPercent ?? undefined,
   time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
@@ -301,10 +293,10 @@ const headerTexts = computed(() =>
 const footerTexts = computed(() =>
   (props.footerSlots ?? []).map((slot) => tipText(slot, tipContext.value)).filter(Boolean),
 )
-// 滚动模式进度条显示全书百分比（#179）；分页模式仍按当前章页数。
+// 滚动模式进度条显示全书百分比（#179）。
 const progressRatio = computed(() => {
   if (props.chapters.length > 0) return Math.min(1, Math.max(0, props.bookPercent / 100))
-  return total.value <= 1 ? 1 : (page.value + 1) / total.value
+  return 1
 })
 const highlightColor = computed(() =>
   props.inkMode ? 'rgba(0,0,0,0.12)' : props.darkTheme ? 'rgba(214,193,148,0.24)' : 'rgba(61,107,83,0.18)',
@@ -406,12 +398,6 @@ function clampPage(value: number): number {
   return Math.max(0, Math.min(last, index))
 }
 
-function emitPage(force = false) {
-  if (!force && lastEmittedPage === page.value) return
-  lastEmittedPage = page.value
-  emit('page', { page: page.value, total: total.value })
-}
-
 function markProgrammatic() {
   programmatic = true
   window.clearTimeout(programmaticTimer)
@@ -420,15 +406,9 @@ function markProgrammatic() {
   }, PROGRAMMATIC_MS)
 }
 
-function syncPage(force: boolean) {
-  const scroller = scrollerRef.value
-  if (!scroller) return
-  const ratio = scrollRatio(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight)
-  const next = pageForScrollRatio(ratio, total.value)
-  if (force || next !== page.value) {
-    page.value = next
-    emitPage(force)
-  }
+/** 视口变化后刷新锚点缓存；不再从滚动位置反推页码（#184 起文字阅读无页码）。 */
+function syncViewport(force: boolean) {
+  if (!scrollerRef.value) return
   emitAnchor(force)
   cacheChapterTops()
 }
@@ -439,7 +419,7 @@ function onScroll() {
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
     emit('scrollActivity')
-    syncPage(false)
+    syncViewport(false)
     maybeRequestAppend()
     maybeRequestPrepend()
   })
@@ -566,7 +546,7 @@ function compensateWindow(notice: ScrollWindowNotice): void {
   if (!measured || !Number.isFinite(delta) || Math.abs(delta) < 1) return
   markProgrammatic()
   scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
-  syncPage(true)
+  syncViewport(true)
   // 补偿后若仍贴着窗口顶部（补入的是短章），继续向上回补，和向下的行为对称。
   maybeRequestPrepend()
 }
@@ -713,17 +693,18 @@ function applyLayout(next: PaginateResult) {
     if (mode === 'anchor' && anchor) {
       markProgrammatic()
       if (!scrollToAnchor(anchor)) scrollToOffset(0)
-      syncPage(true)
+      syncViewport(true)
     } else if (mode === 'offset') {
       markProgrammatic()
       scrollToOffset(offset)
-      syncPage(true)
+      syncViewport(true)
     } else {
       const target = clampPage(page.value)
       page.value = target
       markProgrammatic()
       scrollToPage(target)
-      emitPage(true)
+      // 从旧页码迁入时，排版完成后把视口顶部段落作为新锚点交给宿主落盘
+      emitAnchor(true)
     }
     maybeRequestAppend()
     maybeRequestPrepend()
@@ -813,7 +794,7 @@ function goto(target: number) {
   page.value = next
   markProgrammatic()
   scrollToPage(next)
-  emitPage(true)
+  emitAnchor(true)
 }
 
 /** 恢复段落锚点：段落已在 DOM 里就直接滚，否则等下一次排版。 */
@@ -826,7 +807,7 @@ function restoreAnchor(anchor: ParagraphAnchor | null | undefined): boolean {
   }
   if (result.value && scrollToAnchor(pendingAnchor)) {
     markProgrammatic()
-    syncPage(true)
+    syncViewport(true)
     emitAnchor(true)
     return true
   }

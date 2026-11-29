@@ -35,9 +35,9 @@ test('默认阅读设置与规格一致', () => {
   assert.equal(settings.theme, 'light')
   assert.deepEqual(settings.padding, { left: 22, top: 5, right: 22, bottom: 4 })
   assert.deepEqual(settings.headerSlots, [1, 0, 0])
-  assert.deepEqual(settings.footerSlots, [6, 0, 0])
+  assert.deepEqual(settings.footerSlots, [0, 0, 0])
   assert.equal(settings.headerMode, 1)
-  assert.equal(settings.footerMode, 6)
+  assert.equal(settings.footerMode, 0)
   assert.equal(settings.titleFontId, '')
   assert.equal(settings.coverFontId, '')
   assert.equal(settings.presetPalette, '')
@@ -183,7 +183,8 @@ test('非法类型不抛错，逐项回落且不丢其他设置', () => {
   assert.deepEqual(settings.menuItems, defaults.menuItems)
   assert.deepEqual(settings.replaceRules, [])
   assert.deepEqual(settings.padding, defaults.padding)
-  assert.equal(settings.headerMode, 4)
+  // 4（页码）已随分页路径删除，旧值回落为「无」
+  assert.equal(settings.headerMode, 0)
 })
 
 test('tapZones 不是 9 项回落默认，越界项钳制', () => {
@@ -436,17 +437,19 @@ test('漫画画质：默认值、越界钳制与按书覆盖', async () => {
 })
 
 
-test('页眉页脚三槽位：旧单槽迁到第一槽，多余槽位归零', () => {
+test('页眉页脚三槽位：旧单槽迁到第一槽，页码模式归零', () => {
   const six = normalizeReaderSettings({ headerSlots: [1, 2, 3], footerSlots: [6, 5, 4] })
   assert.deepEqual(six.headerSlots, [1, 2, 3])
-  assert.deepEqual(six.footerSlots, [6, 5, 4])
+  // 6（页码/总页）、4（页码）已随分页路径删除，回落到「无」；其余模式保留
+  assert.deepEqual(six.footerSlots, [0, 5, 0])
   const legacy = normalizeReaderSettings({ headerMode: 3, footerMode: 4 })
   assert.deepEqual(legacy.headerSlots, [3, 0, 0])
-  assert.deepEqual(legacy.footerSlots, [4, 0, 0])
+  assert.deepEqual(legacy.footerSlots, [0, 0, 0])
   assert.equal(legacy.headerMode, 3)
+  assert.equal(legacy.footerMode, 0)
   const bad = normalizeReaderSettings({ headerSlots: [99, -2], footerSlots: 'x' })
   assert.deepEqual(bad.headerSlots, [11, 0, 0])
-  assert.deepEqual(bad.footerSlots, [6, 0, 0])
+  assert.deepEqual(bad.footerSlots, [0, 0, 0])
 })
 
 test('标题/封面字体、顶栏菜单与替换开关按书覆盖', () => {

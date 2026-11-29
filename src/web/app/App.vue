@@ -11,7 +11,6 @@ import { testReplaceRules } from '../../core/reader/replace-rules'
 import {
   bookProgressOf,
   createScrollSession,
-  resolveReadingAnchor,
   type ParagraphAnchor,
   type ScrollChapter,
   type ScrollMetrics,
@@ -120,7 +119,6 @@ import { filterSources, hasExplore, needsLogin, sourceHost } from '../../core/so
 import { sortSources } from '../../core/source/sort'
 import { isHanChar } from '../../core/reader/chinese'
 import {
-  ANIMATION_SPEEDS,
   CHINESE_MODES,
   PROGRESS_MODES,
   UNDERLINE_STYLES,
@@ -135,7 +133,6 @@ const props = defineProps<{ remote?: any; layout?: any }>()
 
 type View = 'shelf' | 'sources' | 'search' | 'explore' | 'detail' | 'reader' | 'storage' | 'profile'
 type Theme = 'light' | 'sepia' | 'dark'
-type Turn = 'none' | 'cover' | 'slide' | 'simulate' | 'scroll'
 type DictResult = DictLookupOutcome
 
 /** 旧数据里存的是原始 HTML 简介，展示前转成纯文本。 */
@@ -544,8 +541,7 @@ const readerRef = ref<any>(null)
 const initialPage = ref(0)
 /** 滚动阅读的位置锚点：章序号 + 段序号 + 段内字符偏移（#179，存哪读哪）。 */
 const readingAnchor = ref<ParagraphAnchor | null>(null)
-/** 首次用旧页码打开：等排版拿到真实总页数后折算成锚点，只迁一次。 */
-const pendingLegacyAnchor = ref(false)
+/** 首次用旧页码打开：ScrollReader 按页码滚到对应位置后回报段落锚点，只迁一次。 */
 let anchorSaveTimer: ReturnType<typeof setTimeout> | undefined
 let queuedAnchor: ParagraphAnchor | null = null
 /** 音频本章播完后自动进下一章并继续播放；只在该次切换时置 true。 */
@@ -961,9 +957,6 @@ const autoScrollLabel = ref('')
 const autoScrollNotice = ref('')
 const autoScrollPauseLabel = ref('')
 const tapActionChoices = computed(() => visibleTapActions())
-const readerTotalPages = ref(0)
-const boundaryLoading = ref(false)
-const boundaryDirection = ref<1 | -1>(1)
 let autoScrollTimer: ReturnType<typeof setInterval> | undefined
 let keepAwake: KeepAwake | null = null
 let tapZonesRevertedNotified = false
@@ -1072,42 +1065,6 @@ function runAutoScrollTick() {
     return
   }
   if (autoScroll.tick().kind === 'scroll') readerRef.value?.next?.()
-}
-
-/**
- * 分页模式翻到章边界：先加载相邻章，成功后再落到新章首页/末页。
- * 滚动模式不再走这里（由滚动会话在同一流里追加章节）。
- */
-async function onChapterBoundary(payload: { direction: 1 | -1 }) {
-  if (boundaryLoading.value || busy.value) return
-  const target = chapters.value[chapterIndex.value + payload.direction]
-  if (!target) {
-    showReaderHint(payload.direction > 0 ? '已到全书末尾' : '已是第一章')
-    return
-  }
-  boundaryDirection.value = payload.direction
-  boundaryLoading.value = true
-  autoScroll.addPauseReason('loading')
-  refreshAutoScrollState()
-  try {
-    const page = payload.direction > 0 ? 0 : Number.MAX_SAFE_INTEGER
-    const ok = await openChapter(target, page)
-    if (!ok) showReaderHint(payload.direction > 0 ? '下一章加载失败，请重试' : '上一章加载失败，请重试')
-  } finally {
-    boundaryLoading.value = false
-    autoScroll.removePauseReason('loading')
-    refreshAutoScrollState()
-  }
-}
-
-/** 分页翻页动画状态；滚动阅读不触发，自动滚动无需理会。 */
-function onReaderTurnState(_animating: boolean) {
-  void _animating
-}
-
-/** 分页模式翻页回调：只记录总页数，供分页 UI 使用。 */
-function onReaderPageState(payload: { page: number; total: number }) {
-  readerTotalPages.value = Math.max(0, payload.total)
 }
 
 /** 任何非程序性滚动（手动或平滑下滚）都重置计时，避免紧接着再滚一屏。 */
@@ -1723,7 +1680,7 @@ function saveReadingAnchor(anchor: ParagraphAnchor | null | undefined, immediate
     const targetChapterIndex = Number.isFinite(Number(value.chapterIndex)) ? Number(value.chapterIndex) : chapterIndex.value
     const targetTitle = anchorChapter?.title ?? currentChapter.value.title
     const targetUrl = anchorChapter?.url ?? currentChapter.value.url
-    // 同会话内重开本章时直接读这条锚点，避免再走一次页码折算。
+    // 同会话内重开本章时直接读这条锚点，避免再走一次旧页码恢复。
     if (progress.value) {
       progress.value = {
         ...progress.value,
@@ -2457,7 +2414,7 @@ const BACKUP_IMPORT_SETTING_LABELS: Record<string, string> = {
   showFooterLine: '页脚线',
   dualColumn: '双栏',
   inkMode: '墨水屏',
-  pageAnimation: '翻页动画',
+  pageAnimation: '阅读方式',
   tapZones: '点击区域',
   menuItems: '菜单项',
   autoPageSeconds: '自动滚动',
@@ -6050,8 +6007,6 @@ async function openChapter(
         charOffset: Math.max(0, Math.trunc(Number(savedAnchor.charOffset) || 0)),
       }
     : null
-  pendingLegacyAnchor.value =
-    !readingAnchor.value && sameChapter && Number(progress.value?.position ?? 0) > 0 && scrollReading.value
   initialPage.value = typeof page === 'number' ? page : sameChapter ? Number(progress.value.position ?? 0) : 0
   const index = chapters.value.indexOf(chapter)
   try {
@@ -6086,7 +6041,7 @@ async function openChapter(
         chapterTitle: chapter.title,
         chapterUrl: chapter.url,
         // 有锚点时只写锚点，旧页码字段保持迁移前的值不再回写；
-        // 没锚点时沿用旧逻辑（跳章末的 MAX_SAFE_INTEGER 先按 0 记，等 onPage 写入真实页码）。
+        // 没锚点时（首次读完本章/旧记录）沿用旧页码字段。
         ...(readingAnchor.value
           ? { anchor: readingAnchor.value }
           : { position: initialPage.value === Number.MAX_SAFE_INTEGER ? 0 : initialPage.value }),
@@ -6136,7 +6091,8 @@ async function saveChapterEdit() {
     chapterEditError.value = '章节标题不能为空'
     return
   }
-  const page = Number(readerRef.value?.page)
+  // 重新排版后按当前可见段落恢复位置，不再依赖页码（#184）
+  const anchor = (readerRef.value?.currentAnchor?.() as ParagraphAnchor | null | undefined) ?? readingAnchor.value
   chapterEditBusy.value = true
   chapterEditError.value = ''
   try {
@@ -6154,8 +6110,8 @@ async function saveChapterEdit() {
       })
     }
     chapterEditOpen.value = false
-    // 重新取本章：本地书从书档读回，在线书命中刚写的缓存，再按原页码重新分页。
-    await openChapter(chapter, Number.isInteger(page) && page >= 0 ? page : 0)
+    // 重新取本章：本地书从书档读回，在线书命中刚写的缓存，再按当前段落恢复位置。
+    await openChapter(chapter, undefined, { anchor })
     showReaderHint(chapterEditIsLocal.value ? '已保存到本地书档' : '已保存到本地缓存，源站未改动')
   } catch (error) {
     chapterEditError.value = errorText(error)
@@ -6730,24 +6686,10 @@ async function confirmSwitch() {
   }
 }
 
+/** 漫画翻到新页：页码是图片页的进度（文字阅读已无页码，位置由 anchor 事件保存）。 */
 function onPage(payload: { page: number; total: number }) {
-  onReaderPageState(payload)
   initialPage.value = payload.page
-  // 旧记录只有页码：拿到当前排版的真实总页数后折算一次锚点，此后只认锚点。
-  if (pendingLegacyAnchor.value && readerKind.value === 'text' && content.value) {
-    pendingLegacyAnchor.value = false
-    const resolution = resolveReadingAnchor({
-      chapterIndex: chapterIndex.value,
-      chapterText: content.value,
-      legacyPosition: Number(progress.value?.position ?? 0),
-      legacyTotalPages: payload.total,
-    })
-    readingAnchor.value = resolution.anchor
-    if (resolution.migrated) saveReadingAnchor(resolution.anchor, true)
-  }
   if (!currentBook.value?.id) return
-  // 滚动路径不再回写旧页码；位置由 ScrollReader 的 anchor 事件防抖保存。
-  if (scrollReading.value) return
   if (pageTimer) clearTimeout(pageTimer)
   pageTimer = setTimeout(() => {
     if (!currentBook.value?.id || !currentChapter.value) return
@@ -6765,7 +6707,6 @@ function onPage(payload: { page: number; total: number }) {
 function onReaderAnchor(anchor: ParagraphAnchor) {
   if (!anchor) return
   readingAnchor.value = anchor
-  pendingLegacyAnchor.value = false
   saveReadingAnchor(anchor)
 }
 
@@ -6898,7 +6839,7 @@ function currentSpeechRate(): number {
   return normalizeTtsRate(effectiveSettings.value.ttsRate)
 }
 
-/** 高亮越屏时静默切页（goto 会取消翻页动画），不做子串匹配 */
+/** 高亮越屏时静默切页（goto 直接复位视口），不做子串匹配 */
 function alignSpeechPage(offset: number) {
   if (readerKind.value !== 'text' || document.hidden) return
   const reader = readerRef.value
@@ -7459,7 +7400,7 @@ function stopSpeech(notice = '') {
   if (notice) showReaderHint(notice)
 }
 
-/** 离开阅读页立即落一次进度，避免 600ms 防抖丢掉最后一次翻页 */
+/** 离开阅读页立即落一次进度，避免 600ms 防抖丢掉最后一次滚动 */
 function flushReaderProgress() {
   flushReadingAnchor()
   if (pageTimer) {
@@ -7823,12 +7764,6 @@ function onTapAction(code: number) {
 
 function applyPreset(preset: (typeof READER_PRESETS)[number]) {
   Object.assign(settings.value, presetSettingsPatch(preset))
-  persistSettings()
-}
-
-function setTapZone(index: number, event: Event) {
-  const value = Number((event.target as HTMLSelectElement).value)
-  settings.value.tapZones[index] = value
   persistSettings()
 }
 
@@ -10921,9 +10856,7 @@ onMounted(async () => {
             :pinyin-map="pinyinMap"
             :text-shadow="effectiveSettings.textShadow"
             :progress-mode="effectiveSettings.progressMode"
-            :animation-speed="effectiveSettings.animationSpeed"
             :translucent-bg="!!readerBgStyle"
-            :gesture-threshold="effectiveSettings.gestureThreshold"
             :header-mode="effectiveSettings.headerMode"
             :footer-mode="effectiveSettings.footerMode"
             :show-header-line="effectiveSettings.showHeaderLine"
@@ -10933,7 +10866,6 @@ onMounted(async () => {
             :chapter-percent="chapterPercent"
             :battery-percent="batteryPercent"
             :initial-anchor="readingAnchor"
-            @page="onPage"
             @anchor="onReaderAnchor"
             @tap-action="onTapAction"
             @select="onReaderSelect"
@@ -10941,8 +10873,6 @@ onMounted(async () => {
             @append-retry="retryScrollAppend"
             @prepend-request="requestScrollPrepend"
             @prepend-retry="retryScrollPrepend"
-            @chapter-boundary="onChapterBoundary"
-            @turn-state="onReaderTurnState"
             @scroll-activity="onReaderScrollActivity"
           />
           <PdfReader
@@ -11029,10 +10959,6 @@ onMounted(async () => {
             </button>
           </StatePanel>
         </div>
-
-        <p v-if="boundaryLoading" class="mo-reader-hint" data-testid="chapter-boundary-loading">
-          {{ boundaryDirection > 0 ? '正在加载下一章…' : '正在加载上一章…' }}
-        </p>
 
         <transition name="mo-fade">
           <div v-if="chapterEditOpen" class="mo-sheet-mask" data-testid="chapter-edit-mask" @click.self="closeChapterEdit">
@@ -11712,14 +11638,14 @@ onMounted(async () => {
                   <label class="mo-switch"><input v-model="settings.inkMode" type="checkbox" @change="persistSettings" />墨水屏</label>
                 </div>
                 <p class="muted" style="font-size: 12px; line-height: 1.6; margin: 4px 0 0">
-                  双栏在屏幕可用宽度不足 480px 时不可开启（会改单栏），滚动翻页只支持单栏。墨水屏下自动关掉翻页动画，退出后恢复原来的选择。
+                  双栏在屏幕可用宽度不足 480px 时不可开启（会改单栏），滚动阅读只支持单栏。墨水屏下自动关闭平滑滚动，退出后恢复原来的选择。
                 </p>
               </details>
               
               <details class="mo-settings-group" data-testid="reader-details">
                 <summary>阅读细节</summary>
                 <div class="mo-group-bar">
-                  <span class="muted">背景、划线、动画与中文排版</span>
+                  <span class="muted">背景、划线、亮度与中文排版</span>
                 </div>
                 <div class="mo-theme-row">
                   <span>背景图</span>
@@ -11765,12 +11691,6 @@ onMounted(async () => {
                   <b>{{ settings.underlineOffset }}px</b>
                 </label>
                 <label class="mo-theme-row">
-                  <span>翻页动画</span>
-                  <select v-model.number="settings.animationSpeed" class="mo-select" data-testid="animation-speed" @change="persistSettings">
-                    <option v-for="speed in ANIMATION_SPEEDS" :key="speed" :value="speed">{{ speed }}×</option>
-                  </select>
-                </label>
-                <label class="mo-theme-row">
                   <span>进度条</span>
                   <select v-model="settings.progressMode" class="mo-select" data-testid="progress-mode" @change="persistSettings">
                     <option v-for="item in PROGRESS_MODES" :key="item.id" :value="item.id">{{ item.label }}</option>
@@ -11789,12 +11709,7 @@ onMounted(async () => {
                 </label>
                 <label class="mo-switch"><input v-model="settings.showPinyin" type="checkbox" data-testid="show-pinyin" @change="persistSettings" />拼音注音</label>
                 <label class="mo-switch"><input v-model="settings.textShadow" type="checkbox" data-testid="text-shadow" @change="persistSettings" />文字阴影</label>
-                <label class="mo-slider">
-                  <span>滑动阈值</span>
-                  <input v-model.number="settings.gestureThreshold" type="range" min="30" max="120" step="5" data-testid="gesture-threshold" @input="schedulePersistSettings" />
-                  <b>{{ settings.gestureThreshold }}px</b>
-                </label>
-                <p class="muted">亮度是阅读区遮罩，不改系统亮度；拼音在分页/滚动都可显示，字体太小可能拥挤。</p>
+                <p class="muted">亮度是阅读区遮罩，不改系统亮度；拼音在滚动阅读中显示，字体太小可能拥挤。</p>
               </details>
 
               <details class="mo-settings-group">
@@ -11803,7 +11718,7 @@ onMounted(async () => {
                   <span class="muted">点击区域与底栏</span>
                   <button class="mo-btn tiny" data-testid="settings-reset-operate" @click="resetSettingsSection('operate')">恢复本节默认</button>
                 </div>
-                <p class="muted" data-testid="tap-zone-note">点正文中间呼出或收起菜单；滚动阅读不再分上下页。</p>
+                <p class="muted" data-testid="tap-zone-note">点正文中间呼出或收起菜单；上下滑动始终滚动正文。</p>
                 <div class="mo-theme-row mo-menu-row">
                   <span>底栏</span>
                   <div v-for="item in orderedBottomMenus" :key="item.key" class="mo-menu-order">
@@ -14593,24 +14508,6 @@ textarea {
   border-color: var(--mo-accent);
   background: var(--mo-accent-soft);
   color: var(--mo-accent);
-}
-.mo-zone-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin: 10px 0;
-}
-.mo-zone-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--mo-ink-3);
-}
-.mo-zone-cell .mo-select {
-  width: 100%;
-  padding: 4px 6px;
-  font-size: 12px;
 }
 .mo-sheet-head {
   display: flex;

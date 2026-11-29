@@ -55,14 +55,13 @@ test('点击坐标换算九宫格', () => {
   assert.equal(tapZoneIndex(0.9, 0.5), 5)
 })
 
-test('页眉页脚 12 种模式与文本', () => {
-  assert.equal(TIP_MODES.length, 12)
+test('页眉页脚 10 种模式与文本（页码模式已随分页路径移除）', () => {
+  assert.equal(TIP_MODES.length, 10)
+  assert.equal(TIP_MODES.some((mode) => mode.code === 4 || mode.code === 6), false)
   assert.equal(TIP_MODES[0].label, '无')
-  const ctx = { bookName: '完美世界', chapterTitle: '第1章', page: 2, totalPages: 5, bookPercent: 33.3, time: '08:30' }
+  const ctx = { bookName: '完美世界', chapterTitle: '第1章', bookPercent: 33.3, time: '08:30' }
   assert.equal(tipText(0, ctx), '')
   assert.equal(tipText(1, ctx), '第1章')
-  assert.equal(tipText(4, ctx), '2')
-  assert.equal(tipText(6, ctx), '2/5')
   assert.equal(tipText(7, ctx), '完美世界')
   assert.equal(tipText(5, ctx), '33%')
   assert.equal(tipText(3, ctx), '—')

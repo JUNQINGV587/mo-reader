@@ -102,7 +102,7 @@ export function tapZoneIndex(xRatio: number, yRatio: number): number {
   return row * 3 + col
 }
 
-/** 页眉页脚内容：与阅读 ReadTipConfig.tipValues 对齐（12 项，含「无」）。 */
+/** 页眉页脚内容：与阅读 ReadTipConfig.tipValues 对齐（10 项，含「无」）。 */
 export interface TipMode {
   code: number
   label: string
@@ -113,9 +113,7 @@ export const TIP_MODES: TipMode[] = [
   { code: 1, label: '章节名' },
   { code: 2, label: '时间' },
   { code: 3, label: '电量' },
-  { code: 4, label: '页码' },
   { code: 5, label: '总进度' },
-  { code: 6, label: '页码/总页' },
   { code: 7, label: '书名' },
   { code: 8, label: '时间+电量' },
   { code: 9, label: '时间+电量%' },
@@ -126,8 +124,6 @@ export const TIP_MODES: TipMode[] = [
 export interface TipContext {
   bookName: string
   chapterTitle: string
-  page: number
-  totalPages: number
   /** 全书进度百分比 0~100 */
   bookPercent: number
   /** 当前时间 HH:mm */
@@ -144,12 +140,8 @@ export function tipText(mode: number, ctx: TipContext): string {
       return ctx.time
     case 3:
       return battery
-    case 4:
-      return String(ctx.page)
     case 5:
       return `${Math.round(ctx.bookPercent)}%`
-    case 6:
-      return `${ctx.page}/${ctx.totalPages}`
     case 7:
       return ctx.bookName
     case 8:

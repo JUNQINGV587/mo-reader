@@ -176,6 +176,7 @@ export const BOOK_OVERRIDE_FIELDS = [
 
 export const READER_SETTING_FIELDS = [
   ...BOOK_OVERRIDE_FIELDS,
+  // animationSpeed 已无界面入口，但保留在归一化白名单里，旧备份/旧进度仍按原规则读入
   'customThemes', 'ttsHttpRules', 'txtTocRules', 'mediaQuotaBytes', 'shelfSkin', 'themeBgImage', 'themeBgBlur', 'themeAccent', 'nightThemeId', 'autoNightTheme', 'underlineStyle', 'underlineWidth', 'underlineOffset', 'animationSpeed', 'progressMode', 'readerBrightness', 'chineseMode', 'showPinyin', 'textShadow', 'gestureThreshold',
 ] as const satisfies readonly (keyof ReaderSettings)[]
 
@@ -206,7 +207,7 @@ export const READER_SETTING_GROUPS: SettingsGroup[] = [
       'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode',
       'comicBrightness', 'comicContrast', 'comicGrayscale', 'comicInkMode', 'pageAnimation',
       'themeBgImage', 'themeBgBlur', 'themeAccent', 'nightThemeId', 'autoNightTheme',
-      'underlineStyle', 'underlineWidth', 'underlineOffset', 'animationSpeed', 'progressMode',
+      'underlineStyle', 'underlineWidth', 'underlineOffset', 'progressMode',
       'readerBrightness', 'chineseMode', 'showPinyin', 'textShadow', 'gestureThreshold',
     ],
   },
@@ -247,9 +248,9 @@ export function defaultReaderSettings(): ReaderSettings {
     customThemes: [],
     padding: { ...fallbackPreset.padding },
     headerSlots: [1, 0, 0],
-    footerSlots: [6, 0, 0],
+    footerSlots: [0, 0, 0],
     headerMode: 1,
-    footerMode: 6,
+    footerMode: 0,
     titleFontId: '',
     coverFontId: '',
     showHeaderLine: true,
@@ -372,10 +373,16 @@ const normalizeMenuItems = (value: unknown, fallback: string[], keys: Set<string
   return known.length > 0 ? known : [...fallback]
 }
 
-/** 三槽页眉/页脚：越界回 0；旧配置只有单槽时放进第一槽。 */
+/**
+ * 三槽页眉/页脚：越界回 0；旧配置只有单槽时放进第一槽。
+ * 4（页码）与 6（页码/总页）随分页路径删除，旧备份里的值回落为 0。
+ */
 const normalizeTipSlots = (value: unknown, legacy: unknown, fallback: number[]): number[] => {
   const source = Array.isArray(value) ? value : [typeof legacy === 'number' ? legacy : fallback[0], 0, 0]
-  return Array.from({ length: 3 }, (_, index) => clampInt(source[index], 0, 11, 0))
+  return Array.from({ length: 3 }, (_, index) => {
+    const code = clampInt(source[index], 0, 11, 0)
+    return code === 4 || code === 6 ? 0 : code
+  })
 }
 
 const normalizeReplaceRules = (value: unknown): ReaderReplaceRule[] => {
