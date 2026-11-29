@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import test from 'node:test'
 
 /**
@@ -312,4 +313,57 @@ test('HTTP 合成入口拒绝缺规则、停用规则和缺密钥，不发网络
   })
   await assert.rejects(service.ttsSynthesize({ ruleId: 'baidu', text: '你好' }), /密钥/)
   await assert.rejects(service.ttsSynthesize({ ruleId: 'baidu' }), /缺少参数 text/)
+})
+
+test('ttsSynthesize：本地接口分片合成，POST 带表单、token 与语速', async () => {
+  const requests = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => {
+      body += chunk
+    })
+    req.on('end', () => {
+      requests.push({ method: req.method, contentType: req.headers['content-type'] ?? '', body })
+      res.writeHead(200, { 'content-type': 'audio/mpeg' })
+      res.end(Buffer.from([0xff, 0xfb, 0x90, 0x00]))
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const previous = process.env.MO_READER_INSECURE_ALLOW_PRIVATE
+  process.env.MO_READER_INSECURE_ALLOW_PRIVATE = '1'
+  try {
+    const address = server.address()
+    const port = typeof address === 'object' && address ? address.port : 0
+    const { service } = await makeService({
+      ttsHttpRules: [
+        {
+          id: 'local',
+          name: '本地测试',
+          url: `http://127.0.0.1:${port}/tts`,
+          method: 'POST',
+          headers: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }],
+          bodyType: 'form',
+          body: 'tex={{text}}&tok={{token}}&spd={{spd}}',
+          token: 'secret',
+          responseType: 'audio',
+          audioPath: '',
+          audioValue: 'base64',
+          mime: 'audio/mpeg',
+          enabled: true,
+        },
+      ],
+    })
+    const result = await service.ttsSynthesize({ ruleId: 'local', text: '长'.repeat(600), rate: 1.5 })
+    assert.equal(result.kind, 'audio')
+    assert.equal(Buffer.from(result.base64, 'base64').length, 12)
+    assert.equal(requests.length, 3)
+    assert.ok(requests.every((item) => item.method === 'POST'))
+    assert.ok(requests.every((item) => item.contentType.includes('application/x-www-form-urlencoded')))
+    assert.ok(requests.every((item) => item.body.includes('tok=secret')))
+    assert.ok(requests.every((item) => item.body.includes('spd=8')))
+  } finally {
+    if (previous === undefined) delete process.env.MO_READER_INSECURE_ALLOW_PRIVATE
+    else process.env.MO_READER_INSECURE_ALLOW_PRIVATE = previous
+    await new Promise((resolve) => server.close(resolve))
+  }
 })

@@ -21,9 +21,15 @@ import {
   type SpeechStopMode,
 } from '../../core/reader/speech'
 import {
+  TTS_CHUNK_CHARS,
   TTS_ENGINES,
   TTS_ENGINE_LABELS,
+  TTS_RATE_MAX,
+  TTS_RATE_MIN,
+  TTS_RATE_STEP,
+  TTS_TEXT_MAX,
   normalizeTtsRate,
+  splitTtsText,
   resolveTtsEngine,
   ttsHttpRulePresets,
   ttsRuleProblem,
@@ -576,17 +582,25 @@ const speechSegmentTotal = ref(0)
 const speechChapterTitle = ref('')
 const speechVoices = ref<SpeechSynthesisVoice[]>([])
 const speechVoicesLoaded = ref(false)
-/** 朗读定时：off / 15 / 30 / 60 分钟 / chapter（本章结束） */
-const speechStopChoice = ref<'off' | '15' | '30' | '60' | 'chapter'>('off')
-const speechStopMode = ref<SpeechStopMode>('off')
+/** 朗读定时：off / 15 / 30 / 60 分钟 / custom（自定义分钟）/ chapter（本章结束） */
+const speechStopChoice = ref<'off' | '15' | '30' | '60' | 'custom' | 'chapter'>('off')
+const speechStopMinutes = ref(30)
+const speechStopMode = computed<SpeechStopMode>(() => {
+  if (speechStopChoice.value === 'chapter') return 'chapter'
+  return speechStopChoice.value === 'off' ? 'off' : 'minutes'
+})
 /** HTTP 朗读最近一次失败原因；空表示没有失败，可重试 */
 const speechHttpFailed = ref(false)
 const speechHttpBusy = ref(false)
 const ttsTestNotice = ref('')
 let speechVoiceWaitTimer = 0
 let speechAudio: HTMLAudioElement | null = null
-/** 暂停时音频是否停在半句上：继续就 play()，否则重新合成当前段 */
+/** 暂停时音频是否停在半句上：继续就 play()，否则重新合成当前块 */
 let speechAudioPaused = false
+/** HTTP 朗读当前段的待合成块：超长段按句切开，JSON 规则一次只取一个地址 */
+let speechHttpRule: TtsHttpRule | null = null
+let speechHttpChunks: string[] = []
+let speechHttpChunkIndex = 0
 const speechStopTimer = new SpeechStopTimer(() => stopSpeech('定时停止'))
 /** 搜索高亮：关键词命中的原文绝对范围（与朗读高亮分开，朗读优先） */
 const highlightText = ref<{ start: number; end: number } | null>(null)
@@ -5333,6 +5347,7 @@ function cancelSpeechUtterance() {
     speechResumeTimer = undefined
   }
   speechAudioPaused = false
+  resetHttpSpeechQueue()
   if (speechAudio) {
     try {
       speechAudio.pause()
@@ -5448,11 +5463,17 @@ function failHttpSpeech(message: string) {
   showReaderHint(message || 'HTTP 朗读失败')
 }
 
+function resetHttpSpeechQueue() {
+  speechHttpRule = null
+  speechHttpChunks = []
+  speechHttpChunkIndex = 0
+}
+
 /**
- * HTTP 朗读：一段一请求，段级高亮（没有词级时间戳就不伪造字符级）。
- * 服务端按已存规则请求并返回音频，前端不接触第三方地址与密钥。
+ * HTTP 朗读：段级高亮（没有词级时间戳就不伪造字符级）。
+ * 超长段先按句切成多次请求；音频规则的块上限是 3000 字，JSON 地址规则 280 字。
  */
-async function speakHttpSegment(rule: TtsHttpRule) {
+function speakHttpSegment(rule: TtsHttpRule) {
   const cursor = speechCursor
   if (!cursor) return
   const text = cursor.remainingText()
@@ -5460,50 +5481,86 @@ async function speakHttpSegment(rule: TtsHttpRule) {
     advanceSpeechSegment()
     return
   }
-  const token = ++speechToken
+  const limit = rule.responseType === 'json' ? TTS_CHUNK_CHARS : TTS_TEXT_MAX
+  const chunks = splitTtsText(text, limit)
+  speechHttpRule = rule
+  speechHttpChunks = chunks.length > 0 ? chunks : [text]
+  speechHttpChunkIndex = 0
   speechUserCancel = false
   speechHttpFailed.value = false
+  const range = cursor.highlightRange()
+  speechHighlight.value = range
+  if (range) alignSpeechPage(range.start)
+  void speakHttpChunk()
+}
+
+/** 合成并播放当前块；一块放完才请求下一块，暂停时保留块位置 */
+async function speakHttpChunk() {
+  const rule = speechHttpRule
+  const text = speechHttpChunks[speechHttpChunkIndex]
+  if (!rule || !text) {
+    speechHighlight.value = null
+    advanceSpeechSegment()
+    return
+  }
+  const token = ++speechToken
   speechHttpBusy.value = true
-  speechNotice.value = '正在合成语音…'
+  if (speechHttpChunkIndex === 0) speechNotice.value = '正在合成语音…'
   try {
     const result: any = await call('ttsSynthesize', {
       ruleId: rule.id,
       text,
       rate: currentSpeechRate(),
     })
-    if (token !== speechToken || !speechCursor) return
+    if (token !== speechToken || !speechCursor || speechStatus.value === 'idle') return
     speechHttpBusy.value = false
-    const audio = speechAudioElement()
-    speechAudioPaused = false
-    audio.onended = () => {
+    playHttpResult(result, rule, token, () => {
       if (token !== speechToken || speechStatus.value === 'idle') return
-      speechAudioPaused = false
+      speechHttpChunkIndex += 1
+      if (speechHttpChunkIndex < speechHttpChunks.length) {
+        void speakHttpChunk()
+        return
+      }
       speechHighlight.value = null
       advanceSpeechSegment()
-    }
-    audio.onerror = () => {
-      if (token !== speechToken || speechStatus.value === 'idle') return
-      failHttpSpeech('音频播放失败，检查网络或接口返回格式')
-    }
-    const range = cursor.highlightRange()
-    speechHighlight.value = range
-    if (range) alignSpeechPage(range.start)
-    audio.src = speechAudioSource(result, rule.mime)
-    await audio.play()
-    if (token !== speechToken) {
-      audio.pause()
-      return
-    }
+    })
     speechNotice.value = ''
     speechStatus.value = 'speaking'
   } catch (error) {
     if (token !== speechToken) return
-    const name = (error as any)?.name
-    if (name === 'NotAllowedError') {
+    speechHttpBusy.value = false
+    if ((error as any)?.name === 'NotAllowedError') {
       failHttpSpeech('浏览器拦住了自动播放，点「继续」重试')
       return
     }
     failHttpSpeech(errorText(error))
+  }
+}
+
+/** 把服务端结果塞进复用的 audio 元素；播放失败统一落到 failHttpSpeech */
+function playHttpResult(result: any, rule: TtsHttpRule, token: number, onDone: () => void) {
+  const audio = speechAudioElement()
+  speechAudioPaused = false
+  audio.onended = () => {
+    if (token !== speechToken || speechStatus.value === 'idle') return
+    speechAudioPaused = false
+    onDone()
+  }
+  audio.onerror = () => {
+    if (token !== speechToken || speechStatus.value === 'idle') return
+    failHttpSpeech('音频播放失败，检查网络或接口返回格式')
+  }
+  audio.src = speechAudioSource(result, rule.mime)
+  const playing = audio.play()
+  if (playing && typeof playing.catch === 'function') {
+    playing.catch((error: any) => {
+      if (token !== speechToken) return
+      failHttpSpeech(
+        error?.name === 'NotAllowedError'
+          ? '浏览器拦住了自动播放，点「继续」重试'
+          : '音频播放失败，检查网络或接口返回格式',
+      )
+    })
   }
 }
 
@@ -5515,17 +5572,45 @@ function retryHttpSpeech() {
   speechNotAllowed = false
   speechStatus.value = 'speaking'
   speechNotice.value = ''
+  if (speechEnginePlan.value.kind === 'http' && speechHttpRule && speechHttpChunks.length > 0) {
+    void speakHttpChunk()
+    return
+  }
   speakCurrentSegment()
 }
 
-/** HTTP 失败后的「改用系统」：写回当前作用域的引擎选择，再继续当前段 */
-function fallbackToSystemSpeech() {
-  settings.value.ttsEngine = 'system'
-  void persistSettings()
+/**
+ * HTTP 失败后的「改用系统」：直接写本书覆盖，再继续当前段。
+ * 不能只改 settings.ttsEngine——全局作用域下书级 http 覆盖仍会生效。
+ */
+async function fallbackToSystemSpeech() {
   speechHttpFailed.value = false
+  speechStatus.value = 'paused'
+  speechNotice.value = '正在切换…'
+  const bookId = currentBook.value?.id
+  try {
+    if (bookId) {
+      await call('saveSettings', { bookId, settings: { ttsEngine: 'system' } })
+      await loadSettings()
+    } else {
+      settings.value.ttsEngine = 'system'
+      await persistSettings()
+    }
+  } catch (error) {
+    failHttpSpeech(errorText(error))
+    return
+  }
+  speechHttpFailed.value = false
+  loadSpeechVoices()
+  if (!pickSpeechVoice('voice')) {
+    speechStatus.value = 'paused'
+    speechNotice.value = SPEECH_NO_VOICE_MESSAGE
+    showReaderHint(SPEECH_NO_VOICE_MESSAGE)
+    return
+  }
   speechStatus.value = 'speaking'
   speechNotice.value = ''
-  loadSpeechVoices()
+  showReaderHint('本书改用系统朗读')
   speakCurrentSegment()
 }
 
@@ -5702,6 +5787,10 @@ function resumeSpeech() {
     }
     speechAudioPaused = false
     speechHttpFailed.value = false
+    if (speechHttpRule && speechHttpChunks.length > 0) {
+      void speakHttpChunk()
+      return
+    }
     speakCurrentSegment()
     return
   }
@@ -5781,7 +5870,6 @@ function stopSpeech(
   speechHttpBusy.value = false
   speechHttpFailed.value = false
   speechStopTimer.cancel()
-  speechStopMode.value = 'off'
   speechStopChoice.value = 'off'
   speechCursor = null
   speechPlan = null
@@ -5824,10 +5912,8 @@ function flushReaderProgress() {
 /** 定时停止：分钟档交给 SpeechStopTimer，「本章结束」由 finishSpeechChapter 判断 */
 function applySpeechStopChoice() {
   speechStopTimer.cancel()
-  speechStopMode.value = 'off'
   const choice = speechStopChoice.value
   if (choice === 'chapter') {
-    speechStopMode.value = 'chapter'
     showReaderHint('本章读完后停止')
     return
   }
@@ -5835,8 +5921,10 @@ function applySpeechStopChoice() {
     showReaderHint('定时停止已关闭')
     return
   }
-  const minutes = Number(choice)
-  speechStopMode.value = 'minutes'
+  const minutes = choice === 'custom'
+    ? Math.min(180, Math.max(1, Math.round(Number(speechStopMinutes.value) || 30)))
+    : Number(choice)
+  speechStopMinutes.value = minutes
   speechStopTimer.start(minutes)
   showReaderHint(`${minutes} 分钟后停止朗读`)
 }
@@ -5893,7 +5981,8 @@ async function testTtsHttpRule(rule: TtsHttpRule) {
   try {
     await persistSettings()
     const result: any = await call('ttsSynthesize', { ruleId: rule.id, text: '这是一段朗读测试。', rate: 1 })
-    const audio = speechAudioElement()
+    // 测试用独立 audio，避免和正文朗读共用元素互相覆盖
+    const audio = new Audio()
     audio.onended = () => {
       ttsTestNotice.value = '测试成功：已听到声音'
     }
@@ -8571,8 +8660,20 @@ onMounted(async () => {
             <option value="15">15 分钟</option>
             <option value="30">30 分钟</option>
             <option value="60">60 分钟</option>
+            <option value="custom">自定义</option>
             <option value="chapter">本章结束</option>
           </select>
+          <input
+            v-if="speechStopChoice === 'custom'"
+            v-model.number="speechStopMinutes"
+            class="mo-input mo-speech-stop-minutes"
+            data-testid="speech-stop-minutes"
+            type="number"
+            min="1"
+            max="180"
+            aria-label="定时分钟数"
+            @change="applySpeechStopChoice"
+          />
           <button class="mo-btn tiny" data-testid="speech-prev" @click="moveSpeechSegment(-1)">上一段</button>
           <button class="mo-btn tiny" data-testid="speech-play" @click="toggleSpeechPlay">{{ speechStatus === 'speaking' ? '暂停' : '继续' }}</button>
           <button class="mo-btn tiny" data-testid="speech-next" @click="moveSpeechSegment(1)">下一段</button>
@@ -9161,7 +9262,7 @@ onMounted(async () => {
 
                 <label class="mo-slider">
                   <span>语速</span>
-                  <input v-model.number="settings.ttsRate" type="range" min="0.1" max="2" step="0.1" @input="schedulePersistSettings" />
+                  <input v-model.number="settings.ttsRate" type="range" :min="TTS_RATE_MIN" :max="TTS_RATE_MAX" :step="TTS_RATE_STEP" @input="schedulePersistSettings" />
                   <b>{{ settings.ttsRate.toFixed(1) }}×</b>
                 </label>
                 <label class="mo-switch"><input v-model="settings.ttsContinuous" type="checkbox" @change="persistSettings" />连续朗读</label>
@@ -10978,6 +11079,13 @@ textarea {
   font-size: 12px;
 }
 .mo-auto-page .mo-speech-stop {
+  font-size: 12px;
+  padding: 2px 4px;
+  min-height: 0;
+}
+
+.mo-auto-page .mo-speech-stop-minutes {
+  width: 64px;
   font-size: 12px;
   padding: 2px 4px;
   min-height: 0;

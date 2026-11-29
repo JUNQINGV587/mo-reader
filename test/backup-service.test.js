@@ -112,6 +112,23 @@ async function makeService(overrides = {}) {
         webdavUsername: 'nas-user',
         webdavPassword: 'nas-secret-should-not-export',
         webdavAllowPrivate: true,
+        ttsHttpRules: [
+          {
+            id: 'baidu',
+            name: '百度',
+            url: 'https://tsn.baidu.com/text2audio',
+            method: 'POST',
+            headers: [],
+            bodyType: 'form',
+            body: 'tex={{text}}&tok={{token}}',
+            token: 'tts-secret-should-not-export',
+            responseType: 'audio',
+            audioPath: '',
+            audioValue: 'base64',
+            mime: 'audio/mpeg',
+            enabled: true,
+          },
+        ],
       }),
       set: async () => undefined,
     },
@@ -208,6 +225,10 @@ test('整包备份：zip 含 manifest 与全部数据文件、封面按约定命
   assert.equal(settings[0].webdavUrl, 'https://dav.example/dav/墨读/')
   assert.equal(settings[0].webdavUsername, 'nas-user')
   assert.equal(settings[0].webdavAllowPrivate, true)
+  // HTTP 朗读规则可随包走，但第三方密钥必须清空。
+  assert.equal(settings[0].ttsHttpRules[0].id, 'baidu')
+  assert.equal(settings[0].ttsHttpRules[0].token, '')
+  assert.equal(JSON.stringify(settings).includes('tts-secret-should-not-export'), false)
   const themes = JSON.parse(await zip.file('themeConfig.json').async('string'))
   assert.equal(themes[0].theme, 'dark')
   assert.equal(themes[0].customThemes[0].name, '夜读')

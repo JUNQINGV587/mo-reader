@@ -87,6 +87,26 @@ test('GET 规则把表单参数拼到已有 query 之后', () => {
   )
 })
 
+test('严格模式超过 8 条规则直接报错，不静默丢弃', () => {
+  const rules = Array.from({ length: 9 }, (_, index) => ({
+    id: `r${index}`,
+    name: `规则${index}`,
+    url: 'https://example.com/tts',
+    method: 'POST',
+    headers: [],
+    bodyType: 'form',
+    body: 'text={{text}}',
+    token: '',
+    responseType: 'audio',
+    audioPath: '',
+    audioValue: 'base64',
+    mime: 'audio/mpeg',
+    enabled: true,
+  }))
+  assert.throws(() => tts.normalizeTtsHttpRules(rules, { strict: true }), /最多保存 8 条/)
+  assert.equal(tts.normalizeTtsHttpRules(rules).length, 8)
+})
+
 test('规则校验：坏地址、未知变量、JSON 无取值路径都报可读错误', () => {
   assert.throws(
     () => tts.normalizeTtsHttpRules([rule({ url: 'ftp://x/y' })], { strict: true }),

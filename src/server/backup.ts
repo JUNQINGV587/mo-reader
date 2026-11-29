@@ -9,6 +9,7 @@
  *
  * 导入（#132）只需复用 ../core/reader/backup.js 的 manifest 校验与合并函数。
  */
+import { withoutTtsSecrets } from '../core/reader/tts.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdir, open, rm, stat } from 'node:fs/promises'
@@ -521,6 +522,8 @@ export class BackupCoordinator {
         // 地址、账号与私网开关保留，恢复后只需重填密码。
         const snapshot: Record<string, any> = { ...settings() }
         delete snapshot.webdavPassword
+        // 朗读规则里的第三方密钥同样不能跟着备份包走；地址、模板与规则 id 保留。
+        snapshot.ttsHttpRules = withoutTtsSecrets(snapshot.ttsHttpRules)
         return [snapshot]
       },
       themeConfig: async () => {

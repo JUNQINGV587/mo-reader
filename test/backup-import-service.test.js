@@ -126,7 +126,31 @@ function baseSections() {
     note: [{ bookId: 'b1', chapterIndex: 3, chapterTitle: '第三章', page: 0, quote: '引用', content: '感想', createdAt: '2025-01-02T00:00:00.000Z' }],
     readRecord: [{ id: 'b1', bookId: 'b1', chapterIndex: 9, chapterTitle: '第九章', position: 2, updatedAt: '2025-03-01T00:00:00.000Z' }],
     readConfig: [],
-    settings: [{ fontSize: 30, letterSpacing: 1, theme: 'sepia', webdavPassword: 'should-not-import' }],
+    settings: [
+      {
+        fontSize: 30,
+        letterSpacing: 1,
+        theme: 'sepia',
+        webdavPassword: 'should-not-import',
+        ttsHttpRules: [
+          {
+            id: 'baidu',
+            name: '百度',
+            url: 'https://tsn.baidu.com/text2audio',
+            method: 'POST',
+            headers: [],
+            bodyType: 'form',
+            body: 'tex={{text}}&tok={{token}}',
+            token: 'should-not-import',
+            responseType: 'audio',
+            audioPath: '',
+            audioValue: 'base64',
+            mime: 'audio/mpeg',
+            enabled: true,
+          },
+        ],
+      },
+    ],
     themeConfig: [{ theme: 'sepia', customThemes: [{ id: 't1', name: '护眼', bg: '#f1ead8', text: '#333333', muted: '#777777', line: '#dddddd' }] }],
     replaceRule: [{ pattern: '测试', replacement: '替换' }],
     dictRule: [{ id: 'd1', name: '人名', entries: [] }],
@@ -342,6 +366,8 @@ test('apply 写库：书目、封面、书源、进度、书签、笔记、补�
   assert.equal(db.settings.get().customThemes[0].name, '护眼')
   assert.equal(db.settings.get().replaceRules[0].pattern, '测试')
   assert.equal('webdavPassword' in db.settings.get(), false)
+  assert.equal(db.settings.get().ttsHttpRules[0].id, 'baidu')
+  assert.equal(db.settings.get().ttsHttpRules[0].token, '')
   assert.equal(db.settings.get().fontId, undefined)
 })
 

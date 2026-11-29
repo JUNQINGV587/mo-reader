@@ -232,6 +232,8 @@ const SEARCH_SNIPPET_CONTEXT = 30
 /** HTTP TTS 单次请求超时与音频上限：一段几百字音频远小于 8MB。 */
 const TTS_FETCH_TIMEOUT_MS = 25_000
 const TTS_AUDIO_MAX_BYTES = 8 * 1024 * 1024
+/** 一次朗读请求允许拼接的总音频上限，避免长段落把内存和响应撑爆。 */
+const TTS_AUDIO_TOTAL_MAX_BYTES = 24 * 1024 * 1024
 
 /** 把网络/规则异常收成页面能直接显示的一句话。 */
 function ttsRequestError(error: unknown): string {
@@ -3045,40 +3047,51 @@ export class ReaderService extends TypertRemoteService {
       throw new Error(`这条规则返回音频地址，单段文字请控制在 ${TTS_CHUNK_CHARS} 字内`)
     }
     const chunks = rule.responseType === 'audio' ? splitTtsText(text, TTS_CHUNK_CHARS) : [text]
-    const audio: Buffer[] = []
-    let remoteUrl = ''
-    for (const chunk of chunks) {
-      let decoded: TtsDecodedResponse
-      try {
-        const plan = buildTtsRequest(rule, { text: chunk, rate })
-        await assertPublicHttpUrl(plan.url)
-        const response = await fetchBinary(plan.url, {
-          method: plan.method,
-          body: plan.body,
-          headers: plan.headers,
-          accept: 'audio/*,*/*;q=0.5',
-          timeoutMs: TTS_FETCH_TIMEOUT_MS,
-          maxBytes: TTS_AUDIO_MAX_BYTES,
-        })
-        if (response.status >= 400) {
-          throw new TtsRuleError(`语音接口返回 HTTP ${response.status}`)
+    const decodedChunks: TtsDecodedResponse[] = new Array(chunks.length)
+    // 分片串行会让长段落等太久；限 3 路并发，既提速又不至于触发第三方限流。
+    let next = 0
+    const worker = async () => {
+      while (next < chunks.length) {
+        const index = next
+        next += 1
+        try {
+          const plan = buildTtsRequest(rule, { text: chunks[index], rate })
+          await assertPublicHttpUrl(plan.url)
+          const response = await fetchBinary(plan.url, {
+            method: plan.method,
+            body: plan.body,
+            headers: plan.headers,
+            accept: 'audio/*,*/*;q=0.5',
+            timeoutMs: TTS_FETCH_TIMEOUT_MS,
+            maxBytes: TTS_AUDIO_MAX_BYTES,
+          })
+          if (response.status >= 400) {
+            throw new TtsRuleError(`语音接口返回 HTTP ${response.status}`)
+          }
+          decodedChunks[index] = decodeTtsResponse(rule, {
+            contentType: response.contentType,
+            data: response.data,
+            text: response.data.toString('utf8'),
+          })
+        } catch (error) {
+          throw new Error(ttsRequestError(error))
         }
-        decoded = decodeTtsResponse(rule, {
-          contentType: response.contentType,
-          data: response.data,
-          text: response.data.toString('utf8'),
-        })
-      } catch (error) {
-        throw new Error(ttsRequestError(error))
       }
-      if (decoded.kind === 'url') {
-        remoteUrl = decoded.url
-        break
-      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, chunks.length) }, worker))
+    const first = decodedChunks[0]
+    if (!first) throw new Error('语音接口没有返回音频')
+    if (first.kind === 'url') return { kind: 'url' as const, url: first.url }
+    const audio: Buffer[] = []
+    for (const decoded of decodedChunks) {
+      if (!decoded || decoded.kind !== 'audio') throw new Error('语音接口返回的结果不一致')
       audio.push(decoded.data)
     }
-    if (remoteUrl) return { kind: 'url' as const, url: remoteUrl }
-    return { kind: 'audio' as const, mime: rule.mime, base64: Buffer.concat(audio).toString('base64') }
+    const merged = Buffer.concat(audio)
+    if (merged.length > TTS_AUDIO_TOTAL_MAX_BYTES) {
+      throw new Error(`合成的音频过大（超过 ${Math.round(TTS_AUDIO_TOTAL_MAX_BYTES / 1024 / 1024)}MB），请缩短段落`)
+    }
+    return { kind: 'audio' as const, mime: rule.mime, base64: merged.toString('base64') }
   }
 
   /** 恢复全局：清掉本书覆盖层，之后立即继承全局设置。 */

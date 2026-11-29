@@ -6,6 +6,7 @@
  * 路径穿越、绝对路径、盘符、符号链接、加密条目与超限都在解压前拒绝。
  */
 
+import { withoutTtsSecrets } from './tts.js'
 import { createHash } from 'node:crypto'
 import { inflateRawSync } from 'node:zlib'
 import {
@@ -1259,7 +1260,8 @@ function mergeSettings(
   const inline = backup.settings ?? {}
   for (const key of Object.keys(inline)) {
     if (SKIP_SETTING_KEYS.has(key)) continue
-    const value = inline[key]
+    // 旧备份可能带着朗读规则密钥；导入时一律清空，留规则让用户重填。
+    const value = key === 'ttsHttpRules' ? withoutTtsSecrets(inline[key]) : inline[key]
     if (next[key] === undefined) {
       next[key] = value
       preview.settings.added.push(key)

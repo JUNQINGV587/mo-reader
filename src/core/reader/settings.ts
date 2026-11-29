@@ -15,6 +15,9 @@ import {
 import { createCustomTheme, isKnownTheme, type CustomTheme } from './theme.js'
 import {
   TTS_ENGINES,
+  TTS_RATE_MAX,
+  TTS_RATE_MIN,
+  TTS_RATE_STEP,
   normalizeTtsHttpRules,
   type TtsEngine,
   type TtsHttpRule,
@@ -358,7 +361,7 @@ export function normalizeReaderSettings(
     ttsVoice: stringOr(source.ttsVoice, defaults.ttsVoice, 400),
     ttsHttpRuleId: stringOr(source.ttsHttpRuleId, defaults.ttsHttpRuleId, 40),
     ttsHttpRules: normalizeTtsHttpRules(source.ttsHttpRules),
-    ttsRate: clampStep(source.ttsRate, 0.1, 2, 0.1, defaults.ttsRate),
+    ttsRate: clampStep(source.ttsRate, TTS_RATE_MIN, TTS_RATE_MAX, TTS_RATE_STEP, defaults.ttsRate),
     ttsContinuous: boolOr(source.ttsContinuous, defaults.ttsContinuous),
     replaceRules: normalizeReplaceRules(source.replaceRules),
     mediaQuotaBytes: clampInt(source.mediaQuotaBytes, 0, Number.MAX_SAFE_INTEGER, defaults.mediaQuotaBytes),

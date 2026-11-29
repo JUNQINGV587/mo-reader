@@ -7,7 +7,7 @@
  * - http：服务端按用户配置的规则请求第三方接口，返回音频。
  *
  * HTTP 规则只保存契约数据，请求模板里的变量由这里渲染；服务端负责真正发请求，
- * 这样规则可以随设置备份，也不会把跨域与密钥暴露给页面。
+ * 页面不直接访问第三方地址。规则里的 token 需要下发给设置页编辑，但备份/导出会清空。
  */
 
 export type TtsEngine = 'system-default' | 'system' | 'http'
@@ -25,8 +25,8 @@ export const TTS_RATE_MIN = 0.1
 export const TTS_RATE_MAX = 2
 export const TTS_RATE_STEP = 0.1
 
-/** 单条规则最多处理的文本长度；客户端按段落送，超长段落由服务端分片。 */
-export const TTS_TEXT_MAX = 2000
+/** 单条规则最多处理的文本长度；客户端按句切块，服务端再按 280 字分片合成。 */
+export const TTS_TEXT_MAX = 3000
 
 /** 第三方接口普遍限制单次几百字；按句末标点切成安全块再拼接音频。 */
 export const TTS_CHUNK_CHARS = 280
@@ -292,6 +292,9 @@ export function normalizeTtsHttpRules(
     if (options.strict && value !== undefined && value !== null) throw new TtsRuleError('HTTP 朗读规则必须是数组')
     return []
   }
+  if (options.strict && value.length > TTS_RULE_MAX) {
+    throw new TtsRuleError(`最多保存 ${TTS_RULE_MAX} 条 HTTP 朗读规则`)
+  }
   const seen = new Set<string>()
   const rules: TtsHttpRule[] = []
   for (const [index, item] of value.slice(0, TTS_RULE_MAX).entries()) {
@@ -393,6 +396,16 @@ export function resolveTtsEngine(
     return { kind: 'system', mode: 'default', voiceUri: '' }
   }
   return { kind: 'system', mode: 'voice', voiceUri: settings.ttsVoice }
+}
+
+/** 备份/导出前去掉规则里的密钥：规则本身可以随包走，token 不能。 */
+export function withoutTtsSecrets(rules: unknown): unknown {
+  if (!Array.isArray(rules)) return rules
+  return rules.map((item) =>
+    item && typeof item === 'object'
+      ? { ...(item as Record<string, unknown>), token: '' }
+      : item,
+  )
 }
 
 /** 点号 + 数字下标的取值路径；缺失返回 undefined。 */

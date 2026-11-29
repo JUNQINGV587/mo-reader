@@ -115,7 +115,7 @@ async function finish(response: Response, url: URL, maxBytes?: number): Promise<
 
 /**
  * 二进制抓取：与 fetchText 同一套 SSRF 守卫与逐跳重定向复检，
- * 额外限制响应体大小；内容类型由调用方判断（封面只接受 image/*）。
+ * 额外限制响应体大小；内容类型由调用方判断（封面 image/*、TTS audio/*）。
  */
 export async function fetchBinary(
   rawUrl: string,
