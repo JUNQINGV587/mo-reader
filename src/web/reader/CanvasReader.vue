@@ -28,7 +28,7 @@ import type { TurnCancelReason, TurnState } from '../../core/reader/turn-animato
 import ScrollReader from './ScrollReader.vue'
 
 type Theme = 'light' | 'sepia' | 'dark'
-type Turn = 'none' | 'cover' | 'slide' | 'simulate' | 'scroll'
+type Turn = 'none' | 'cover' | 'slide' | 'simulate' | 'scroll' | 'paragraph'
 type TextAlign = 'left' | 'justify'
 
 const props = withDefaults(
@@ -217,7 +217,7 @@ const dualHint = computed(() => {
   if (!props.dualColumn) return ''
   const reason = result.value?.dualColumnDisabledReason
   if (reason === 'narrow') return '屏幕太窄，已改为单栏'
-  if (reason === 'scroll') return '滚动模式只支持单栏'
+  if (reason === 'scroll') return '滚动/段落模式只支持单栏'
   return ''
 })
 
@@ -1283,6 +1283,7 @@ defineExpose({
       :kinsoku="kinsoku"
       :dual-column="dualColumn"
       :ink-mode="inkMode"
+      :paragraph-mode="animation === 'paragraph'"
       @page="onScrollPage"
       @tap-action="onScrollTapAction"
       @select="onScrollSelect"

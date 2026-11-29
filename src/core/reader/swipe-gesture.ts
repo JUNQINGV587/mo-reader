@@ -37,10 +37,10 @@ export const SWIPE_SPEED = 0.5
  * 减少动效/墨水屏只关平滑滚动，不把连续阅读退回分页。
  */
 export function isScrollReading(animation: ReaderPageAnimation): boolean {
-  return animation === 'scroll'
+  return animation === 'scroll' || animation === 'paragraph'
 }
 
-/** 翻页形态 → 手势模式；只有 scroll 走原生滚动，其余形态都按分页处理。 */
+/** 翻页形态 → 手势模式；滚动/段落走原生滚动，其余形态按分页处理。 */
 export function gestureModeFor(animation: ReaderPageAnimation): ReaderGestureMode {
   return isScrollReading(animation) ? 'scroll' : 'page'
 }

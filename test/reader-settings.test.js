@@ -41,6 +41,7 @@ test('默认阅读设置与规格一致', () => {
   assert.equal(settings.dualColumn, false)
   assert.equal(settings.inkMode, false)
   assert.equal(settings.pageAnimation, 'cover')
+  assert.equal(normalizeReaderSettings({ pageAnimation: 'paragraph' }).pageAnimation, 'paragraph')
   assert.equal(settings.tapZones.length, 9)
   assert.deepEqual(settings.menuItems, ['prev', 'settings', 'toc', 'next'])
   assert.equal(settings.autoPageSeconds, 10)
@@ -135,6 +136,7 @@ test('未知枚举回落默认，主题仍校验存在', () => {
   const settings = normalizeReaderSettings({ align: 'center', pageAnimation: 'flip', theme: 'nope' })
   assert.equal(settings.align, 'left')
   assert.equal(settings.pageAnimation, 'cover')
+  assert.equal(normalizeReaderSettings({ pageAnimation: 'paragraph' }).pageAnimation, 'paragraph')
   assert.equal(settings.theme, 'light')
 
   const custom = { id: 'theme-abc12345', name: '夜蓝', bg: '#000', text: '#fff', muted: '#888', line: '#333', createdAt: '2026-01-01' }

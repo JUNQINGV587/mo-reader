@@ -66,6 +66,8 @@ export const REMOTE_METHODS = Object.freeze([
   'importLocalBook',
   'importLocalArchive',
   'resolveBookUrl',
+  'updateLocalChapter',
+  'updateCachedChapter',
   'getLocalPdfStatus',
   'importBooks',
   'updateBook',

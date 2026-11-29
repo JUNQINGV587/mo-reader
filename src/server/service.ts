@@ -218,6 +218,8 @@ import {
   localRoot,
   localToc,
   readLocalBook,
+  updateLocalChapterContent,
+  updateLocalChapterTitle,
   removeLocalBook,
 } from './local.js'
 import { extractArchiveEntries, isArchiveName } from '../core/import/archive.js'
@@ -1465,6 +1467,42 @@ export class ReaderService extends TypertRemoteService {
       return { ...parsed, images, content: parsed.text, url: raw.url, ...localHint }
     }
     return { ...parsed, content: parsed.text, url: raw.url }
+  }
+
+  /** 本地书改章节标题/正文：写回 book.json，索引地址不变。 */
+  async updateLocalChapter(args: Args) {
+    const bookUrl = stringArg(args, 'bookUrl')
+    const match = /^local:\/\/([0-9a-f]{24})$/.exec(bookUrl)
+    if (!match) throw new Error('不是本地书')
+    const index = Number(args?.index)
+    if (!Number.isInteger(index) || index < 0) throw new Error('章节序号无效')
+    const hasTitle = typeof args?.title === 'string'
+    const hasContent = typeof args?.content === 'string'
+    if (!hasTitle && !hasContent) throw new Error('没有要保存的修改')
+    if (hasContent && (args.content as string).length > 5 * 1024 * 1024) {
+      throw new Error('正文过长（最多 5MB）')
+    }
+    let title = ''
+    if (hasTitle) title = (await updateLocalChapterTitle(match[1]!, index, args.title as string)).title
+    let bytes = 0
+    if (hasContent) bytes = (await updateLocalChapterContent(match[1]!, index, args.content as string)).bytes
+    return { title, bytes }
+  }
+
+  /**
+   * 在线书正文只改本地缓存（#167）：不碰源站，下次打开本章优先命中缓存。
+   * 页面会明确标注「只改本地缓存」，这里不做任何回写源站的动作。
+   */
+  async updateCachedChapter(args: Args) {
+    const sourceUrl = stringArg(args, 'sourceUrl')
+    const chapterUrl = stringArg(args, 'chapterUrl')
+    const content = args?.content
+    if (typeof content !== 'string') throw new Error('缺少参数 content')
+    if (!content.trim()) throw new Error('正文不能为空')
+    if (content.length > 2 * 1024 * 1024) throw new Error('正文过长（最多 2MB）')
+    const bytes = await writeCachedChapter(sourceUrl, chapterUrl, content)
+    await this.registerKnownDownload(args, sourceUrl, chapterUrl, bytes)
+    return { cached: true, bytes }
   }
 
   private bookContentKind(book: Record<string, unknown>): 'text' | 'images' | 'audio' | 'video' {

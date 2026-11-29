@@ -60,6 +60,8 @@ const props = withDefaults(
     kinsoku?: boolean
     dualColumn?: boolean
     inkMode?: boolean
+    /** 段落模式：连续滚动排版，段间距略大，页码进度不变 */
+    paragraphMode?: boolean
   }>(),
   {
     title: '',
@@ -90,6 +92,7 @@ const props = withDefaults(
     kinsoku: false,
     dualColumn: false,
     inkMode: false,
+    paragraphMode: false,
   },
 )
 
@@ -879,7 +882,13 @@ defineExpose({
 <template>
   <div ref="wrapperRef" class="mo-scroll-host" :style="hostStyle" @pointerdown="onPointerDown" @click="onClick" @contextmenu.prevent>
     <div ref="scrollerRef" class="mo-scroll-scroller" @scroll.passive="onScroll">
-      <div ref="contentRef" class="mo-scroll-content" :style="contentStyle">
+      <div
+        ref="contentRef"
+        class="mo-scroll-content"
+        :class="{ 'paragraph-mode': props.paragraphMode }"
+        :data-paragraph-mode="props.paragraphMode ? 'on' : 'off'"
+        :style="contentStyle"
+      >
         <h2 v-if="titleVisible" class="mo-scroll-title">{{ props.title }}</h2>
         <template v-for="(paragraph, index) in paragraphs" :key="index">
           <p
@@ -946,6 +955,12 @@ defineExpose({
   letter-spacing: var(--mo-letter-spacing);
   text-align: var(--mo-title-align);
   text-indent: 0;
+}
+.mo-scroll-content.paragraph-mode .mo-scroll-paragraph {
+  margin-bottom: calc(var(--mo-para-gap) + 0.25em);
+}
+.mo-scroll-content.paragraph-mode .mo-scroll-title {
+  margin-bottom: calc(var(--mo-para-gap) + 0.5em);
 }
 .mo-scroll-paragraph {
   margin: 0 0 var(--mo-para-gap);

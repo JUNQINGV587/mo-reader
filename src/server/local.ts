@@ -157,6 +157,43 @@ export async function localContent(
   return { title: chapter.title, content: chapter.content }
 }
 
+/** 本地书改章节标题：只动 book.json，章节 url（按索引）不变，书签/笔记不失效。 */
+export async function updateLocalChapterTitle(
+  id: string,
+  index: number,
+  title: string,
+): Promise<{ title: string }> {
+  const record = await readLocalBook(id)
+  const chapter = record?.chapters[index]
+  if (!record || !chapter) throw new Error('本地章节不存在')
+  const next = title.trim().slice(0, 120)
+  if (!next) throw new Error('章节标题不能为空')
+  chapter.title = next
+  record.book.latestChapterTitle =
+    record.chapters.filter((item) => !item.isVolume).at(-1)?.title ?? ''
+  record.book.updatedAt = new Date().toISOString()
+  await writeFile(join(localRoot(), id, 'book.json'), JSON.stringify(record), 'utf8')
+  cache.set(id, record)
+  return { title: next }
+}
+
+/** 本地书改正文：写回 book.json 后重开本章会重新分页。 */
+export async function updateLocalChapterContent(
+  id: string,
+  index: number,
+  content: string,
+): Promise<{ bytes: number }> {
+  const record = await readLocalBook(id)
+  const chapter = record?.chapters[index]
+  if (!record || !chapter) throw new Error('本地章节不存在')
+  if (chapter.isVolume) throw new Error('卷标题没有正文')
+  chapter.content = content
+  record.book.updatedAt = new Date().toISOString()
+  await writeFile(join(localRoot(), id, 'book.json'), JSON.stringify(record), 'utf8')
+  cache.set(id, record)
+  return { bytes: Buffer.byteLength(content, 'utf8') }
+}
+
 export async function removeLocalBook(id: string): Promise<void> {
   cache.delete(id)
   await rm(join(localRoot(), id), { recursive: true, force: true })

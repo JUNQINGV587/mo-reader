@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { TOC_PAGE_SIZE, parseChapterJump, tocPageForIndex } from '../dist/core/reader/toc-page.js'
+import { TOC_PAGE_SIZE, parseChapterJump, tocDisplayIndex, tocPageForIndex } from '../dist/core/reader/toc-page.js'
 
 test('200 章一页：边界页与万章页码', () => {
   assert.equal(TOC_PAGE_SIZE, 200)
@@ -45,4 +45,14 @@ test('万章定位只做一次整除，不遍历章节', () => {
   const started = performance.now()
   for (let i = 0; i < 10000; i += 1) tocPageForIndex(i)
   assert.ok(performance.now() - started < 100, '10000 次页码计算应在 100ms 内')
+})
+
+test('目录倒序：自然下标与显示位置互换', () => {
+  assert.equal(tocDisplayIndex(0, 10, false), 0)
+  assert.equal(tocDisplayIndex(9, 10, false), 9)
+  assert.equal(tocDisplayIndex(0, 10, true), 9)
+  assert.equal(tocDisplayIndex(3, 10, true), 6)
+  assert.equal(tocDisplayIndex(9, 10, true), 0)
+  assert.equal(tocDisplayIndex(-1, 10, true), -1)
+  assert.equal(tocDisplayIndex(10, 10, true), 10)
 })

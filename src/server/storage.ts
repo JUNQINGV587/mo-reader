@@ -191,7 +191,7 @@ export const ReaderDomain = defineDomain({
           .default({ left: 22, top: 5, right: 22, bottom: 4 }),
         pageAnimation: z.preprocess(
           pickEnum(READER_PAGE_ANIMATIONS, 'cover'),
-          z.enum(['none', 'cover', 'slide', 'simulate', 'scroll']).default('cover'),
+          z.enum(['none', 'cover', 'slide', 'simulate', 'scroll', 'paragraph']).default('cover'),
         ),
         headerMode: z.preprocess(clampNumber(0, 11, true), z.number().int().min(0).max(11).default(1)),
         footerMode: z.preprocess(clampNumber(0, 11, true), z.number().int().min(0).max(11).default(6)),

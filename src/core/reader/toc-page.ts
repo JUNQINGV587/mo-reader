@@ -26,3 +26,11 @@ export function parseChapterJump(raw: unknown, total: number, pageSize = TOC_PAG
   const index = number - 1
   return { ok: true, index, page: tocPageForIndex(index, pageSize) }
 }
+
+/** 目录倒序时，自然下标与显示位置互换；越界原样返回。 */
+export function tocDisplayIndex(index: number, total: number, reversed: boolean): number {
+  const count = Math.max(0, Math.floor(total))
+  const safe = Math.floor(index)
+  if (!reversed || safe < 0 || safe >= count) return safe
+  return count - 1 - safe
+}

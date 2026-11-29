@@ -76,7 +76,7 @@ import {
   type ShelfSkin,
 } from '../../core/reader/settings'
 import { dualColumnAvailability } from '../../core/reader/paginate'
-import { TOC_PAGE_SIZE, parseChapterJump, tocPageForIndex } from '../../core/reader/toc-page'
+import { TOC_PAGE_SIZE, parseChapterJump, tocDisplayIndex, tocPageForIndex } from '../../core/reader/toc-page'
 import { AutoPageController } from '../../core/reader/auto-page'
 import { ReadingTimer, formatReadingDuration, localDateKey, shouldCountReading, type ReadingStats } from '../../core/reader/stats'
 import { KeepAwake } from '../../core/reader/wake-lock'
@@ -343,6 +343,12 @@ const replacedContent = computed(() => {
   return text
 })
 const readerTitle = ref('')
+const chapterEditOpen = ref(false)
+const chapterEditTitle = ref('')
+const chapterEditText = ref('')
+const chapterEditBusy = ref(false)
+const chapterEditError = ref('')
+const chapterEditIsLocal = ref(false)
 const progress = ref<any>(null)
 const localPdfStatus = ref<any>(null)
 // PDF 原版阅读：地址、初始页/缩放与加载错误都由阅读页接管。
@@ -1094,21 +1100,36 @@ const searchScopeLabel = computed(() => {
   return `${enabledSources.value.length} 个启用源`
 })
 
+const TOC_REVERSED_KEY = 'mo-reader-toc-reversed'
+function readTocReversed(): boolean {
+  try {
+    return localStorage.getItem(TOC_REVERSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const tocReversed = ref(readTocReversed())
 const tocPage = ref(1)
 const tocLoadedPages = ref(1)
 const tocJumpValue = ref('')
 const tocJumpNotice = ref('')
+const tocEditIndex = ref(-1)
+const tocEditTitle = ref('')
+const localBookOpen = computed(() => currentBook.value?.origin === 'local')
 const tocFiltered = computed(() => {
   const key = tocFilter.value.trim()
   return key ? chapters.value.filter((chapter) => chapter.title.includes(key)) : chapters.value
 })
 /** 当前显示窗口从第几章开始（0 起）。跳到当前章/章节号时只渲染目标页，不把前面的页全塞进 DOM。 */
 const tocWindowStart = computed(() => (tocPage.value - 1) * TOC_PAGE_SIZE)
+const tocOrdered = computed(() =>
+  tocReversed.value ? [...tocFiltered.value].reverse() : tocFiltered.value,
+)
 const filteredChapters = computed(() =>
-  tocFiltered.value.slice(tocWindowStart.value, tocWindowStart.value + tocLoadedPages.value * TOC_PAGE_SIZE),
+  tocOrdered.value.slice(tocWindowStart.value, tocWindowStart.value + tocLoadedPages.value * TOC_PAGE_SIZE),
 )
 const tocLoadedEnd = computed(() => tocWindowStart.value + filteredChapters.value.length)
-const tocHasMore = computed(() => tocLoadedEnd.value < tocFiltered.value.length)
+const tocHasMore = computed(() => tocLoadedEnd.value < tocOrdered.value.length)
 const tocTotal = computed(() => tocFiltered.value.length)
 const tocJumpBlockedReason = computed(() => {
   if (!chapters.value.length) return '目录未加载'
@@ -4808,6 +4829,64 @@ async function openChapter(
   }
 }
 
+/** 正文编辑：本地书写回书档；在线书只写本地缓存，并在面板上明确标注不改源站。 */
+function openChapterEdit() {
+  if (readerKind.value !== 'text' || !currentChapter.value) return
+  chrome.value = false
+  chapterEditIsLocal.value = localBookOpen.value
+  chapterEditTitle.value = readerTitle.value
+  chapterEditText.value = content.value
+  chapterEditError.value = ''
+  chapterEditOpen.value = true
+}
+
+function closeChapterEdit() {
+  chapterEditOpen.value = false
+  chapterEditError.value = ''
+}
+
+async function saveChapterEdit() {
+  const book = currentBook.value
+  const chapter = currentChapter.value
+  if (!book || !chapter || chapterEditBusy.value) return
+  const text = chapterEditText.value
+  if (!text.trim()) {
+    chapterEditError.value = '正文不能为空'
+    return
+  }
+  const title = chapterEditTitle.value.trim()
+  if (chapterEditIsLocal.value && !title) {
+    chapterEditError.value = '章节标题不能为空'
+    return
+  }
+  const page = Number(readerRef.value?.page)
+  chapterEditBusy.value = true
+  chapterEditError.value = ''
+  try {
+    if (chapterEditIsLocal.value) {
+      const index = chapters.value.indexOf(chapter)
+      if (index < 0) throw new Error('当前章节不在目录里，请重新打开本章')
+      await call('updateLocalChapter', { bookUrl: book.bookUrl, index, title, content: text })
+      if (chapters.value[index]) chapters.value[index].title = title
+      chapter.title = title
+    } else {
+      await call('updateCachedChapter', {
+        sourceUrl: book.origin,
+        chapterUrl: chapter.url,
+        content: text,
+      })
+    }
+    chapterEditOpen.value = false
+    // 重新取本章：本地书从书档读回，在线书命中刚写的缓存，再按原页码重新分页。
+    await openChapter(chapter, Number.isInteger(page) && page >= 0 ? page : 0)
+    showReaderHint(chapterEditIsLocal.value ? '已保存到本地书档' : '已保存到本地缓存，源站未改动')
+  } catch (error) {
+    chapterEditError.value = errorText(error)
+  } finally {
+    chapterEditBusy.value = false
+  }
+}
+
 /** 章节错误面板的「重试」：只重跑失败的那一章，目录与已读正文保持不动。 */
 async function retryChapter() {
   const target = chapterRetryTarget.value
@@ -6397,7 +6476,7 @@ function scrollToCurrentChapter() {
     return
   }
   tocJumpNotice.value = ''
-  tocPage.value = tocPageForIndex(index, TOC_PAGE_SIZE)
+  tocPage.value = tocPageForIndex(tocDisplayIndex(index, tocFiltered.value.length, tocReversed.value), TOC_PAGE_SIZE)
   tocLoadedPages.value = 1
   nextTick(() => {
     const node = document.querySelector('.mo-drawer-list li.on')
@@ -6413,12 +6492,61 @@ function jumpToChapterNumber() {
     return
   }
   tocJumpNotice.value = ''
-  tocPage.value = result.page
+  const displayIndex = tocDisplayIndex(result.index, tocTotal.value, tocReversed.value)
+  tocPage.value = tocPageForIndex(displayIndex, TOC_PAGE_SIZE)
   tocLoadedPages.value = 1
   nextTick(() => {
-    const node = document.querySelector(`[data-toc-index="${result.index}"]`)
+    const node = document.querySelector(`[data-toc-index="${displayIndex}"]`)
     node?.scrollIntoView({ block: 'center' })
   })
+}
+
+/** 目录倒序只影响展示；章节号仍按书的自然顺序，跳转时换回显示位置。 */
+function toggleTocReversed() {
+  tocReversed.value = !tocReversed.value
+  try {
+    localStorage.setItem(TOC_REVERSED_KEY, tocReversed.value ? '1' : '0')
+  } catch {
+    // 隐私模式下 localStorage 不可用
+  }
+  tocPage.value = 1
+  tocLoadedPages.value = 1
+}
+
+function beginTocEdit(chapter: any) {
+  const index = typeof chapter?.index === 'number' ? chapter.index : chapters.value.indexOf(chapter)
+  if (!localBookOpen.value || index < 0) return
+  tocEditIndex.value = index
+  tocEditTitle.value = chapter.title
+}
+
+function cancelTocEdit() {
+  tocEditIndex.value = -1
+  tocEditTitle.value = ''
+}
+
+async function saveTocTitle(chapter: any) {
+  const book = currentBook.value
+  const index = typeof chapter?.index === 'number' ? chapter.index : chapters.value.indexOf(chapter)
+  const title = tocEditTitle.value.trim()
+  if (!book || index < 0 || !title) {
+    status.value = '章节标题不能为空'
+    return
+  }
+  try {
+    await call('updateLocalChapter', { bookUrl: book.bookUrl, index, title })
+    const target = chapters.value[index]
+    if (target) target.title = title
+    if (currentChapter.value === target || currentChapter.value === chapter) {
+      currentChapter.value = target ?? chapter
+      currentChapter.value.title = title
+      readerTitle.value = title
+    }
+    cancelTocEdit()
+    status.value = '章节标题已保存'
+  } catch (error) {
+    status.value = errorText(error)
+  }
 }
 
 function toggleMenuItem(key: string) {
@@ -8866,6 +8994,39 @@ onMounted(async () => {
           {{ boundaryDirection > 0 ? '正在加载下一章…' : '正在加载上一章…' }}
         </p>
 
+        <transition name="mo-fade">
+          <div v-if="chapterEditOpen" class="mo-sheet-mask" data-testid="chapter-edit-mask" @click.self="closeChapterEdit">
+            <div class="mo-sheet mo-sheet-scroll mo-chapter-edit" data-testid="chapter-edit-panel" role="dialog" aria-modal="true">
+              <div class="mo-sheet-head">
+                <strong>编辑本章</strong>
+                <span class="muted">{{ chapterEditIsLocal ? '保存后改写本地书档' : '只改本地缓存，不改源站' }}</span>
+                <button class="mo-icon-btn" title="关闭" @click="closeChapterEdit">✕</button>
+              </div>
+              <label v-if="chapterEditIsLocal" class="mo-chapter-edit-title">
+                <span>章节标题</span>
+                <input v-model="chapterEditTitle" class="mo-filter" maxlength="120" data-testid="chapter-edit-title" />
+              </label>
+              <textarea
+                v-model="chapterEditText"
+                class="mo-chapter-edit-text"
+                data-testid="chapter-edit-text"
+                spellcheck="false"
+                aria-label="章节正文"
+              ></textarea>
+              <p v-if="!chapterEditIsLocal" class="muted" data-testid="chapter-edit-online-note">
+                这本书来自书源。保存只影响本机缓存，源站内容不会被修改。
+              </p>
+              <p v-if="chapterEditError" class="muted" data-testid="chapter-edit-error" role="alert">{{ chapterEditError }}</p>
+              <div class="mo-row">
+                <button class="mo-btn primary" :disabled="chapterEditBusy" data-testid="chapter-edit-save" @click="saveChapterEdit">
+                  {{ chapterEditBusy ? '保存中…' : '保存' }}
+                </button>
+                <button class="mo-btn" :disabled="chapterEditBusy" @click="closeChapterEdit">取消</button>
+              </div>
+            </div>
+          </div>
+        </transition>
+
         <div
           v-if="speechStatus !== 'idle'"
           class="mo-auto-page"
@@ -8938,6 +9099,7 @@ onMounted(async () => {
               <button v-if="readerKind === 'text'" class="mo-icon-btn" title="笔记与划线" data-testid="reader-notes" @click="openNotes($event)">✎</button>
               <button v-if="readerKind === 'text'" class="mo-icon-btn" title="段评" data-testid="reader-review" @click="openReview">💬</button>
               <button v-if="readerKind === 'text'" class="mo-icon-btn" title="书内搜索" aria-label="书内搜索" data-testid="reader-search" @click="openReaderSearch($event)">🔍</button>
+              <button v-if="readerKind === 'text'" class="mo-chrome-btn" data-testid="reader-edit" @click="openChapterEdit">编辑</button>
               <button class="mo-icon-btn" title="目录" data-testid="reader-toc" @click="openToc($event)">☰</button>
               <button
                 v-if="isPdfBook && isPdfReadable"
@@ -9326,7 +9488,7 @@ onMounted(async () => {
                 </label>
                 <div class="mo-theme-row">
                   <span>翻页</span>
-                  <button v-for="item in [{ value: 'cover', label: '覆盖' }, { value: 'slide', label: '平移' }, { value: 'simulate', label: '仿真' }, { value: 'scroll', label: '滚动' }, { value: 'none', label: '无动画' }]" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" @click="settings.pageAnimation = item.value as any; persistSettings()">{{ item.label }}</button>
+                  <button v-for="item in [{ value: 'cover', label: '覆盖' }, { value: 'slide', label: '平移' }, { value: 'simulate', label: '仿真' }, { value: 'scroll', label: '滚动' }, { value: 'paragraph', label: '段落' }, { value: 'none', label: '无动画' }]" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" @click="settings.pageAnimation = item.value as any; persistSettings()">{{ item.label }}</button>
                 </div>
                 <div class="mo-theme-row">
                   <span>页眉</span>
@@ -9644,6 +9806,9 @@ onMounted(async () => {
             <div class="mo-sheet-head">
               <strong id="mo-toc-title">目录</strong>
               <span class="muted">{{ chapters.length }} 章</span>
+              <button class="mo-btn" data-testid="toc-reverse" @click="toggleTocReversed">
+                {{ tocReversed ? '正序' : '倒序' }}
+              </button>
               <button class="mo-btn" data-testid="toc-current" @click="scrollToCurrentChapter">当前章</button>
               <button class="mo-icon-btn" @click="tocOpen = false">✕</button>
             </div>
@@ -9666,8 +9831,21 @@ onMounted(async () => {
             </form>
             <ol class="mo-drawer-list">
               <li v-for="(chapter, tocIndex) in filteredChapters" :key="chapter.url || chapter.title" :data-toc-index="tocWindowStart + tocIndex" :class="{ volume: chapter.isVolume, on: chapter === currentChapter }">
-                <button v-if="!chapter.isVolume" @click="openChapter(chapter)">{{ chapter.title }}</button>
-                <span v-else>{{ chapter.title }}</span>
+                <template v-if="tocEditIndex === (typeof chapter.index === 'number' ? chapter.index : chapters.indexOf(chapter))">
+                  <input v-model="tocEditTitle" class="mo-filter mo-toc-edit-input" maxlength="120" @keyup.enter="saveTocTitle(chapter)" @keyup.esc="cancelTocEdit" />
+                  <button class="mo-btn tiny" @click="saveTocTitle(chapter)">保存</button>
+                  <button class="mo-btn tiny" @click="cancelTocEdit">取消</button>
+                </template>
+                <template v-else>
+                  <button v-if="!chapter.isVolume" @click="openChapter(chapter)">{{ chapter.title }}</button>
+                  <span v-else>{{ chapter.title }}</span>
+                  <button
+                    v-if="localBookOpen"
+                    class="mo-btn tiny mo-toc-edit-btn"
+                    :title="`改标题：${chapter.title}`"
+                    @click.stop="beginTocEdit(chapter)"
+                  >改</button>
+                </template>
               </li>
             </ol>
             <button v-if="tocHasMore" class="mo-btn" @click="tocLoadedPages += 1">加载更多（{{ tocLoadedEnd }}/{{ tocTotal }}）</button>
@@ -11273,6 +11451,40 @@ textarea {
   text-align: center;
   z-index: 5;
   pointer-events: none;
+}
+.mo-chapter-edit {
+  width: min(96vw, 760px);
+  max-height: 88vh;
+}
+.mo-chapter-edit-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mo-chapter-edit-title .mo-filter {
+  flex: 1;
+}
+.mo-chapter-edit-text {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 46vh;
+  padding: 12px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.mo-toc-edit-input {
+  flex: 1;
+  min-width: 0;
+}
+.mo-toc-edit-btn {
+  margin-left: auto;
+}
+.mo-drawer-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .mo-auto-page {
   position: absolute;

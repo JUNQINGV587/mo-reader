@@ -421,3 +421,38 @@ test('网址加书：启用书源解析详情页并返回可入库字段', async
     else process.env.MO_READER_INSECURE_ALLOW_PRIVATE = previous
   }
 })
+
+test('本地书改章节标题与正文：写回书档并刷新目录/正文', async () => {
+  const { service } = await makeService()
+  const imported = await service.importLocalBook({
+    fileName: 'edit.txt',
+    dataBase64: Buffer.from(TXT).toString('base64'),
+  })
+  const bookUrl = imported.book.bookUrl
+  assert.ok(imported.book.totalChapterNum >= 2)
+  await service.updateLocalChapter({ bookUrl, index: 0, title: '改名后的第一章', content: '改过的正文。' })
+  const toc = await service.getToc({ tocUrl: bookUrl })
+  assert.equal(toc.chapters[0].title, '改名后的第一章')
+  const content = await service.getContent({ chapterUrl: toc.chapters[0].url })
+  assert.equal(content.content, '改过的正文。')
+  await assert.rejects(() => service.updateLocalChapter({ bookUrl: 'https://x.test', index: 0, title: 'x' }), /不是本地书/)
+})
+
+test('在线书正文只写本地缓存：不改源站，重读命中缓存', async () => {
+  const { service } = await makeService()
+  const cacheRoot = await mkdtemp(join(tmpdir(), 'mo-reader-cache-'))
+  const previous = process.env.MO_READER_CACHE_ROOT
+  process.env.MO_READER_CACHE_ROOT = cacheRoot
+  const { readCachedChapter } = await import('../dist/server/cache.js')
+  try {
+    const sourceUrl = 'https://source.test'
+    const chapterUrl = 'https://source.test/ch/1'
+    await service.updateCachedChapter({ sourceUrl, chapterUrl, content: '只改缓存的正文。' })
+    assert.equal(await readCachedChapter(sourceUrl, chapterUrl), '只改缓存的正文。')
+    await assert.rejects(() => service.updateCachedChapter({ sourceUrl, chapterUrl, content: '   ' }), /正文不能为空/)
+  } finally {
+    if (previous === undefined) delete process.env.MO_READER_CACHE_ROOT
+    else process.env.MO_READER_CACHE_ROOT = previous
+    await rm(cacheRoot, { recursive: true, force: true })
+  }
+})

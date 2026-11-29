@@ -26,7 +26,7 @@ import {
 
 export type ReaderAlign = 'left' | 'justify'
 
-export type ReaderPageAnimation = 'none' | 'cover' | 'slide' | 'simulate' | 'scroll'
+export type ReaderPageAnimation = 'none' | 'cover' | 'slide' | 'simulate' | 'scroll' | 'paragraph'
 
 /** 书架皮肤：封面网格 / 简洁列表；只保存在全局层。 */
 export type ShelfSkin = 'grid' | 'list'
@@ -144,7 +144,7 @@ export const READER_SETTING_GROUPS: SettingsGroup[] = [
 
 export const READER_ALIGNS: ReaderAlign[] = ['left', 'justify']
 
-export const READER_PAGE_ANIMATIONS: ReaderPageAnimation[] = ['none', 'cover', 'slide', 'simulate', 'scroll']
+export const READER_PAGE_ANIMATIONS: ReaderPageAnimation[] = ['none', 'cover', 'slide', 'simulate', 'scroll', 'paragraph']
 
 export const SHELF_SKINS: ShelfSkin[] = ['grid', 'list']
 
