@@ -23,6 +23,7 @@ import {
   type TtsEngine,
   type TtsHttpRule,
 } from './tts.js'
+import { COMIC_BRIGHTNESS_MAX, COMIC_BRIGHTNESS_MIN } from './comic-zoom.js'
 
 export type ReaderAlign = 'left' | 'justify'
 
@@ -70,6 +71,13 @@ export interface ReaderSettings {
   showFooterLine: boolean
   dualColumn: boolean
   inkMode: boolean
+  /** 漫画亮度（%）；只影响漫画图片。 */
+  comicBrightness: number
+  /** 漫画对比度（%）；只影响漫画图片。 */
+  comicContrast: number
+  comicGrayscale: boolean
+  /** 墨水屏：黑白高对比，避免彩色干扰。 */
+  comicInkMode: boolean
   pageAnimation: ReaderPageAnimation
   tapZones: number[]
   menuItems: string[]
@@ -96,7 +104,8 @@ export const BOOK_OVERRIDE_FIELDS = [
   'fontId', 'fontFamily', 'fontSize', 'letterSpacing', 'lineSpacing',
   'paragraphSpacing', 'indent', 'bold', 'titleMode', 'titleSize', 'align',
   'compressPunctuation', 'kinsoku', 'theme', 'padding', 'headerMode', 'footerMode',
-  'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode', 'pageAnimation',
+  'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode',
+  'comicBrightness', 'comicContrast', 'comicGrayscale', 'comicInkMode', 'pageAnimation',
   'tapZones', 'menuItems', 'autoPageSeconds', 'ttsEngine', 'ttsVoice', 'ttsHttpRuleId', 'ttsRate',
   'ttsContinuous', 'replaceRules',
 ] as const satisfies readonly (keyof ReaderSettings)[]
@@ -130,7 +139,8 @@ export const READER_SETTING_GROUPS: SettingsGroup[] = [
     label: '页面',
     fields: [
       'theme', 'customThemes', 'padding', 'headerMode', 'footerMode',
-      'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode', 'pageAnimation',
+      'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode',
+      'comicBrightness', 'comicContrast', 'comicGrayscale', 'comicInkMode', 'pageAnimation',
     ],
   },
   { key: 'operate', label: '操作', fields: ['tapZones', 'menuItems', 'autoPageSeconds'] },
@@ -174,6 +184,10 @@ export function defaultReaderSettings(): ReaderSettings {
     showFooterLine: true,
     dualColumn: false,
     inkMode: false,
+    comicBrightness: 100,
+    comicContrast: 100,
+    comicGrayscale: false,
+    comicInkMode: false,
     pageAnimation: 'cover',
     tapZones: [...DEFAULT_TAP_ZONES],
     menuItems: [...DEFAULT_MENU_ITEMS],
@@ -357,6 +371,20 @@ export function normalizeReaderSettings(
     showFooterLine: boolOr(source.showFooterLine, defaults.showFooterLine),
     dualColumn: boolOr(source.dualColumn, defaults.dualColumn),
     inkMode: boolOr(source.inkMode, defaults.inkMode),
+    comicBrightness: clampInt(
+      source.comicBrightness,
+      COMIC_BRIGHTNESS_MIN,
+      COMIC_BRIGHTNESS_MAX,
+      defaults.comicBrightness,
+    ),
+    comicContrast: clampInt(
+      source.comicContrast,
+      COMIC_BRIGHTNESS_MIN,
+      COMIC_BRIGHTNESS_MAX,
+      defaults.comicContrast,
+    ),
+    comicGrayscale: boolOr(source.comicGrayscale, defaults.comicGrayscale),
+    comicInkMode: boolOr(source.comicInkMode, defaults.comicInkMode),
     pageAnimation: enumOr(source.pageAnimation, READER_PAGE_ANIMATIONS, defaults.pageAnimation),
     tapZones: normalizeTapZones(source.tapZones, defaults.tapZones),
     menuItems: normalizeMenuItems(source.menuItems, defaults.menuItems),
@@ -378,11 +406,12 @@ export function normalizeReaderSettings(
 const STRING_SETTING_FIELDS = ['fontId', 'fontFamily', 'theme', 'ttsVoice', 'ttsHttpRuleId']
 const BOOLEAN_SETTING_FIELDS = [
   'bold', 'compressPunctuation', 'kinsoku', 'showHeaderLine', 'showFooterLine',
-  'dualColumn', 'inkMode', 'ttsContinuous',
+  'dualColumn', 'inkMode', 'comicGrayscale', 'comicInkMode', 'ttsContinuous',
 ]
 const NUMBER_SETTING_FIELDS = [
   'fontSize', 'letterSpacing', 'lineSpacing', 'paragraphSpacing', 'indent', 'titleMode',
   'titleSize', 'headerMode', 'footerMode', 'autoPageSeconds', 'ttsRate', 'mediaQuotaBytes',
+  'comicBrightness', 'comicContrast',
 ]
 const ENUM_SETTING_FIELDS: Record<string, readonly string[]> = {
   align: READER_ALIGNS,

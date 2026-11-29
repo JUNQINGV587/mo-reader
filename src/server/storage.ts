@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { DEFAULT_MENU_ITEMS, DEFAULT_TAP_ZONES, MENU_ITEMS } from '../core/reader/reader-config.js'
 import { READER_ALIGNS, READER_PAGE_ANIMATIONS, SHELF_SKINS } from '../core/reader/settings.js'
 import { TTS_ENGINES, TTS_RATE_MAX, TTS_RATE_MIN, TTS_RULE_MAX } from '../core/reader/tts.js'
+import { COMIC_BRIGHTNESS_MAX, COMIC_BRIGHTNESS_MIN } from '../core/reader/comic-zoom.js'
 
 /** 旧记录里的越界数字读时先夹到合法范围；类型不对则交给 zod 默认值。 */
 const clampNumber = (min: number, max: number, integer = false) => (value: unknown): number | undefined => {
@@ -199,6 +200,16 @@ export const ReaderDomain = defineDomain({
         showFooterLine: z.preprocess(pickBoolean, z.boolean().default(true)),
         dualColumn: z.preprocess(pickBoolean, z.boolean().default(false)),
         inkMode: z.preprocess(pickBoolean, z.boolean().default(false)),
+        comicBrightness: z.preprocess(
+          clampNumber(COMIC_BRIGHTNESS_MIN, COMIC_BRIGHTNESS_MAX, true),
+          z.number().int().min(COMIC_BRIGHTNESS_MIN).max(COMIC_BRIGHTNESS_MAX).default(100),
+        ),
+        comicContrast: z.preprocess(
+          clampNumber(COMIC_BRIGHTNESS_MIN, COMIC_BRIGHTNESS_MAX, true),
+          z.number().int().min(COMIC_BRIGHTNESS_MIN).max(COMIC_BRIGHTNESS_MAX).default(100),
+        ),
+        comicGrayscale: z.preprocess(pickBoolean, z.boolean().default(false)),
+        comicInkMode: z.preprocess(pickBoolean, z.boolean().default(false)),
         tapZones: z.preprocess(
           pickTapZones,
           z.array(z.number().int().min(-1).max(13)).length(9).default(DEFAULT_TAP_ZONES),
@@ -274,6 +285,10 @@ export const ReaderDomain = defineDomain({
       showFooterLine: true,
       dualColumn: false,
       inkMode: false,
+      comicBrightness: 100,
+      comicContrast: 100,
+      comicGrayscale: false,
+      comicInkMode: false,
       tapZones: DEFAULT_TAP_ZONES,
       menuItems: DEFAULT_MENU_ITEMS,
       autoPageSeconds: 10,

@@ -40,6 +40,10 @@ test('默认阅读设置与规格一致', () => {
   assert.equal(settings.showFooterLine, true)
   assert.equal(settings.dualColumn, false)
   assert.equal(settings.inkMode, false)
+  assert.equal(settings.comicBrightness, 100)
+  assert.equal(settings.comicContrast, 100)
+  assert.equal(settings.comicGrayscale, false)
+  assert.equal(settings.comicInkMode, false)
   assert.equal(settings.pageAnimation, 'cover')
   assert.equal(normalizeReaderSettings({ pageAnimation: 'paragraph' }).pageAnimation, 'paragraph')
   assert.equal(settings.tapZones.length, 9)
@@ -378,4 +382,38 @@ test('TXT 目录规则：全局归一化、坏规则丢弃、不进入每书覆�
 
   assert.equal('txtTocRules' in normalizeReaderSettingsPatch({ txtTocRules: 'bad' }), false)
   assert.equal(normalizeReaderSettingsPatch({ txtTocRules: rules }).txtTocRules.length, 1)
+})
+
+test('漫画画质：默认值、越界钳制与按书覆盖', async () => {
+  const {
+    defaultReaderSettings,
+    normalizeReaderSettings,
+    normalizeBookOverrides,
+    mergeReaderSettings,
+  } = await import('../dist/core/reader/settings.js')
+  const defaults = defaultReaderSettings()
+  assert.equal(defaults.comicBrightness, 100)
+  assert.equal(defaults.comicContrast, 100)
+
+  const settings = normalizeReaderSettings({
+    comicBrightness: 10,
+    comicContrast: 999,
+    comicGrayscale: true,
+    comicInkMode: 1,
+  })
+  assert.equal(settings.comicBrightness, 50)
+  assert.equal(settings.comicContrast, 150)
+  assert.equal(settings.comicGrayscale, true)
+  assert.equal(settings.comicInkMode, false)
+
+  const overrides = normalizeBookOverrides({
+    comicBrightness: 120,
+    comicContrast: 90,
+    comicInkMode: true,
+  })
+  const merged = mergeReaderSettings(settings, overrides)
+  assert.equal(merged.comicBrightness, 120)
+  assert.equal(merged.comicContrast, 90)
+  assert.equal(merged.comicInkMode, true)
+  assert.equal(merged.comicGrayscale, true)
 })

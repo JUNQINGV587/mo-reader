@@ -5449,6 +5449,41 @@ function onPage(payload: { page: number; total: number }) {
   }, 600)
 }
 
+let comicQualityTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 漫画画质按书保存：滑杆连续拖动时合并成一次落库，避免每帧都写设置。 */
+function onComicQuality(payload: {
+  brightness: number
+  contrast: number
+  grayscale: boolean
+  inkMode: boolean
+}) {
+  const patch = {
+    comicBrightness: payload.brightness,
+    comicContrast: payload.contrast,
+    comicGrayscale: payload.grayscale,
+    comicInkMode: payload.inkMode,
+  }
+  Object.assign(settings.value, patch)
+  const bookId = currentBook.value?.id
+  if (bookId) Object.assign(bookOverrides.value, patch)
+  if (comicQualityTimer) clearTimeout(comicQualityTimer)
+  comicQualityTimer = setTimeout(() => {
+    comicQualityTimer = null
+    if (!bookId) {
+      void persistSettings()
+      return
+    }
+    call('saveSettings', { bookId, settings: patch })
+      .then((result: any) => {
+        if (result?.bookOverrides) bookOverrides.value = result.bookOverrides
+      })
+      .catch((error: unknown) => {
+        settingsError.value = `画质保存失败：${errorText(error)}`
+      })
+  }, 400)
+}
+
 const speechSupported = computed(
   () =>
     typeof window !== 'undefined' &&
@@ -8938,8 +8973,14 @@ onMounted(async () => {
             :title="readerTitle"
             :initial-page="initialPage"
             :local="readerLocal"
+            :brightness="effectiveSettings.comicBrightness"
+            :contrast="effectiveSettings.comicContrast"
+            :grayscale="effectiveSettings.comicGrayscale"
+            :ink-mode="effectiveSettings.comicInkMode"
             @page="onPage"
             @media-error="onReaderMediaError"
+            @quality="onComicQuality"
+            @adjacent="openAdjacent"
           />
           <AudioReader
             v-else-if="readerKind === 'audio'"
