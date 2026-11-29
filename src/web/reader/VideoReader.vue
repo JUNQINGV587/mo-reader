@@ -22,6 +22,7 @@ const emit = defineEmits<{
 }>()
 
 const video = ref<HTMLVideoElement | null>(null)
+const fullscreen = ref(false)
 const failed = ref(false)
 const playing = ref(false)
 const currentSeconds = ref(0)
@@ -158,7 +159,29 @@ watch(
   },
 )
 
-onUnmounted(destroyHls)
+async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen()
+      fullscreen.value = false
+    } else if (video.value?.requestFullscreen) {
+      await video.value.requestFullscreen()
+      fullscreen.value = true
+    }
+  } catch {
+    // 宿主不允许全屏时保持普通播放
+  }
+}
+
+function onFullscreenChange() {
+  fullscreen.value = document.fullscreenElement === video.value
+}
+
+onMounted(() => document.addEventListener('fullscreenchange', onFullscreenChange))
+onUnmounted(() => {
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
+  destroyHls()
+})
 </script>
 
 <template>
@@ -197,6 +220,7 @@ onUnmounted(destroyHls)
           @prev="emit('prev')"
           @next="emit('next')"
         />
+        <button class="mo-btn tiny" data-testid="video-fullscreen" @click="toggleFullscreen">{{ fullscreen ? '退出全屏' : '全屏' }}</button>
       </div>
     </div>
     <p v-if="failed" class="mo-video-error" data-testid="video-error">视频加载失败（代理播放失败或网络异常）：{{ src }}</p>

@@ -7,6 +7,7 @@ import AudioReader from '../reader/AudioReader.vue'
 import VideoReader from '../reader/VideoReader.vue'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
+import { testReplaceRules } from '../../core/reader/replace-rules'
 import {
   filterRssArticles,
   normalizeRssGroup,
@@ -146,6 +147,7 @@ function setErrorStatus(text: string) {
   if (!message) return
   status.value = message
   statusAlert.value = message
+  void call('logAppError', { message, source: 'reader' }).catch(() => {})
 }
 
 watch(status, (value) => {
@@ -417,7 +419,7 @@ const replacedContent = computed(() => {
   let text = content.value
   if (!effectiveSettings.value.replaceEnabled) return text
   for (const rule of effectiveSettings.value.replaceRules) {
-    if (!rule.enabled || !rule.pattern) continue
+    if (!rule.enabled || !rule.pattern || rule.scope === 'title') continue
     try {
       if (rule.regex) text = text.replace(new RegExp(rule.pattern, 'g'), rule.replacement ?? '')
       else text = text.split(rule.pattern).join(rule.replacement ?? '')
@@ -428,6 +430,20 @@ const replacedContent = computed(() => {
   return text
 })
 const readerTitle = ref('')
+/** 书名/章节标题替换：只作用于标题，不动正文。 */
+const readerDisplayTitle = computed(() => {
+  let text = readerTitle.value
+  if (!effectiveSettings.value.replaceEnabled) return text
+  for (const rule of effectiveSettings.value.replaceRules) {
+    if (!rule.enabled || !rule.pattern || (rule.scope ?? 'content') === 'content') continue
+    try {
+      text = rule.regex ? text.replace(new RegExp(rule.pattern, 'g'), rule.replacement ?? '') : text.split(rule.pattern).join(rule.replacement ?? '')
+    } catch {
+      // 非法正则跳过
+    }
+  }
+  return text
+})
 const chapterEditOpen = ref(false)
 const chapterEditTitle = ref('')
 const chapterEditText = ref('')
@@ -690,6 +706,132 @@ const speechChapterTitle = ref('')
 const speechVoices = ref<SpeechSynthesisVoice[]>([])
 const speechVoicesLoaded = ref(false)
 /** 朗读定时：off / 15 / 30 / 60 分钟 / custom（自定义分钟）/ chapter（本章结束） */
+
+async function openAllBookmarks() {
+  allBookmarksOpen.value = true
+  allBookmarksBusy.value = true
+  allBookmarksError.value = ''
+  try {
+    const result = await call('listAllBookmarks')
+    allBookmarks.value = result?.bookmarks ?? []
+  } catch (error) {
+    allBookmarksError.value = errorText(error)
+  } finally {
+    allBookmarksBusy.value = false
+  }
+}
+
+async function jumpToAllBookmark(mark: any) {
+  const book = shelfBooks.value.find((item: any) => item.id === mark.bookId)
+  if (!book) {
+    allBookmarksError.value = '这本书不在书架上，无法跳转'
+    return
+  }
+  allBookmarksOpen.value = false
+  await openShelfBook(book)
+  const chapter =
+    chapters.value.find((item: any) => item.url === mark.chapterUrl) ??
+    chapters.value[Number(mark.chapterIndex ?? 0)]
+  if (!chapter) {
+    allBookmarksError.value = '章节已变化，未能定位书签'
+    return
+  }
+  await openChapter(chapter, Number(mark.page ?? 0))
+}
+
+async function removeAllBookmark(mark: any) {
+  try {
+    await call('deleteBookmark', { id: mark.id })
+    allBookmarks.value = allBookmarks.value.filter((item) => item.id !== mark.id)
+  } catch (error) {
+    allBookmarksError.value = errorText(error)
+  }
+}
+
+function openReplaceSheet() {
+  replaceSheetOpen.value = true
+  replaceSample.value = content.value ? content.value.slice(0, 2000) : ''
+  replaceResult.value = null
+}
+
+function runReplaceSample() {
+  replaceResult.value = testReplaceRules(settings.value.replaceRules, replaceSample.value)
+}
+
+function moveReplaceRule(rule: { id: string }, delta: number) {
+  const list = settings.value.replaceRules
+  const index = list.findIndex((item) => item.id === rule.id)
+  const next = index + delta
+  if (index < 0 || next < 0 || next >= list.length) return
+  const [item] = list.splice(index, 1)
+  list.splice(next, 0, item)
+  persistSettings()
+}
+
+async function loadAutoTask() {
+  try {
+    const result = await call('getAutoTask')
+    if (result?.task) autoTask.value = result.task
+  } catch {
+    // 自动任务读取失败不阻塞书架
+  }
+}
+
+async function saveAutoTaskConfig() {
+  try {
+    const result = await call('saveAutoTask', { task: autoTask.value })
+    if (result?.task) autoTask.value = result.task
+    autoTaskNotice.value = autoTask.value.enabled ? `已启用，每 ${autoTask.value.intervalMinutes} 分钟检查一次` : '已停用'
+  } catch (error) {
+    autoTaskNotice.value = errorText(error)
+  }
+}
+
+async function runAutoTaskNow() {
+  if (autoTaskBusy.value) return
+  autoTaskBusy.value = true
+  autoTaskNotice.value = '正在执行…'
+  try {
+    const result = await call('runAutoTask')
+    autoTaskNotice.value = result?.message ?? '执行完成'
+    await loadAutoTask()
+  } catch (error) {
+    autoTaskNotice.value = errorText(error)
+  } finally {
+    autoTaskBusy.value = false
+  }
+}
+
+async function checkAutoTask() {
+  if (!autoTask.value.enabled || autoTaskBusy.value || document.visibilityState === 'hidden') return
+  const last = Date.parse(autoTask.value.lastAt)
+  if (Number.isFinite(last) && Date.now() - last < autoTask.value.intervalMinutes * 60_000) return
+  await runAutoTaskNow()
+}
+
+async function openAbout() {
+  aboutOpen.value = true
+  aboutBusy.value = true
+  try {
+    const [info, logs] = await Promise.all([call('getAboutInfo'), call('listAppErrors')])
+    aboutInfo.value = info
+    appErrors.value = logs?.errors ?? []
+  } catch (error) {
+    aboutInfo.value = { note: errorText(error) }
+  } finally {
+    aboutBusy.value = false
+  }
+}
+
+async function clearAppLogs() {
+  try {
+    await call('clearAppErrors')
+    appErrors.value = []
+  } catch {
+    // 清日志失败不影响查看
+  }
+}
+
 const speechStopChoice = ref<'off' | '15' | '30' | '60' | 'custom' | 'chapter'>('off')
 const speechStopMinutes = ref(30)
 const speechStopMode = computed<SpeechStopMode>(() => {
@@ -1419,6 +1561,21 @@ const exportFailedDownload = ref<{ url: string; fileName: string } | null>(null)
 const exportFontId = ref('')
 const exportMessage = ref('')
 const exportWebdavMessage = ref('')
+const allBookmarksOpen = ref(false)
+const allBookmarks = ref<any[]>([])
+const allBookmarksBusy = ref(false)
+const allBookmarksError = ref('')
+const replaceSheetOpen = ref(false)
+const replaceSample = ref('')
+const replaceResult = ref<{ output: string; elapsedMs: number; timedOut: boolean; error: string } | null>(null)
+const autoTask = ref({ enabled: false, intervalMinutes: 60, target: 'shelf', lastAt: '', lastMessage: '' })
+const autoTaskBusy = ref(false)
+const autoTaskNotice = ref('')
+const aboutOpen = ref(false)
+const aboutBusy = ref(false)
+const aboutInfo = ref<any>(null)
+const appErrors = ref<any[]>([])
+let autoTaskTimer: ReturnType<typeof setInterval> | undefined
 let exportTimer: ReturnType<typeof setInterval> | null = null
 
 function isExportRunning(job: any) {
@@ -3216,6 +3373,10 @@ onUnmounted(() => {
   if (autoPageTimer) {
     clearInterval(autoPageTimer)
     autoPageTimer = undefined
+  }
+  if (autoTaskTimer) {
+    clearInterval(autoTaskTimer)
+    autoTaskTimer = undefined
   }
   window.removeEventListener('keydown', onReaderEscape)
   window.removeEventListener('resize', syncViewportWidth)
@@ -7816,6 +7977,8 @@ onMounted(async () => {
     // 隐私模式下 localStorage 可能不可用
   }
   void loadBattery()
+  void loadAutoTask()
+  if (!autoTaskTimer) autoTaskTimer = setInterval(checkAutoTask, 60_000)
   await refresh()
   void restoreSearchJob()
   void loadReadingStats()
@@ -7869,6 +8032,7 @@ onMounted(async () => {
               data-testid="shelf-search"
               aria-label="书架内搜索"
             />
+            <button class="mo-btn" data-testid="all-bookmarks" @click="openAllBookmarks">全部书签</button>
             <select v-model="shelfSort" class="mo-select" aria-label="书架排序">
               <option value="recent">最近阅读</option>
               <option value="name">按书名</option>
@@ -9913,6 +10077,8 @@ onMounted(async () => {
           <p v-if="storageQuotaWarning" class="muted" data-testid="profile-storage-warning">{{ storageQuotaWarning }}</p>
           <div class="mo-row">
             <button class="mo-btn" data-testid="profile-storage" @click="view = 'storage'">存储</button>
+            <button class="mo-btn" data-testid="profile-auto-task" @click="autoTaskNotice = ''">自动任务</button>
+            <button class="mo-btn" data-testid="profile-about-button" @click="openAbout">关于与日志</button>
             <button
               v-for="themeName in BUILTIN_THEME_NAMES"
               :key="themeName"
@@ -9925,6 +10091,32 @@ onMounted(async () => {
           </div>
           <p class="muted mo-about" data-testid="profile-about">墨读 v{{ version }} · GPL-3.0 · 数据目录 {{ dataDir || '—' }}</p>
         </div>
+        <div class="mo-card" data-testid="auto-task-card">
+          <div class="mo-card-head">
+            <h3 class="mo-card-title">自动任务</h3>
+            <span class="muted">页面打开时在前台检查，不常驻后台</span>
+          </div>
+          <div class="mo-row">
+            <label class="mo-switch"><input v-model="autoTask.enabled" type="checkbox" data-testid="auto-task-enabled" @change="saveAutoTaskConfig" />启用</label>
+            <select v-model.number="autoTask.intervalMinutes" class="mo-select" data-testid="auto-task-interval" aria-label="检查间隔" @change="saveAutoTaskConfig">
+              <option :value="15">每 15 分钟</option>
+              <option :value="30">每 30 分钟</option>
+              <option :value="60">每 1 小时</option>
+              <option :value="180">每 3 小时</option>
+              <option :value="360">每 6 小时</option>
+              <option :value="720">每 12 小时</option>
+              <option :value="1440">每天</option>
+            </select>
+            <select v-model="autoTask.target" class="mo-select" data-testid="auto-task-target" aria-label="任务目标" @change="saveAutoTaskConfig">
+              <option value="shelf">更新书架目录</option>
+              <option value="sources">刷新订阅源</option>
+            </select>
+            <button class="mo-btn" :disabled="autoTaskBusy" data-testid="auto-task-run" @click="runAutoTaskNow">{{ autoTaskBusy ? '执行中…' : '立即执行' }}</button>
+          </div>
+          <p v-if="autoTaskNotice" class="muted" data-testid="auto-task-notice">{{ autoTaskNotice }}</p>
+          <p v-else-if="autoTask.lastMessage" class="muted" data-testid="auto-task-last">上次 {{ autoTask.lastAt }}：{{ autoTask.lastMessage }}</p>
+        </div>
+
       </section>
 
       <section v-if="view === 'storage'" class="mo-pane" data-testid="storage-pane">
@@ -10131,7 +10323,7 @@ onMounted(async () => {
             v-if="readerKind === 'text' && content"
             ref="readerRef"
             :text="renderContent"
-            :title="readerTitle"
+            :title="readerDisplayTitle"
             :book-name="currentBook?.name || ''"
             :font-size="effectiveSettings.fontSize"
             :font-family="activeFontFamily"
@@ -10202,7 +10394,7 @@ onMounted(async () => {
           <ComicReader
             v-else-if="readerKind === 'images'"
             :images="readerImages"
-            :title="readerTitle"
+            :title="readerDisplayTitle"
             :initial-page="initialPage"
             :local="readerLocal"
             :brightness="effectiveSettings.comicBrightness"
@@ -10217,7 +10409,7 @@ onMounted(async () => {
           <AudioReader
             v-else-if="readerKind === 'audio'"
             :src="readerMedia"
-            :title="readerTitle"
+            :title="readerDisplayTitle"
             :book-name="currentBook?.name || ''"
             :initial-position="initialPage"
             :local="readerLocal"
@@ -10233,7 +10425,7 @@ onMounted(async () => {
           <VideoReader
             v-else-if="readerKind === 'video'"
             :src="readerMedia"
-            :title="readerTitle"
+            :title="readerDisplayTitle"
             :book-name="currentBook?.name || ''"
             :initial-position="initialPage"
             :local="readerLocal"
@@ -10368,7 +10560,7 @@ onMounted(async () => {
               <button class="mo-icon-btn" data-testid="reader-back" @click="view = 'detail'">‹</button>
               <div class="mo-chrome-title">
                 <strong>{{ currentBook?.name }}</strong>
-                <span>{{ readerTitle }}</span>
+                <span>{{ readerDisplayTitle }}</span>
               </div>
               <button
                 v-if="settings.topMenuItems.includes('bookmark')"
@@ -11122,6 +11314,7 @@ onMounted(async () => {
                 </div>
                 <div class="mo-theme-row">
                   <button class="mo-btn" data-testid="replace-add" @click="addReplaceRule">加规则</button>
+                  <button class="mo-btn" data-testid="replace-open" @click="openReplaceSheet">打开独立页</button>
                 </div>
                 <div v-for="rule in settings.replaceRules" :key="rule.id" class="mo-replace-rule">
                   <input v-model="rule.pattern" class="mo-input" placeholder="查找内容" @change="persistSettings" />
@@ -11400,6 +11593,83 @@ onMounted(async () => {
             </div>
           </div>
         </transition>
+
+
+      <div v-if="allBookmarksOpen" class="mo-sheet-mask" @click.self="allBookmarksOpen = false">
+        <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="全部书签">
+          <div class="mo-sheet-head">
+            <h3>全部书签</h3>
+            <button class="mo-icon-btn" @click="allBookmarksOpen = false">✕</button>
+          </div>
+          <p v-if="allBookmarksBusy" class="muted">加载中…</p>
+          <p v-if="allBookmarksError" class="muted" role="alert">{{ allBookmarksError }}</p>
+          <p v-if="!allBookmarksBusy && !allBookmarks.length" class="muted" data-testid="all-bookmarks-empty">还没有书签</p>
+          <div v-for="mark in allBookmarks" :key="mark.id" class="mo-row" data-testid="all-bookmark-row">
+            <button class="mo-link-btn" @click="jumpToAllBookmark(mark)">
+              <b>{{ mark.bookName }}</b>
+              <span class="muted"> · {{ mark.chapterTitle || `第 ${Number(mark.chapterIndex) + 1} 章` }} · 第 {{ Number(mark.page) + 1 }} 页</span>
+            </button>
+            <span v-if="mark.note" class="muted">{{ mark.note }}</span>
+            <button class="mo-btn tiny" @click="removeAllBookmark(mark)">删除</button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="replaceSheetOpen" class="mo-sheet-mask" @click.self="replaceSheetOpen = false">
+        <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="替换规则">
+          <div class="mo-sheet-head">
+            <h3>替换规则</h3>
+            <button class="mo-icon-btn" @click="replaceSheetOpen = false">✕</button>
+          </div>
+          <p class="muted">按顺序应用；正则写法错误会跳过，不影响阅读。试替换超过 3 秒会中止。</p>
+          <div class="mo-row">
+            <button class="mo-btn" data-testid="replace-sheet-add" @click="addReplaceRule">加规则</button>
+            <button class="mo-btn" @click="resetSettingsSection('replace')">恢复默认</button>
+          </div>
+          <div v-for="(rule, index) in settings.replaceRules" :key="rule.id" class="mo-replace-rule" data-testid="replace-sheet-rule">
+            <input v-model="rule.pattern" class="mo-input" placeholder="查找内容" @change="persistSettings" />
+            <input v-model="rule.replacement" class="mo-input" placeholder="替换为" @change="persistSettings" />
+            <select v-model="rule.scope" class="mo-select" aria-label="作用域" @change="persistSettings">
+              <option value="content">正文</option>
+              <option value="title">标题</option>
+              <option value="both">正文与标题</option>
+            </select>
+            <label class="mo-switch"><input v-model="rule.regex" type="checkbox" @change="persistSettings" />正则</label>
+            <label class="mo-switch"><input v-model="rule.enabled" type="checkbox" @change="persistSettings" />启用</label>
+            <button class="mo-btn tiny" :disabled="index === 0" @click="moveReplaceRule(rule, -1)">↑</button>
+            <button class="mo-btn tiny" :disabled="index === settings.replaceRules.length - 1" @click="moveReplaceRule(rule, 1)">↓</button>
+            <button class="mo-btn tiny" @click="removeReplaceRule(rule)">删</button>
+          </div>
+          <label class="mo-field"><span>试替换样本</span><textarea v-model="replaceSample" class="mo-input" rows="4" data-testid="replace-sample"></textarea></label>
+          <div class="mo-row">
+            <button class="mo-btn" data-testid="replace-test" @click="runReplaceSample">试替换</button>
+            <span v-if="replaceResult" class="muted">{{ replaceResult.timedOut ? '已超时' : `耗时 ${replaceResult.elapsedMs}ms` }}</span>
+          </div>
+          <p v-if="replaceResult?.error" class="muted" role="alert">{{ replaceResult.error }}</p>
+          <pre v-else-if="replaceResult" class="mo-replace-output" data-testid="replace-output">{{ replaceResult.output }}</pre>
+        </div>
+      </div>
+
+      <div v-if="aboutOpen" class="mo-sheet-mask" @click.self="aboutOpen = false">
+        <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="关于与日志">
+          <div class="mo-sheet-head">
+            <h3>关于与日志</h3>
+            <button class="mo-icon-btn" @click="aboutOpen = false">✕</button>
+          </div>
+          <p v-if="aboutBusy" class="muted">读取中…</p>
+          <template v-else>
+            <p>墨读 v{{ aboutInfo?.version || version }} · Node {{ aboutInfo?.node || '—' }} · {{ aboutInfo?.platform || '—' }}</p>
+            <p v-if="aboutInfo?.builtAt" class="muted">构建时间 {{ aboutInfo.builtAt }}</p>
+            <p class="muted" data-testid="about-password-note">{{ aboutInfo?.note }}</p>
+            <div class="mo-row"><h4>最近错误</h4><button class="mo-btn tiny" @click="clearAppLogs">清空</button></div>
+            <p v-if="!appErrors.length" class="muted" data-testid="about-no-errors">暂无记录</p>
+            <div v-for="entry in appErrors" :key="entry.id" class="mo-row" data-testid="about-error-row">
+              <span class="muted">{{ entry.at }}</span>
+              <span>{{ entry.message }}</span>
+            </div>
+          </template>
+        </div>
+      </div>
 
     </main>
 
@@ -13658,6 +13928,15 @@ textarea {
   gap: 6px;
   flex-wrap: wrap;
   padding: 4px 0;
+}
+.mo-replace-output {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 13px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.05);
 }
 .mo-replace-rule .mo-input {
   flex: 1;

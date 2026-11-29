@@ -3,7 +3,8 @@ import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { ChapterLimiter, isActiveJob, type JobStatus } from './download.js'
-import { buildEpub, type EpubCover } from './epub-export.js'
+import { buildEpub, type EpubCover, type EpubImage } from './epub-export.js'
+import { fetchBinary } from '../core/net/http.js'
 import { buildPdf, type PdfCover } from './pdf-export.js'
 
 /** 导出作业的 kind：与下载作业共用 jobs 表，靠它区分。 */
@@ -627,11 +628,13 @@ export class ExportCoordinator {
         cover = null
       }
     }
+    const images = await this.collectEpubImages(chapters)
     const data = await buildEpub({
       title: String(book.name || '未命名'),
       author: String(book.author || ''),
       chapters,
       cover,
+      images,
     })
     const root = await ensureExportRoot()
     const relative = exportArtifactName(job.id, job.format)
@@ -644,6 +647,33 @@ export class ExportCoordinator {
     job.bytes = info.size
     job.status = 'done'
     job.error = ''
+  }
+
+
+  /** 正文里的插图：只抓 http(s) 图片，失败的单张跳过，不让整本导出失败。 */
+  private async collectEpubImages(chapters: Array<{ title: string; text: string }>): Promise<EpubImage[]> {
+    const urls = new Set<string>()
+    for (const chapter of chapters) {
+      for (const match of chapter.text.matchAll(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/g)) urls.add(match[1])
+      for (const match of chapter.text.matchAll(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/gi)) urls.add(match[1])
+      if (urls.size >= 30) break
+    }
+    const images: EpubImage[] = []
+    let total = 0
+    for (const url of [...urls].slice(0, 30)) {
+      if (total > 40 * 1024 * 1024) break
+      try {
+        const result = await fetchBinary(url, { maxBytes: 10 * 1024 * 1024, timeoutMs: 15_000 })
+        const type = result.contentType.split(';')[0].trim().toLowerCase()
+        const extension = type.includes('png') ? 'png' : type.includes('gif') ? 'gif' : type.includes('webp') ? 'webp' : type.includes('svg') ? 'svg' : 'jpg'
+        const mediaType = type.startsWith('image/') ? type : 'image/jpeg'
+        total += result.data.byteLength
+        images.push({ url, data: result.data, mediaType, extension })
+      } catch {
+        // 单张图抓不到就跳过
+      }
+    }
+    return images
   }
 
   /**

@@ -375,6 +375,8 @@ export const ReaderDomain = defineDomain({
     download_entries: domainTable(downloadEntry),
     media_entries: domainTable(mediaEntry),
     subscriptions: domainTable(identified),
+    auto_tasks: domainTable(identified),
+    app_logs: domainTable(identified),
   },
 })
 
@@ -396,6 +398,8 @@ export async function openReaderStorage(ctx: any) {
     downloadEntries: domain.table('download_entries'),
     mediaEntries: domain.table('media_entries'),
     subscriptions: domain.table('subscriptions'),
+    autoTasks: domain.table('auto_tasks'),
+    appLogs: domain.table('app_logs'),
     settings: domain.global,
   }
 }

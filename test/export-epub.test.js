@@ -180,3 +180,21 @@ test('fetchBinary：重定向到内网地址被复检拦下', async () => {
     globalThis.fetch = original
   }
 })
+
+test('EPUB 插图：正文中的图片地址替换为包内路径并声明 manifest', async () => {
+  const data = await buildEpub({
+    title: '插图',
+    chapters: [{ title: '第一章', text: '前文\n![](http://a.test/p.png)\n<img src="http://a.test/q.png"/>\n后文' }],
+    images: [
+      { url: 'http://a.test/p.png', data: PNG_1X1, mediaType: 'image/png', extension: 'png' },
+      { url: 'http://a.test/q.png', data: PNG_1X1, mediaType: 'image/png', extension: 'png' },
+    ],
+  })
+  const zip = await JSZip.loadAsync(data)
+  assert.deepEqual(await zip.file('OEBPS/images/img-1.png').async('nodebuffer'), PNG_1X1)
+  const chapter = await readEntry(zip, 'OEBPS/chapter1.xhtml')
+  assert.match(chapter, /<img src="images\/img-1\.png"/)
+  assert.match(chapter, /<img src="images\/img-2\.png"/)
+  assert.ok(!chapter.includes('a.test'))
+  assert.match(await readEntry(zip, 'OEBPS/content.opf'), /href="images\/img-1\.png" media-type="image\/png"/)
+})

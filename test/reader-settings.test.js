@@ -230,7 +230,7 @@ test('替换规则保留合法项并补齐缺省字段', () => {
   const settings = normalizeReaderSettings({
     replaceRules: [{ id: 'r1', pattern: '甲', replacement: '乙' }, { pattern: '没有 id' }, 'bad'],
   })
-  assert.deepEqual(settings.replaceRules, [{ id: 'r1', pattern: '甲', replacement: '乙', regex: false, enabled: true }])
+  assert.deepEqual(settings.replaceRules, [{ id: 'r1', pattern: '甲', replacement: '乙', regex: false, enabled: true, scope: 'content' }])
   assert.deepEqual(normalizeReaderSettings({ replaceRules: 'x' }).replaceRules, [])
 })
 test('本书只覆盖改过的字段，其他继承全局', () => {

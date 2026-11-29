@@ -1,5 +1,13 @@
 import JSZip from 'jszip'
 
+export interface EpubImage {
+  /** 原文里出现的地址，用来替换成包内相对路径。 */
+  url: string
+  data: Buffer
+  mediaType: string
+  extension: 'jpg' | 'png' | 'gif' | 'webp' | 'svg'
+}
+
 export interface EpubChapter {
   title: string
   text: string
@@ -16,6 +24,7 @@ export interface EpubOptions {
   author?: string
   chapters: EpubChapter[]
   cover?: EpubCover | null
+  images?: EpubImage[]
 }
 
 function escapeXml(value: string): string {
@@ -35,13 +44,24 @@ function paragraphHtml(text: string): string {
     .join('\n')
 }
 
-function chapterXhtml(title: string, text: string): string {
+function chapterXhtml(title: string, text: string, images: EpubImage[]): string {
+  let body = text
+  const tokens = images.map((image, index) => {
+    const token = `\u0000MOIMG${index}\u0000`
+    body = body.split(image.url).join(token)
+    return { token, index }
+  })
+  let html = paragraphHtml(body)
+  for (const { token, index } of tokens) {
+    const image = images[index]
+    html = html.split(escapeXml(token)).join(`<img src="images/img-${index + 1}.${image.extension}" alt="插图"/>`)
+  }
   return `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>${escapeXml(title)}</title><meta charset="utf-8"/></head>
 <body><h1>${escapeXml(title)}</h1>
-${paragraphHtml(text)}
+${html}
 </body></html>`
 }
 
@@ -61,6 +81,7 @@ function modifiedTime(): string {
 export async function buildEpub(options: EpubOptions): Promise<Buffer> {
   const chapters = options.chapters.length ? options.chapters : [{ title: '正文', text: '（无内容）' }]
   const cover = options.cover ?? null
+  const images = (options.images ?? []).slice(0, 30)
   const zip = new JSZip()
   zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' })
   zip.file(
@@ -77,7 +98,7 @@ export async function buildEpub(options: EpubOptions): Promise<Buffer> {
   chapters.forEach((chapter, index) => {
     const id = `chapter${index + 1}`
     const href = `${id}.xhtml`
-    zip.file(`OEBPS/${href}`, chapterXhtml(chapter.title, chapter.text))
+    zip.file(`OEBPS/${href}`, chapterXhtml(chapter.title, chapter.text, images))
     manifest.push(`<item id="${id}" href="${href}" media-type="application/xhtml+xml"/>`)
     spine.push(`<itemref idref="${id}"/>`)
     navItems.push(`<li><a href="${href}">${escapeXml(chapter.title)}</a></li>`)
@@ -93,6 +114,11 @@ export async function buildEpub(options: EpubOptions): Promise<Buffer> {
   if (author) metadata.push(`    <dc:creator>${escapeXml(author)}</dc:creator>`)
   metadata.push('    <dc:language>zh-CN</dc:language>')
   metadata.push(`    <meta property="dcterms:modified">${modifiedTime()}</meta>`)
+
+  images.forEach((image, index) => {
+    zip.file(`OEBPS/images/img-${index + 1}.${image.extension}`, image.data, { binary: true })
+    manifest.push(`<item id="img-${index + 1}" href="images/img-${index + 1}.${image.extension}" media-type="${escapeXml(image.mediaType)}"/>`)
+  })
 
   const coverItems: string[] = []
   if (cover) {

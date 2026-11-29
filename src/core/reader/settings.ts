@@ -61,6 +61,8 @@ export interface ReaderReplaceRule {
   replacement: string
   regex: boolean
   enabled: boolean
+  /** 作用域：正文、书名/章节标题，或两者。旧规则没有该字段时按正文。 */
+  scope?: 'content' | 'title' | 'both'
 }
 
 /** 阅读页可用到的全部设置；全局层存全量，每书覆盖层只存子集。 */
@@ -388,6 +390,7 @@ const normalizeReplaceRules = (value: unknown): ReaderReplaceRule[] => {
       replacement: typeof item.replacement === 'string' ? item.replacement : '',
       regex: boolOr(item.regex, false),
       enabled: boolOr(item.enabled, true),
+      scope: item.scope === 'title' || item.scope === 'both' ? item.scope : 'content',
     })
   }
   return rules

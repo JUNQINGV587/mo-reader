@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Service } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { stat } from 'node:fs/promises'
-import { createReadStream } from 'node:fs'
+import { createReadStream, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { VERSION } from '../core/version.js'
 import { bookSourceStorageKey as sourceKey } from '../core/reader/storage-key.js'
@@ -35,6 +35,7 @@ import {
   type MediaStreamResult,
 } from '../core/net/http.js'
 import { assertPublicHttpUrl } from '../core/net/guard.js'
+import { autoTaskDue, normalizeAutoTask } from '../core/system/auto-task.js'
 import {
   buildExploreRequest,
   buildRequest,
@@ -3281,6 +3282,130 @@ export class ReaderService extends TypertRemoteService {
       cleared += 1
     }
     return { cleared }
+  }
+
+  /** 跨书书签：书架「全部书签」用，带书名，按创建时间倒序。 */
+  async listAllBookmarks() {
+    const books = new Map<string, Record<string, unknown>>()
+    for (const [id, value] of this.requireDb().books.entries()) books.set(id, value as Record<string, unknown>)
+    const bookmarks: Array<Record<string, unknown>> = []
+    for (const [, value] of this.requireDb().bookmarks.entries()) {
+      const record = { ...(value as Record<string, unknown>) }
+      record.bookName = String(books.get(String(record.bookId ?? ''))?.name ?? '未知书籍')
+      bookmarks.push(record)
+    }
+    bookmarks.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+    return { bookmarks }
+  }
+
+  async getAutoTask() {
+    const record = this.requireDb().autoTasks.get('auto') as Record<string, unknown> | undefined
+    const task = normalizeAutoTask(record)
+    return { task, due: autoTaskDue(task), nextAt: task.lastAt ? Date.parse(task.lastAt) + task.intervalMinutes * 60_000 : 0 }
+  }
+
+  async saveAutoTask(args: Args) {
+    const current = (await this.getAutoTask()).task
+    const task = normalizeAutoTask({ ...current, ...(args?.task && typeof args.task === 'object' ? args.task : {}) })
+    await this.requireDb().autoTasks.put('auto', { id: 'auto', ...task })
+    return { task, due: autoTaskDue(task) }
+  }
+
+  /** 前台定时器到点调用：只跑一次，逐项失败可读。 */
+  async runAutoTask() {
+    const task = (await this.getAutoTask()).task
+    const startedAt = new Date().toISOString()
+    let ok = 0
+    let failed = 0
+    const errors: string[] = []
+    if (task.target === 'sources') {
+      const sources = ((await this.listRssSources()).rssSources ?? []).filter((item) => item.enabled !== false).slice(0, 10)
+      for (const source of sources) {
+        try {
+          await this.getRssArticles({ id: source.id })
+          ok += 1
+        } catch (error) {
+          failed += 1
+          errors.push(`${String(source.sourceName ?? source.id)}：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    } else {
+      const books = [...this.requireDb().books.entries()]
+        .map(([, value]) => value as Record<string, unknown>)
+        .filter((book) => book.origin && book.bookUrl && String(book.origin).startsWith('http'))
+        .slice(0, 20)
+      for (const book of books) {
+        try {
+          const info = await this.getBookInfo({ sourceUrl: book.origin, bookUrl: book.bookUrl })
+          const tocUrl = String((info as any)?.info?.tocUrl || book.tocUrl || book.bookUrl)
+          const toc = await this.getToc({ sourceUrl: book.origin, bookUrl: tocUrl })
+          const chapters = Array.isArray(toc?.chapters) ? toc.chapters : []
+          await this.updateBook({
+            id: book.id,
+            patch: {
+              totalChapterNum: chapters.length,
+              latestChapterTitle: chapters.length ? String(chapters[chapters.length - 1].title ?? '') : String(book.latestChapterTitle ?? ''),
+              tocUrl,
+            },
+          })
+          ok += 1
+        } catch (error) {
+          failed += 1
+          errors.push(`${String(book.name ?? book.id)}：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
+    const message = failed
+      ? `成功 ${ok} 项，失败 ${failed} 项：${errors.slice(0, 3).join('；')}`
+      : `成功 ${ok} 项`
+    await this.saveAutoTask({ task: { ...task, lastAt: startedAt, lastMessage: message } })
+    return { ok, failed, skipped: 0, message, at: startedAt, errors }
+  }
+
+  async getAboutInfo() {
+    let version = VERSION
+    let builtAt = ''
+    try {
+      const raw = readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+      const pkg = JSON.parse(raw) as { version?: string }
+      version = pkg.version ?? version
+    } catch {
+      // 打包环境读不到 package.json 时用内置版本号
+    }
+    builtAt = process.env.MO_READER_BUILD_TIME ?? ''
+    return {
+      version,
+      node: process.version,
+      platform: `${process.platform} ${process.arch}`,
+      builtAt,
+      storage: '本地数据目录（随宿主用户）',
+      note: 'Web 版不单独设置本地密码：书籍与缓存由宿主账户和系统锁保护；需要独立锁请使用宿主提供的锁屏/账户密码。',
+    }
+  }
+
+  async logAppError(args: Args) {
+    const message = stringArg(args, 'message').slice(0, 2000)
+    if (!message) return { logged: false }
+    const now = new Date().toISOString()
+    const id = createHash('sha1').update(`${now}|${message}`).digest('hex').slice(0, 24)
+    await this.requireDb().appLogs.put(id, { id, message, source: typeof args?.source === 'string' ? args.source.slice(0, 60) : 'reader', at: now })
+    const rows = [...this.requireDb().appLogs.entries()].sort((a, b) => String((b[1] as any).at).localeCompare(String((a[1] as any).at)))
+    for (const [oldId] of rows.slice(100)) await this.requireDb().appLogs.delete(oldId)
+    return { logged: true }
+  }
+
+  async listAppErrors() {
+    const errors = [...this.requireDb().appLogs.entries()]
+      .map(([, value]) => value as Record<string, unknown>)
+      .sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
+      .slice(0, 50)
+    return { errors }
+  }
+
+  async clearAppErrors() {
+    const rows = [...this.requireDb().appLogs.entries()]
+    for (const [id] of rows) await this.requireDb().appLogs.delete(id)
+    return { cleared: rows.length }
   }
 
   async listBookmarks(args: Args) {
