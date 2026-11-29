@@ -46,8 +46,12 @@ const props = withDefaults(
     theme?: Theme
     themeColors?: ThemeColors | null
     animation?: Turn
+    headerSlots?: number[]
+    footerSlots?: number[]
     headerMode?: number
     footerMode?: number
+    /** 标题字体；空则跟随正文字体 */
+    titleFontFamily?: string
     showHeaderLine?: boolean
     showFooterLine?: boolean
     tapZones?: number[]
@@ -84,8 +88,11 @@ const props = withDefaults(
     theme: 'light',
     themeColors: null,
     animation: 'cover',
+    headerSlots: () => [1, 0, 0],
+    footerSlots: () => [6, 0, 0],
     headerMode: 1,
     footerMode: 6,
+    titleFontFamily: '',
     showHeaderLine: true,
     showFooterLine: true,
     tapZones: () => DEFAULT_TAP_ZONES,
@@ -222,6 +229,15 @@ const dualHint = computed(() => {
 })
 
 const fontStack = computed(() => (props.fontFamily ? `'${props.fontFamily.replace(/'/g, '')}', ${SERIF}` : SERIF))
+const titleStack = computed(() =>
+  props.titleFontFamily ? `'${props.titleFontFamily.replace(/'/g, '')}', ${fontStack.value}` : fontStack.value,
+)
+const headerTexts = computed(() =>
+  (props.headerSlots ?? []).map((slot) => tipText(slot, tipContext())).filter(Boolean),
+)
+const footerTexts = computed(() =>
+  (props.footerSlots ?? []).map((slot) => tipText(slot, tipContext())).filter(Boolean),
+)
 const darkTheme = computed(() =>
   props.inkMode ? false : props.themeColors ? isDarkColor(props.themeColors.bg) : props.theme === 'dark',
 )
@@ -235,7 +251,7 @@ function titleFontSize(): number {
 }
 
 function titleFont(): string {
-  return `${props.bold ? 'bold ' : ''}${titleFontSize()}px ${fontStack.value}`
+  return `${props.bold ? 'bold ' : ''}${titleFontSize()}px ${titleStack.value}`
 }
 
 function lineHeightPx(): number {
@@ -247,11 +263,11 @@ function titleLineHeight(): number {
 }
 
 function headerHeight(): number {
-  return props.headerMode === 0 && !props.showHeaderLine ? 18 : 48
+  return headerTexts.value.length === 0 && !props.showHeaderLine ? 18 : 48
 }
 
 function footerHeight(): number {
-  return props.footerMode === 0 && !props.showFooterLine ? 18 : 44
+  return footerTexts.value.length === 0 && !props.showFooterLine ? 18 : 44
 }
 
 /** 正文可用区域：页眉页脚横跨全宽，正文左右留白也在这里扣掉。 */
@@ -525,17 +541,19 @@ function render() {
   const { text: color, muted, line } = palette.value
   const pad = props.padding
   const lineHeight = lineHeightPx()
-  const headerText = tipText(props.headerMode, tipContext())
-  const footerText = tipText(props.footerMode, tipContext())
-
-  // 页眉横跨全宽
-  if (headerText) {
-    ctx.fillStyle = muted
-    ctx.font = `${Math.max(11, props.fontSize - 9)}px ${fontStack.value}`
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'top'
-    ctx.fillText(headerText, width / 2, 18, width - pad.left - pad.right)
-  }
+  // 页眉三槽：只填一个时居中；多个时按左/中/右分布
+  ctx.fillStyle = muted
+  ctx.font = `${Math.max(11, props.fontSize - 9)}px ${titleStack.value}`
+  ctx.textBaseline = 'top'
+  const headerSlots = (props.headerSlots ?? []).map((slot) => tipText(slot, tipContext()))
+  const headerFilled = headerSlots.filter(Boolean).length
+  headerSlots.forEach((text, index) => {
+    if (!text) return
+    const align = headerFilled === 1 ? 'center' : index === 0 ? 'left' : index === 2 ? 'right' : 'center'
+    const x = align === 'left' ? pad.left : align === 'right' ? width - pad.right : width / 2
+    ctx.textAlign = align
+    ctx.fillText(text, x, 18, width - pad.left - pad.right)
+  })
   if (props.showHeaderLine) {
     ctx.strokeStyle = line
     ctx.lineWidth = 1
@@ -635,14 +653,19 @@ function render() {
     ctx.restore()
   }
 
-  // 页脚横跨全宽
-  if (footerText) {
-    ctx.fillStyle = muted
-    ctx.font = `${Math.max(10, props.fontSize - 10)}px ${fontStack.value}`
-    ctx.textAlign = 'right'
-    ctx.textBaseline = 'alphabetic'
-    ctx.fillText(footerText, width - pad.right, height - 20 - pad.bottom)
-  }
+  // 页脚三槽：只填一个时靠右，多个时按左/中/右分布
+  ctx.fillStyle = muted
+  ctx.font = `${Math.max(10, props.fontSize - 10)}px ${titleStack.value}`
+  ctx.textBaseline = 'alphabetic'
+  const footerSlots = (props.footerSlots ?? []).map((slot) => tipText(slot, tipContext()))
+  const footerFilled = footerSlots.filter(Boolean).length
+  footerSlots.forEach((text, index) => {
+    if (!text) return
+    const align = footerFilled === 1 ? 'right' : index === 0 ? 'left' : index === 2 ? 'right' : 'center'
+    const x = align === 'left' ? pad.left : align === 'right' ? width - pad.right : width / 2
+    ctx.textAlign = align
+    ctx.fillText(text, x, height - 20 - pad.bottom)
+  })
   if (props.showFooterLine) {
     ctx.fillStyle = line
     ctx.fillRect(pad.left, height - 12 - pad.bottom, width - pad.left - pad.right, 1)
@@ -1265,6 +1288,9 @@ defineExpose({
       :initial-page="initialPage"
       :palette="palette"
       :dark-theme="darkTheme"
+      :header-slots="headerSlots"
+      :footer-slots="footerSlots"
+      :title-font-family="titleFontFamily"
       :header-mode="headerMode"
       :footer-mode="footerMode"
       :show-header-line="showHeaderLine"

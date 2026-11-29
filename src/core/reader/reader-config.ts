@@ -12,16 +12,18 @@ export interface ReaderPreset {
   paragraphSpacing: number
   indent: number
   padding: { left: number; top: number; right: number; bottom: number }
+  /** 预设自带纸色；主题为内置 light/dark 时用于阅读区，不动自定义主题。 */
+  palette: { bg: string; text: string }
 }
 
 /** 6 套预设：微信读书 + 预设 1~5（阅读的 readConfig.json 有 6 套）。 */
 export const READER_PRESETS: ReaderPreset[] = [
-  { key: 'wechat', name: '微信读书', fontSize: 24, lineSpacing: 1.8, paragraphSpacing: 6, indent: 2, padding: { left: 22, top: 5, right: 22, bottom: 4 } },
-  { key: 'p1', name: '预设 1', fontSize: 22, lineSpacing: 1.6, paragraphSpacing: 4, indent: 2, padding: { left: 16, top: 4, right: 16, bottom: 4 } },
-  { key: 'p2', name: '预设 2', fontSize: 20, lineSpacing: 1.5, paragraphSpacing: 0, indent: 2, padding: { left: 14, top: 4, right: 14, bottom: 4 } },
-  { key: 'p3', name: '预设 3', fontSize: 26, lineSpacing: 1.9, paragraphSpacing: 8, indent: 2, padding: { left: 24, top: 6, right: 24, bottom: 6 } },
-  { key: 'p4', name: '预设 4', fontSize: 18, lineSpacing: 1.6, paragraphSpacing: 4, indent: 2, padding: { left: 16, top: 4, right: 16, bottom: 4 } },
-  { key: 'p5', name: '预设 5', fontSize: 28, lineSpacing: 2.0, paragraphSpacing: 10, indent: 2, padding: { left: 28, top: 8, right: 28, bottom: 8 } },
+  { key: 'wechat', name: '微信读书', fontSize: 24, lineSpacing: 1.8, paragraphSpacing: 6, indent: 2, padding: { left: 22, top: 5, right: 22, bottom: 4 }, palette: { bg: '#f7f1e3', text: '#2f2a24' } },
+  { key: 'p1', name: '预设 1', fontSize: 22, lineSpacing: 1.6, paragraphSpacing: 4, indent: 2, padding: { left: 16, top: 4, right: 16, bottom: 4 }, palette: { bg: '#fbfaf6', text: '#333333' } },
+  { key: 'p2', name: '预设 2', fontSize: 20, lineSpacing: 1.5, paragraphSpacing: 0, indent: 2, padding: { left: 14, top: 4, right: 14, bottom: 4 }, palette: { bg: '#eef4f0', text: '#2f3a34' } },
+  { key: 'p3', name: '预设 3', fontSize: 26, lineSpacing: 1.9, paragraphSpacing: 8, indent: 2, padding: { left: 24, top: 6, right: 24, bottom: 6 }, palette: { bg: '#1f2430', text: '#d8d3c8' } },
+  { key: 'p4', name: '预设 4', fontSize: 18, lineSpacing: 1.6, paragraphSpacing: 4, indent: 2, padding: { left: 16, top: 4, right: 16, bottom: 4 }, palette: { bg: '#f4f1ea', text: '#3a352e' } },
+  { key: 'p5', name: '预设 5', fontSize: 28, lineSpacing: 2.0, paragraphSpacing: 10, indent: 2, padding: { left: 28, top: 8, right: 28, bottom: 8 }, palette: { bg: '#fdf8f0', text: '#2d2620' } },
 ]
 
 /** 点击动作：-1 无 + 阅读的 13 个动作（0~13）。 */
@@ -43,13 +45,16 @@ export const TAP_ACTIONS: TapAction[] = [
   { code: 5, label: '朗读上段', available: true },
   { code: 6, label: '朗读下段', available: true },
   { code: 7, label: '加书签', available: true },
-  { code: 8, label: '正文编辑', available: false, hidden: true },
-  { code: 9, label: '替换开关', available: false, hidden: true },
+  { code: 8, label: '正文编辑', available: true },
+  { code: 9, label: '替换开关', available: true },
   { code: 10, label: '目录', available: true },
-  { code: 11, label: '全文搜索', available: false, hidden: true },
+  { code: 11, label: '全文搜索', available: true },
   { code: 12, label: '同步进度', available: false, hidden: true },
   { code: 13, label: '朗读暂停', available: true },
 ]
+
+export const presetPalette = (key: string): { bg: string; text: string } | null =>
+  READER_PRESETS.find((preset) => preset.key === key)?.palette ?? null
 
 export const tapActionLabel = (code: number): string =>
   TAP_ACTIONS.find((action) => action.code === code)?.label ?? '无'
@@ -57,11 +62,8 @@ export const tapActionLabel = (code: number): string =>
 /** 九宫格默认：TL2 TC2 TR1 / ML2 MC0 MR1 / BL2 BC1 BR2（阅读 AppConfig 默认）。 */
 export const DEFAULT_TAP_ZONES: number[] = [2, 2, 1, 2, 0, 1, 2, 1, 2]
 
-/**
- * 本切片暂不实现的动作：正文编辑、替换开关、全文搜索、同步进度。
- * 朗读上段/下段/暂停（5/6/13）属于朗读切片，不在这里隐藏。
- */
-export const HIDDEN_TAP_ACTION_CODES: readonly number[] = [8, 9, 11, 12]
+/** 仍然不开放的动作：同步进度按产品红线不做。 */
+export const HIDDEN_TAP_ACTION_CODES: readonly number[] = [12]
 
 export const isHiddenTapAction = (code: number): boolean => HIDDEN_TAP_ACTION_CODES.includes(code)
 
@@ -168,6 +170,19 @@ export interface MenuItem {
   key: string
   label: string
 }
+
+export const TOP_MENU_ITEMS: MenuItem[] = [
+  { key: 'bookmark', label: '加书签' },
+  { key: 'bookmarks', label: '书签列表' },
+  { key: 'notes', label: '笔记划线' },
+  { key: 'review', label: '段评' },
+  { key: 'search', label: '书内搜索' },
+  { key: 'edit', label: '正文编辑' },
+  { key: 'toc', label: '目录' },
+  { key: 'pdf', label: '原版切换' },
+]
+
+export const DEFAULT_TOP_MENU_ITEMS = TOP_MENU_ITEMS.map((item) => item.key)
 
 export const MENU_ITEMS: MenuItem[] = [
   { key: 'prev', label: '上一章' },

@@ -179,18 +179,22 @@ test('本书保存忽略全局专属字段，主题按全局主题表校验', as
   await assert.rejects(service.saveSettings({ bookId: 'b1', settings: { theme: 'nope' } }), /主题不存在/)
 })
 
-test('保存九宫格拒绝已隐藏动作与越界值，旧值保留', async () => {
+test('保存九宫格只拒绝同步进度与越界值，旧值保留', async () => {
   const { service, getStored } = await makeService({ theme: 'system', tapZones: [2, 2, 1, 2, 0, 1, 2, 1, 2] })
   const before = [...getStored().tapZones]
-  const hidden = await service.saveSettings({
+  const accepted = await service.saveSettings({
     settings: { fontSize: 26, tapZones: [8, 2, 1, 2, 0, 1, 2, 1, 2] },
   })
-  assert.deepEqual(hidden.settings.tapZones, before)
-  assert.equal(hidden.settings.fontSize, 26)
+  assert.deepEqual(accepted.settings.tapZones, [8, 2, 1, 2, 0, 1, 2, 1, 2])
+  assert.equal(accepted.settings.fontSize, 26)
+  const hidden = await service.saveSettings({
+    settings: { tapZones: [12, 2, 1, 2, 0, 1, 2, 1, 2] },
+  })
+  assert.deepEqual(hidden.settings.tapZones, [8, 2, 1, 2, 0, 1, 2, 1, 2])
   const outOfRange = await service.saveSettings({
     settings: { tapZones: [99, 2, 1, 2, 0, 1, 2, 1, 2] },
   })
-  assert.deepEqual(outOfRange.settings.tapZones, before)
+  assert.deepEqual(outOfRange.settings.tapZones, [8, 2, 1, 2, 0, 1, 2, 1, 2])
 })
 
 test('fontFamily 上限两端一致为 200', async () => {

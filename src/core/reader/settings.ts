@@ -8,6 +8,7 @@ import {
   DEFAULT_MENU_ITEMS,
   DEFAULT_TAP_ZONES,
   MENU_ITEMS,
+  TOP_MENU_ITEMS,
   READER_PRESETS,
   sanitizeTapZones,
   type ReaderPreset,
@@ -65,8 +66,15 @@ export interface ReaderSettings {
   theme: string
   customThemes: CustomTheme[]
   padding: ReaderPadding
+  /** 页眉/页脚各 3 个槽位；0 表示空，其余对齐 TIP_MODES。 */
+  headerSlots: number[]
+  footerSlots: number[]
+  /** 旧单槽字段保留，读取时用第一槽同步，兼容旧备份与旧阅读组件。 */
   headerMode: number
   footerMode: number
+  /** 标题/封面字体独立于正文；空表示跟默认字体。 */
+  titleFontId: string
+  coverFontId: string
   showHeaderLine: boolean
   showFooterLine: boolean
   dualColumn: boolean
@@ -81,6 +89,9 @@ export interface ReaderSettings {
   pageAnimation: ReaderPageAnimation
   tapZones: number[]
   menuItems: string[]
+  topMenuItems: string[]
+  /** 预设自带纸色 key；空表示不用预设配色。 */
+  presetPalette: string
   autoPageSeconds: number
   ttsEngine: TtsEngine
   ttsVoice: string
@@ -93,6 +104,8 @@ export interface ReaderSettings {
   /** TXT 目录正则规则；只保存在全局层，导入 TXT 时生效。 */
   txtTocRules: TxtTocRule[]
   replaceRules: ReaderReplaceRule[]
+  /** 替换规则总开关；九宫格「替换开关」动作也改它。 */
+  replaceEnabled: boolean
   /** 媒体缓存配额（字节）；只保存在全局层。 */
   mediaQuotaBytes: number
   /** 书架皮肤；只保存在全局层，默认封面网格。 */
@@ -103,11 +116,13 @@ export interface ReaderSettings {
 export const BOOK_OVERRIDE_FIELDS = [
   'fontId', 'fontFamily', 'fontSize', 'letterSpacing', 'lineSpacing',
   'paragraphSpacing', 'indent', 'bold', 'titleMode', 'titleSize', 'align',
-  'compressPunctuation', 'kinsoku', 'theme', 'padding', 'headerMode', 'footerMode',
+  'compressPunctuation', 'kinsoku', 'theme', 'padding', 'headerSlots', 'footerSlots',
+  'headerMode', 'footerMode', 'titleFontId', 'coverFontId',
   'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode',
   'comicBrightness', 'comicContrast', 'comicGrayscale', 'comicInkMode', 'pageAnimation',
-  'tapZones', 'menuItems', 'autoPageSeconds', 'ttsEngine', 'ttsVoice', 'ttsHttpRuleId', 'ttsRate',
-  'ttsContinuous', 'replaceRules',
+  'tapZones', 'menuItems', 'topMenuItems', 'presetPalette', 'autoPageSeconds',
+  'ttsEngine', 'ttsVoice', 'ttsHttpRuleId', 'ttsRate',
+  'ttsContinuous', 'replaceRules', 'replaceEnabled',
 ] as const satisfies readonly (keyof ReaderSettings)[]
 
 export const READER_SETTING_FIELDS = [
@@ -129,27 +144,27 @@ export const READER_SETTING_GROUPS: SettingsGroup[] = [
     key: 'layout',
     label: '排版',
     fields: [
-      'fontId', 'fontFamily', 'fontSize', 'letterSpacing', 'lineSpacing',
-      'paragraphSpacing', 'indent', 'bold', 'titleMode', 'titleSize', 'align',
-      'compressPunctuation', 'kinsoku',
+      'fontId', 'fontFamily', 'titleFontId', 'coverFontId', 'fontSize',
+      'letterSpacing', 'lineSpacing', 'paragraphSpacing', 'indent', 'bold',
+      'titleMode', 'titleSize', 'align', 'compressPunctuation', 'kinsoku', 'presetPalette',
     ],
   },
   {
     key: 'page',
     label: '页面',
     fields: [
-      'theme', 'customThemes', 'padding', 'headerMode', 'footerMode',
+      'theme', 'customThemes', 'padding', 'headerSlots', 'footerSlots',
       'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode',
       'comicBrightness', 'comicContrast', 'comicGrayscale', 'comicInkMode', 'pageAnimation',
     ],
   },
-  { key: 'operate', label: '操作', fields: ['tapZones', 'menuItems', 'autoPageSeconds'] },
+  { key: 'operate', label: '操作', fields: ['tapZones', 'menuItems', 'topMenuItems', 'autoPageSeconds'] },
   {
     key: 'speak',
     label: '朗读',
     fields: ['ttsEngine', 'ttsVoice', 'ttsHttpRuleId', 'ttsRate', 'ttsContinuous'],
   },
-  { key: 'replace', label: '替换', fields: ['replaceRules'] },
+  { key: 'replace', label: '替换', fields: ['replaceRules', 'replaceEnabled'] },
 ]
 
 export const READER_ALIGNS: ReaderAlign[] = ['left', 'justify']
@@ -178,8 +193,12 @@ export function defaultReaderSettings(): ReaderSettings {
     theme: 'light',
     customThemes: [],
     padding: { ...fallbackPreset.padding },
+    headerSlots: [1, 0, 0],
+    footerSlots: [6, 0, 0],
     headerMode: 1,
     footerMode: 6,
+    titleFontId: '',
+    coverFontId: '',
     showHeaderLine: true,
     showFooterLine: true,
     dualColumn: false,
@@ -191,6 +210,8 @@ export function defaultReaderSettings(): ReaderSettings {
     pageAnimation: 'cover',
     tapZones: [...DEFAULT_TAP_ZONES],
     menuItems: [...DEFAULT_MENU_ITEMS],
+    topMenuItems: TOP_MENU_ITEMS.map((item) => item.key),
+    presetPalette: '',
     autoPageSeconds: 10,
     ttsEngine: 'system-default',
     ttsVoice: '',
@@ -200,6 +221,7 @@ export function defaultReaderSettings(): ReaderSettings {
     ttsContinuous: true,
     txtTocRules: [],
     replaceRules: [],
+    replaceEnabled: true,
     mediaQuotaBytes: 0,
     shelfSkin: 'grid',
   }
@@ -271,14 +293,21 @@ const normalizeTapZones = (value: unknown, fallback: number[]): number[] => {
 }
 
 const MENU_KEYS: Set<string> = new Set(MENU_ITEMS.map((item) => item.key))
+const TOP_MENU_KEYS: Set<string> = new Set(TOP_MENU_ITEMS.map((item) => item.key))
 
-const normalizeMenuItems = (value: unknown, fallback: string[]): string[] => {
+const normalizeMenuItems = (value: unknown, fallback: string[], keys: Set<string> = MENU_KEYS): string[] => {
   if (!Array.isArray(value)) return [...fallback]
   const known: string[] = []
   for (const item of value) {
-    if (typeof item === 'string' && MENU_KEYS.has(item) && !known.includes(item)) known.push(item)
+    if (typeof item === 'string' && keys.has(item) && !known.includes(item)) known.push(item)
   }
   return known.length > 0 ? known : [...fallback]
+}
+
+/** 三槽页眉/页脚：越界回 0；旧配置只有单槽时放进第一槽。 */
+const normalizeTipSlots = (value: unknown, legacy: unknown, fallback: number[]): number[] => {
+  const source = Array.isArray(value) ? value : [typeof legacy === 'number' ? legacy : fallback[0], 0, 0]
+  return Array.from({ length: 3 }, (_, index) => clampInt(source[index], 0, 11, 0))
 }
 
 const normalizeReplaceRules = (value: unknown): ReaderReplaceRule[] => {
@@ -365,8 +394,12 @@ export function normalizeReaderSettings(
     theme: themeAllowed(requestedTheme) ? requestedTheme : defaults.theme,
     customThemes,
     padding: normalizePadding(source.padding, defaults.padding),
-    headerMode: clampInt(source.headerMode, 0, 11, defaults.headerMode),
-    footerMode: clampInt(source.footerMode, 0, 11, defaults.footerMode),
+    headerSlots: normalizeTipSlots(source.headerSlots, source.headerMode, defaults.headerSlots),
+    footerSlots: normalizeTipSlots(source.footerSlots, source.footerMode, defaults.footerSlots),
+    headerMode: normalizeTipSlots(source.headerSlots, source.headerMode, defaults.headerSlots)[0]!,
+    footerMode: normalizeTipSlots(source.footerSlots, source.footerMode, defaults.footerSlots)[0]!,
+    titleFontId: stringOr(source.titleFontId, defaults.titleFontId, 80),
+    coverFontId: stringOr(source.coverFontId, defaults.coverFontId, 80),
     showHeaderLine: boolOr(source.showHeaderLine, defaults.showHeaderLine),
     showFooterLine: boolOr(source.showFooterLine, defaults.showFooterLine),
     dualColumn: boolOr(source.dualColumn, defaults.dualColumn),
@@ -388,6 +421,8 @@ export function normalizeReaderSettings(
     pageAnimation: enumOr(source.pageAnimation, READER_PAGE_ANIMATIONS, defaults.pageAnimation),
     tapZones: normalizeTapZones(source.tapZones, defaults.tapZones),
     menuItems: normalizeMenuItems(source.menuItems, defaults.menuItems),
+    topMenuItems: normalizeMenuItems(source.topMenuItems, defaults.topMenuItems, TOP_MENU_KEYS),
+    presetPalette: stringOr(source.presetPalette, defaults.presetPalette, 40),
     autoPageSeconds: clampInt(source.autoPageSeconds, 1, 60, defaults.autoPageSeconds),
     ttsEngine: enumOr(source.ttsEngine, TTS_ENGINES, defaults.ttsEngine),
     ttsVoice: stringOr(source.ttsVoice, defaults.ttsVoice, 400),
@@ -397,16 +432,19 @@ export function normalizeReaderSettings(
     ttsContinuous: boolOr(source.ttsContinuous, defaults.ttsContinuous),
     txtTocRules: normalizeTxtTocRules(source.txtTocRules),
     replaceRules: normalizeReplaceRules(source.replaceRules),
+    replaceEnabled: boolOr(source.replaceEnabled, defaults.replaceEnabled),
     mediaQuotaBytes: clampInt(source.mediaQuotaBytes, 0, Number.MAX_SAFE_INTEGER, defaults.mediaQuotaBytes),
     shelfSkin: enumOr(source.shelfSkin, SHELF_SKINS, defaults.shelfSkin),
   }
   return withUnknownFields(settings, source, READER_SETTING_FIELDS)
 }
 
-const STRING_SETTING_FIELDS = ['fontId', 'fontFamily', 'theme', 'ttsVoice', 'ttsHttpRuleId']
+const STRING_SETTING_FIELDS = [
+  'fontId', 'fontFamily', 'titleFontId', 'coverFontId', 'theme', 'ttsVoice', 'ttsHttpRuleId', 'presetPalette',
+]
 const BOOLEAN_SETTING_FIELDS = [
   'bold', 'compressPunctuation', 'kinsoku', 'showHeaderLine', 'showFooterLine',
-  'dualColumn', 'inkMode', 'comicGrayscale', 'comicInkMode', 'ttsContinuous',
+  'dualColumn', 'inkMode', 'comicGrayscale', 'comicInkMode', 'ttsContinuous', 'replaceEnabled',
 ]
 const NUMBER_SETTING_FIELDS = [
   'fontSize', 'letterSpacing', 'lineSpacing', 'paragraphSpacing', 'indent', 'titleMode',
@@ -440,6 +478,12 @@ const canNormalizePatchField = (
   if (key === 'tapZones') return Array.isArray(value) && value.length === 9 && !sanitizeTapZones(value).changed
   if (key === 'menuItems') {
     return Array.isArray(value) && value.some((item) => typeof item === 'string' && MENU_KEYS.has(item))
+  }
+  if (key === 'topMenuItems') {
+    return Array.isArray(value) && value.some((item) => typeof item === 'string' && TOP_MENU_KEYS.has(item))
+  }
+  if (key === 'headerSlots' || key === 'footerSlots') {
+    return Array.isArray(value) && value.length === 3
   }
   if (key === 'replaceRules' || key === 'customThemes') return Array.isArray(value)
   if (key === 'ttsHttpRules') return Array.isArray(value)
@@ -558,6 +602,7 @@ export function presetSettingsPatch(preset: ReaderPreset): Partial<ReaderSetting
     paragraphSpacing: preset.paragraphSpacing,
     indent: preset.indent,
     padding: { ...preset.padding },
+    presetPalette: preset.key,
   }
 }
 

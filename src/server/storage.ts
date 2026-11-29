@@ -171,6 +171,8 @@ export const ReaderDomain = defineDomain({
           .default([]),
         fontId: z.string().max(80).default(''),
         fontFamily: z.string().max(200).default(''),
+        titleFontId: z.string().max(80).default(''),
+        coverFontId: z.string().max(80).default(''),
         fontSize: z.preprocess(clampNumber(12, 48, true), z.number().int().min(12).max(48).default(24)),
         letterSpacing: z.preprocess(clampNumber(0, 4), z.number().min(0).max(4).default(0)),
         lineSpacing: z.preprocess(clampNumber(1.2, 2.6), z.number().min(1.2).max(2.6).default(1.8)),
@@ -194,6 +196,9 @@ export const ReaderDomain = defineDomain({
           pickEnum(READER_PAGE_ANIMATIONS, 'cover'),
           z.enum(['none', 'cover', 'slide', 'simulate', 'scroll', 'paragraph']).default('cover'),
         ),
+        // 不填默认值：旧数据只有 headerMode/footerMode，交给 normalizeTipSlots 迁移。
+        headerSlots: z.array(z.preprocess(clampNumber(0, 11, true), z.number().int().min(0).max(11))).length(3).optional(),
+        footerSlots: z.array(z.preprocess(clampNumber(0, 11, true), z.number().int().min(0).max(11))).length(3).optional(),
         headerMode: z.preprocess(clampNumber(0, 11, true), z.number().int().min(0).max(11).default(1)),
         footerMode: z.preprocess(clampNumber(0, 11, true), z.number().int().min(0).max(11).default(6)),
         showHeaderLine: z.preprocess(pickBoolean, z.boolean().default(true)),
@@ -215,6 +220,11 @@ export const ReaderDomain = defineDomain({
           z.array(z.number().int().min(-1).max(13)).length(9).default(DEFAULT_TAP_ZONES),
         ),
         menuItems: z.preprocess(pickMenuItems, z.array(z.string()).default(DEFAULT_MENU_ITEMS)),
+        topMenuItems: z
+          .array(z.string())
+          .default(['bookmark', 'bookmarks', 'notes', 'review', 'search', 'edit', 'toc', 'pdf']),
+        presetPalette: z.string().max(40).default(''),
+        replaceEnabled: z.preprocess(pickBoolean, z.boolean().default(true)),
         replaceRules: z
           .array(
             z
@@ -266,6 +276,8 @@ export const ReaderDomain = defineDomain({
       customThemes: [],
       fontId: '',
       fontFamily: '',
+      titleFontId: '',
+      coverFontId: '',
       fontSize: 24,
       letterSpacing: 0,
       lineSpacing: 1.8,
@@ -279,6 +291,8 @@ export const ReaderDomain = defineDomain({
       kinsoku: true,
       padding: { left: 22, top: 5, right: 22, bottom: 4 },
       pageAnimation: 'cover',
+      headerSlots: [1, 0, 0],
+      footerSlots: [6, 0, 0],
       headerMode: 1,
       footerMode: 6,
       showHeaderLine: true,
@@ -291,6 +305,8 @@ export const ReaderDomain = defineDomain({
       comicInkMode: false,
       tapZones: DEFAULT_TAP_ZONES,
       menuItems: DEFAULT_MENU_ITEMS,
+      topMenuItems: ['bookmark', 'bookmarks', 'notes', 'review', 'search', 'edit', 'toc', 'pdf'],
+      presetPalette: '',
       autoPageSeconds: 10,
       ttsEngine: 'system-default',
       ttsVoice: '',
@@ -300,6 +316,7 @@ export const ReaderDomain = defineDomain({
       ttsRate: 1,
       ttsContinuous: true,
       replaceRules: [],
+      replaceEnabled: true,
       mediaQuotaBytes: 0,
       shelfSkin: 'grid',
       webdavUrl: '',

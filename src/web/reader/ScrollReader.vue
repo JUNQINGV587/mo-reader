@@ -35,6 +35,8 @@ const props = withDefaults(
     bookName?: string
     fontSize?: number
     fontFamily?: string
+    /** 标题字体；空则跟随正文字体 */
+    titleFontFamily?: string
     lineHeight?: number
     paragraphSpacing?: number
     indent?: number
@@ -42,6 +44,8 @@ const props = withDefaults(
     initialPage?: number
     palette: ThemeColors
     darkTheme?: boolean
+    headerSlots?: number[]
+    footerSlots?: number[]
     headerMode?: number
     footerMode?: number
     showHeaderLine?: boolean
@@ -68,12 +72,15 @@ const props = withDefaults(
     bookName: '',
     fontSize: 22,
     fontFamily: '',
+    titleFontFamily: '',
     lineHeight: 1.9,
     paragraphSpacing: 6,
     indent: 2,
     padding: () => ({ left: 22, top: 5, right: 22, bottom: 4 }),
     initialPage: 0,
     darkTheme: false,
+    headerSlots: () => [1, 0, 0],
+    footerSlots: () => [6, 0, 0],
     headerMode: 1,
     footerMode: 6,
     showHeaderLine: true,
@@ -147,6 +154,9 @@ let programmaticTimer = 0
 let lastEmittedPage = -1
 
 const fontStack = computed(() => (props.fontFamily ? "'" + props.fontFamily.replace(/'/g, '') + "', " + SERIF : SERIF))
+const titleStack = computed(() =>
+  props.titleFontFamily ? `'${props.titleFontFamily.replace(/'/g, '')}', ${fontStack.value}` : fontStack.value,
+)
 
 function lineHeightPx(): number {
   return props.fontSize * props.lineHeight
@@ -161,11 +171,11 @@ function titleLineHeight(): number {
 }
 
 function headerHeight(): number {
-  return props.headerMode === 0 && !props.showHeaderLine ? 18 : 48
+  return headerTexts.value.length === 0 && !props.showHeaderLine ? 18 : 48
 }
 
 function footerHeight(): number {
-  return props.footerMode === 0 && !props.showFooterLine ? 18 : 44
+  return footerTexts.value.length === 0 && !props.showFooterLine ? 18 : 44
 }
 
 function contentBox() {
@@ -194,8 +204,12 @@ const tipContext = computed(() => ({
   time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
 }))
 
-const headerText = computed(() => tipText(props.headerMode, tipContext.value))
-const footerText = computed(() => tipText(props.footerMode, tipContext.value))
+const headerTexts = computed(() =>
+  (props.headerSlots ?? []).map((slot) => tipText(slot, tipContext.value)).filter(Boolean),
+)
+const footerTexts = computed(() =>
+  (props.footerSlots ?? []).map((slot) => tipText(slot, tipContext.value)).filter(Boolean),
+)
 const progressRatio = computed(() => (total.value <= 1 ? 1 : (page.value + 1) / total.value))
 const highlightColor = computed(() =>
   props.inkMode ? 'rgba(0,0,0,0.12)' : props.darkTheme ? 'rgba(214,193,148,0.24)' : 'rgba(61,107,83,0.18)',
@@ -889,7 +903,7 @@ defineExpose({
         :data-paragraph-mode="props.paragraphMode ? 'on' : 'off'"
         :style="contentStyle"
       >
-        <h2 v-if="titleVisible" class="mo-scroll-title">{{ props.title }}</h2>
+        <h2 v-if="titleVisible" class="mo-scroll-title" :style="{ fontFamily: titleStack }">{{ props.title }}</h2>
         <template v-for="(paragraph, index) in paragraphs" :key="index">
           <p
             v-if="paragraph.text"
@@ -905,11 +919,21 @@ defineExpose({
       </div>
     </div>
     <div class="mo-scroll-header" :style="headerStyle">
-      <span v-if="headerText" class="mo-scroll-tip">{{ headerText }}</span>
+      <span
+        v-for="(text, index) in headerTexts"
+        :key="`h${index}`"
+        class="mo-scroll-tip"
+        :class="`mo-tip-slot-${headerTexts.length === 1 ? 1 : index}`"
+      >{{ text }}</span>
     </div>
     <div v-if="props.showHeaderLine" class="mo-scroll-rule"></div>
     <div class="mo-scroll-footer" :style="footerStyle">
-      <span v-if="footerText" class="mo-scroll-tip mo-scroll-footer-text">{{ footerText }}</span>
+      <span
+        v-for="(text, index) in footerTexts"
+        :key="`f${index}`"
+        class="mo-scroll-tip mo-scroll-footer-text"
+        :class="`mo-tip-slot-${footerTexts.length === 1 ? 2 : index}`"
+      >{{ text }}</span>
       <span v-if="props.showFooterLine" class="mo-scroll-progress">
         <span class="mo-scroll-progress-fill" :style="progressFillStyle"></span>
       </span>
@@ -990,16 +1014,20 @@ defineExpose({
 .mo-scroll-header {
   position: absolute;
   top: 0;
-  right: 0;
-  left: 0;
+  right: var(--mo-pad-right);
+  left: var(--mo-pad-left);
   z-index: 2;
   display: flex;
   align-items: flex-start;
-  justify-content: center;
+  justify-content: space-between;
   padding-top: 10px;
   background: var(--mo-bg);
   pointer-events: none;
 }
+.mo-tip-slot-0 { text-align: left; }
+.mo-tip-slot-1 { text-align: center; }
+.mo-tip-slot-2 { text-align: right; }
+.mo-scroll-header .mo-tip-slot-1 { flex: 1; }
 .mo-scroll-tip {
   font-family: var(--mo-font-family);
   font-size: calc(var(--mo-font-size) - 9px);
@@ -1029,8 +1057,12 @@ defineExpose({
   position: absolute;
   right: var(--mo-pad-right);
   bottom: calc(var(--mo-pad-bottom) + 16px);
+  left: var(--mo-pad-left);
   font-size: calc(var(--mo-font-size) - 10px);
 }
+.mo-scroll-footer-text.mo-tip-slot-0 { left: var(--mo-pad-left); width: 33%; }
+.mo-scroll-footer-text.mo-tip-slot-1 { text-align: center; }
+.mo-scroll-footer-text.mo-tip-slot-2 { left: auto; width: 33%; }
 .mo-scroll-progress {
   position: absolute;
   right: var(--mo-pad-right);

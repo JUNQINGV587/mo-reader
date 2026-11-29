@@ -10,6 +10,8 @@ const {
   tapZoneIndex,
   tapActionLabel,
   MENU_ITEMS,
+  TOP_MENU_ITEMS,
+  presetPalette,
 } = await import('../dist/core/reader/reader-config.js')
 
 test('6 套排版预设，数值在可用范围', () => {
@@ -20,7 +22,19 @@ test('6 套排版预设，数值在可用范围', () => {
     assert.ok(preset.lineSpacing >= 1.2 && preset.lineSpacing <= 2.6, preset.key)
     assert.ok(preset.indent === 0 || preset.indent === 2)
     assert.ok(preset.padding.left > 0 && preset.padding.right > 0)
+    assert.match(preset.palette.bg, /^#[0-9a-f]{6}$/i)
+    assert.match(preset.palette.text, /^#[0-9a-f]{6}$/i)
+    assert.deepEqual(presetPalette(preset.key), preset.palette)
   }
+  assert.equal(presetPalette('missing'), null)
+})
+
+test('顶栏菜单 8 项，键唯一且带中文标签', () => {
+  assert.equal(TOP_MENU_ITEMS.length, 8)
+  assert.deepEqual(TOP_MENU_ITEMS.map((item) => item.key), [
+    'bookmark', 'bookmarks', 'notes', 'review', 'search', 'edit', 'toc', 'pdf',
+  ])
+  for (const item of TOP_MENU_ITEMS) assert.ok(item.label.length > 0)
 })
 
 test('九宫格：9 个区域、默认中间为菜单、13 个动作', () => {

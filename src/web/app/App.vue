@@ -47,7 +47,9 @@ import {
   DEFAULT_MENU_ITEMS,
   DEFAULT_TAP_ZONES,
   MENU_ITEMS,
+  TOP_MENU_ITEMS,
   READER_PRESETS,
+  presetPalette,
   TAP_ZONE_NAMES,
   TIP_MODES,
   isHiddenTapAction,
@@ -376,6 +378,7 @@ const readerMediaRetryChapter = ref<number | null>(null)
 let mediaFallbackBusy = false
 const replacedContent = computed(() => {
   let text = content.value
+  if (!effectiveSettings.value.replaceEnabled) return text
   for (const rule of effectiveSettings.value.replaceRules) {
     if (!rule.enabled || !rule.pattern) continue
     try {
@@ -619,6 +622,8 @@ function trapDialogFocus(event: KeyboardEvent, name: string) {
 const settingsOpen = ref(false)
 const customFonts = ref<Array<{ id: string; name: string; fileName: string; size: number }>>([])
 const activeFontFamily = ref('')
+const activeTitleFontFamily = ref('')
+const activeCoverFontFamily = ref('')
 const fontMessage = ref('')
 const themeMessage = ref('')
 const themeDraft = ref<{
@@ -1031,6 +1036,18 @@ watch(
     void applyCustomFont(id)
   },
 )
+watch(
+  () => effectiveSettings.value.titleFontId,
+  (id) => {
+    void applyTitleFont(id)
+  },
+)
+watch(
+  () => effectiveSettings.value.coverFontId,
+  (id) => {
+    void applyCoverFont(id)
+  },
+)
 watch(view, (next, prev) => {
   if (prev === 'reader' && next !== 'reader') {
     stopSpeech()
@@ -1069,9 +1086,19 @@ const readerTheme = computed<Theme>(() => {
   const value = effectiveSettings.value.theme === 'system' ? 'light' : effectiveSettings.value.theme
   return isBuiltinThemeName(value) ? value : 'light'
 })
-const readerThemeColors = computed<ThemeColors>(() =>
-  resolveThemeColors(effectiveSettings.value.theme, effectiveSettings.value.customThemes),
-)
+const readerThemeColors = computed<ThemeColors>(() => {
+  const base = resolveThemeColors(effectiveSettings.value.theme, effectiveSettings.value.customThemes)
+  const palette = presetPalette(effectiveSettings.value.presetPalette)
+  // 预设配色只覆盖纸白主题；夜读/米黄与自定义主题优先，不被预设改写。
+  if (!palette || effectiveSettings.value.theme !== 'light') return base
+  const dark = palette.bg === '#1f2430'
+  return {
+    bg: palette.bg,
+    text: palette.text,
+    muted: dark ? 'rgba(216,211,200,0.62)' : 'rgba(47,42,36,0.62)',
+    line: dark ? 'rgba(216,211,200,0.16)' : 'rgba(47,42,36,0.16)',
+  }
+})
 const sourceGroups = computed(() =>
   [...new Set(sources.value.map((source) => source.bookSourceGroup).filter((group): group is string => typeof group === 'string' && group.length > 0))].sort((a, b) => a.localeCompare(b, 'zh')),
 )
@@ -4269,30 +4296,48 @@ function fontFaceName(id: string): string {
   return `MoReaderFont_${id.replace(/[^a-zA-Z0-9]/g, '')}`
 }
 
-async function applyCustomFont(id: string) {
-  if (!id) {
-    activeFontFamily.value = ''
-    return
-  }
+async function loadFontFamily(id: string): Promise<string> {
+  if (!id) return ''
   const cached = loadedFonts.get(id)
-  if (cached) {
-    activeFontFamily.value = cached.family
-    return
-  }
+  if (cached) return cached.family
+  const result = await call('getFont', { id })
+  const bytes = fromBase64(result.dataBase64)
+  const face = new FontFace(fontFaceName(id), bytes.buffer as ArrayBuffer)
+  await face.load()
+  document.fonts.add(face)
+  loadedFonts.set(id, face)
+  return face.family
+}
+
+async function applyCustomFont(id: string) {
   try {
-    const result = await call('getFont', { id })
-    const bytes = fromBase64(result.dataBase64)
-    const face = new FontFace(fontFaceName(id), bytes.buffer as ArrayBuffer)
-    await face.load()
-    document.fonts.add(face)
-    loadedFonts.set(id, face)
-    activeFontFamily.value = face.family
+    activeFontFamily.value = await loadFontFamily(id)
     fontMessage.value = ''
   } catch (error) {
     activeFontFamily.value = ''
     // 只清掉仍然指向这个字体的设置，避免把用户刚换的字体清掉。
     if (settings.value.fontId === id) settings.value.fontId = ''
     fontMessage.value = `字体加载失败，已回退默认字体：${errorText(error)}`
+  }
+}
+
+async function applyTitleFont(id: string) {
+  try {
+    activeTitleFontFamily.value = await loadFontFamily(id)
+  } catch (error) {
+    activeTitleFontFamily.value = ''
+    if (settings.value.titleFontId === id) settings.value.titleFontId = ''
+    fontMessage.value = `标题字体加载失败，已回退正文字体：${errorText(error)}`
+  }
+}
+
+async function applyCoverFont(id: string) {
+  try {
+    activeCoverFontFamily.value = await loadFontFamily(id)
+  } catch (error) {
+    activeCoverFontFamily.value = ''
+    if (settings.value.coverFontId === id) settings.value.coverFontId = ''
+    fontMessage.value = `封面字体加载失败，已回退默认字体：${errorText(error)}`
   }
 }
 
@@ -4335,11 +4380,23 @@ async function deleteFont(font: { id: string; name: string }) {
     const loaded = loadedFonts.get(font.id)
     if (loaded) document.fonts.delete(loaded)
     loadedFonts.delete(font.id)
+    let changed = false
     if (settings.value.fontId === font.id) {
       settings.value.fontId = ''
       activeFontFamily.value = ''
-      await persistSettings()
+      changed = true
     }
+    if (settings.value.titleFontId === font.id) {
+      settings.value.titleFontId = ''
+      activeTitleFontFamily.value = ''
+      changed = true
+    }
+    if (settings.value.coverFontId === font.id) {
+      settings.value.coverFontId = ''
+      activeCoverFontFamily.value = ''
+      changed = true
+    }
+    if (changed) await persistSettings()
     const list = await call('listFonts')
     customFonts.value = list?.fonts ?? []
     syncExportFont()
@@ -6551,6 +6608,20 @@ function onTapAction(code: number) {
     toggleSpeechPlay()
     return
   }
+  if (code === 8) {
+    if (readerKind.value === 'text') openChapterEdit()
+    return
+  }
+  if (code === 9) {
+    settings.value.replaceEnabled = !settings.value.replaceEnabled
+    void persistSettings()
+    showReaderHint(settings.value.replaceEnabled ? '替换已开启' : '替换已关闭')
+    return
+  }
+  if (code === 11) {
+    openReaderSearch()
+    return
+  }
   if (code === 10) {
     tocOpen.value = true
   }
@@ -6657,6 +6728,7 @@ async function saveTocTitle(chapter: any) {
 }
 
 function toggleMenuItem(key: string) {
+  if (!key) return
   const list = settings.value.menuItems
   if (list.includes(key) && list.length <= 1) {
     status.value = '底栏至少保留一项'
@@ -6665,6 +6737,38 @@ function toggleMenuItem(key: string) {
   settings.value.menuItems = list.includes(key) ? list.filter((item) => item !== key) : [...list, key]
   persistSettings()
 }
+
+function toggleTopMenuItem(key: string) {
+  if (!key) return
+  const list = settings.value.topMenuItems
+  settings.value.topMenuItems = list.includes(key) ? list.filter((item) => item !== key) : [...list, key]
+  persistSettings()
+}
+
+/** 菜单顺序：上移/下移写回数组，模板与顶/底栏都按数组顺序渲染。 */
+function moveMenuItem(key: string, direction: -1 | 1, top = false) {
+  const list = top ? settings.value.topMenuItems : settings.value.menuItems
+  const index = list.indexOf(key)
+  const target = index + direction
+  if (index < 0 || target < 0 || target >= list.length) return
+  const next = [...list]
+  next[index] = next[target]!
+  next[target] = key
+  if (top) settings.value.topMenuItems = next
+  else settings.value.menuItems = next
+  persistSettings()
+}
+
+const orderedBottomMenus = computed(() =>
+  settings.value.menuItems
+    .map((key) => MENU_ITEMS.find((item) => item.key === key))
+    .filter((item): item is (typeof MENU_ITEMS)[number] => Boolean(item)),
+)
+const orderedTopMenus = computed(() =>
+  settings.value.topMenuItems
+    .map((key) => TOP_MENU_ITEMS.find((item) => item.key === key))
+    .filter((item): item is (typeof TOP_MENU_ITEMS)[number] => Boolean(item)),
+)
 
 /** 滑杆连续拖动时合并保存，避免每移动一格就写一次。 */
 function schedulePersistSettings() {
@@ -7464,14 +7568,18 @@ onMounted(async () => {
           >
             <span class="mo-cover" :style="coverStyle(book)">
               <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
-              <span v-else class="mo-cover-glyph">{{ String(book.name || '书').slice(0, 1) }}</span>
+              <span
+                v-else
+                class="mo-cover-glyph"
+                :style="{ fontFamily: activeCoverFontFamily || undefined }"
+              >{{ String(book.name || '书').slice(0, 1) }}</span>
               <span v-if="book.originName" class="mo-cover-origin">{{ book.originName }}</span>
               <span v-if="book.download?.downloaded" class="mo-cover-badge" data-testid="shelf-download-badge">已下 {{ book.download.downloaded }} 章</span>
               <span v-if="shelfSelecting" class="mo-cover-check" :class="{ on: selectedBookIds.has(book.id) }">
                 {{ selectedBookIds.has(book.id) ? '✓' : '' }}
               </span>
             </span>
-            <span class="mo-cover-name" :title="book.name">{{ book.name }}</span>
+            <span class="mo-cover-name" :style="{ fontFamily: activeCoverFontFamily || undefined }" :title="book.name">{{ book.name }}</span>
             <span class="mo-cover-meta" :title="book.author || '未知作者'">{{ book.author || '未知作者' }}</span>
             <span class="mo-cover-progress">
               <i :style="{ width: `${shelfProgress(book)?.percent ?? 0}%` }" />
@@ -9391,6 +9499,9 @@ onMounted(async () => {
             :theme-colors="readerThemeColors"
             :animation="effectiveSettings.pageAnimation"
             :keys-enabled="!settingsOpen && !tocOpen && !bookmarksOpen && !notesOpen && !readerSearchOpen && !dictPanelOpen && !underlineOpen"
+            :title-font-family="activeTitleFontFamily"
+            :header-slots="effectiveSettings.headerSlots"
+            :footer-slots="effectiveSettings.footerSlots"
             :header-mode="effectiveSettings.headerMode"
             :footer-mode="effectiveSettings.footerMode"
             :show-header-line="effectiveSettings.showHeaderLine"
@@ -9593,16 +9704,66 @@ onMounted(async () => {
                 <strong>{{ currentBook?.name }}</strong>
                 <span>{{ readerTitle }}</span>
               </div>
-              <button class="mo-icon-btn" :title="bookmarkedHere ? '删除书签' : '加书签'" data-testid="reader-bookmark" @click="toggleBookmark">{{ bookmarkedHere ? '★' : '☆' }}</button>
-              <button class="mo-icon-btn" title="书签列表" data-testid="reader-bookmarks" @click="openBookmarks($event)">🔖</button>
-              <button v-if="readerKind === 'text'" class="mo-icon-btn" title="笔记与划线" data-testid="reader-notes" @click="openNotes($event)">✎</button>
-              <button v-if="readerKind === 'text'" class="mo-icon-btn" title="段评" data-testid="reader-review" @click="openReview">💬</button>
-              <button v-if="readerKind === 'text'" class="mo-icon-btn" title="书内搜索" aria-label="书内搜索" data-testid="reader-search" @click="openReaderSearch($event)">🔍</button>
-              <button v-if="readerKind === 'text'" class="mo-chrome-btn" data-testid="reader-edit" @click="openChapterEdit">编辑</button>
-              <button class="mo-icon-btn" title="目录" data-testid="reader-toc" @click="openToc($event)">☰</button>
               <button
-                v-if="isPdfBook && isPdfReadable"
+                v-if="settings.topMenuItems.includes('bookmark')"
+                class="mo-icon-btn"
+                :style="{ order: settings.topMenuItems.indexOf('bookmark') }"
+                :title="bookmarkedHere ? '删除书签' : '加书签'"
+                data-testid="reader-bookmark"
+                @click="toggleBookmark"
+              >{{ bookmarkedHere ? '★' : '☆' }}</button>
+              <button
+                v-if="settings.topMenuItems.includes('bookmarks')"
+                class="mo-icon-btn"
+                :style="{ order: settings.topMenuItems.indexOf('bookmarks') }"
+                title="书签列表"
+                data-testid="reader-bookmarks"
+                @click="openBookmarks($event)"
+              >🔖</button>
+              <button
+                v-if="readerKind === 'text' && settings.topMenuItems.includes('notes')"
+                class="mo-icon-btn"
+                :style="{ order: settings.topMenuItems.indexOf('notes') }"
+                title="笔记与划线"
+                data-testid="reader-notes"
+                @click="openNotes($event)"
+              >✎</button>
+              <button
+                v-if="readerKind === 'text' && settings.topMenuItems.includes('review')"
+                class="mo-icon-btn"
+                :style="{ order: settings.topMenuItems.indexOf('review') }"
+                title="段评"
+                data-testid="reader-review"
+                @click="openReview"
+              >💬</button>
+              <button
+                v-if="readerKind === 'text' && settings.topMenuItems.includes('search')"
+                class="mo-icon-btn"
+                :style="{ order: settings.topMenuItems.indexOf('search') }"
+                title="书内搜索"
+                aria-label="书内搜索"
+                data-testid="reader-search"
+                @click="openReaderSearch($event)"
+              >🔍</button>
+              <button
+                v-if="readerKind === 'text' && settings.topMenuItems.includes('edit')"
                 class="mo-chrome-btn"
+                :style="{ order: settings.topMenuItems.indexOf('edit') }"
+                data-testid="reader-edit"
+                @click="openChapterEdit"
+              >编辑</button>
+              <button
+                v-if="settings.topMenuItems.includes('toc')"
+                class="mo-icon-btn"
+                :style="{ order: settings.topMenuItems.indexOf('toc') }"
+                title="目录"
+                data-testid="reader-toc"
+                @click="openToc($event)"
+              >☰</button>
+              <button
+                v-if="isPdfBook && isPdfReadable && settings.topMenuItems.includes('pdf')"
+                class="mo-chrome-btn"
+                :style="{ order: settings.topMenuItems.indexOf('pdf') }"
                 data-testid="reader-pdf-toggle"
                 @click="togglePdfMode"
               >
@@ -9611,8 +9772,8 @@ onMounted(async () => {
             </div>
             <div class="mo-chrome-bottom">
               <span class="mo-chrome-today" :aria-label="`今日阅读 ${formatReadingDuration(todayReadingMs)}`">今日 {{ formatReadingDuration(todayReadingMs) }}</span>
-              <button v-if="settings.menuItems.includes('prev')" class="mo-chrome-btn" :disabled="chapterIndex <= 0" @click="openAdjacent(-1)">上一章</button>
-              <button v-if="settings.menuItems.includes('settings') && readerKind === 'text'" class="mo-chrome-btn" data-testid="reader-settings" @click="openSettings($event)">Aa</button>
+              <button v-if="settings.menuItems.includes('prev')" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('prev') }" :disabled="chapterIndex <= 0" @click="openAdjacent(-1)">上一章</button>
+              <button v-if="settings.menuItems.includes('settings') && readerKind === 'text'" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('settings') }" data-testid="reader-settings" @click="openSettings($event)">Aa</button>
               <button
                 v-if="readerKind === 'text'"
                 class="mo-chrome-btn"
@@ -9621,7 +9782,7 @@ onMounted(async () => {
                 :title="speechBlockedReason || '朗读'"
                 @click="toggleSpeechPlay"
               >{{ speechStatus === 'idle' ? '朗读' : speechStatus === 'speaking' ? '暂停' : '继续' }}</button>
-              <button v-if="settings.menuItems.includes('toc')" class="mo-chrome-btn" @click="openToc($event)">目录</button>
+              <button v-if="settings.menuItems.includes('toc')" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('toc') }" @click="openToc($event)">目录</button>
               <button
                 v-if="currentBook && currentBook.origin !== 'local'"
                 class="mo-chrome-btn"
@@ -9630,7 +9791,7 @@ onMounted(async () => {
               >
                 换源
               </button>
-              <button v-if="settings.menuItems.includes('next')" class="mo-chrome-btn" :disabled="chapterIndex >= chapters.length - 1" @click="openAdjacent(1)">下一章</button>
+              <button v-if="settings.menuItems.includes('next')" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('next') }" :disabled="chapterIndex >= chapters.length - 1" @click="openAdjacent(1)">下一章</button>
             </div>
           </div>
         </transition>
@@ -9863,6 +10024,18 @@ onMounted(async () => {
                     <input type="file" accept=".ttf,.otf,.woff,.woff2" @change="uploadFontFile" />
                   </label>
                 </div>
+                <div class="mo-theme-row">
+                  <span>标题</span>
+                  <select v-model="settings.titleFontId" class="mo-select" data-testid="title-font-select" @change="persistSettings">
+                    <option value="">跟随正文</option>
+                    <option v-for="font in customFonts" :key="font.id" :value="font.id">{{ font.name }}</option>
+                  </select>
+                  <span>封面</span>
+                  <select v-model="settings.coverFontId" class="mo-select" data-testid="cover-font-select" @change="persistSettings">
+                    <option value="">默认封面字</option>
+                    <option v-for="font in customFonts" :key="font.id" :value="font.id">{{ font.name }}</option>
+                  </select>
+                </div>
                 <div v-if="customFonts.length" class="mo-font-list" data-testid="font-list">
                   <div v-for="font in customFonts" :key="font.id" class="mo-font-item">
                     <span>{{ font.name }}</span>
@@ -9989,15 +10162,29 @@ onMounted(async () => {
                   <span>翻页</span>
                   <button v-for="item in [{ value: 'cover', label: '覆盖' }, { value: 'slide', label: '平移' }, { value: 'simulate', label: '仿真' }, { value: 'scroll', label: '滚动' }, { value: 'paragraph', label: '段落' }, { value: 'none', label: '无动画' }]" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" @click="settings.pageAnimation = item.value as any; persistSettings()">{{ item.label }}</button>
                 </div>
-                <div class="mo-theme-row">
+                <div class="mo-theme-row mo-tip-row">
                   <span>页眉</span>
-                  <select v-model.number="settings.headerMode" class="mo-select" @change="persistSettings">
+                  <select
+                    v-for="(slot, index) in settings.headerSlots"
+                    :key="`header-${index}`"
+                    v-model.number="settings.headerSlots[index]"
+                    class="mo-select"
+                    :data-testid="`header-slot-${index}`"
+                    @change="settings.headerMode = settings.headerSlots[0] ?? 0; persistSettings()"
+                  >
                     <option v-for="mode in TIP_MODES" :key="mode.code" :value="mode.code">{{ mode.label }}</option>
                   </select>
                 </div>
-                <div class="mo-theme-row">
+                <div class="mo-theme-row mo-tip-row">
                   <span>页脚</span>
-                  <select v-model.number="settings.footerMode" class="mo-select" @change="persistSettings">
+                  <select
+                    v-for="(slot, index) in settings.footerSlots"
+                    :key="`footer-${index}`"
+                    v-model.number="settings.footerSlots[index]"
+                    class="mo-select"
+                    :data-testid="`footer-slot-${index}`"
+                    @change="settings.footerMode = settings.footerSlots[0] ?? 0; persistSettings()"
+                  >
                     <option v-for="mode in TIP_MODES" :key="mode.code" :value="mode.code">{{ mode.label }}</option>
                   </select>
                 </div>
@@ -10030,11 +10217,36 @@ onMounted(async () => {
                     </select>
                   </div>
                 </div>
-                <div class="mo-theme-row">
+                <div class="mo-theme-row mo-menu-row">
                   <span>底栏</span>
-                  <label v-for="item in MENU_ITEMS" :key="item.key" class="mo-switch">
-                    <input type="checkbox" :checked="settings.menuItems.includes(item.key)" @change="toggleMenuItem(item.key)" />{{ item.label }}
-                  </label>
+                  <div v-for="item in orderedBottomMenus" :key="item.key" class="mo-menu-order">
+                    <label class="mo-switch">
+                      <input type="checkbox" checked @change="toggleMenuItem(item.key)" />{{ item.label }}
+                    </label>
+                    <button class="mo-icon-btn" aria-label="上移" @click="moveMenuItem(item.key, -1)">↑</button>
+                    <button class="mo-icon-btn" aria-label="下移" @click="moveMenuItem(item.key, 1)">↓</button>
+                  </div>
+                  <select class="mo-select" @change="toggleMenuItem(($event.target as HTMLSelectElement).value)">
+                    <option value="">加一项…</option>
+                    <option v-for="item in MENU_ITEMS.filter((entry) => !settings.menuItems.includes(entry.key))" :key="item.key" :value="item.key">{{ item.label }}</option>
+                  </select>
+                </div>
+                <div class="mo-theme-row mo-menu-row">
+                  <span>顶栏</span>
+                  <div v-for="item in orderedTopMenus" :key="item.key" class="mo-menu-order">
+                    <label class="mo-switch">
+                      <input type="checkbox" checked @change="toggleTopMenuItem(item.key)" />{{ item.label }}
+                    </label>
+                    <button class="mo-icon-btn" aria-label="上移" @click="moveMenuItem(item.key, -1, true)">↑</button>
+                    <button class="mo-icon-btn" aria-label="下移" @click="moveMenuItem(item.key, 1, true)">↓</button>
+                  </div>
+                  <select class="mo-select" @change="toggleTopMenuItem(($event.target as HTMLSelectElement).value)">
+                    <option value="">加一项…</option>
+                    <option v-for="item in TOP_MENU_ITEMS.filter((entry) => !settings.topMenuItems.includes(entry.key))" :key="item.key" :value="item.key">{{ item.label }}</option>
+                  </select>
+                </div>
+                <div class="mo-theme-row">
+                  <button class="mo-btn tiny" data-testid="menu-reset" @click="settings.menuItems = [...MENU_ITEMS.map((item) => item.key)]; settings.topMenuItems = TOP_MENU_ITEMS.map((item) => item.key); persistSettings()">恢复默认菜单</button>
                 </div>
                 <label class="mo-slider">
                   <span>自动翻页</span>
@@ -10156,6 +10368,7 @@ onMounted(async () => {
               
               <details class="mo-settings-group">
                 <summary>替换</summary>
+                <label class="mo-switch"><input v-model="settings.replaceEnabled" type="checkbox" @change="persistSettings" />启用替换</label>
                 <div class="mo-group-bar">
                   <span class="muted">按顺序作用于正文</span>
                   <button class="mo-btn tiny" data-testid="settings-reset-replace" @click="resetSettingsSection('replace')">恢复本节默认</button>
@@ -12576,6 +12789,29 @@ textarea {
 }
 .mo-theme-wrap {
   flex-wrap: wrap;
+}
+.mo-tip-row {
+  flex-wrap: wrap;
+}
+.mo-tip-row .mo-select {
+  min-width: 96px;
+  max-width: 132px;
+}
+.mo-menu-row {
+  flex-wrap: wrap;
+}
+.mo-menu-order {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.mo-menu-order .mo-icon-btn {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+}
+.mo-menu-order .mo-switch {
+  white-space: nowrap;
 }
 .mo-theme-editor {
   margin: 12px 0 0 44px;

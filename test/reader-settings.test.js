@@ -34,8 +34,15 @@ test('默认阅读设置与规格一致', () => {
   assert.equal(settings.kinsoku, true)
   assert.equal(settings.theme, 'light')
   assert.deepEqual(settings.padding, { left: 22, top: 5, right: 22, bottom: 4 })
+  assert.deepEqual(settings.headerSlots, [1, 0, 0])
+  assert.deepEqual(settings.footerSlots, [6, 0, 0])
   assert.equal(settings.headerMode, 1)
   assert.equal(settings.footerMode, 6)
+  assert.equal(settings.titleFontId, '')
+  assert.equal(settings.coverFontId, '')
+  assert.equal(settings.presetPalette, '')
+  assert.equal(settings.replaceEnabled, true)
+  assert.deepEqual(settings.topMenuItems, ['bookmark', 'bookmarks', 'notes', 'review', 'search', 'edit', 'toc', 'pdf'])
   assert.equal(settings.showHeaderLine, true)
   assert.equal(settings.showFooterLine, true)
   assert.equal(settings.dualColumn, false)
@@ -177,7 +184,7 @@ test('tapZones 不是 9 项回落默认，越界项钳制', () => {
   assert.deepEqual(clamped, [13, -1, 3, 7, 0, 1, 2, 13, -1])
 })
 
-test('保存九宫格拒绝已隐藏动作与越界值，其他字段照常写入', () => {
+test('保存九宫格接受正文编辑/替换/搜索，只拒绝同步进度与越界值', () => {
   const valid = [2, 2, 1, 2, 0, 1, 2, 1, 2]
   assert.deepEqual(normalizeReaderSettingsPatch({ fontSize: 26, tapZones: valid }), {
     fontSize: 26,
@@ -185,17 +192,18 @@ test('保存九宫格拒绝已隐藏动作与越界值，其他字段照常写�
   })
   assert.deepEqual(normalizeReaderSettingsPatch({ fontSize: 26, tapZones: [8, 2, 1, 2, 0, 1, 2, 1, 2] }), {
     fontSize: 26,
+    tapZones: [8, 2, 1, 2, 0, 1, 2, 1, 2],
   })
   assert.deepEqual(normalizeReaderSettingsPatch({ tapZones: [99, 2, 1, 2, 0, 1, 2, 1, 2] }), {})
   assert.deepEqual(normalizeReaderSettingsPatch({ tapZones: [9, 11, 12, 2, 0, 1, 2, 1, 2] }), {})
 })
 
-test('旧本书覆盖里的隐藏九宫格读取时收敛为无动作', () => {
+test('旧本书覆盖里的同步进度动作读取时收敛为无动作', () => {
   const overrides = normalizeBookOverrides({
     id: 'b1',
     bookId: 'b1',
     fontSize: 26,
-    tapZones: [8, 2, 1, 2, 0, 1, 2, 1, 2],
+    tapZones: [12, 2, 1, 2, 0, 1, 2, 1, 2],
   })
   assert.deepEqual(overrides.tapZones, [-1, 2, 1, 2, 0, 1, 2, 1, 2])
   assert.equal(overrides.fontSize, 26)
@@ -280,7 +288,8 @@ test('6 套预设只写排版与页面字段，不改操作、朗读、替换', 
   assert.equal(READER_PRESETS.length, 6)
   for (const preset of READER_PRESETS) {
     const patch = presetSettingsPatch(preset)
-    assert.deepEqual(Object.keys(patch).sort(), ['fontSize', 'indent', 'lineSpacing', 'padding', 'paragraphSpacing'])
+    assert.deepEqual(Object.keys(patch).sort(), ['fontSize', 'indent', 'lineSpacing', 'padding', 'paragraphSpacing', 'presetPalette'])
+    assert.equal(patch.presetPalette, preset.key)
     assert.equal(patch.fontSize, preset.fontSize)
     assert.deepEqual(patch.padding, preset.padding)
     assert.notEqual(patch.padding, preset.padding, '补丁里的边距应是独立副本')
@@ -416,4 +425,36 @@ test('漫画画质：默认值、越界钳制与按书覆盖', async () => {
   assert.equal(merged.comicContrast, 90)
   assert.equal(merged.comicInkMode, true)
   assert.equal(merged.comicGrayscale, true)
+})
+
+
+test('页眉页脚三槽位：旧单槽迁到第一槽，多余槽位归零', () => {
+  const six = normalizeReaderSettings({ headerSlots: [1, 2, 3], footerSlots: [6, 5, 4] })
+  assert.deepEqual(six.headerSlots, [1, 2, 3])
+  assert.deepEqual(six.footerSlots, [6, 5, 4])
+  const legacy = normalizeReaderSettings({ headerMode: 3, footerMode: 4 })
+  assert.deepEqual(legacy.headerSlots, [3, 0, 0])
+  assert.deepEqual(legacy.footerSlots, [4, 0, 0])
+  assert.equal(legacy.headerMode, 3)
+  const bad = normalizeReaderSettings({ headerSlots: [99, -2], footerSlots: 'x' })
+  assert.deepEqual(bad.headerSlots, [11, 0, 0])
+  assert.deepEqual(bad.footerSlots, [6, 0, 0])
+})
+
+test('标题/封面字体、顶栏菜单与替换开关按书覆盖', () => {
+  const overrides = normalizeBookOverrides({
+    id: 'b1',
+    bookId: 'b1',
+    titleFontId: 'font-1',
+    coverFontId: 'font-2',
+    topMenuItems: ['toc', 'bookmark', 'bad-key'],
+    replaceEnabled: false,
+  })
+  assert.equal(overrides.titleFontId, 'font-1')
+  assert.equal(overrides.coverFontId, 'font-2')
+  assert.deepEqual(overrides.topMenuItems, ['toc', 'bookmark'])
+  assert.equal(overrides.replaceEnabled, false)
+  const merged = mergeReaderSettings(defaultReaderSettings(), overrides)
+  assert.equal(merged.titleFontId, 'font-1')
+  assert.equal(merged.replaceEnabled, false)
 })
