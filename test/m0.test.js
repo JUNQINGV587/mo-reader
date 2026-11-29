@@ -124,6 +124,7 @@ test('client：bundle 可加载并注册 main 与 sidebar', async () => {
       sources: [{ bookSourceUrl: 'https://example.com', bookSourceName: '示例源', enabled: true }],
     }),
     listBooks: async () => ({ books: [] }),
+    listBookGroups: async () => ({ groups: [] }),
     getSettings: async () => ({ settings: { fontSize: 24, lineSpacing: 1.8 } }),
   }
   const ctx = {

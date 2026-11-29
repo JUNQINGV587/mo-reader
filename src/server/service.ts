@@ -215,6 +215,13 @@ import {
 } from '../core/reader/settings.js'
 import { parseShelfImport, shelfDedupKeys } from '../core/reader/shelf-transfer.js'
 import {
+  groupRefreshAllowed,
+  mergeBookGroups,
+  normalizeBookGroup,
+  normalizeBookGroupName,
+  type BookGroup,
+} from '../core/reader/shelf-groups.js'
+import {
   LOCAL_PDF_ORIGINAL,
   hasLocalPdfOriginal,
   importLocalBuffer,
@@ -2709,6 +2716,105 @@ export class ReaderService extends TypertRemoteService {
     )
   }
 
+  /**
+   * 远程书单：拉一份 books.json，优先用条目自带的源/地址直接入库；
+   * 只有书名/作者的条目按「书名+作者」在启用书源里精确匹配，匹配不到逐条报原因。
+   */
+  async importRemoteBookList(args: Args) {
+    const url = stringArg(args, 'url').trim()
+    if (!url) throw new Error('请填写远程书单地址')
+    assertPublicHttpUrl(url)
+    const response = await fetchText(url, { timeoutMs: 20_000, maxBytes: 5 * 1024 * 1024 })
+    let parsed: ReturnType<typeof parseShelfImport>
+    try {
+      parsed = parseShelfImport(response.text)
+    } catch {
+      throw new Error('远程书单不是有效的 books.json（应为主页导出的书目数组）')
+    }
+
+    const db = this.requireDb()
+    const sources = new Map<string, BookSource>()
+    for (const [, value] of db.sources.entries()) {
+      const source = value as BookSource
+      if (source.enabled === false) continue
+      sources.set(source.bookSourceUrl, source)
+    }
+    const existing = new Set<string>()
+    for (const [, value] of db.books.entries()) {
+      const book = value as Record<string, unknown>
+      const keys = shelfDedupKeys({
+        name: String(book.name ?? ''),
+        author: String(book.author ?? ''),
+        origin: String(book.origin ?? ''),
+        bookUrl: String(book.bookUrl ?? ''),
+      })
+      for (const key of keys) existing.add(key)
+    }
+
+    const failed: Array<{ name: string; reason: string }> = []
+    let added = 0
+    let skipped = parsed.duplicates
+    const limit = 50
+    const entries = parsed.books.slice(0, limit)
+    if (parsed.books.length > limit) {
+      failed.push({ name: '其余条目', reason: `一次最多导入 ${limit} 本，请拆分书单` })
+    }
+
+    for (const entry of entries) {
+      try {
+        if (!entry.name.trim()) throw new Error('条目缺少书名')
+        const keys = shelfDedupKeys(entry)
+        if (keys.some((key) => existing.has(key))) {
+          skipped += 1
+          continue
+        }
+        let candidate: Record<string, unknown> | null = null
+        if (/^https?:/i.test(entry.bookUrl) && sources.has(entry.origin)) {
+          candidate = { ...entry }
+        } else {
+          const search = await this.searchBooks({ key: entry.name, page: 1 })
+          const wantedName = entry.name.trim().toLowerCase()
+          const wantedAuthor = entry.author.trim().toLowerCase()
+          const match = search.books.find((book) => {
+            if (book.name.trim().toLowerCase() !== wantedName) return false
+            return !wantedAuthor || book.author.trim().toLowerCase() === wantedAuthor
+          })
+          if (!match) throw new Error('没有书源能按书名/作者匹配这本书')
+          candidate = {
+            name: match.name,
+            author: match.author,
+            bookUrl: match.bookUrl,
+            tocUrl: match.bookUrl,
+            origin: match.origin,
+            originName: match.originName,
+            type: match.type,
+            coverUrl: match.coverUrl,
+            intro: match.intro,
+            kind: match.kind,
+          }
+        }
+        if (!candidate || !candidate.origin || !candidate.bookUrl) throw new Error('书源没有返回可入库的地址')
+        const now = new Date().toISOString()
+        const id = createHash('sha1').update(`${candidate.origin}|${candidate.bookUrl}`).digest('hex')
+        await db.books.put(id, {
+          ...candidate,
+          id,
+          group: typeof entry.group === 'string' ? entry.group : '',
+          createdAt: now,
+          updatedAt: now,
+        })
+        for (const key of shelfDedupKeys({ ...entry, origin: String(candidate.origin), bookUrl: String(candidate.bookUrl) })) {
+          existing.add(key)
+        }
+        added += 1
+      } catch (error) {
+        failed.push({ name: entry.name || '未命名', reason: error instanceof Error ? error.message : String(error) })
+      }
+    }
+
+    return { total: parsed.books.length, added, skipped, failed }
+  }
+
   /** 详情页用来判断本地书是否为 PDF、是否需要补原文件；非本地书按「不是 PDF」返回。 */
   async getLocalPdfStatus(args: Args) {
     const bookId = stringArg(args, 'bookId')
@@ -2846,6 +2952,90 @@ export class ReaderService extends TypertRemoteService {
     }
     await this.requireDb().books.put(id, record)
     return { book: record }
+  }
+
+  /** 书架分组：显式记录 + 只存在于书上的旧字符串分组，升级后不丢 Tab。 */
+  async listBookGroups() {
+    const db = this.requireDb()
+    const names = new Set<string>()
+    for (const [, value] of db.books.entries()) {
+      const group = normalizeBookGroupName((value as Record<string, unknown>).group)
+      if (group) names.add(group)
+    }
+    const groups = mergeBookGroups([...db.groups.entries()].map(([, value]) => value), names)
+    return { groups }
+  }
+
+  async saveBookGroup(args: Args) {
+    const db = this.requireDb()
+    const name = normalizeBookGroupName(args?.name)
+    if (!name) throw new Error('分组名不能为空')
+    const id = typeof args?.id === 'string' && args.id.trim() ? args.id.trim() : name
+    const existing = db.groups.get(id) as Record<string, unknown> | undefined
+    const records = [...db.groups.entries()]
+    const duplicate = records.find(([, value]) => {
+      const group = normalizeBookGroup(value)
+      return group && group.name === name && group.id !== id
+    })
+    if (duplicate) throw new Error(`分组「${name}」已经存在`)
+
+    const oldName = existing ? normalizeBookGroupName(existing.name) : ''
+    if (oldName && oldName !== name) {
+      for (const [bookId, value] of db.books.entries()) {
+        const book = value as Record<string, unknown>
+        if (normalizeBookGroupName(book.group) === oldName) {
+          await db.books.put(bookId, { ...book, group: name })
+        }
+      }
+      await db.groups.delete(id)
+    }
+
+    const record = {
+      id: name,
+      name,
+      order: typeof args?.order === 'number' && Number.isFinite(args.order) ? Math.max(0, Math.trunc(args.order)) : existing ? Number(existing.order) || 0 : records.length,
+      noRefresh: args?.noRefresh === undefined ? existing?.noRefresh === true : args.noRefresh === true,
+      readOnly: args?.readOnly === undefined ? existing?.readOnly === true : args.readOnly === true,
+    }
+    await db.groups.put(name, record)
+    return this.listBookGroups()
+  }
+
+  async removeBookGroup(args: Args) {
+    const db = this.requireDb()
+    const id = stringArg(args, 'id')
+    const existing = db.groups.get(id) as Record<string, unknown> | undefined
+    if (!existing) throw new Error(`分组不存在：${id}`)
+    const name = normalizeBookGroupName(existing.name)
+    for (const [bookId, value] of db.books.entries()) {
+      const book = value as Record<string, unknown>
+      if (normalizeBookGroupName(book.group) === name) await db.books.put(bookId, { ...book, group: '' })
+    }
+    await db.groups.delete(id)
+    return this.listBookGroups()
+  }
+
+  async reorderBookGroups(args: Args) {
+    const ids = Array.isArray(args?.ids) ? args.ids.filter((id): id is string => typeof id === 'string') : []
+    const db = this.requireDb()
+    for (const [index, id] of ids.entries()) {
+      const existing = db.groups.get(id) as Record<string, unknown> | undefined
+      if (!existing) {
+        // 只在书上出现过的旧分组没有实体记录；拖动排序时顺手落成实体，顺序才不会丢。
+        if (!id.trim()) continue
+        await db.groups.put(id, { id, name: id, order: index, noRefresh: false, readOnly: false })
+        continue
+      }
+      await db.groups.put(id, { ...existing, order: index })
+    }
+    return this.listBookGroups()
+  }
+
+  /** 分组刷新策略给前端复用：禁刷/只更新已读的判断只写一处。 */
+  groupAllowsRefresh(groupId: string, hasProgress: boolean) {
+    const db = this.requireDb()
+    const record = groupId ? db.groups.get(groupId) : undefined
+    return groupRefreshAllowed(record ? normalizeBookGroup(record) : null, hasProgress)
   }
 
   async listBooks() {

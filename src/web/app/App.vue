@@ -264,6 +264,18 @@ const shelfError = ref('')
 const shelfSort = ref<'recent' | 'name' | 'progress'>('recent')
 const shelfGroup = ref('')
 const shelfGroupInput = ref('')
+const shelfQuery = ref('')
+const bookGroups = ref<any[]>([])
+const groupDrafts = ref<Record<string, string>>({})
+const newGroupName = ref('')
+const groupNotice = ref('')
+const remoteBookListUrl = ref('')
+const remoteBookListMessage = ref('')
+const remoteBookListErrors = ref<string[]>([])
+const bookEditOpen = ref(false)
+const bookEditDraft = ref<any>(null)
+const bookEditCoverInput = ref<HTMLInputElement | null>(null)
+const bookEditNotice = ref('')
 const shelfSelecting = ref(false)
 const selectedBookIds = ref<Set<string>>(new Set())
 const localInput = ref<HTMLInputElement | null>(null)
@@ -1241,9 +1253,15 @@ async function refresh() {
     const state = await call('state')
     version.value = state?.version ?? ''
     dataDir.value = state?.dataDir ?? ''
-    const [sourceResult, bookResult] = await Promise.all([call('listSources'), call('listBooks')])
+    const [sourceResult, bookResult, groupResult] = await Promise.all([
+      call('listSources'),
+      call('listBooks'),
+      call('listBookGroups'),
+    ])
     sources.value = sourceResult?.sources ?? []
     shelfBooks.value = bookResult?.books ?? []
+    bookGroups.value = groupResult?.groups ?? []
+    groupDrafts.value = Object.fromEntries(bookGroups.value.map((group: any) => [group.id, group.name]))
     shelfLoaded = true
     shelfError.value = ''
     await loadDictRules()
@@ -3207,6 +3225,10 @@ async function openReview() {
 
 const shelfGroups = computed(() => {
   const groups = new Set<string>()
+  for (const group of bookGroups.value) {
+    const name = String(group.name ?? '').trim()
+    if (name) groups.add(name)
+  }
   for (const book of shelfBooks.value) {
     const group = String(book.group ?? '').trim()
     if (group) groups.add(group)
@@ -3224,6 +3246,13 @@ const shelfSkin = computed<ShelfSkin>(() => settings.value.shelfSkin)
 const shelfSortedBooks = computed(() => {
   let list = [...shelfBooks.value]
   if (shelfGroup.value) list = list.filter((book) => String(book.group ?? '') === shelfGroup.value)
+  const query = shelfQuery.value.trim().toLowerCase()
+  if (query) {
+    list = list.filter((book) =>
+      [book.name, book.author, book.group, book.originName]
+        .some((value) => String(value ?? '').toLowerCase().includes(query)),
+    )
+  }
   if (shelfSort.value === 'name') {
     list.sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh'))
   } else if (shelfSort.value === 'progress') {
@@ -4824,10 +4853,17 @@ async function refreshSelectedToc() {
   if (!ids.length) return
   busy.value = true
   let ok = 0
+  let skipped = 0
   try {
     for (const id of ids) {
       const book = shelfBooks.value.find((item) => item.id === id)
       if (!book) continue
+      const group = bookGroups.value.find((item: any) => item.name === String(book.group ?? ''))
+      const hasRead = Number(book.progress?.chapterIndex ?? -1) >= 0
+      if (group?.noRefresh || (group?.readOnly && !hasRead)) {
+        skipped += 1
+        continue
+      }
       try {
         const info = await call('getBookInfo', { sourceUrl: book.origin, bookUrl: book.bookUrl })
         const tocUrl = info?.tocUrl || book.tocUrl || book.bookUrl
@@ -4845,11 +4881,172 @@ async function refreshSelectedToc() {
     }
     exitShelfSelect()
     await refresh()
-    status.value = `已更新目录 ${ok}/${ids.length} 本`
+    status.value = `已更新目录 ${ok}/${ids.length} 本${skipped ? `，按分组设置跳过 ${skipped} 本` : ''}`
   } catch (error) {
     setErrorStatus(errorText(error))
   } finally {
     busy.value = false
+  }
+}
+
+async function createBookGroup() {
+  const name = newGroupName.value.trim()
+  if (!name) return
+  try {
+    const result = await call('saveBookGroup', { name })
+    bookGroups.value = result?.groups ?? []
+    groupDrafts.value = Object.fromEntries(bookGroups.value.map((group: any) => [group.id, group.name]))
+    newGroupName.value = ''
+    groupNotice.value = `已新建分组「${name}」`
+    await refresh()
+  } catch (error) {
+    groupNotice.value = errorText(error)
+  }
+}
+
+async function saveBookGroupRow(group: any, patch: Record<string, unknown> = {}) {
+  const name = String(groupDrafts.value[group.id] ?? group.name ?? '').trim()
+  try {
+    const result = await call('saveBookGroup', {
+      id: group.id,
+      name,
+      order: group.order,
+      noRefresh: group.noRefresh,
+      readOnly: group.readOnly,
+      ...patch,
+    })
+    bookGroups.value = result?.groups ?? []
+    groupDrafts.value = Object.fromEntries(bookGroups.value.map((item: any) => [item.id, item.name]))
+    groupNotice.value = `已保存分组「${name}」`
+    await refresh()
+  } catch (error) {
+    groupNotice.value = errorText(error)
+  }
+}
+
+async function toggleBookGroupFlag(group: any, key: 'noRefresh' | 'readOnly') {
+  group[key] = !group[key]
+  await saveBookGroupRow(group, { [key]: group[key] })
+}
+
+async function removeBookGroup(group: any) {
+  try {
+    const result = await call('removeBookGroup', { id: group.id })
+    bookGroups.value = result?.groups ?? []
+    groupDrafts.value = Object.fromEntries(bookGroups.value.map((item: any) => [item.id, item.name]))
+    groupNotice.value = `已删除分组「${group.name}」，书回到未分组`
+    await refresh()
+  } catch (error) {
+    groupNotice.value = errorText(error)
+  }
+}
+
+async function moveBookGroup(index: number, delta: number) {
+  const target = index + delta
+  if (target < 0 || target >= bookGroups.value.length) return
+  const list = [...bookGroups.value]
+  const [item] = list.splice(index, 1)
+  list.splice(target, 0, item)
+  try {
+    const result = await call('reorderBookGroups', { ids: list.map((group: any) => group.id) })
+    bookGroups.value = result?.groups ?? []
+    groupNotice.value = '分组顺序已保存'
+  } catch (error) {
+    groupNotice.value = errorText(error)
+  }
+}
+
+async function importRemoteBookList() {
+  const url = remoteBookListUrl.value.trim()
+  if (!url) return
+  remoteBookListMessage.value = '正在导入远程书单…'
+  remoteBookListErrors.value = []
+  try {
+    const result = await call('importRemoteBookList', { url })
+    remoteBookListMessage.value = `远程书单：新增 ${result.added} 本，跳过 ${result.skipped} 本，失败 ${result.failed.length} 条`
+    remoteBookListErrors.value = (result.failed ?? []).map((item: any) => `${item.name}：${item.reason}`)
+    await refresh()
+  } catch (error) {
+    remoteBookListMessage.value = errorText(error)
+  }
+}
+
+function beginBookEdit() {
+  const ids = [...selectedBookIds.value]
+  if (ids.length !== 1) return
+  const book = shelfBooks.value.find((item) => item.id === ids[0])
+  if (!book) return
+  bookEditDraft.value = {
+    id: book.id,
+    name: String(book.name ?? ''),
+    author: String(book.author ?? ''),
+    intro: String(book.intro ?? ''),
+    coverUrl: String(book.coverUrl ?? ''),
+  }
+  bookEditNotice.value = ''
+  bookEditOpen.value = true
+}
+
+function pickBookCover() {
+  bookEditCoverInput.value?.click()
+}
+
+function onBookCoverPicked(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file || !bookEditDraft.value) return
+  if (file.size > 1_500_000) {
+    bookEditNotice.value = '封面图不能超过 1.5MB'
+    return
+  }
+  const reader = new FileReader()
+  reader.onload = () => {
+    if (typeof reader.result === 'string' && bookEditDraft.value) {
+      bookEditDraft.value.coverUrl = reader.result
+      bookEditNotice.value = '封面已选好，保存后生效'
+    }
+  }
+  reader.readAsDataURL(file)
+  ;(event.target as HTMLInputElement).value = ''
+}
+
+async function saveBookEdit() {
+  const draft = bookEditDraft.value
+  if (!draft) return
+  if (!String(draft.name ?? '').trim()) {
+    bookEditNotice.value = '书名不能为空'
+    return
+  }
+  try {
+    await call('updateBook', {
+      id: draft.id,
+      patch: {
+        name: String(draft.name).trim(),
+        author: String(draft.author ?? '').trim(),
+        intro: String(draft.intro ?? ''),
+        coverUrl: String(draft.coverUrl ?? ''),
+      },
+    })
+    bookEditOpen.value = false
+    await refresh()
+    status.value = '书籍信息已保存'
+  } catch (error) {
+    bookEditNotice.value = errorText(error)
+  }
+}
+
+async function copyBookInfo(book: any) {
+  const text = [
+    `《${String(book?.name ?? '')}》`,
+    `作者：${String(book?.author ?? '未知作者')}`,
+    book?.intro ? `简介：${String(book.intro)}` : '',
+    `来源：${String(book?.originName ?? book?.origin ?? '')}`,
+    String(book?.bookUrl ?? ''),
+  ].filter(Boolean).join('\n')
+  try {
+    await writeClipboard(text)
+    status.value = '已复制书籍信息'
+  } catch (error) {
+    setErrorStatus(`复制失败：${errorText(error)}`)
   }
 }
 
@@ -7356,6 +7553,13 @@ onMounted(async () => {
           <h2>书架</h2>
           <span class="muted">{{ shelfBooks.length }} 本 · {{ enabledCount }} 个书源启用</span>
           <div class="mo-shelf-tools">
+            <input
+              v-model="shelfQuery"
+              class="mo-group-input"
+              placeholder="筛选书名/作者/分组"
+              data-testid="shelf-search"
+              aria-label="书架内搜索"
+            />
             <select v-model="shelfSort" class="mo-select" aria-label="书架排序">
               <option value="recent">最近阅读</option>
               <option value="name">按书名</option>
@@ -7388,6 +7592,22 @@ onMounted(async () => {
               <button class="mo-btn" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(true)">置顶</button>
               <button class="mo-btn" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(false)">取消置顶</button>
               <button class="mo-btn" :disabled="selectedBookCount === 0 || busy" @click="refreshSelectedToc">更新目录</button>
+              <button
+                class="mo-btn"
+                data-testid="shelf-book-edit"
+                :disabled="selectedBookCount !== 1"
+                @click="beginBookEdit"
+              >
+                书籍信息
+              </button>
+              <button
+                v-if="selectedBookCount === 1"
+                class="mo-btn"
+                data-testid="shelf-book-copy"
+                @click="copyBookInfo(shelfBooks.find((item) => item.id === [...selectedBookIds][0]))"
+              >
+                复制信息
+              </button>
               <button
                 class="mo-btn danger"
                 data-testid="shelf-remove"
@@ -7465,7 +7685,21 @@ onMounted(async () => {
           <button class="mo-btn" :disabled="busy || !localUrl.trim()" data-testid="shelf-add-url" @click="addBookByUrl">
             网址加书
           </button>
+          <input
+            v-model="remoteBookListUrl"
+            class="mo-group-input"
+            placeholder="远程 books.json 地址"
+            data-testid="shelf-remote-list-url"
+            @keyup.enter="importRemoteBookList"
+          />
+          <button class="mo-btn" :disabled="busy || !remoteBookListUrl.trim()" data-testid="shelf-remote-list" @click="importRemoteBookList">
+            导入远程书单
+          </button>
+          <span v-if="remoteBookListMessage" class="muted" data-testid="shelf-remote-list-message">{{ remoteBookListMessage }}</span>
         </div>
+        <ul v-if="remoteBookListErrors.length" class="mo-import-errors">
+          <li v-for="(item, index) in remoteBookListErrors" :key="index">{{ item }}</li>
+        </ul>
 
         <div v-if="localImportMessage || localImportErrors.length" class="mo-import-report">
           <span v-if="localImportMessage" class="muted">{{ localImportMessage }}</span>
@@ -7531,6 +7765,39 @@ onMounted(async () => {
           </button>
         </div>
 
+        <details class="mo-group-manager" data-testid="shelf-group-manager">
+          <summary>分组管理</summary>
+          <div v-for="(group, index) in bookGroups" :key="group.id" class="mo-group-manage-row">
+            <input v-model="groupDrafts[group.id]" class="mo-group-input" :aria-label="`分组名 ${group.name}`" />
+            <label class="mo-switch" title="整个分组跳过「更新目录」">
+              <input
+                type="checkbox"
+                :checked="group.noRefresh"
+                @change="toggleBookGroupFlag(group, 'noRefresh')"
+              />
+              禁刷
+            </label>
+            <label class="mo-switch" title="只更新有阅读进度的书">
+              <input
+                type="checkbox"
+                :checked="group.readOnly"
+                @change="toggleBookGroupFlag(group, 'readOnly')"
+              />
+              只更新已读
+            </label>
+            <button class="mo-btn tiny" data-testid="shelf-group-save" @click="saveBookGroupRow(group)">保存</button>
+            <button class="mo-btn tiny" :disabled="index === 0" @click="moveBookGroup(index, -1)">↑</button>
+            <button class="mo-btn tiny" :disabled="index === bookGroups.length - 1" @click="moveBookGroup(index, 1)">↓</button>
+            <button class="mo-btn tiny danger" data-testid="shelf-group-remove" @click="removeBookGroup(group)">删除</button>
+          </div>
+          <div class="mo-group-manage-row">
+            <input v-model="newGroupName" class="mo-group-input" placeholder="新分组名" data-testid="shelf-group-new" @keyup.enter="createBookGroup" />
+            <button class="mo-btn" data-testid="shelf-group-create" :disabled="!newGroupName.trim()" @click="createBookGroup">新建分组</button>
+          </div>
+          <p v-if="groupNotice" class="muted" data-testid="shelf-group-notice">{{ groupNotice }}</p>
+          <p class="muted">「只更新已读」只跳过从没打开过的书；禁刷分组整组跳过。</p>
+        </details>
+
         <StatePanel
           v-if="shelfError"
           kind="error"
@@ -7594,6 +7861,38 @@ onMounted(async () => {
               </span>
             </span>
           </button>
+        </div>
+        <div v-if="bookEditOpen && bookEditDraft" class="mo-sheet-mask" data-testid="book-edit-mask" @click.self="bookEditOpen = false">
+          <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="书籍信息">
+            <div class="mo-sheet-head">
+              <h3>书籍信息</h3>
+              <button class="mo-icon-btn" data-testid="book-edit-close" @click="bookEditOpen = false">✕</button>
+            </div>
+            <p class="muted">只改本地书架里的这本，不改书源。</p>
+            <label class="mo-form-row">
+              <span>书名</span>
+              <input v-model="bookEditDraft.name" data-testid="book-edit-name" />
+            </label>
+            <label class="mo-form-row">
+              <span>作者</span>
+              <input v-model="bookEditDraft.author" data-testid="book-edit-author" />
+            </label>
+            <label class="mo-form-row">
+              <span>简介</span>
+              <textarea v-model="bookEditDraft.intro" rows="4" data-testid="book-edit-intro" />
+            </label>
+            <label class="mo-form-row">
+              <span>封面地址</span>
+              <input v-model="bookEditDraft.coverUrl" data-testid="book-edit-cover" placeholder="https://… 或 data:image/…" />
+            </label>
+            <div class="mo-shelf-transfer">
+              <input ref="bookEditCoverInput" type="file" accept="image/*" style="display: none" @change="onBookCoverPicked" />
+              <button class="mo-btn" data-testid="book-edit-cover-pick" @click="pickBookCover">选封面图</button>
+              <button class="mo-btn" data-testid="book-edit-save" @click="saveBookEdit">保存</button>
+              <button class="mo-btn" @click="bookEditOpen = false">取消</button>
+            </div>
+            <p v-if="bookEditNotice" class="muted" data-testid="book-edit-notice">{{ bookEditNotice }}</p>
+          </div>
         </div>
       </section>
 
@@ -13397,4 +13696,12 @@ textarea {
 .mo-rule-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .mo-rule-preview { margin-top: 8px; font-size: 13px; max-height: 220px; overflow: auto; }
 .mo-rule-preview ol { margin: 4px 0; padding-left: 22px; }
+
+.mo-group-manager { margin: 10px 0 16px; border-top: 1px solid var(--line); padding-top: 10px; }
+.mo-group-manager summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.mo-group-manage-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.mo-group-manage-row .mo-group-input { flex: 1; min-width: 140px; }
+.mo-sheet .mo-form-row { display: grid; gap: 4px; margin: 10px 0; }
+.mo-sheet .mo-form-row span { font-size: 12px; color: var(--muted); }
+.mo-sheet textarea { width: 100%; resize: vertical; }
 </style>
