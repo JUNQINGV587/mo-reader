@@ -3,6 +3,14 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import Hls from 'hls.js'
 import MediaControls from './MediaControls.vue'
 import { hlsErrorInfo, mediaErrorInfo, type MediaErrorPayload } from './media-error'
+import {
+  AUDIO_RATES,
+  AUDIO_STOP_CHOICES,
+  AudioStopTimer,
+  audioRemainingLabel,
+  normalizeAudioRate,
+  type AudioStopChoice,
+} from '../../core/reader/audio-timer'
 
 const props = defineProps<{
   src: string
@@ -11,14 +19,19 @@ const props = defineProps<{
   initialPosition?: number
   /** 当前播放的是本地离线文件还是在线代理。 */
   local?: boolean
+  /** 上一章播完自动进入下一章时为 true；浏览器可能拦截自动播放。 */
+  autoPlay?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'progress', seconds: number): void
   (e: 'ended'): void
   (e: 'mediaError', payload?: MediaErrorPayload): void
-  (e: 'prev'): void
-  (e: 'next'): void
+  (e: 'prev', continuePlay?: boolean): void
+  (e: 'next', continuePlay?: boolean): void
+  /** 自动连播只尝试一次，处理完通知外层清掉标记。 */
+  (e: 'autoplayHandled'): void
+  (e: 'playState', playing: boolean): void
 }>()
 
 const audio = ref<HTMLAudioElement | null>(null)
@@ -29,6 +42,40 @@ const durationSeconds = ref(0)
 let hls: Hls | null = null
 /** 一次播放只上报一次错误，避免在线回退也失败时反复触发。 */
 let reported = false
+const stopChoice = ref<AudioStopChoice>('off')
+const remaining = ref('')
+const timerActive = ref(false)
+const timerNotice = ref('')
+const rate = ref(normalizeAudioRate(readStoredRate()))
+let remainingTicker: ReturnType<typeof setInterval> | null = null
+let hiddenWhilePlaying = false
+
+const stopTimer = new AudioStopTimer(() => {
+  const el = audio.value
+  el?.pause()
+  stopChoice.value = 'off'
+  remaining.value = ''
+  timerActive.value = false
+  stopRemainingTicker()
+  timerNotice.value = '定时停止：已暂停，播放进度已保留'
+  if (el) emit('progress', Math.floor(el.currentTime || 0))
+})
+
+function readStoredRate(): number {
+  try {
+    return normalizeAudioRate(globalThis.localStorage?.getItem('mo-reader-audio-rate'))
+  } catch {
+    return 1
+  }
+}
+
+function persistRate(value: number) {
+  try {
+    globalThis.localStorage?.setItem('mo-reader-audio-rate', String(value))
+  } catch {
+    // 隐私模式下写不进去就只在本次会话生效
+  }
+}
 
 function markFailed(payload: MediaErrorPayload = { reason: '播放器报错', permanent: false }) {
   failed.value = true
@@ -40,6 +87,64 @@ function markFailed(payload: MediaErrorPayload = { reason: '播放器报错', pe
 
 function onMediaError() {
   markFailed(mediaErrorInfo(audio.value))
+}
+
+function stopRemainingTicker() {
+  if (remainingTicker !== null) clearInterval(remainingTicker)
+  remainingTicker = null
+}
+
+function startRemainingTicker() {
+  stopRemainingTicker()
+  remaining.value = audioRemainingLabel(stopTimer.remainingMs())
+  remainingTicker = setInterval(() => {
+    if (!stopTimer.active) {
+      stopRemainingTicker()
+      return
+    }
+    remaining.value = audioRemainingLabel(stopTimer.remainingMs())
+  }, 500)
+}
+
+function applyStopChoice(value: string) {
+  stopTimer.cancel()
+  timerActive.value = false
+  stopRemainingTicker()
+  remaining.value = ''
+  const choice = value as AudioStopChoice
+  stopChoice.value = AUDIO_STOP_CHOICES.some((item) => item.value === choice) ? choice : 'off'
+  if (stopChoice.value === 'chapter') {
+    timerNotice.value = '到本章结束自动停止，不会进入下一章'
+    return
+  }
+  if (stopChoice.value === 'off') {
+    timerNotice.value = ''
+    return
+  }
+  stopTimer.start(Number(stopChoice.value))
+  timerActive.value = true
+  timerNotice.value = '定时停止已开始'
+  startRemainingTicker()
+}
+
+function applyRate(value: string) {
+  rate.value = normalizeAudioRate(value)
+  persistRate(rate.value)
+  const el = audio.value
+  if (el) el.playbackRate = rate.value
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') {
+    hiddenWhilePlaying = playing.value
+    if (hiddenWhilePlaying) timerNotice.value = '页面在后台，浏览器可能暂停播放；回到页面会检查播放状态'
+    return
+  }
+  if (!hiddenWhilePlaying) return
+  hiddenWhilePlaying = false
+  timerNotice.value = playing.value
+    ? '后台仍在播放'
+    : '后台期间播放被浏览器暂停，点播放继续（进度已保留）'
 }
 
 const isHls = computed(() => /\.m3u8(\?|#|$)/i.test(props.src || ''))
@@ -82,6 +187,7 @@ function attach() {
   playing.value = false
   currentSeconds.value = 0
   durationSeconds.value = 0
+  timerNotice.value = ''
   el.removeAttribute('src')
   el.load()
   const src = props.src || ''
@@ -101,6 +207,14 @@ function attach() {
 function onLoadedMetadata() {
   syncDuration()
   seekToStart()
+  const el = audio.value
+  if (el) el.playbackRate = rate.value
+  if (props.autoPlay && el && el.paused) {
+    void el.play().catch(() => {
+      timerNotice.value = '浏览器阻止了自动连播，点播放继续'
+    })
+  }
+  if (props.autoPlay) emit('autoplayHandled')
 }
 
 function onTimeUpdate() {
@@ -112,14 +226,26 @@ function onTimeUpdate() {
 
 function onPlay() {
   playing.value = true
+  emit('playState', true)
 }
 
 function onPause() {
   playing.value = false
+  emit('playState', false)
 }
 
 function onEnded() {
   playing.value = false
+  emit('playState', false)
+  if (stopChoice.value === 'chapter') {
+    stopChoice.value = 'off'
+    stopTimer.cancel()
+    timerActive.value = false
+    stopRemainingTicker()
+    remaining.value = ''
+    timerNotice.value = '本章已结束，已按定时设置停止'
+    return
+  }
   emit('ended')
 }
 
@@ -148,7 +274,10 @@ function seekTo(seconds: number) {
   }
 }
 
-onMounted(attach)
+onMounted(() => {
+  attach()
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
 
 watch(
   () => props.src,
@@ -158,7 +287,12 @@ watch(
   },
 )
 
-onUnmounted(destroyHls)
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  stopTimer.cancel()
+  stopRemainingTicker()
+  destroyHls()
+})
 </script>
 
 <template>
@@ -194,9 +328,26 @@ onUnmounted(destroyHls)
           tone="light"
           @toggle="togglePlay"
           @seek="seekTo"
-          @prev="emit('prev')"
-          @next="emit('next')"
+          @prev="emit('prev', playing)"
+          @next="emit('next', playing)"
         />
+        <div class="mo-audio-tools">
+          <label class="mo-audio-tool">
+            <span>定时</span>
+            <select :value="stopChoice" data-testid="audio-stop" @change="applyStopChoice(($event.target as HTMLSelectElement).value)">
+              <option v-for="item in AUDIO_STOP_CHOICES" :key="item.value" :value="item.value">{{ item.label }}</option>
+            </select>
+          </label>
+          <label class="mo-audio-tool">
+            <span>倍速</span>
+            <select :value="String(rate)" data-testid="audio-rate" @change="applyRate(($event.target as HTMLSelectElement).value)">
+              <option v-for="item in AUDIO_RATES" :key="item" :value="String(item)">{{ item }}×</option>
+            </select>
+          </label>
+          <span v-if="remaining" class="mo-audio-remaining" data-testid="audio-remaining">剩余 {{ remaining }}</span>
+          <button v-if="timerActive" class="mo-audio-cancel" data-testid="audio-stop-cancel" @click="applyStopChoice('off')">取消</button>
+        </div>
+        <p v-if="timerNotice" class="mo-audio-timer-notice" data-testid="audio-timer-notice" role="status">{{ timerNotice }}</p>
       </template>
       <p v-if="failed" class="mo-audio-error" data-testid="audio-error">音频加载失败（代理播放失败或网络异常）：{{ src }}</p>
       <a v-if="failed" class="mo-audio-link" :href="src" target="_blank" rel="noreferrer">在浏览器打开</a>
@@ -284,5 +435,47 @@ onUnmounted(destroyHls)
   font-size: 12px;
   color: #a8402e;
   word-break: break-all;
+}
+.mo-audio-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--mo-ink-soft, #6f6a5f);
+}
+.mo-audio-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mo-audio-tool select {
+  min-height: 32px;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--mo-ink, #26231d);
+  background: #fffdf8;
+  border: 1px solid var(--mo-line, #e2dccf);
+  border-radius: 6px;
+}
+.mo-audio-remaining {
+  font-variant-numeric: tabular-nums;
+}
+.mo-audio-cancel {
+  min-height: 32px;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: #3d6b53;
+  background: #f4f7f2;
+  border: 1px solid #b9cbbd;
+  border-radius: 6px;
+}
+.mo-audio-timer-notice {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #6f6a5f;
 }
 </style>

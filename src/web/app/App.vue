@@ -433,6 +433,9 @@ let settingsPersistTimer: ReturnType<typeof setTimeout> | null = null
 let panelFocusTimer: ReturnType<typeof setTimeout> | undefined
 const readerRef = ref<any>(null)
 const initialPage = ref(0)
+/** 音频本章播完后自动进下一章并继续播放；只在该次切换时置 true。 */
+const audioAutoPlay = ref(false)
+const audioPlaying = ref(false)
 const tocFilter = ref('')
 const tocOpen = ref(false)
 const chrome = ref(true)
@@ -6800,8 +6803,35 @@ function trapSettingsFocus(event: KeyboardEvent) {
 }
 
 function openAdjacent(delta: number) {
+  audioAutoPlay.value = readerKind.value === 'audio' && audioPlaying.value
   const next = chapters.value[chapterIndex.value + delta]
   if (next) openChapter(next)
+}
+
+/** 音频切上下章：仍要在播就续播，已暂停就保持暂停。 */
+async function onAudioAdjacent(delta: number, continuePlay = false) {
+  const next = chapters.value[chapterIndex.value + delta]
+  if (!next) return
+  audioAutoPlay.value = continuePlay
+  try {
+    await openChapter(next)
+  } catch (error) {
+    audioAutoPlay.value = false
+    status.value = `自动连播失败：${errorText(error)}`
+  }
+}
+
+/** 音频播完：本章结束定时已由播放器拦住；正常情况自动进下一章并续播。 */
+async function onAudioEnded() {
+  await onAudioAdjacent(1, true)
+}
+
+function onAudioAutoplayHandled() {
+  audioAutoPlay.value = false
+}
+
+function onAudioPlayState(playing: boolean) {
+  audioPlaying.value = playing
 }
 
 function backFromDetail() {
@@ -8989,10 +9019,13 @@ onMounted(async () => {
             :book-name="currentBook?.name || ''"
             :initial-position="initialPage"
             :local="readerLocal"
+            :auto-play="audioAutoPlay"
             @progress="onMediaProgress"
-            @ended="openAdjacent(1)"
-            @prev="openAdjacent(-1)"
-            @next="openAdjacent(1)"
+            @ended="onAudioEnded"
+            @autoplay-handled="onAudioAutoplayHandled"
+            @play-state="onAudioPlayState"
+            @prev="onAudioAdjacent(-1, $event)"
+            @next="onAudioAdjacent(1, $event)"
             @media-error="onReaderMediaError"
           />
           <VideoReader
