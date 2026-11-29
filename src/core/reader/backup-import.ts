@@ -259,7 +259,7 @@ const SETTING_LABELS: Record<string, string> = {
   pageAnimation: '翻页动画',
   tapZones: '点击区域',
   menuItems: '菜单项',
-  autoPageSeconds: '自动翻页',
+  autoPageSeconds: '自动滚动',
   ttsVoice: '朗读音色',
   ttsRate: '朗读速度',
   ttsContinuous: '连续朗读',

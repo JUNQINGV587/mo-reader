@@ -99,7 +99,7 @@ import {
 } from '../../core/reader/settings'
 import { dualColumnAvailability } from '../../core/reader/paginate'
 import { TOC_PAGE_SIZE, parseChapterJump, tocDisplayIndex, tocPageForIndex } from '../../core/reader/toc-page'
-import { AutoPageController } from '../../core/reader/auto-page'
+import { AutoScrollController, type AutoScrollPauseReason } from '../../core/reader/auto-scroll'
 import { ReadingTimer, formatReadingDuration, localDateKey, shouldCountReading, type ReadingStats } from '../../core/reader/stats'
 import { KeepAwake } from '../../core/reader/wake-lock'
 import { enabledDictRules, lookupAll, type DictLookupOutcome } from '../../core/dict/lookup-all'
@@ -889,33 +889,42 @@ const readerHintLive = ref('')
 let readerSearchToken = 0
 let readerHintTimer: ReturnType<typeof setTimeout> | undefined
 
-// ---- 自动翻页（#126）：控制器、章末续章、常亮与状态条 ----
-const autoPage = new AutoPageController()
-const autoPageStatus = ref<'idle' | 'running' | 'paused'>('idle')
-const autoPageLabel = ref('')
-const autoPageNotice = ref('')
+// ---- 自动滚动（#181）：每 N 秒平滑下滚一屏，跨章不停 ----
+const autoScroll = new AutoScrollController()
+const autoScrollStatus = ref<'idle' | 'running' | 'paused'>('idle')
+const autoScrollLabel = ref('')
+const autoScrollNotice = ref('')
+const autoScrollPauseLabel = ref('')
 const tapActionChoices = computed(() => visibleTapActions())
 const readerTotalPages = ref(0)
 const boundaryLoading = ref(false)
 const boundaryDirection = ref<1 | -1>(1)
-let autoPageTimer: ReturnType<typeof setInterval> | undefined
-let autoPagePendingChapter = false
-let autoPageChapterFailed = false
+let autoScrollTimer: ReturnType<typeof setInterval> | undefined
 let keepAwake: KeepAwake | null = null
 let tapZonesRevertedNotified = false
 
-function refreshAutoPageState() {
-  autoPageStatus.value = autoPage.status
-  autoPageLabel.value = autoPage.label
-  autoPageNotice.value = autoPage.notice
+function refreshAutoScrollState() {
+  autoScrollStatus.value = autoScroll.status
+  autoScrollLabel.value = autoScroll.label
+  autoScrollNotice.value = autoScroll.notice
+  autoScrollPauseLabel.value = autoScroll.pauseLabel
 }
 
-function autoPageHasNextChapter(): boolean {
-  return chapterIndex.value >= 0 && chapterIndex.value < chapters.value.length - 1
+function setAutoScrollPause(reason: AutoScrollPauseReason, active: boolean) {
+  if (active) autoScroll.addPauseReason(reason)
+  else autoScroll.removePauseReason(reason)
+  refreshAutoScrollState()
 }
 
-function syncAutoPagePosition(page = initialPage.value, pages = readerTotalPages.value) {
-  autoPage.setPosition({ page, pages, hasNextChapter: autoPageHasNextChapter() })
+/** 自动滚动只服务文字滚动阅读；分页模式与 PDF 不支持。 */
+function autoScrollAvailable(): boolean {
+  return view.value === 'reader' && readerKind.value === 'text' && scrollReading.value
+}
+
+/** 全书末尾：已到最后一章、没有可追加的下一章，且视口就在底部。 */
+function autoScrollAtBookEnd(): boolean {
+  if (!autoScrollAvailable() || scrollCanAppend.value) return false
+  return readerRef.value?.atBottom?.() === true
 }
 
 function ensureKeepAwake(): KeepAwake {
@@ -939,95 +948,65 @@ function releaseKeepAwake() {
   void keepAwake.release()
 }
 
-async function startAutoPage() {
-  if (view.value !== 'reader' || readerKind.value !== 'text') {
-    showReaderHint('仅文字阅读支持自动翻页')
+async function startAutoScroll() {
+  if (!autoScrollAvailable()) {
+    showReaderHint('仅滚动阅读支持自动滚动')
     return
   }
   if (settingsOpen.value) closeSettings()
   chrome.value = false
-  // 自动翻页与朗读互斥：暂停朗读但保留游标，之后再继续。
+  // 自动滚动与朗读互斥：暂停朗读但保留游标，之后再继续。
   if (speechStatus.value === 'speaking') pauseSpeech()
-  autoPage.setSeconds(effectiveSettings.value.autoPageSeconds)
-  syncAutoPagePosition()
-  autoPage.start()
-  autoPageChapterFailed = false
-  autoPagePendingChapter = false
-  refreshAutoPageState()
+  autoScroll.setSeconds(effectiveSettings.value.autoPageSeconds)
+  autoScroll.start()
+  // start 会清空暂停原因；若此刻正在加载/加载失败，把原因补回来，别边加载边滚。
+  setAutoScrollPause('loading', scrollAppendKind.value === 'loading' || scrollPrependKind.value === 'loading')
+  setAutoScrollPause('load-failed', scrollAppendKind.value === 'failed' || scrollPrependKind.value === 'failed')
+  refreshAutoScrollState()
   void ensureKeepAwake().acquire()
 }
 
-function pauseAutoPage() {
-  autoPage.pause()
-  refreshAutoPageState()
+function pauseAutoScroll() {
+  autoScroll.pause()
+  refreshAutoScrollState()
 }
 
-async function resumeAutoPage() {
-  autoPage.resume()
-  refreshAutoPageState()
-  if (autoPageChapterFailed) {
-    autoPageChapterFailed = false
-    await loadAutoPageChapter()
-    return
+async function resumeAutoScroll() {
+  autoScroll.resume()
+  // 加载失败时「继续」即重试当前方向；重试会先转 loading，成功后再自动恢复。
+  if (autoScroll.pausedReasons.includes('load-failed')) {
+    if (scrollAppendKind.value === 'failed') void retryScrollAppend()
+    else if (scrollPrependKind.value === 'failed') void retryScrollPrepend()
   }
+  refreshAutoScrollState()
   void ensureKeepAwake().acquire()
 }
 
-function stopAutoPage() {
-  autoPage.stop()
-  autoPageChapterFailed = false
-  autoPagePendingChapter = false
-  refreshAutoPageState()
+function stopAutoScroll() {
+  autoScroll.stop()
+  refreshAutoScrollState()
   releaseKeepAwake()
 }
 
-/** 章末续章：先加载，成功后才由 onReaderPageState 恢复计时。 */
-async function loadAutoPageChapter() {
-  if (view.value !== 'reader' || boundaryLoading.value) return
-  const target = chapters.value[chapterIndex.value + 1]
-  if (!target) {
-    autoPageChapterFailed = true
-    autoPage.failedChapter('没有下一章可续')
-    refreshAutoPageState()
-    releaseKeepAwake()
-    return
-  }
-  boundaryDirection.value = 1
-  boundaryLoading.value = true
-  try {
-    const ok = await openChapter(target, 0)
-    if (!ok) {
-      autoPageChapterFailed = true
-      autoPage.failedChapter('下一章加载失败，点「继续」重试')
-      releaseKeepAwake()
-    } else {
-      autoPagePendingChapter = true
-    }
-  } finally {
-    boundaryLoading.value = false
-    refreshAutoPageState()
-  }
+/** 设置面板上的开始/暂停按钮：与状态条保持一致，运行中再点即暂停。 */
+function toggleAutoScroll() {
+  if (autoScrollStatus.value === 'running') pauseAutoScroll()
+  else if (autoScrollStatus.value === 'paused') void resumeAutoScroll()
+  else void startAutoScroll()
 }
 
-function runAutoPageTick() {
-  if (view.value !== 'reader' || autoPage.status !== 'running') return
-  if (chrome.value || tocOpen.value || settingsOpen.value) return
-  const action = autoPage.tick()
-  if (action.kind === 'turn') {
-    readerRef.value?.goto?.(action.page)
-    refreshAutoPageState()
+/** 到点滚一屏；跨章由滚动窗口自行追加/回补，不重开会话也不换章。 */
+function runAutoScrollTick() {
+  if (!autoScrollAvailable() || autoScroll.status !== 'running') return
+  if (autoScrollAtBookEnd()) {
+    if (autoScroll.end()) {
+      refreshAutoScrollState()
+      showReaderHint(autoScroll.notice)
+      releaseKeepAwake()
+    }
     return
   }
-  if (action.kind === 'load-chapter') {
-    refreshAutoPageState()
-    void loadAutoPageChapter()
-    return
-  }
-  if (action.kind === 'book-end') {
-    refreshAutoPageState()
-    showReaderHint(action.message)
-    releaseKeepAwake()
-  }
+  if (autoScroll.tick().kind === 'scroll') readerRef.value?.next?.()
 }
 
 /**
@@ -1043,57 +1022,39 @@ async function onChapterBoundary(payload: { direction: 1 | -1 }) {
   }
   boundaryDirection.value = payload.direction
   boundaryLoading.value = true
-  autoPage.addPauseReason('loading')
-  refreshAutoPageState()
+  autoScroll.addPauseReason('loading')
+  refreshAutoScrollState()
   try {
     const page = payload.direction > 0 ? 0 : Number.MAX_SAFE_INTEGER
     const ok = await openChapter(target, page)
-    if (!ok) {
-      showReaderHint(payload.direction > 0 ? '下一章加载失败，请重试' : '上一章加载失败，请重试')
-      if (autoPage.status !== 'idle') {
-        autoPageChapterFailed = true
-        autoPage.failedChapter('相邻章节加载失败，点「继续」重试')
-      }
-    } else if (autoPage.status !== 'idle') {
-      autoPage.removePauseReason('loading')
-      autoPage.notifyTurn()
-    }
+    if (!ok) showReaderHint(payload.direction > 0 ? '下一章加载失败，请重试' : '上一章加载失败，请重试')
   } finally {
     boundaryLoading.value = false
-    refreshAutoPageState()
+    autoScroll.removePauseReason('loading')
+    refreshAutoScrollState()
   }
 }
 
-function onReaderTurnState(animating: boolean) {
-  if (animating) autoPage.addPauseReason('turn')
-  else autoPage.removePauseReason('turn')
-  refreshAutoPageState()
+/** 分页翻页动画状态；滚动阅读不触发，自动滚动无需理会。 */
+function onReaderTurnState(_animating: boolean) {
+  void _animating
 }
 
+/** 分页模式翻页回调：只记录总页数，供分页 UI 使用。 */
 function onReaderPageState(payload: { page: number; total: number }) {
   readerTotalPages.value = Math.max(0, payload.total)
-  syncAutoPagePosition(payload.page, payload.total)
-  if (autoPagePendingChapter) {
-    autoPagePendingChapter = false
-    autoPage.loadedChapter({ pages: payload.total })
-    autoPage.setPosition({ page: payload.page })
-    void ensureKeepAwake().acquire()
-  } else {
-    autoPage.notifyTurn()
-  }
-  refreshAutoPageState()
 }
 
-function setAutoPause(reason: 'menu' | 'toc' | 'settings' | 'hidden' | 'loading', active: boolean) {
-  if (active) autoPage.addPauseReason(reason)
-  else autoPage.removePauseReason(reason)
-  refreshAutoPageState()
+/** 任何非程序性滚动（手动或平滑下滚）都重置计时，避免紧接着再滚一屏。 */
+function onReaderScrollActivity() {
+  autoScroll.notifyManualScroll()
+  refreshAutoScrollState()
 }
 
 function onReaderVisibilityChange() {
   const hidden = document.hidden
   syncReadingTimer()
-  setAutoPause('hidden', hidden)
+  setAutoScrollPause('hidden', hidden)
   if (keepAwake) void keepAwake.visibilityChanged(!hidden)
   if (hidden) {
     // 切后台前把最后读到的段落落盘，回来才能存哪读哪。
@@ -1160,17 +1121,14 @@ function onReaderEscape(event: KeyboardEvent) {
 watch(
   [chrome, bookmarksOpen, notesOpen, readerSearchOpen, dictPanelOpen, underlineOpen],
   ([bar, bookmarks, notes, search, dict, underline]) => {
-    if (view.value === 'reader') setAutoPause('menu', Boolean(bar || bookmarks || notes || search || dict || underline))
+    if (view.value === 'reader') setAutoScrollPause('chrome', Boolean(bar || bookmarks || notes || search || dict || underline))
   },
 )
-watch(busy, (loading) => {
-  if (view.value === 'reader') setAutoPause('loading', loading)
-})
 watch(tocOpen, (open) => {
-  if (view.value === 'reader') setAutoPause('toc', open)
+  if (view.value === 'reader') setAutoScrollPause('toc', open)
 })
 watch(settingsOpen, (open) => {
-  if (view.value === 'reader') setAutoPause('settings', open)
+  if (view.value === 'reader') setAutoScrollPause('settings', open)
 })
 // 关闭浮层（Esc、✕、点遮罩）时把焦点还给触发按钮。
 watch(tocOpen, (open) => {
@@ -1195,8 +1153,8 @@ watch([tocOpen, bookmarksOpen, notesOpen, readerSearchOpen, underlineOpen, pendi
 watch(
   () => effectiveSettings.value.autoPageSeconds,
   (value) => {
-    autoPage.setSeconds(value)
-    refreshAutoPageState()
+    autoScroll.setSeconds(value)
+    refreshAutoScrollState()
   },
 )
 watch(
@@ -1240,7 +1198,7 @@ watch(
 watch(view, (next, prev) => {
   if (prev === 'reader' && next !== 'reader') {
     stopSpeech()
-    stopAutoPage()
+    stopAutoScroll()
     flushReaderProgress()
   }
 })
@@ -1549,6 +1507,13 @@ async function retryScrollPrepend(): Promise<void> {
 
 /** 滚动阅读（含段落模式）：这时位置只认段落锚点，不再写旧页码。 */
 const scrollReading = computed(() => isScrollReading(effectiveSettings.value.pageAnimation))
+
+// 滚动窗口追加/回补：加载中暂停、失败保持暂停；重试转 loading 时先摘失败，成功后再恢复计时。
+watch([scrollAppendKind, scrollPrependKind], ([next, prev]) => {
+  if (view.value !== 'reader') return
+  setAutoScrollPause('loading', next === 'loading' || prev === 'loading')
+  setAutoScrollPause('load-failed', next === 'failed' || prev === 'failed')
+})
 
 /** 全书可读章在目录里的下标，按阅读顺序。 */
 const scrollReadingOrder = computed(() =>
@@ -2390,7 +2355,7 @@ const BACKUP_IMPORT_SETTING_LABELS: Record<string, string> = {
   pageAnimation: '翻页动画',
   tapZones: '点击区域',
   menuItems: '菜单项',
-  autoPageSeconds: '自动翻页',
+  autoPageSeconds: '自动滚动',
   ttsVoice: '朗读音色',
   ttsRate: '朗读语速',
   ttsContinuous: '连续朗读',
@@ -3768,9 +3733,9 @@ onUnmounted(() => {
   stopSearchTimer()
   stopQrCamera()
   if (settingsPersistTimer) clearTimeout(settingsPersistTimer)
-  if (autoPageTimer) {
-    clearInterval(autoPageTimer)
-    autoPageTimer = undefined
+  if (autoScrollTimer) {
+    clearInterval(autoScrollTimer)
+    autoScrollTimer = undefined
   }
   if (autoTaskTimer) {
     clearInterval(autoTaskTimer)
@@ -5953,8 +5918,8 @@ async function openChapter(
   tocOpen.value = false
   bookmarksOpen.value = false
   closeReaderDict()
-  // 换章、换书停止朗读；自动翻页续章（keepSpeech）不打断其状态。
-  if (!options.keepSpeech) stopSpeech('', { keepAutoPage: autoPageStatus.value === 'running' })
+  // 换章、换书停止朗读；自动滚动续章（keepSpeech）不打断其状态。
+  if (!options.keepSpeech) stopSpeech('')
   busy.value = true
   chrome.value = false
   // 重试同一章时保留错误面板直到有结果；普通换章立即清掉上次的章节错误。
@@ -7194,9 +7159,9 @@ function startSpeech() {
     stopSpeech('本章没有可朗读的内容')
     return
   }
-  if (autoPageStatus.value !== 'idle') {
-    autoPage.addPauseReason('tts')
-    refreshAutoPageState()
+  if (autoScrollStatus.value !== 'idle') {
+    autoScroll.addPauseReason('tts')
+    refreshAutoScrollState()
   }
   void ensureKeepAwake().acquire()
   const reader = readerRef.value
@@ -7253,9 +7218,9 @@ function resumeSpeech() {
   if (speechStatus.value !== 'paused') return
   speechUserCancel = false
   speechNotice.value = ''
-  if (autoPageStatus.value === 'running') {
-    autoPage.addPauseReason('tts')
-    refreshAutoPageState()
+  if (autoScrollStatus.value === 'running') {
+    autoScroll.addPauseReason('tts')
+    refreshAutoScrollState()
   }
   if (speechEnginePlan.value.kind === 'http') {
     speechStatus.value = 'speaking'
@@ -7337,10 +7302,7 @@ function moveSpeechSegment(direction: -1 | 1) {
   speakCurrentSegment()
 }
 
-function stopSpeech(
-  notice = '',
-  options: { keepAutoPage?: boolean } = {},
-) {
+function stopSpeech(notice = '') {
   const wasActive = speechStatus.value !== 'idle' || speechLoading.value || speechCursor !== null
   speechUserCancel = true
   cancelSpeechUtterance()
@@ -7359,14 +7321,12 @@ function stopSpeech(
   speechSegmentTotal.value = 0
   speechChapterTitle.value = ''
   if (!wasActive) return
-  // 只处理「因朗读而暂停」的自动翻页：先补一个暂停原因再摘掉 tts，避免摘掉后自动重启；
-  // 自动翻页本来就在跑/暂停时不因停止朗读而改变它。
-  if (autoPage.pausedReasons.includes('tts')) {
-    if (!options.keepAutoPage) autoPage.pause()
-    autoPage.removePauseReason('tts')
-    refreshAutoPageState()
+  // 朗读结束只摘掉 tts 原因：自动滚动应从暂停处继续，用户自己的暂停不受影响。
+  if (autoScroll.pausedReasons.includes('tts')) {
+    autoScroll.removePauseReason('tts')
+    refreshAutoScrollState()
   }
-  if (autoPage.status !== 'running') releaseKeepAwake()
+  if (autoScroll.status !== 'running') releaseKeepAwake()
   // 停止朗读立即落一次阅读进度，不等 600ms 防抖
   flushReaderProgress()
   if (notice) showReaderHint(notice)
@@ -8409,8 +8369,8 @@ onMounted(async () => {
   window.addEventListener('pagehide', flushReaderProgress)
   loadSpeechVoices()
   window.speechSynthesis?.addEventListener?.('voiceschanged', loadSpeechVoices)
-  autoPage.setSeconds(effectiveSettings.value.autoPageSeconds)
-  if (!autoPageTimer) autoPageTimer = setInterval(runAutoPageTick, 250)
+  autoScroll.setSeconds(effectiveSettings.value.autoPageSeconds)
+  if (!autoScrollTimer) autoScrollTimer = setInterval(runAutoScrollTick, 250)
   try {
     const raw = localStorage.getItem(SEARCH_HISTORY_KEY)
     if (raw) {
@@ -10834,6 +10794,7 @@ onMounted(async () => {
             @prepend-retry="retryScrollPrepend"
             @chapter-boundary="onChapterBoundary"
             @turn-state="onReaderTurnState"
+            @scroll-activity="onReaderScrollActivity"
           />
           <PdfReader
             v-else-if="readerKind === 'pdf' && pdfOriginalUrl && !pdfError"
@@ -10961,7 +10922,7 @@ onMounted(async () => {
           v-if="speechStatus !== 'idle'"
           class="mo-auto-page"
           data-testid="speech-bar"
-          :style="autoPageStatus !== 'idle' ? 'bottom: 64px' : ''"
+          :style="autoScrollStatus !== 'idle' ? 'bottom: 64px' : ''"
         >
           <span class="mo-auto-page-label">朗读 · 第 {{ speechSegmentIndex + 1 }}/{{ speechSegmentTotal }} 段</span>
           <span class="mo-auto-page-notice">{{ speechNotice || speechChapterTitle }}</span>
@@ -11008,12 +10969,13 @@ onMounted(async () => {
           <button class="mo-btn tiny" data-testid="speech-stop" @click="stopSpeech()">关闭</button>
         </div>
 
-        <div v-if="autoPageStatus !== 'idle'" class="mo-auto-page" data-testid="auto-page-bar">
-          <span class="mo-auto-page-label">{{ autoPageLabel }}</span>
-          <span v-if="autoPageNotice" class="mo-auto-page-notice">{{ autoPageNotice }}</span>
-          <button v-if="autoPageStatus === 'running'" class="mo-btn tiny" data-testid="auto-page-pause" @click="pauseAutoPage">暂停</button>
-          <button v-else class="mo-btn tiny" data-testid="auto-page-resume" @click="resumeAutoPage">继续</button>
-          <button class="mo-btn tiny" data-testid="auto-page-stop" @click="stopAutoPage">停止</button>
+        <div v-if="autoScrollStatus !== 'idle'" class="mo-auto-page" data-testid="auto-page-bar">
+          <span class="mo-auto-page-label">{{ autoScrollLabel }}</span>
+          <span v-if="autoScrollStatus === 'paused' && autoScrollPauseLabel" class="mo-auto-page-notice">{{ autoScrollPauseLabel }}</span>
+          <span v-else-if="autoScrollNotice" class="mo-auto-page-notice">{{ autoScrollNotice }}</span>
+          <button v-if="autoScrollStatus === 'running'" class="mo-btn tiny" data-testid="auto-page-pause" @click="pauseAutoScroll">暂停</button>
+          <button v-else class="mo-btn tiny" data-testid="auto-page-resume" @click="resumeAutoScroll">继续</button>
+          <button class="mo-btn tiny" data-testid="auto-page-stop" @click="stopAutoScroll">停止</button>
         </div>
 
         <transition name="mo-fade">
@@ -11643,14 +11605,14 @@ onMounted(async () => {
                   <button class="mo-btn tiny" data-testid="menu-reset" @click="settings.menuItems = [...MENU_ITEMS.map((item) => item.key)]; settings.topMenuItems = TOP_MENU_ITEMS.map((item) => item.key); persistSettings()">恢复默认菜单</button>
                 </div>
                 <label class="mo-slider">
-                  <span>自动翻页</span>
+                  <span>自动滚动</span>
                   <input v-model.number="settings.autoPageSeconds" type="range" min="1" max="60" step="1" @input="schedulePersistSettings" />
                   <b>{{ settings.autoPageSeconds }} 秒</b>
                 </label>
                 <div class="mo-theme-row">
-                  <span>自动翻页</span>
-                  <button class="mo-btn tiny" data-testid="auto-page-start" :disabled="view !== 'reader' || readerKind !== 'text'" @click="startAutoPage">
-                    {{ autoPageStatus === 'idle' ? '开始' : autoPageStatus === 'running' ? '重新计时' : '继续' }}
+                  <span>自动滚动</span>
+                  <button class="mo-btn tiny" data-testid="auto-page-start" :disabled="!autoScrollAvailable()" @click="toggleAutoScroll">
+                    {{ autoScrollStatus === 'idle' ? '开始' : autoScrollStatus === 'running' ? '暂停' : '继续' }}
                   </button>
                 </div>
               </details>

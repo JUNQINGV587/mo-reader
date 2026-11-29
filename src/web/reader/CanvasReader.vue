@@ -194,6 +194,8 @@ const emit = defineEmits<{
   prependRetry: []
   /** 滚动模式视口顶部段落变化，宿主防抖落盘。 */
   anchor: [anchor: ParagraphAnchor]
+  /** 滚动模式发生非程序性滚动：自动滚动据此重置计时。 */
+  scrollActivity: []
   /** 翻页动画开始/结束，自动翻页据此暂停计时 */
   turnState: [animating: boolean]
 }>()
@@ -211,6 +213,7 @@ interface ScrollReaderApi {
   currentPageLines(): string[]
   currentAnchor(): ParagraphAnchor | null
   isAnimating(): boolean
+  atBottom(): boolean
 }
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -1387,6 +1390,10 @@ function onScrollSelect(selection: ReaderSelection) {
   emit('select', selection)
 }
 
+function onScrollActivity() {
+  emit('scrollActivity')
+}
+
 function onScrollAppendRequest(metrics: ScrollMetrics) {
   emit('appendRequest', metrics)
 }
@@ -1422,6 +1429,7 @@ defineExpose({
   currentPageRange,
   currentPageLines,
   isAnimating: () => animating,
+  atBottom: () => (scrollView.value ? (scrollRef.value?.atBottom() ?? false) : true),
 })
 </script>
 
@@ -1501,6 +1509,7 @@ defineExpose({
       @append-retry="onScrollAppendRetry"
       @prepend-request="onScrollPrependRequest"
       @prepend-retry="onScrollPrependRetry"
+      @scroll-activity="onScrollActivity"
     />
     <div
       v-if="loading && !scrollView"

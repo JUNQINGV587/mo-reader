@@ -177,6 +177,8 @@ const emit = defineEmits<{
   prependRetry: []
   /** 视口顶部段落变化：宿主防抖落盘，用于「存哪读哪」。 */
   anchor: [anchor: ParagraphAnchor]
+  /** 非程序性滚动（手动滚轮/触摸/键盘或平滑下滚）：宿主据此重置自动滚动计时。 */
+  scrollActivity: []
 }>()
 
 const SERIF = "'Noto Serif SC', 'Songti SC', 'Noto Sans SC', serif"
@@ -436,6 +438,7 @@ function onScroll() {
   if (scrollFrame) return
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
+    emit('scrollActivity')
     syncPage(false)
     maybeRequestAppend()
     maybeRequestPrepend()
@@ -1274,6 +1277,7 @@ defineExpose({
   currentPageLines,
   currentAnchor: () => visibleAnchor(),
   isAnimating: () => false,
+  atBottom,
 })
 </script>
 
