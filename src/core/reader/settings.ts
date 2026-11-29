@@ -221,7 +221,8 @@ export const READER_SETTING_GROUPS: SettingsGroup[] = [
 
 export const READER_ALIGNS: ReaderAlign[] = ['left', 'justify']
 
-export const READER_PAGE_ANIMATIONS: ReaderPageAnimation[] = ['none', 'cover', 'slide', 'simulate', 'scroll', 'paragraph']
+/** 只剩滚动与段落：旧值 none/cover/slide/simulate 读取时回落成 scroll。 */
+export const READER_PAGE_ANIMATIONS: ReaderPageAnimation[] = ['scroll', 'paragraph']
 
 export const SHELF_SKINS: ShelfSkin[] = ['grid', 'list']
 
@@ -239,7 +240,7 @@ export function defaultReaderSettings(): ReaderSettings {
     bold: false,
     titleMode: 0,
     titleSize: 4,
-    align: 'left',
+    align: 'justify',
     compressPunctuation: true,
     kinsoku: true,
     theme: 'light',
@@ -259,7 +260,7 @@ export function defaultReaderSettings(): ReaderSettings {
     comicContrast: 100,
     comicGrayscale: false,
     comicInkMode: false,
-    pageAnimation: 'cover',
+    pageAnimation: 'scroll',
     tapZones: [...DEFAULT_TAP_ZONES],
     menuItems: [...DEFAULT_MENU_ITEMS],
     topMenuItems: TOP_MENU_ITEMS.map((item) => item.key),

@@ -48,7 +48,7 @@ test('合法配置原样返回，不提示', () => {
 
 test('坏配置回落到默认九宫格', () => {
   const result = sanitizeTapZones([1, 2])
-  assert.deepEqual(result.zones, [2, 2, 1, 2, 0, 1, 2, 1, 2])
+  assert.deepEqual(result.zones, [-1, -1, -1, -1, 0, -1, -1, -1, -1])
   assert.equal(result.changed, false)
   const stray = sanitizeTapZones([99, -9, 1, 2, 0, 1, 2, 1, 2])
   assert.deepEqual(stray.zones, [-1, -1, 1, 2, 0, 1, 2, 1, 2])

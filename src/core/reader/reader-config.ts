@@ -59,8 +59,8 @@ export const presetPalette = (key: string): { bg: string; text: string } | null 
 export const tapActionLabel = (code: number): string =>
   TAP_ACTIONS.find((action) => action.code === code)?.label ?? '无'
 
-/** 九宫格默认：TL2 TC2 TR1 / ML2 MC0 MR1 / BL2 BC1 BR2（阅读 AppConfig 默认）。 */
-export const DEFAULT_TAP_ZONES: number[] = [2, 2, 1, 2, 0, 1, 2, 1, 2]
+/** 九宫格默认：只有中间呼出菜单，其余不动作（滚动阅读不再分上下页）。 */
+export const DEFAULT_TAP_ZONES: number[] = [-1, -1, -1, -1, 0, -1, -1, -1, -1]
 
 /** 仍然不开放的动作：同步进度按产品红线不做。 */
 export const HIDDEN_TAP_ACTION_CODES: readonly number[] = [12]
@@ -191,4 +191,5 @@ export const MENU_ITEMS: MenuItem[] = [
   { key: 'next', label: '下一章' },
 ]
 
-export const DEFAULT_MENU_ITEMS = MENU_ITEMS.map((item) => item.key)
+/** 底栏默认只放设置与目录；上下章交给滚动与目录。 */
+export const DEFAULT_MENU_ITEMS = ['settings', 'toc']

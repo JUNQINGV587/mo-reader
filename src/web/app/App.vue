@@ -11053,8 +11053,8 @@ onMounted(async () => {
                   <b>{{ settings.padding.bottom }}</b>
                 </label>
                 <div class="mo-theme-row">
-                  <span>翻页</span>
-                  <button v-for="item in [{ value: 'cover', label: '覆盖' }, { value: 'slide', label: '平移' }, { value: 'simulate', label: '仿真' }, { value: 'scroll', label: '滚动' }, { value: 'paragraph', label: '段落' }, { value: 'none', label: '无动画' }]" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" @click="settings.pageAnimation = item.value as any; persistSettings()">{{ item.label }}</button>
+                  <span>阅读</span>
+                  <button v-for="item in [{ value: 'scroll', label: '滚动' }, { value: 'paragraph', label: '段落' }]" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" data-testid="reading-mode" @click="settings.pageAnimation = item.value as any; persistSettings()">{{ item.label }}</button>
                 </div>
                 <div class="mo-theme-row mo-tip-row">
                   <span>页眉</span>
@@ -11184,14 +11184,7 @@ onMounted(async () => {
                   <span class="muted">点击区域与底栏</span>
                   <button class="mo-btn tiny" data-testid="settings-reset-operate" @click="resetSettingsSection('operate')">恢复本节默认</button>
                 </div>
-                <div class="mo-zone-grid">
-                  <div v-for="(zone, index) in settings.tapZones" :key="index" class="mo-zone-cell">
-                    <span>{{ TAP_ZONE_NAMES[index] }}</span>
-                    <select :value="zone" class="mo-select" @change="setTapZone(index, $event)">
-                      <option v-for="action in tapActionChoices" :key="action.code" :value="action.code">{{ action.label }}</option>
-                    </select>
-                  </div>
-                </div>
+                <p class="muted" data-testid="tap-zone-note">点正文中间呼出或收起菜单；滚动阅读不再分上下页。</p>
                 <div class="mo-theme-row mo-menu-row">
                   <span>底栏</span>
                   <div v-for="item in orderedBottomMenus" :key="item.key" class="mo-menu-order">
