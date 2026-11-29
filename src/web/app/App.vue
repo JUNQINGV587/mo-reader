@@ -1482,8 +1482,8 @@ async function refresh() {
     const [sourceResult, bookResult, groupResult, sourceGroupResult] = await Promise.all([
       call('listSources'),
       call('listBooks'),
-      call('listBookGroups'),
-      call('listSourceGroups'),
+      call('listBookGroups').catch(() => ({ groups: [] })),
+      call('listSourceGroups').catch(() => ({ groups: [] })),
     ])
     sources.value = sourceResult?.sources ?? []
     shelfBooks.value = bookResult?.books ?? []
