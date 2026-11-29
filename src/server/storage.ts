@@ -2,6 +2,7 @@ import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import { DEFAULT_MENU_ITEMS, DEFAULT_TAP_ZONES, MENU_ITEMS } from '../core/reader/reader-config.js'
 import { READER_ALIGNS, READER_PAGE_ANIMATIONS, SHELF_SKINS } from '../core/reader/settings.js'
+import { TTS_ENGINES } from '../core/reader/tts.js'
 
 /** 旧记录里的越界数字读时先夹到合法范围；类型不对则交给 zod 默认值。 */
 const clampNumber = (min: number, max: number, integer = false) => (value: unknown): number | undefined => {
@@ -217,8 +218,15 @@ export const ReaderDomain = defineDomain({
           )
           .default([]),
         autoPageSeconds: z.preprocess(clampNumber(1, 60, true), z.number().int().min(1).max(60).default(10)),
+        ttsEngine: z.preprocess(
+          pickEnum(TTS_ENGINES, 'system-default'),
+          z.enum(['system-default', 'system', 'http']).default('system-default'),
+        ),
         ttsVoice: z.string().max(400).default(''),
-        ttsRate: z.preprocess(clampNumber(0.5, 2), z.number().min(0.5).max(2).default(1)),
+        ttsHttpRuleId: z.string().max(40).default(''),
+        /** 规则内容由 normalizeTtsHttpRules 校验；这里只守住条数，坏数据读时丢弃。 */
+        ttsHttpRules: z.array(z.unknown()).max(8).default([]),
+        ttsRate: z.preprocess(clampNumber(0.1, 2), z.number().min(0.1).max(2).default(1)),
         ttsContinuous: z.preprocess(pickBoolean, z.boolean().default(true)),
         /** 媒体缓存配额（字节）；0 表示跟随环境变量或默认 50GB。 */
         mediaQuotaBytes: z.preprocess(
@@ -264,7 +272,10 @@ export const ReaderDomain = defineDomain({
       tapZones: DEFAULT_TAP_ZONES,
       menuItems: DEFAULT_MENU_ITEMS,
       autoPageSeconds: 10,
+      ttsEngine: 'system-default',
       ttsVoice: '',
+      ttsHttpRuleId: '',
+      ttsHttpRules: [],
       ttsRate: 1,
       ttsContinuous: true,
       replaceRules: [],

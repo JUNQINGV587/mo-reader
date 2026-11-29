@@ -248,3 +248,64 @@ export function speechBlockedMessage(availability: SpeechAvailability): string {
   return availability.voiceLangs.some((lang) => isChineseVoiceLang(lang)) ? '' : SPEECH_NO_VOICE_MESSAGE
 }
 
+
+export type SpeechStopMode = 'off' | 'minutes' | 'chapter'
+
+/** 定时器时钟；测试里注入假时钟，避免真等 N 分钟。 */
+export interface SpeechStopClock {
+  now(): number
+  setTimeout(callback: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+const defaultSpeechStopClock: SpeechStopClock = {
+  now: () => Date.now(),
+  setTimeout: (callback, ms) => setTimeout(callback, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+}
+
+/**
+ * 朗读定时停止（#164）：只负责「N 分钟后触发一次回调」。
+ * 「本章结束」不在这里计时，由调用方在 finishSpeechChapter 判断。
+ */
+export class SpeechStopTimer {
+  private handle: unknown = undefined
+  private deadline = 0
+  private readonly onExpire: () => void
+  private readonly clock: SpeechStopClock
+
+  constructor(onExpire: () => void, clock: SpeechStopClock = defaultSpeechStopClock) {
+    this.onExpire = onExpire
+    this.clock = clock
+  }
+
+  get active(): boolean {
+    return this.handle !== undefined
+  }
+
+  get remainingMs(): number {
+    if (!this.active) return 0
+    return Math.max(0, this.deadline - this.clock.now())
+  }
+
+  /** 从此刻起 N 分钟后停止；重复调用会重置计时。 */
+  start(minutes: number): void {
+    this.cancel()
+    const safeMinutes = Number.isFinite(minutes) ? Math.max(1, minutes) : 30
+    const ms = safeMinutes * 60_000
+    this.deadline = this.clock.now() + ms
+    this.handle = this.clock.setTimeout(() => {
+      this.handle = undefined
+      this.deadline = 0
+      this.onExpire()
+    }, ms)
+  }
+
+  cancel(): void {
+    if (this.handle !== undefined) {
+      this.clock.clearTimeout(this.handle)
+      this.handle = undefined
+    }
+    this.deadline = 0
+  }
+}

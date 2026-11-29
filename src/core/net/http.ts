@@ -29,6 +29,11 @@ export interface FetchResult {
 }
 
 export interface FetchBinaryOptions {
+  /** 默认 GET；TTS 等需要 POST 表单/JSON 的抓取用。 */
+  method?: 'GET' | 'POST';
+  body?: string;
+  /** 覆盖默认的图片 Accept；TTS 传 audio/*。 */
+  accept?: string;
   headers?: Record<string, string>;
   timeoutMs?: number;
   /** 响应体字节上限；超过立即中止读取，避免大文件占内存。 */
@@ -120,14 +125,16 @@ export async function fetchBinary(
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const headers: Record<string, string> = {
     'User-Agent': DEFAULT_UA,
-    Accept: 'image/*,*/*;q=0.5',
+    Accept: options.accept ?? 'image/*,*/*;q=0.5',
     ...options.headers,
   };
+  const method = options.method === 'POST' ? 'POST' : 'GET';
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
     const response = await fetch(url, {
-      method: 'GET',
+      method,
       headers,
+      body: method === 'POST' ? options.body : undefined,
       redirect: 'manual',
       signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
     });

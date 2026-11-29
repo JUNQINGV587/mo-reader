@@ -44,7 +44,10 @@ test('默认阅读设置与规格一致', () => {
   assert.equal(settings.tapZones.length, 9)
   assert.deepEqual(settings.menuItems, ['prev', 'settings', 'toc', 'next'])
   assert.equal(settings.autoPageSeconds, 10)
+  assert.equal(settings.ttsEngine, 'system-default')
   assert.equal(settings.ttsVoice, '')
+  assert.equal(settings.ttsHttpRuleId, '')
+  assert.deepEqual(settings.ttsHttpRules, [])
   assert.equal(settings.ttsRate, 1)
   assert.equal(settings.ttsContinuous, true)
   assert.deepEqual(settings.replaceRules, [])
@@ -123,7 +126,7 @@ test('数字越界钳到边界，缩进只取 0 或 2 字', () => {
   assert.equal(small.fontSize, 12)
   assert.equal(small.lineSpacing, 2.6)
   assert.equal(small.autoPageSeconds, 60)
-  assert.equal(small.ttsRate, 0.5)
+  assert.equal(small.ttsRate, 0.1)
   assert.equal(small.indent, 0)
 })
 
@@ -285,7 +288,10 @@ test('恢复本节默认不含自定义主题（页面分区也不清空主题�
   assert.equal('customThemes' in page, false)
   assert.equal(page.theme, 'light')
   const speak = defaultGroupSettings('speak')
-  assert.deepEqual(Object.keys(speak).sort(), ['ttsContinuous', 'ttsRate', 'ttsVoice'])
+  assert.deepEqual(
+    Object.keys(speak).sort(),
+    ['ttsContinuous', 'ttsEngine', 'ttsHttpRuleId', 'ttsRate', 'ttsVoice'],
+  )
 })
 
 test('书架皮肤默认网格，只认 grid/list，非法值回落', () => {
@@ -301,4 +307,48 @@ test('书架皮肤默认网格，只认 grid/list，非法值回落', () => {
   assert.equal(mergeReaderSettings({ shelfSkin: 'list' }, { shelfSkin: 'grid' }).shelfSkin, 'list')
   assert.deepEqual(diffReaderSettings({ shelfSkin: 'grid' }, { shelfSkin: 'list' }), { shelfSkin: 'list' })
   assert.deepEqual(diffReaderSettings({ shelfSkin: 'grid' }, { shelfSkin: 'grid' }), {})
+})
+
+test('朗读引擎与 HTTP 规则：全局保存、本书只覆盖引擎选择', async () => {
+  const {
+    mergeReaderSettings,
+    normalizeBookOverrides,
+    normalizeReaderSettings,
+    normalizeReaderSettingsPatch,
+  } = await import('../dist/core/reader/settings.js')
+  const rule = {
+    id: 'baidu',
+    name: '百度',
+    url: 'https://tsn.baidu.com/text2audio',
+    method: 'POST',
+    headers: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }],
+    bodyType: 'form',
+    body: 'tex={{text}}&tok={{token}}',
+    token: 'secret',
+    responseType: 'audio',
+    audioPath: '',
+    audioValue: 'base64',
+    mime: 'audio/mpeg',
+    enabled: true,
+  }
+  const global = normalizeReaderSettings({ ttsEngine: 'http', ttsHttpRuleId: 'baidu', ttsHttpRules: [rule], ttsRate: 1.5 })
+  assert.equal(global.ttsEngine, 'http')
+  assert.equal(global.ttsHttpRuleId, 'baidu')
+  assert.equal(global.ttsHttpRules.length, 1)
+  assert.equal(global.ttsHttpRules[0].token, 'secret')
+  assert.equal(global.ttsRate, 1.5)
+
+  // 引擎与规则 id 可以按书覆盖，规则本体是全局资产，不进入覆盖层
+  const overrides = normalizeBookOverrides({ ttsEngine: 'system', ttsHttpRuleId: '', ttsHttpRules: [rule], ttsRate: 0.5 })
+  assert.deepEqual(overrides, { ttsEngine: 'system', ttsHttpRuleId: '', ttsRate: 0.5 })
+  const merged = mergeReaderSettings(global, overrides)
+  assert.equal(merged.ttsEngine, 'system')
+  assert.equal(merged.ttsRate, 0.5)
+  assert.equal(merged.ttsHttpRules.length, 1, '换书后仍能读到全局规则')
+
+  // 非法引擎回落默认，语速只到 0.1
+  assert.equal(normalizeReaderSettings({ ttsEngine: 'magic' }).ttsEngine, 'system-default')
+  assert.equal(normalizeReaderSettings({ ttsRate: 0.01 }).ttsRate, 0.1)
+  assert.equal('ttsHttpRules' in normalizeReaderSettingsPatch({ ttsHttpRules: 'bad' }), false)
+  assert.equal(normalizeReaderSettingsPatch({ ttsHttpRules: [rule] }).ttsHttpRules.length, 1)
 })

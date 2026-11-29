@@ -11,14 +11,24 @@ import {
   buildSpeechPlan,
   classifySpeechError,
   segmentIndexForOffset,
-  speechBlockedMessage,
   speechErrorNotice,
   SpeechCursor,
+  SpeechStopTimer,
   SPEECH_NO_VOICE_MESSAGE,
   SPEECH_NOT_ALLOWED_NOTICE,
   SPEECH_UNSUPPORTED_MESSAGE,
   type SpeechPlan,
+  type SpeechStopMode,
 } from '../../core/reader/speech'
+import {
+  TTS_ENGINES,
+  TTS_ENGINE_LABELS,
+  normalizeTtsRate,
+  resolveTtsEngine,
+  ttsHttpRulePresets,
+  ttsRuleProblem,
+  type TtsHttpRule,
+} from '../../core/reader/tts'
 import { chapterForPdfPage, pdfPageOfChapterTitle } from '../../core/pdf-pages'
 import {
   DEFAULT_MENU_ITEMS,
@@ -566,7 +576,18 @@ const speechSegmentTotal = ref(0)
 const speechChapterTitle = ref('')
 const speechVoices = ref<SpeechSynthesisVoice[]>([])
 const speechVoicesLoaded = ref(false)
+/** 朗读定时：off / 15 / 30 / 60 分钟 / chapter（本章结束） */
+const speechStopChoice = ref<'off' | '15' | '30' | '60' | 'chapter'>('off')
+const speechStopMode = ref<SpeechStopMode>('off')
+/** HTTP 朗读最近一次失败原因；空表示没有失败，可重试 */
+const speechHttpFailed = ref(false)
+const speechHttpBusy = ref(false)
+const ttsTestNotice = ref('')
 let speechVoiceWaitTimer = 0
+let speechAudio: HTMLAudioElement | null = null
+/** 暂停时音频是否停在半句上：继续就 play()，否则重新合成当前段 */
+let speechAudioPaused = false
+const speechStopTimer = new SpeechStopTimer(() => stopSpeech('定时停止'))
 /** 搜索高亮：关键词命中的原文绝对范围（与朗读高亮分开，朗读优先） */
 const highlightText = ref<{ start: number; end: number } | null>(null)
 let speechPlan: SpeechPlan | null = null
@@ -906,10 +927,16 @@ watch(
   },
 )
 watch(
-  () => [effectiveSettings.value.ttsVoice, effectiveSettings.value.ttsRate],
+  () => [
+    effectiveSettings.value.ttsEngine,
+    effectiveSettings.value.ttsVoice,
+    effectiveSettings.value.ttsHttpRuleId,
+    effectiveSettings.value.ttsRate,
+  ],
   () => {
+    loadSpeechVoices()
     if (speechStatus.value === 'idle') return
-    // 立即按新音色/语速重念当前段；暂停中只作废旧 utterance，继续时重念
+    // 立即按新引擎/音色/语速重念当前段；暂停中只作废旧播放，继续时重念
     cancelSpeechUtterance()
     if (speechStatus.value === 'speaking') {
       speechBusyRetried = false
@@ -5200,14 +5227,20 @@ const chineseSpeechVoices = computed(() =>
   speechVoices.value.filter((voice) => voice.lang?.toLowerCase().startsWith('zh')),
 )
 
-/** 入口禁用原因；音色列表还没结论时为空，避免首屏误判，等过一次 voiceschanged 仍为空则禁用 */
-const speechBlockedReason = computed(() =>
-  speechBlockedMessage({
+/** 当前生效的朗读引擎；系统默认/系统引擎/HTTP 接口三选一 */
+const speechEnginePlan = computed(() =>
+  resolveTtsEngine(effectiveSettings.value, {
     supported: speechSupported.value,
     loaded: speechVoicesLoaded.value,
     voiceLangs: speechVoices.value.map((voice) => voice.lang),
   }),
 )
+
+/** 入口禁用原因；HTTP 引擎不依赖系统音色，缺规则/缺密钥时同样给可读原因 */
+const speechBlockedReason = computed(() => {
+  const plan = speechEnginePlan.value
+  return plan.kind === 'blocked' ? plan.message : ''
+})
 
 /** 进入阅读页时用一次提示说明朗读为什么不可用，不常驻挡住正文 */
 let speechBlockedNotified = false
@@ -5256,12 +5289,14 @@ function loadSpeechVoices() {
   }, SPEECH_VOICE_WAIT_MS)
 }
 
-function pickSpeechVoice(): SpeechSynthesisVoice | null {
+function pickSpeechVoice(mode: 'default' | 'voice' = 'voice'): SpeechSynthesisVoice | null {
   const voices = window.speechSynthesis?.getVoices?.() ?? []
-  const wanted = effectiveSettings.value.ttsVoice
-  if (wanted) {
-    const matched = voices.find((voice) => voice.voiceURI === wanted)
-    if (matched) return matched
+  if (mode === 'voice') {
+    const wanted = effectiveSettings.value.ttsVoice
+    if (wanted) {
+      const matched = voices.find((voice) => voice.voiceURI === wanted)
+      if (matched) return matched
+    }
   }
   return voices.find((voice) => voice.lang?.toLowerCase().startsWith('zh')) ?? null
 }
@@ -5272,9 +5307,7 @@ function syncSpeechSegment() {
 }
 
 function currentSpeechRate(): number {
-  const rate = Number(effectiveSettings.value.ttsRate)
-  if (!Number.isFinite(rate)) return 1
-  return Math.min(2, Math.max(0.5, rate))
+  return normalizeTtsRate(effectiveSettings.value.ttsRate)
 }
 
 /** 高亮越屏时静默切页（goto 会取消翻页动画），不做子串匹配 */
@@ -5299,10 +5332,52 @@ function cancelSpeechUtterance() {
     clearTimeout(speechResumeTimer)
     speechResumeTimer = undefined
   }
+  speechAudioPaused = false
+  if (speechAudio) {
+    try {
+      speechAudio.pause()
+      speechAudio.removeAttribute('src')
+      speechAudio.load()
+    } catch {
+      // 忽略：下一次播放会重新赋值
+    }
+  }
 }
 
-/** 念当前段从游标位置开始的剩余文本；boundary 用绝对偏移，不做子串匹配 */
+function speechAudioElement(): HTMLAudioElement {
+  if (!speechAudio) {
+    speechAudio = new Audio()
+    speechAudio.preload = 'auto'
+  }
+  return speechAudio
+}
+
+/** 服务端返回 { kind:'audio', mime, base64 } 或 { kind:'url', url } */
+function speechAudioSource(result: any, mimeFallback: string): string {
+  if (result?.kind === 'audio' && result.base64) {
+    return `data:${result.mime || mimeFallback || 'audio/mpeg'};base64,${result.base64}`
+  }
+  if (result?.kind === 'url' && result.url) return String(result.url)
+  throw new Error('语音接口没有返回音频')
+}
+
+/** 按当前引擎分派：系统朗读走 speechSynthesis，HTTP 走服务端代理 */
 function speakCurrentSegment() {
+  const plan = speechEnginePlan.value
+  if (plan.kind === 'blocked') {
+    speechStatus.value = 'paused'
+    speechNotice.value = plan.message
+    return
+  }
+  if (plan.kind === 'http') {
+    void speakHttpSegment(plan.rule)
+    return
+  }
+  speakSystemSegment(plan.mode)
+}
+
+/** 系统朗读：boundary 用绝对偏移，不做子串匹配；字符级高亮只在这里出现 */
+function speakSystemSegment(mode: 'default' | 'voice') {
   const cursor = speechCursor
   if (!cursor) return
   const synth = window.speechSynthesis
@@ -5319,7 +5394,7 @@ function speakCurrentSegment() {
   speechUserCancel = false
   const utterance = new SpeechSynthesisUtterance(text)
   speechUtterance = utterance
-  const voice = pickSpeechVoice()
+  const voice = pickSpeechVoice(mode)
   utterance.lang = voice?.lang || 'zh-CN'
   utterance.rate = currentSpeechRate()
   if (voice) utterance.voice = voice
@@ -5365,6 +5440,95 @@ function speakCurrentSegment() {
   synth.speak(utterance)
 }
 
+function failHttpSpeech(message: string) {
+  speechHttpBusy.value = false
+  speechHttpFailed.value = true
+  speechStatus.value = 'paused'
+  speechNotice.value = message || 'HTTP 朗读失败'
+  showReaderHint(message || 'HTTP 朗读失败')
+}
+
+/**
+ * HTTP 朗读：一段一请求，段级高亮（没有词级时间戳就不伪造字符级）。
+ * 服务端按已存规则请求并返回音频，前端不接触第三方地址与密钥。
+ */
+async function speakHttpSegment(rule: TtsHttpRule) {
+  const cursor = speechCursor
+  if (!cursor) return
+  const text = cursor.remainingText()
+  if (!text.trim()) {
+    advanceSpeechSegment()
+    return
+  }
+  const token = ++speechToken
+  speechUserCancel = false
+  speechHttpFailed.value = false
+  speechHttpBusy.value = true
+  speechNotice.value = '正在合成语音…'
+  try {
+    const result: any = await call('ttsSynthesize', {
+      ruleId: rule.id,
+      text,
+      rate: currentSpeechRate(),
+    })
+    if (token !== speechToken || !speechCursor) return
+    speechHttpBusy.value = false
+    const audio = speechAudioElement()
+    speechAudioPaused = false
+    audio.onended = () => {
+      if (token !== speechToken || speechStatus.value === 'idle') return
+      speechAudioPaused = false
+      speechHighlight.value = null
+      advanceSpeechSegment()
+    }
+    audio.onerror = () => {
+      if (token !== speechToken || speechStatus.value === 'idle') return
+      failHttpSpeech('音频播放失败，检查网络或接口返回格式')
+    }
+    const range = cursor.highlightRange()
+    speechHighlight.value = range
+    if (range) alignSpeechPage(range.start)
+    audio.src = speechAudioSource(result, rule.mime)
+    await audio.play()
+    if (token !== speechToken) {
+      audio.pause()
+      return
+    }
+    speechNotice.value = ''
+    speechStatus.value = 'speaking'
+  } catch (error) {
+    if (token !== speechToken) return
+    const name = (error as any)?.name
+    if (name === 'NotAllowedError') {
+      failHttpSpeech('浏览器拦住了自动播放，点「继续」重试')
+      return
+    }
+    failHttpSpeech(errorText(error))
+  }
+}
+
+/** HTTP 失败后的「重试」：从当前段重新合成 */
+function retryHttpSpeech() {
+  if (speechStatus.value === 'idle') return
+  speechHttpFailed.value = false
+  speechBusyRetried = false
+  speechNotAllowed = false
+  speechStatus.value = 'speaking'
+  speechNotice.value = ''
+  speakCurrentSegment()
+}
+
+/** HTTP 失败后的「改用系统」：写回当前作用域的引擎选择，再继续当前段 */
+function fallbackToSystemSpeech() {
+  settings.value.ttsEngine = 'system'
+  void persistSettings()
+  speechHttpFailed.value = false
+  speechStatus.value = 'speaking'
+  speechNotice.value = ''
+  loadSpeechVoices()
+  speakCurrentSegment()
+}
+
 /** 当前段念完：有下一段继续，否则走章末续章/停止 */
 function advanceSpeechSegment() {
   const cursor = speechCursor
@@ -5380,6 +5544,11 @@ function advanceSpeechSegment() {
 
 /** 章末：连续朗读开则加载下一章并从标题后第一段继续，否则停在章末 */
 async function finishSpeechChapter() {
+  // 「本章结束」：到章末就停，不自动进下一章（优先级高于连续朗读）
+  if (speechStopMode.value === 'chapter') {
+    stopSpeech('已到本章结束')
+    return
+  }
   const hasNext = chapterIndex.value >= 0 && chapterIndex.value < chapters.value.length - 1
   if (!effectiveSettings.value.ttsContinuous) {
     stopSpeech()
@@ -5426,19 +5595,17 @@ async function finishSpeechChapter() {
 }
 
 function startSpeech() {
-  if (!speechSupported.value) {
-    showReaderHint(SPEECH_UNSUPPORTED_MESSAGE)
-    return
-  }
   if (view.value !== 'reader' || readerKind.value !== 'text') return
   loadSpeechVoices()
-  const reason = speechBlockedReason.value
-  if (reason) {
+  const engine = speechEnginePlan.value
+  if (engine.kind === 'blocked') {
     speechVoicesLoaded.value = true
-    showReaderHint(reason)
+    showReaderHint(engine.message)
     return
   }
-  if (!pickSpeechVoice()) {
+  // 系统朗读需要有中文音色；HTTP 引擎不依赖系统音色。
+  // 音色列表还没回来时也先提示，避免拿默认（可能是英文）音色念中文。
+  if (engine.kind === 'system' && !pickSpeechVoice(engine.mode)) {
     speechVoicesLoaded.value = true
     showReaderHint(SPEECH_NO_VOICE_MESSAGE)
     return
@@ -5451,6 +5618,8 @@ function startSpeech() {
   speechBusyRetried = false
   speechUserCancel = false
   speechNotAllowed = false
+  speechHttpFailed.value = false
+  speechHttpBusy.value = false
   speechPlan = buildSpeechPlan(readerTitle.value, replacedContent.value)
   speechCursor = new SpeechCursor(speechPlan)
   speechChapterTitle.value = readerTitle.value
@@ -5486,8 +5655,6 @@ function startSpeech() {
 
 function pauseSpeech() {
   if (speechStatus.value !== 'speaking') return
-  const synth = window.speechSynthesis
-  if (!synth) return
   speechUserCancel = true
   speechStatus.value = 'paused'
   speechNotice.value = '已暂停'
@@ -5495,6 +5662,18 @@ function pauseSpeech() {
     clearTimeout(speechResumeTimer)
     speechResumeTimer = undefined
   }
+  if (speechEnginePlan.value.kind === 'http') {
+    // 在途请求作废，避免暂停后音频突然出声；恢复时重新合成当前段
+    if (speechHttpBusy.value) {
+      speechHttpBusy.value = false
+      speechToken += 1
+    }
+    speechAudioPaused = Boolean(speechAudio && !speechAudio.paused)
+    speechAudio?.pause()
+    return
+  }
+  const synth = window.speechSynthesis
+  if (!synth) return
   try {
     synth.pause()
   } catch {
@@ -5502,17 +5681,32 @@ function pauseSpeech() {
   }
 }
 
-/** 继续：400ms 内没恢复 speaking 就取消当前 utterance，从最后 boundary 偏移重读该段 */
+/** 继续：系统朗读 400ms 内没恢复 speaking 就重念该段；HTTP 朗读接着放或重新合成 */
 function resumeSpeech() {
   if (speechStatus.value !== 'paused') return
-  const synth = window.speechSynthesis
-  if (!synth) return
   speechUserCancel = false
   speechNotice.value = ''
   if (autoPageStatus.value === 'running') {
     autoPage.addPauseReason('tts')
     refreshAutoPageState()
   }
+  if (speechEnginePlan.value.kind === 'http') {
+    speechStatus.value = 'speaking'
+    if (speechAudioPaused && speechAudio?.src && !speechHttpFailed.value) {
+      speechAudioPaused = false
+      const audio = speechAudio
+      void audio.play().catch(() => {
+        if (speechStatus.value === 'speaking') retryHttpSpeech()
+      })
+      return
+    }
+    speechAudioPaused = false
+    speechHttpFailed.value = false
+    speakCurrentSegment()
+    return
+  }
+  const synth = window.speechSynthesis
+  if (!synth) return
   if (!speechUtterance || speechNotAllowed) {
     speechNotAllowed = false
     speechBusyRetried = false
@@ -5584,6 +5778,11 @@ function stopSpeech(
   speechLoading.value = false
   speechHighlight.value = null
   speechNotice.value = ''
+  speechHttpBusy.value = false
+  speechHttpFailed.value = false
+  speechStopTimer.cancel()
+  speechStopMode.value = 'off'
+  speechStopChoice.value = 'off'
   speechCursor = null
   speechPlan = null
   speechSegmentIndex.value = 0
@@ -5620,6 +5819,93 @@ function flushReaderProgress() {
     chapterUrl: currentChapter.value.url,
     position,
   }).catch(() => undefined)
+}
+
+/** 定时停止：分钟档交给 SpeechStopTimer，「本章结束」由 finishSpeechChapter 判断 */
+function applySpeechStopChoice() {
+  speechStopTimer.cancel()
+  speechStopMode.value = 'off'
+  const choice = speechStopChoice.value
+  if (choice === 'chapter') {
+    speechStopMode.value = 'chapter'
+    showReaderHint('本章读完后停止')
+    return
+  }
+  if (choice === 'off') {
+    showReaderHint('定时停止已关闭')
+    return
+  }
+  const minutes = Number(choice)
+  speechStopMode.value = 'minutes'
+  speechStopTimer.start(minutes)
+  showReaderHint(`${minutes} 分钟后停止朗读`)
+}
+
+/** 加一条内置 HTTP 规则（百度/阿里云），用户只需再填密钥 */
+function addTtsPreset(presetId: 'baidu' | 'aliyun') {
+  const preset = ttsHttpRulePresets().find((item) => item.id === presetId)
+  if (!preset) return
+  const used = new Set(settings.value.ttsHttpRules.map((item) => item.id))
+  let id = preset.id
+  let index = 2
+  while (used.has(id)) {
+    id = `${preset.id}-${index}`
+    index += 1
+  }
+  settings.value.ttsHttpRules = [
+    ...settings.value.ttsHttpRules,
+    { ...preset, id, name: index > 2 ? `${preset.name} ${index - 1}` : preset.name },
+  ]
+  settings.value.ttsHttpRuleId = id
+  settings.value.ttsEngine = 'http'
+  void persistSettings()
+}
+
+function removeTtsRule(id: string) {
+  settings.value.ttsHttpRules = settings.value.ttsHttpRules.filter((item) => item.id !== id)
+  if (settings.value.ttsHttpRuleId === id) {
+    settings.value.ttsHttpRuleId = settings.value.ttsHttpRules[0]?.id ?? ''
+  }
+  void persistSettings()
+}
+
+/** 请求头按「一行一个 Name: value」编辑，比手写 JSON 少出错 */
+function updateTtsRuleHeaders(rule: TtsHttpRule, event: Event) {
+  const text = (event.target as HTMLTextAreaElement).value
+  rule.headers = text
+    .split('\n')
+    .map((line) => {
+      const index = line.indexOf(':')
+      if (index <= 0) return null
+      return { name: line.slice(0, index).trim(), value: line.slice(index + 1).trim() }
+    })
+    .filter((item): item is { name: string; value: string } => Boolean(item?.name))
+  void persistSettings()
+}
+
+/** 测试按钮：先落库（服务端读已存规则），再合成一句并试播 */
+async function testTtsHttpRule(rule: TtsHttpRule) {
+  if (speechStatus.value !== 'idle') {
+    ttsTestNotice.value = '先停止朗读再测试'
+    return
+  }
+  ttsTestNotice.value = '正在测试…'
+  try {
+    await persistSettings()
+    const result: any = await call('ttsSynthesize', { ruleId: rule.id, text: '这是一段朗读测试。', rate: 1 })
+    const audio = speechAudioElement()
+    audio.onended = () => {
+      ttsTestNotice.value = '测试成功：已听到声音'
+    }
+    audio.onerror = () => {
+      ttsTestNotice.value = '接口返回的音频无法播放'
+    }
+    audio.src = speechAudioSource(result, rule.mime)
+    await audio.play()
+    ttsTestNotice.value = '测试成功'
+  } catch (error) {
+    ttsTestNotice.value = errorText(error)
+  }
 }
 
 function showReaderHint(text: string) {
@@ -8274,9 +8560,34 @@ onMounted(async () => {
         >
           <span class="mo-auto-page-label">朗读 · 第 {{ speechSegmentIndex + 1 }}/{{ speechSegmentTotal }} 段</span>
           <span class="mo-auto-page-notice">{{ speechNotice || speechChapterTitle }}</span>
+          <select
+            v-model="speechStopChoice"
+            class="mo-select mo-speech-stop"
+            data-testid="speech-stop-choice"
+            aria-label="定时停止"
+            @change="applySpeechStopChoice"
+          >
+            <option value="off">不定时</option>
+            <option value="15">15 分钟</option>
+            <option value="30">30 分钟</option>
+            <option value="60">60 分钟</option>
+            <option value="chapter">本章结束</option>
+          </select>
           <button class="mo-btn tiny" data-testid="speech-prev" @click="moveSpeechSegment(-1)">上一段</button>
           <button class="mo-btn tiny" data-testid="speech-play" @click="toggleSpeechPlay">{{ speechStatus === 'speaking' ? '暂停' : '继续' }}</button>
           <button class="mo-btn tiny" data-testid="speech-next" @click="moveSpeechSegment(1)">下一段</button>
+          <button
+            v-if="speechHttpFailed"
+            class="mo-btn tiny"
+            data-testid="speech-retry"
+            @click="retryHttpSpeech"
+          >重试</button>
+          <button
+            v-if="speechHttpFailed && speechSupported"
+            class="mo-btn tiny"
+            data-testid="speech-use-system"
+            @click="fallbackToSystemSpeech"
+          >改用系统</button>
           <button class="mo-btn tiny" data-testid="speech-stop" @click="stopSpeech()">关闭</button>
         </div>
 
@@ -8758,9 +9069,15 @@ onMounted(async () => {
                   <button class="mo-btn tiny" data-testid="settings-reset-speak" @click="resetSettingsSection('speak')">恢复本节默认</button>
                 </div>
                 <label class="mo-theme-row">
+                  <span>引擎</span>
+                  <select v-model="settings.ttsEngine" class="mo-select" data-testid="tts-engine" @change="persistSettings">
+                    <option v-for="engine in TTS_ENGINES" :key="engine" :value="engine">{{ TTS_ENGINE_LABELS[engine] }}</option>
+                  </select>
+                </label>
+                <label v-if="settings.ttsEngine === 'system'" class="mo-theme-row">
                   <span>音色</span>
                   <select v-model="settings.ttsVoice" class="mo-select" @change="persistSettings">
-                    <option value="">系统默认</option>
+                    <option value="">自动选中文音色</option>
                     <option
                       v-for="voice in (chineseSpeechVoices.length ? chineseSpeechVoices : speechVoices)"
                       :key="voice.voiceURI"
@@ -8768,11 +9085,83 @@ onMounted(async () => {
                     >{{ voice.name }}（{{ voice.lang }}）</option>
                   </select>
                 </label>
-                <p v-if="speechVoices.length === 0" class="muted">音色列表加载中…</p>
-                <p v-else-if="speechBlockedReason" class="muted">{{ speechBlockedReason }}</p>
+                <p v-if="settings.ttsEngine !== 'http' && speechVoices.length === 0" class="muted">音色列表加载中…</p>
+                <p v-else-if="settings.ttsEngine !== 'http' && speechBlockedReason" class="muted">{{ speechBlockedReason }}</p>
+
+                <template v-if="settings.ttsEngine === 'http'">
+                  <label class="mo-theme-row">
+                    <span>规则</span>
+                    <select v-model="settings.ttsHttpRuleId" class="mo-select" data-testid="tts-rule-select" @change="persistSettings">
+                      <option value="">请选择</option>
+                      <option v-for="rule in settings.ttsHttpRules" :key="rule.id" :value="rule.id">{{ rule.name || rule.id }}</option>
+                    </select>
+                  </label>
+                  <div v-if="settingsScope !== 'book'" class="mo-theme-row">
+                    <button class="mo-btn" data-testid="tts-add-baidu" @click="addTtsPreset('baidu')">加百度</button>
+                    <button class="mo-btn" data-testid="tts-add-aliyun" @click="addTtsPreset('aliyun')">加阿里云</button>
+                  </div>
+                  <p v-if="settingsScope === 'book'" class="mo-settings-tip">
+                    引擎按书覆盖，HTTP 规则与密钥是全局资产。
+                    <button class="mo-btn tiny" @click="persistSettings().then(() => switchSettingsScope('global'))">编辑规则</button>
+                  </p>
+                  <p v-if="speechBlockedReason" class="muted">{{ speechBlockedReason }}</p>
+                  <template v-if="settingsScope !== 'book'">
+                    <div v-for="rule in settings.ttsHttpRules" :key="rule.id" class="mo-tts-rule" :data-testid="`tts-rule-${rule.id}`">
+                      <div class="mo-theme-row">
+                        <input v-model="rule.name" class="mo-input" placeholder="规则名称" maxlength="40" @change="persistSettings" />
+                        <label class="mo-switch"><input v-model="rule.enabled" type="checkbox" @change="persistSettings" />启用</label>
+                        <button class="mo-icon-btn" aria-label="删除规则" @click="removeTtsRule(rule.id)">✕</button>
+                      </div>
+                      <input v-model="rule.url" class="mo-input" placeholder="请求地址 https://…" maxlength="500" @change="persistSettings" />
+                      <div class="mo-theme-row">
+                        <select v-model="rule.method" class="mo-select" @change="persistSettings">
+                          <option value="POST">POST</option>
+                          <option value="GET">GET</option>
+                        </select>
+                        <select v-model="rule.bodyType" class="mo-select" @change="persistSettings">
+                          <option value="form">表单</option>
+                          <option value="json">JSON</option>
+                        </select>
+                        <select v-model="rule.responseType" class="mo-select" @change="persistSettings">
+                          <option value="audio">直接音频</option>
+                          <option value="json">JSON</option>
+                        </select>
+                      </div>
+                      <input v-model="rule.token" class="mo-input" type="password" placeholder="密钥 / token（只存本机）" @change="persistSettings" />
+                      <textarea
+                        :value="rule.headers.map((header) => `${header.name}: ${header.value}`).join('\n')"
+                        class="mo-input"
+                        rows="2"
+                        placeholder="请求头，一行一个 Name: value"
+                        @change="updateTtsRuleHeaders(rule, $event)"
+                      ></textarea>
+                      <textarea
+                        v-model="rule.body"
+                        class="mo-input"
+                        rows="3"
+                        placeholder="请求体模板，可用 text、token、spd、speechRate"
+                        @change="persistSettings"
+                      ></textarea>
+                      <div v-if="rule.responseType === 'json'" class="mo-theme-row">
+                        <input v-model="rule.audioPath" class="mo-input" placeholder="取值路径 data.audio" @change="persistSettings" />
+                        <select v-model="rule.audioValue" class="mo-select" @change="persistSettings">
+                          <option value="base64">base64</option>
+                          <option value="url">音频地址</option>
+                        </select>
+                      </div>
+                      <div class="mo-theme-row">
+                        <input v-model="rule.mime" class="mo-input" placeholder="audio/mpeg" @change="persistSettings" />
+                        <button class="mo-btn tiny" :disabled="speechStatus !== 'idle'" @click="testTtsHttpRule(rule)">测试</button>
+                      </div>
+                      <p v-if="ttsRuleProblem(rule)" class="muted">{{ ttsRuleProblem(rule) }}</p>
+                    </div>
+                  </template>
+                  <p v-if="ttsTestNotice" class="muted" data-testid="tts-test-notice">{{ ttsTestNotice }}</p>
+                </template>
+
                 <label class="mo-slider">
                   <span>语速</span>
-                  <input v-model.number="settings.ttsRate" type="range" min="0.5" max="2" step="0.1" @input="schedulePersistSettings" />
+                  <input v-model.number="settings.ttsRate" type="range" min="0.1" max="2" step="0.1" @input="schedulePersistSettings" />
                   <b>{{ settings.ttsRate.toFixed(1) }}×</b>
                 </label>
                 <label class="mo-switch"><input v-model="settings.ttsContinuous" type="checkbox" @change="persistSettings" />连续朗读</label>
@@ -10566,7 +10955,10 @@ textarea {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 8px;
+  max-width: min(94vw, 760px);
   padding: 6px 10px;
   border-radius: 999px;
   background: rgba(20, 21, 24, 0.86);
@@ -10584,6 +10976,11 @@ textarea {
 .mo-auto-page .mo-btn.tiny {
   padding: 2px 8px;
   font-size: 12px;
+}
+.mo-auto-page .mo-speech-stop {
+  font-size: 12px;
+  padding: 2px 4px;
+  min-height: 0;
 }
 
 /* 阅读页 */
@@ -11238,6 +11635,16 @@ textarea {
 .mo-replace-rule .mo-input {
   flex: 1;
   min-width: 120px;
+}
+.mo-tts-rule {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-top: 1px dashed rgba(148, 152, 160, 0.28);
+}
+.mo-tts-rule .mo-input {
+  min-width: 0;
 }
 
 .mo-bookmarks {

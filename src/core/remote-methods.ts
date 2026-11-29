@@ -83,6 +83,7 @@ export const REMOTE_METHODS = Object.freeze([
   'getRssArticles',
   'getSettings',
   'saveSettings',
+  'ttsSynthesize',
   'resetBookSettings',
   'resetSettingsGroup',
   'getStorageUsage',

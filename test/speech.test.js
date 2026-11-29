@@ -170,3 +170,46 @@ test('中文音色判定只看语言标签前缀', () => {
   assert.equal(isChineseVoiceLang(undefined), false)
 })
 
+
+test('定时停止：到点只触发一次，重复开始会重置', async () => {
+  const { SpeechStopTimer } = await import('../dist/core/reader/speech.js')
+  let now = 1_000
+  let nextId = 1
+  const timers = new Map()
+  const clock = {
+    now: () => now,
+    setTimeout: (callback, ms) => {
+      const id = nextId++
+      timers.set(id, { callback, at: now + ms })
+      return id
+    },
+    clearTimeout: (id) => timers.delete(id),
+  }
+  let fired = 0
+  const timer = new SpeechStopTimer(() => { fired += 1 }, clock)
+  assert.equal(timer.active, false)
+  timer.start(15)
+  assert.equal(timer.active, true)
+  assert.equal(timer.remainingMs, 15 * 60_000)
+  assert.equal(timers.size, 1)
+
+  // 重置：旧计时被取消，只剩一个新的
+  now += 60_000
+  timer.start(30)
+  assert.equal(timers.size, 1)
+  assert.equal(timer.remainingMs, 30 * 60_000)
+
+  const [, entry] = [...timers.entries()][0]
+  now = entry.at
+  timers.clear()
+  entry.callback()
+  assert.equal(fired, 1)
+  assert.equal(timer.active, false)
+  assert.equal(timer.remainingMs, 0)
+
+  // 取消后不再触发
+  timer.start(5)
+  timer.cancel()
+  assert.equal(timers.size, 0)
+  assert.equal(fired, 1)
+})

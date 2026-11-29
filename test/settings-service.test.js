@@ -256,3 +256,60 @@ test('书架皮肤在存储 schema 上只接受 grid/list', async () => {
   assert.equal(schema.parse({}).shelfSkin, 'grid')
   assert.equal(ReaderDomain.global.initial.shelfSkin, 'grid')
 })
+
+const validTtsRule = {
+  id: 'baidu',
+  name: '百度',
+  url: 'https://tsn.baidu.com/text2audio',
+  method: 'POST',
+  headers: [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }],
+  bodyType: 'form',
+  body: 'tex={{text}}&tok={{token}}',
+  token: 'secret',
+  responseType: 'audio',
+  audioPath: '',
+  audioValue: 'base64',
+  mime: 'audio/mpeg',
+  enabled: true,
+}
+
+test('保存 HTTP 朗读规则：坏规则报错不落库，好规则全局保存', async () => {
+  const { service, getStored } = await makeService({ theme: 'system' })
+  await assert.rejects(
+    service.saveSettings({ settings: { ttsHttpRules: [{ ...validTtsRule, url: 'ftp://x/y' }] } }),
+    /http\/https/,
+  )
+  const saved = await service.saveSettings({
+    settings: { ttsEngine: 'http', ttsHttpRuleId: 'baidu', ttsHttpRules: [validTtsRule] },
+  })
+  assert.equal(saved.settings.ttsEngine, 'http')
+  assert.equal(saved.settings.ttsHttpRules[0].token, 'secret')
+  assert.equal(getStored().ttsHttpRuleId, 'baidu')
+})
+
+test('本书保存只覆盖引擎选择，规则本体仍用全局的', async () => {
+  const { service, readConfigs } = await makeService({ theme: 'system' })
+  await service.saveSettings({ settings: { ttsHttpRules: [validTtsRule] } })
+  const book = await service.saveSettings({
+    bookId: 'b1',
+    settings: { ttsEngine: 'system', ttsHttpRules: [{ ...validTtsRule, id: 'hijack', token: '' }] },
+  })
+  assert.equal(book.settings.ttsEngine, 'system')
+  assert.equal(book.settings.ttsHttpRules[0].id, 'baidu')
+  assert.equal('ttsHttpRules' in readConfigs.get('b1'), false)
+  assert.equal(readConfigs.get('b1').ttsEngine, 'system')
+})
+
+test('HTTP 合成入口拒绝缺规则、停用规则和缺密钥，不发网络请求', async () => {
+  const { service } = await makeService({ theme: 'system' })
+  await assert.rejects(service.ttsSynthesize({ ruleId: 'nope', text: '你好' }), /规则不存在/)
+  await service.saveSettings({
+    settings: { ttsHttpRules: [{ ...validTtsRule, enabled: false }] },
+  })
+  await assert.rejects(service.ttsSynthesize({ ruleId: 'baidu', text: '你好' }), /停用/)
+  await service.saveSettings({
+    settings: { ttsHttpRules: [{ ...validTtsRule, token: '' }] },
+  })
+  await assert.rejects(service.ttsSynthesize({ ruleId: 'baidu', text: '你好' }), /密钥/)
+  await assert.rejects(service.ttsSynthesize({ ruleId: 'baidu' }), /缺少参数 text/)
+})

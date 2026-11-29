@@ -13,6 +13,12 @@ import {
   type ReaderPreset,
 } from './reader-config.js'
 import { createCustomTheme, isKnownTheme, type CustomTheme } from './theme.js'
+import {
+  TTS_ENGINES,
+  normalizeTtsHttpRules,
+  type TtsEngine,
+  type TtsHttpRule,
+} from './tts.js'
 
 export type ReaderAlign = 'left' | 'justify'
 
@@ -64,7 +70,12 @@ export interface ReaderSettings {
   tapZones: number[]
   menuItems: string[]
   autoPageSeconds: number
+  ttsEngine: TtsEngine
   ttsVoice: string
+  /** 选中的 HTTP 朗读规则 id；空表示还没选 */
+  ttsHttpRuleId: string
+  /** HTTP 朗读规则（含密钥）；只保存在全局层 */
+  ttsHttpRules: TtsHttpRule[]
   ttsRate: number
   ttsContinuous: boolean
   replaceRules: ReaderReplaceRule[]
@@ -80,13 +91,13 @@ export const BOOK_OVERRIDE_FIELDS = [
   'paragraphSpacing', 'indent', 'bold', 'titleMode', 'titleSize', 'align',
   'compressPunctuation', 'kinsoku', 'theme', 'padding', 'headerMode', 'footerMode',
   'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode', 'pageAnimation',
-  'tapZones', 'menuItems', 'autoPageSeconds', 'ttsVoice', 'ttsRate',
+  'tapZones', 'menuItems', 'autoPageSeconds', 'ttsEngine', 'ttsVoice', 'ttsHttpRuleId', 'ttsRate',
   'ttsContinuous', 'replaceRules',
 ] as const satisfies readonly (keyof ReaderSettings)[]
 
 export const READER_SETTING_FIELDS = [
   ...BOOK_OVERRIDE_FIELDS,
-  'customThemes', 'mediaQuotaBytes', 'shelfSkin',
+  'customThemes', 'ttsHttpRules', 'mediaQuotaBytes', 'shelfSkin',
 ] as const satisfies readonly (keyof ReaderSettings)[]
 
 export type SettingsGroupKey = 'layout' | 'page' | 'operate' | 'speak' | 'replace'
@@ -117,7 +128,11 @@ export const READER_SETTING_GROUPS: SettingsGroup[] = [
     ],
   },
   { key: 'operate', label: '操作', fields: ['tapZones', 'menuItems', 'autoPageSeconds'] },
-  { key: 'speak', label: '朗读', fields: ['ttsVoice', 'ttsRate', 'ttsContinuous'] },
+  {
+    key: 'speak',
+    label: '朗读',
+    fields: ['ttsEngine', 'ttsVoice', 'ttsHttpRuleId', 'ttsRate', 'ttsContinuous'],
+  },
   { key: 'replace', label: '替换', fields: ['replaceRules'] },
 ]
 
@@ -157,7 +172,10 @@ export function defaultReaderSettings(): ReaderSettings {
     tapZones: [...DEFAULT_TAP_ZONES],
     menuItems: [...DEFAULT_MENU_ITEMS],
     autoPageSeconds: 10,
+    ttsEngine: 'system-default',
     ttsVoice: '',
+    ttsHttpRuleId: '',
+    ttsHttpRules: [],
     ttsRate: 1,
     ttsContinuous: true,
     replaceRules: [],
@@ -336,8 +354,11 @@ export function normalizeReaderSettings(
     tapZones: normalizeTapZones(source.tapZones, defaults.tapZones),
     menuItems: normalizeMenuItems(source.menuItems, defaults.menuItems),
     autoPageSeconds: clampInt(source.autoPageSeconds, 1, 60, defaults.autoPageSeconds),
+    ttsEngine: enumOr(source.ttsEngine, TTS_ENGINES, defaults.ttsEngine),
     ttsVoice: stringOr(source.ttsVoice, defaults.ttsVoice, 400),
-    ttsRate: clampStep(source.ttsRate, 0.5, 2, 0.1, defaults.ttsRate),
+    ttsHttpRuleId: stringOr(source.ttsHttpRuleId, defaults.ttsHttpRuleId, 40),
+    ttsHttpRules: normalizeTtsHttpRules(source.ttsHttpRules),
+    ttsRate: clampStep(source.ttsRate, 0.1, 2, 0.1, defaults.ttsRate),
     ttsContinuous: boolOr(source.ttsContinuous, defaults.ttsContinuous),
     replaceRules: normalizeReplaceRules(source.replaceRules),
     mediaQuotaBytes: clampInt(source.mediaQuotaBytes, 0, Number.MAX_SAFE_INTEGER, defaults.mediaQuotaBytes),
@@ -346,7 +367,7 @@ export function normalizeReaderSettings(
   return withUnknownFields(settings, source, READER_SETTING_FIELDS)
 }
 
-const STRING_SETTING_FIELDS = ['fontId', 'fontFamily', 'theme', 'ttsVoice']
+const STRING_SETTING_FIELDS = ['fontId', 'fontFamily', 'theme', 'ttsVoice', 'ttsHttpRuleId']
 const BOOLEAN_SETTING_FIELDS = [
   'bold', 'compressPunctuation', 'kinsoku', 'showHeaderLine', 'showFooterLine',
   'dualColumn', 'inkMode', 'ttsContinuous',
@@ -359,6 +380,7 @@ const ENUM_SETTING_FIELDS: Record<string, readonly string[]> = {
   align: READER_ALIGNS,
   pageAnimation: READER_PAGE_ANIMATIONS,
   shelfSkin: SHELF_SKINS,
+  ttsEngine: TTS_ENGINES,
 }
 
 /** 校验 patch 里某个字段是否可归一；不可归一的字段直接不写，避免坏值覆盖旧值。 */
@@ -383,6 +405,7 @@ const canNormalizePatchField = (
     return Array.isArray(value) && value.some((item) => typeof item === 'string' && MENU_KEYS.has(item))
   }
   if (key === 'replaceRules' || key === 'customThemes') return Array.isArray(value)
+  if (key === 'ttsHttpRules') return Array.isArray(value)
   return false
 }
 
@@ -433,6 +456,7 @@ export function normalizeBookOverrides(
   }
   // 自定义主题列表、媒体配额与书架皮肤只存在全局层，旧覆盖记录里出现的也丢弃
   delete (patch as Record<string, unknown>).customThemes
+  delete (patch as Record<string, unknown>).ttsHttpRules
   delete (patch as Record<string, unknown>).mediaQuotaBytes
   delete (patch as Record<string, unknown>).shelfSkin
   return patch

@@ -21,6 +21,7 @@ import { isExploreEnabled } from '../core/source/filter.js'
 import { parseRssSources } from '../core/rss/source.js'
 import { parseFeed } from '../core/rss/feed.js'
 import {
+  fetchBinary,
   fetchText,
   openMediaStream,
   type MediaStreamOptions,
@@ -133,6 +134,18 @@ import {
 } from './search-job.js'
 import { BACKUP_TOKEN_TTL_MS } from '../core/reader/backup.js'
 import {
+  TTS_CHUNK_CHARS,
+  TTS_TEXT_MAX,
+  TtsRuleError,
+  buildTtsRequest,
+  decodeTtsResponse,
+  normalizeTtsHttpRules,
+  normalizeTtsRate,
+  splitTtsText,
+  ttsRuleProblem,
+  type TtsDecodedResponse,
+} from '../core/reader/tts.js'
+import {
   WEBDAV_PASSWORD_MAX,
   WEBDAV_SETTING_KEYS,
   isPrivateWebdavHost,
@@ -216,6 +229,20 @@ type Args = Record<string, unknown> | undefined
 const SEARCH_PAGE_HINT_CHARS = 800
 /** 结果片段在首个命中前后各保留的字数。 */
 const SEARCH_SNIPPET_CONTEXT = 30
+/** HTTP TTS 单次请求超时与音频上限：一段几百字音频远小于 8MB。 */
+const TTS_FETCH_TIMEOUT_MS = 25_000
+const TTS_AUDIO_MAX_BYTES = 8 * 1024 * 1024
+
+/** 把网络/规则异常收成页面能直接显示的一句话。 */
+function ttsRequestError(error: unknown): string {
+  if (error instanceof TtsRuleError) return error.message
+  if (error instanceof Error && error.message) {
+    if (error.message === 'fetch failed') return '请求语音接口失败：网络不通'
+    if (error.message.includes('aborted')) return '请求语音接口超时'
+    return error.message
+  }
+  return '请求语音接口失败'
+}
 
 /** 重新导入同一文件时，这些用户侧状态要沿用旧记录，否则书架位置与阅读进度会被重置。 */
 const LOCAL_BOOK_KEEP_FIELDS = [
@@ -2948,6 +2975,10 @@ export class ReaderService extends TypertRemoteService {
       const fonts = await listCustomFonts()
       if (!fonts.some((font) => font.id === patchRecord.fontId)) throw new Error('字体不存在')
     }
+    // HTTP 朗读规则是用户手填的模板：保存时严格校验，坏规则要报错，不能静默丢掉。
+    if (!bookId && patchRecord.ttsHttpRules !== undefined) {
+      normalizeTtsHttpRules(patchRecord.ttsHttpRules, { strict: true })
+    }
     // 自定义主题只存在全局层；本书保存时忽略请求里的列表，避免把全局主题表写进覆盖。
     const customThemes = !bookId && patchRecord.customThemes !== undefined
       ? normalizeCustomThemes(patchRecord.customThemes)
@@ -2993,6 +3024,61 @@ export class ReaderService extends TypertRemoteService {
       bookOverridden: true,
       bookOverrides: overrides,
     }
+  }
+
+  /**
+   * HTTP TTS 代理（#164）：规则存在服务端，页面只传 ruleId，避免跨域和密钥外泄。
+   * 第三方接口单次能收的字数有限，长段落按标点分片后把音频按顺序拼起来。
+   */
+  async ttsSynthesize(args: Args) {
+    const ruleId = stringArg(args, 'ruleId')
+    const text = stringArg(args, 'text')
+    if (text.length > TTS_TEXT_MAX) throw new Error(`朗读文本过长（最多 ${TTS_TEXT_MAX} 字）`)
+    const rate = normalizeTtsRate(args?.rate)
+    const db = this.requireDb()
+    const settings = normalizeReaderSettings(db.settings.get())
+    const rule = settings.ttsHttpRules.find((item) => item.id === ruleId)
+    if (!rule) throw new Error('HTTP 朗读规则不存在，先到设置里添加')
+    const problem = ttsRuleProblem(rule)
+    if (problem) throw new Error(problem)
+    if (rule.responseType === 'json' && text.length > TTS_CHUNK_CHARS) {
+      throw new Error(`这条规则返回音频地址，单段文字请控制在 ${TTS_CHUNK_CHARS} 字内`)
+    }
+    const chunks = rule.responseType === 'audio' ? splitTtsText(text, TTS_CHUNK_CHARS) : [text]
+    const audio: Buffer[] = []
+    let remoteUrl = ''
+    for (const chunk of chunks) {
+      let decoded: TtsDecodedResponse
+      try {
+        const plan = buildTtsRequest(rule, { text: chunk, rate })
+        await assertPublicHttpUrl(plan.url)
+        const response = await fetchBinary(plan.url, {
+          method: plan.method,
+          body: plan.body,
+          headers: plan.headers,
+          accept: 'audio/*,*/*;q=0.5',
+          timeoutMs: TTS_FETCH_TIMEOUT_MS,
+          maxBytes: TTS_AUDIO_MAX_BYTES,
+        })
+        if (response.status >= 400) {
+          throw new TtsRuleError(`语音接口返回 HTTP ${response.status}`)
+        }
+        decoded = decodeTtsResponse(rule, {
+          contentType: response.contentType,
+          data: response.data,
+          text: response.data.toString('utf8'),
+        })
+      } catch (error) {
+        throw new Error(ttsRequestError(error))
+      }
+      if (decoded.kind === 'url') {
+        remoteUrl = decoded.url
+        break
+      }
+      audio.push(decoded.data)
+    }
+    if (remoteUrl) return { kind: 'url' as const, url: remoteUrl }
+    return { kind: 'audio' as const, mime: rule.mime, base64: Buffer.concat(audio).toString('base64') }
   }
 
   /** 恢复全局：清掉本书覆盖层，之后立即继承全局设置。 */
