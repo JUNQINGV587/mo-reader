@@ -667,6 +667,26 @@ export function resolveReadingAnchor(input: ReadingAnchorInput): ReadingAnchorRe
   return { anchor: anchorWithinRanges(chapterIndex, ranges, 0, 0), migrated: false }
 }
 
+/** 宿主首次打开已存旧进度的输入：多一个「这次是否从已存进度打开」的开关。 */
+export interface LegacyOpenAnchorInput extends ReadingAnchorInput {
+  /** 宿主是否正在从已存阅读进度打开（目录、书签跳转传 false）。 */
+  fromSavedProgress: boolean
+}
+
+/**
+ * 旧页码迁移接线（#186）：只在「从已存进度打开、还没有锚点、旧页码有效」时折算一次。
+ * 返回 null 表示不接管，宿主沿用原来的隐式迁移路径；迁过的书已有锚点，永远返回 null。
+ */
+export function resolveLegacyOpenAnchor(input: LegacyOpenAnchorInput): ReadingAnchorResolution | null {
+  if (!input?.fromSavedProgress) return null
+  if (input.anchor) return null
+  const position = Number(input.legacyPosition)
+  const total = Number(input.legacyTotalPages)
+  if (!Number.isFinite(position) || position <= 0) return null
+  if (!Number.isFinite(total) || total < 1) return null
+  return resolveReadingAnchor(input)
+}
+
 /** 全书进度（#179）：前面各章字数之和 + 本章内偏移 / 全书字数。 */
 export interface BookProgress {
   /** 全书百分比 0-100；章界处单调不减，末章末尾为 100。 */

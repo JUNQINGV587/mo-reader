@@ -11,6 +11,7 @@ import { testReplaceRules } from '../../core/reader/replace-rules'
 import {
   bookProgressOf,
   createScrollSession,
+  resolveLegacyOpenAnchor,
   type ParagraphAnchor,
   type ScrollChapter,
   type ScrollMetrics,
@@ -548,6 +549,8 @@ const readingAnchor = ref<ParagraphAnchor | null>(null)
 /** 首次用旧页码打开：ScrollReader 按页码滚到对应位置后回报段落锚点，只迁一次。 */
 let anchorSaveTimer: ReturnType<typeof setTimeout> | undefined
 let queuedAnchor: ParagraphAnchor | null = null
+/** 旧页码迁移（#186）：从已存进度打开且无锚点时，等本章排版完成再按章内比例折算一次。 */
+let legacyOpenMigration: { chapterIndex: number; legacyPosition: number } | null = null
 /** 音频本章播完后自动进下一章并继续播放；只在该次切换时置 true。 */
 const audioAutoPlay = ref(false)
 const audioPlaying = ref(false)
@@ -5991,6 +5994,8 @@ async function openChapter(
   options: { afterMediaRetry?: boolean; keepSpeech?: boolean; retry?: boolean; anchor?: ParagraphAnchor | null } = {},
 ) {
   if (!chapter || chapter.isVolume || !chapter.url) return false
+  // 换章/重开时丢掉上一章没走完的旧页码迁移，只对本次打开生效。
+  legacyOpenMigration = null
   // 切章前先把上一章最后读到的段落落盘，别被新章的进度覆盖。
   flushReadingAnchor()
   if (!options.afterMediaRetry) {
@@ -6050,6 +6055,17 @@ async function openChapter(
     readerTitle.value = chapter.title
     view.value = 'reader'
     clearChapterError()
+    // 旧页码迁移（#186）：从已存进度打开、还没有锚点但有旧页码时，等排版完成后折算一次。
+    legacyOpenMigration =
+      readerKind.value === 'text' &&
+      !savedAnchor &&
+      sameChapter &&
+      typeof page !== 'number' &&
+      Number.isInteger(index) &&
+      index >= 0 &&
+      Number(progress.value?.position) > 0
+        ? { chapterIndex: index, legacyPosition: Number(progress.value?.position) }
+        : null
     if (currentBook.value?.id) {
       call('saveProgress', {
         bookId: currentBook.value.id,
@@ -6722,6 +6738,29 @@ function onPage(payload: { page: number; total: number }) {
 /** ScrollReader 视口顶部段落变化：滚动阅读的唯一位置来源。 */
 function onReaderAnchor(anchor: ParagraphAnchor) {
   if (!anchor) return
+  // 旧页码迁移（#186）：首次从旧进度打开时，用刚排好的本章总页数把旧页码折算成段落锚点。
+  // 只做一次；已有锚点的书不会再走到这里，之后一律只认锚点。
+  const pending = legacyOpenMigration
+  if (pending && pending.chapterIndex === anchor.chapterIndex) {
+    const totalPages = Number(readerRef.value?.total) || 1
+    if (totalPages > 1) {
+      legacyOpenMigration = null
+      const resolution = resolveLegacyOpenAnchor({
+        chapterIndex: pending.chapterIndex,
+        chapterText: renderContent.value,
+        fromSavedProgress: true,
+        legacyPosition: pending.legacyPosition,
+        legacyTotalPages: totalPages,
+      })
+      if (resolution?.migrated) {
+        readingAnchor.value = resolution.anchor
+        saveReadingAnchor(resolution.anchor, true)
+        // 视口也挪到折算位置：随后滚动回报的锚点与已落盘的一致，重开不会漂。
+        readerRef.value?.gotoAnchor?.(resolution.anchor)
+        return
+      }
+    }
+  }
   readingAnchor.value = anchor
   saveReadingAnchor(anchor)
 }
@@ -11639,7 +11678,7 @@ onMounted(async () => {
                 <label class="mo-slider">
                   <span>标题字号</span>
                   <input v-model.number="settings.titleSize" type="range" min="0" max="8" step="1" @input="schedulePersistSettings" />
-                  <b>+{{ settings.titleSize * 2 }}px</b>
+                  <b>+{{ settings.titleSize }}px</b>
                 </label>
                 <div class="mo-theme-row">
                   <span>对齐</span>

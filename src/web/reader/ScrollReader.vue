@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { wordAt } from '../../core/reader/hit-test'
 import { createLayoutJob, LayoutCache, layoutCacheKey, type LayoutJob } from '../../core/reader/layout-cache'
 import {
+  columnWidthOf,
   paginate,
   pageIndexForOffset,
   titleFontSizeOf,
@@ -11,7 +12,7 @@ import {
   type PaginateResult,
 } from '../../core/reader/paginate'
 import { DEFAULT_TAP_ZONES, tapZoneIndex, tipText } from '../../core/reader/reader-config'
-import { scrollTopForPage } from '../../core/reader/scroll-progress'
+import { scrollTopForPage, smallScrollStep } from '../../core/reader/scroll-progress'
 import {
   buildScrollParagraphs,
   normalizeScrollText,
@@ -324,6 +325,8 @@ const hostStyle = computed(() => ({
   '--mo-title-size': titleFontSize() + 'px',
   '--mo-title-line-height': titleLineHeight() + 'px',
   '--mo-title-align': props.titleMode === 1 ? 'center' : props.titleMode === 3 ? 'right' : 'left',
+  // 42 字单栏（#186）：宽度按字号与字距换算，排版与渲染共用同一条口径。
+  '--mo-measure': columnWidthOf(props.fontSize, props.letterSpacing) + 'px',
   '--mo-pad-left': props.padding.left + 'px',
   '--mo-pad-right': props.padding.right + 'px',
   '--mo-pad-bottom': props.padding.bottom + 'px',
@@ -815,6 +818,12 @@ function restoreAnchor(anchor: ParagraphAnchor | null | undefined): boolean {
   return false
 }
 
+/** 外部按段落锚点定位（旧页码迁移折算后对齐视口；不改变排版与锚点算法）。 */
+function gotoAnchor(anchor: ParagraphAnchor | null | undefined) {
+  if (!anchor) return
+  restoreAnchor(anchor)
+}
+
 function atBottom(): boolean {
   const scroller = scrollerRef.value
   if (!scroller) return true
@@ -840,6 +849,21 @@ function prev() {
     return
   }
   scroller.scrollBy({ top: -contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
+}
+
+/** 方向键小步滚动：约 1/10 屏，连续按保持跟手，不做整屏动画。 */
+function nudge(direction: 1 | -1) {
+  const scroller = scrollerRef.value
+  if (!scroller) return
+  if (direction > 0 && atBottom()) {
+    maybeRequestAppend(true)
+    return
+  }
+  if (direction < 0 && scroller.scrollTop <= 1) {
+    maybeRequestPrepend(true)
+    return
+  }
+  scroller.scrollBy({ top: smallScrollStep(contentBox().height) * direction, behavior: 'auto' })
 }
 
 function pageLinesOf(pageData: PaginatePage) {
@@ -1248,6 +1272,8 @@ onBeforeUnmount(() => {
 defineExpose({
   next,
   prev,
+  nudge,
+  gotoAnchor,
   total,
   page,
   goto,
@@ -1381,6 +1407,12 @@ defineExpose({
   position: relative;
   box-sizing: border-box;
   min-height: 100%;
+  /* 规格：42 字单栏（#186）。按字号与字距换算版心宽度，窄屏自然满宽、宽屏水平居中。 */
+  width: 100%;
+  max-width: calc(
+    var(--mo-measure, 42em) + var(--mo-pad-left, 0px) + var(--mo-pad-right, 0px) + var(--mo-rail-safe, 0px)
+  );
+  margin-inline: auto;
   /* 电脑右侧工具条占位（#183）：正文右边多留一段，末行不会被竖条压住。 */
   padding-right: calc(var(--mo-pad-right, 0px) + var(--mo-rail-safe, 0px));
 }
@@ -1429,6 +1461,10 @@ defineExpose({
   font-size: calc(var(--mo-font-size) - 4px);
   color: var(--mo-muted);
   opacity: 0.7;
+  /* 与设计样张一致：加载/失败提示带虚线下划线。 */
+  text-decoration: underline dashed;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
 }
 .mo-scroll-more.is-failed {
   color: var(--mo-accent, var(--mo-muted));

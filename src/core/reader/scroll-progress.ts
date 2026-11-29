@@ -36,3 +36,13 @@ export function scrollTopForPage(
   // 向上取整：四舍五入可能让 scrollTop 落在页边界前一丁点，算回页码就成了上一页
   return Math.min(Math.round(max), Math.ceil(scrollRatioForPage(index, total) * max))
 }
+
+/**
+ * 方向键单次小步滚动量：视口高度的 `fraction`（默认 1/10 屏），至少 1px。
+ * 视口尺寸异常时退回 1px，保证按键始终有反馈。
+ */
+export function smallScrollStep(viewportHeight: number, fraction = 0.1): number {
+  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return 1
+  const ratio = Number.isFinite(fraction) && fraction > 0 ? fraction : 0.1
+  return Math.max(1, Math.round(viewportHeight * ratio))
+}

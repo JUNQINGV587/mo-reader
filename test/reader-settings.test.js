@@ -469,3 +469,11 @@ test('标题/封面字体、顶栏菜单与替换开关按书覆盖', () => {
   assert.equal(merged.titleFontId, 'font-1')
   assert.equal(merged.replaceEnabled, false)
 })
+
+test('章题默认 28px：标题字号 = 正文字号 + 档位 px，仍可增档放大', async () => {
+  const { titleFontSizeOf } = await import('../dist/core/reader/paginate.js')
+  assert.equal(titleFontSizeOf(24, 4), 28)
+  assert.equal(titleFontSizeOf(24, 5), 29)
+  assert.equal(titleFontSizeOf(24, 8), 32)
+  assert.equal(titleFontSizeOf(28, 0), 28)
+})

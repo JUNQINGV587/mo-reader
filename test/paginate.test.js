@@ -332,3 +332,12 @@ test('排版：段距与文末换行不产生空白页', async () => {
   assert.equal(result.pages.length, 2)
 })
 
+test('单栏限宽：42 个字宽按字号与字距换算', async () => {
+  const { columnWidthOf } = await import('../dist/core/reader/paginate.js')
+  assert.equal(columnWidthOf(24, 0), 1008)
+  assert.equal(columnWidthOf(24, 0.5), 1029)
+  assert.equal(columnWidthOf(28, 0), 1176)
+  assert.equal(columnWidthOf(24), 1008)
+  assert.equal(columnWidthOf(NaN, 0), 0)
+  assert.equal(columnWidthOf(24, -1), 1008)
+})

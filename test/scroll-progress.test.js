@@ -6,7 +6,7 @@ import test from 'node:test'
  * 文字阅读没有可显示的页码：这里只保留「估算页号 → 滚动位置」供搜索、
  * 朗读和旧进度迁移定位，以及边界计算。
  */
-const { maxScrollTop, scrollRatioForPage, scrollTopForPage } = await import(
+const { maxScrollTop, scrollRatioForPage, scrollTopForPage, smallScrollStep } = await import(
   '../dist/core/reader/scroll-progress.js'
 )
 
@@ -37,4 +37,13 @@ test('scrollTopForPage：末页贴底，其余页落在页起点', () => {
   assert.equal(scrollTopForPage(999, 3, viewport, content), 1600)
   assert.equal(scrollTopForPage(0, 1, viewport, content), 0)
   assert.equal(scrollTopForPage(3, 10, 800, 400), 0)
+})
+
+test('smallScrollStep：方向键小步为视口高度的十分之一', () => {
+  assert.equal(smallScrollStep(800), 80)
+  assert.equal(smallScrollStep(803), 80)
+  assert.equal(smallScrollStep(805), 81)
+  assert.equal(smallScrollStep(5), 1)
+  assert.equal(smallScrollStep(0), 1)
+  assert.equal(smallScrollStep(NaN), 1)
 })

@@ -62,7 +62,7 @@ const props = withDefaults(
     bold?: boolean
     /** 0 左对齐、1 居中、2 隐藏、3 右对齐 */
     titleMode?: number
-    /** 标题字号增量：标题字号 = fontSize + titleSize * 2 */
+    /** 标题字号增量（px）：标题字号 = fontSize + titleSize */
     titleSize?: number
     align?: TextAlign
     compressPunctuation?: boolean
@@ -207,7 +207,10 @@ const background = computed(() =>
   props.translucentBg ? withAlpha(palette.value.bg, 0.8) : palette.value.bg,
 )
 
-/** 键盘翻屏：设置/目录等面板打开时宿主会关掉，避免按键穿透。 */
+/**
+ * 键盘滚动：空格/PageDown 下滚一屏、PageUp 上滚一屏、方向键上下各约 1/10 屏。
+ * 设置/目录等面板打开时宿主会关掉，避免按键穿透。
+ */
 function onKey(event: KeyboardEvent): void {
   if (!props.keysEnabled || event.defaultPrevented || event.isComposing) return
   if (event.altKey || event.ctrlKey || event.metaKey) return
@@ -223,12 +226,18 @@ function onKey(event: KeyboardEvent): void {
   ) {
     return
   }
-  if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === 'ArrowDown' || event.key === ' ') {
+  if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ') {
     event.preventDefault()
     scrollRef.value?.next()
-  } else if (event.key === 'ArrowLeft' || event.key === 'PageUp' || event.key === 'ArrowUp') {
+  } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
     event.preventDefault()
     scrollRef.value?.prev()
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    scrollRef.value?.nudge(1)
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    scrollRef.value?.nudge(-1)
   }
 }
 
@@ -238,6 +247,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 defineExpose({
   next: () => scrollRef.value?.next(),
   prev: () => scrollRef.value?.prev(),
+  nudge: (direction: 1 | -1) => scrollRef.value?.nudge(direction),
+  gotoAnchor: (anchor: ParagraphAnchor) => scrollRef.value?.gotoAnchor(anchor),
   get total() {
     return scrollRef.value?.total ?? 1
   },

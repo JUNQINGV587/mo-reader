@@ -5,7 +5,9 @@ import test from 'node:test'
  * 章滚动窗（#178）：纯状态机，负责追加、去重、在飞去重、距底触发与书末停止。
  * 不碰 DOM、不 sleep；宿主只负责按它给出的章序号取内容再 append 回来。
  */
-const { createScrollSession, resolveReadingAnchor, bookProgressOf } = await import('../dist/core/reader/scroll-session.js')
+const { createScrollSession, resolveReadingAnchor, resolveLegacyOpenAnchor, bookProgressOf } = await import(
+  '../dist/core/reader/scroll-session.js'
+)
 
 function chapter(index, title = `第${index + 1}章`, text = `正文${index}`) {
   return { index, title, text }
@@ -281,6 +283,52 @@ test('旧页码迁移：有锚点直接用、缺锚点按章内比例折算一�
   const fallback = resolveReadingAnchor({ ...base, legacyPosition: 7, legacyTotalPages: 0 })
   assert.equal(fallback.migrated, false)
   assert.deepEqual(fallback.anchor, { chapterIndex: 3, paragraphIndex: 0, charOffset: 0 })
+})
+
+test('旧页码迁移接线：仅宿主带着旧进度首次打开时折算一次，其余情况不接管', () => {
+  const base = { chapterIndex: 2, chapterText: '开头\n中间段也不短\n结尾' }
+
+  const migrated = resolveLegacyOpenAnchor({
+    ...base,
+    fromSavedProgress: true,
+    legacyPosition: 1,
+    legacyTotalPages: 4,
+  })
+  assert.equal(migrated?.migrated, true)
+  assert.equal(migrated?.anchor.chapterIndex, 2)
+  assert.equal(migrated?.anchor.paragraphIndex, 1)
+
+  // 已有锚点：不再读旧页码（幂等）。
+  assert.equal(
+    resolveLegacyOpenAnchor({
+      ...base,
+      anchor: migrated.anchor,
+      fromSavedProgress: true,
+      legacyPosition: 1,
+      legacyTotalPages: 4,
+    }),
+    null,
+  )
+
+  // 不是从已存进度打开的（例如目录跳转）不接管。
+  assert.equal(
+    resolveLegacyOpenAnchor({ ...base, fromSavedProgress: false, legacyPosition: 1, legacyTotalPages: 4 }),
+    null,
+  )
+
+  // 旧进度没有有效页码或总页数时不接管，交给原路径。
+  assert.equal(
+    resolveLegacyOpenAnchor({ ...base, fromSavedProgress: true, legacyPosition: 0, legacyTotalPages: 4 }),
+    null,
+  )
+  assert.equal(
+    resolveLegacyOpenAnchor({ ...base, fromSavedProgress: true, legacyPosition: 1, legacyTotalPages: 0 }),
+    null,
+  )
+  assert.equal(
+    resolveLegacyOpenAnchor({ ...base, fromSavedProgress: true, legacyPosition: NaN, legacyTotalPages: 4 }),
+    null,
+  )
 })
 
 test('全书进度：按目录字数累计，章界单调不减，末章末尾正好 100%', () => {
