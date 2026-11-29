@@ -211,6 +211,7 @@ import {
   LOCAL_PDF_ORIGINAL,
   hasLocalPdfOriginal,
   importLocalBuffer,
+  isLocalBookFile,
   isLocalPdfRecord,
   localBookId,
   localContent,
@@ -219,6 +220,8 @@ import {
   readLocalBook,
   removeLocalBook,
 } from './local.js'
+import { extractArchiveEntries, isArchiveName } from '../core/import/archive.js'
+import { normalizeTxtTocRules } from '../core/import/txt-rules.js'
 
 export { REMOTE_METHODS } from '../core/remote-methods.js'
 import { REMOTE_METHODS } from '../core/remote-methods.js'
@@ -2468,11 +2471,21 @@ export class ReaderService extends TypertRemoteService {
     const data = stringArg(args, 'dataBase64')
     const buffer = Buffer.from(data, 'base64')
     if (buffer.length === 0) throw new Error('文件为空')
-    const { book, chapters } = await importLocalBuffer(fileName, buffer)
+    const imported = await importLocalBuffer(fileName, buffer, {
+      group: typeof args?.group === 'string' ? args.group : '',
+      tocRules: this.localTocRules(),
+    })
+    return this.putImportedLocal(imported.book, imported.chapters)
+  }
+
+  /** 批量/压缩包导入共用：沿用本地书 id，保留用户改过的书架字段。 */
+  private async putImportedLocal(
+    book: Record<string, unknown>,
+    chapters: Array<{ title: string; content: string }>,
+  ) {
     const id = String(book.id)
     const existing = this.requireDb().books.get(id) as Record<string, unknown> | undefined
     const record: Record<string, unknown> = { ...book }
-    // 同一文件重新导入会命中同一 id：解析字段用新的，用户设置保留旧的。
     if (existing) {
       for (const field of LOCAL_BOOK_KEEP_FIELDS) {
         if (existing[field] !== undefined) record[field] = existing[field]
@@ -2480,6 +2493,120 @@ export class ReaderService extends TypertRemoteService {
     }
     await this.requireDb().books.put(id, record)
     return { book: record, chapters: chapters.length }
+  }
+
+  private localTocRules() {
+    return normalizeTxtTocRules(this.requireDb().settings.get().txtTocRules)
+  }
+
+  /** 压缩包导入：按包内目录分组，坏文件/坏嵌套逐条跳过，不中断整包。 */
+  async importLocalArchive(args: Args) {
+    const fileName = stringArg(args, 'fileName')
+    const data = stringArg(args, 'dataBase64')
+    if (!isArchiveName(fileName)) throw new Error('不是支持的压缩包（ZIP、RAR、7Z）')
+    const buffer = Buffer.from(data, 'base64')
+    if (buffer.length === 0) throw new Error('文件为空')
+    const entries = await extractArchiveEntries(fileName, buffer)
+    const tocRules = this.localTocRules()
+    const books: Array<{ book: Record<string, unknown>; chapters: number }> = []
+    const skipped: Array<{ name: string; reason: string }> = []
+    const seen = new Set<string>()
+    for (const entry of entries) {
+      if (!isLocalBookFile(entry.path)) {
+        skipped.push({ name: entry.path, reason: '不是支持的电子书格式' })
+        continue
+      }
+      try {
+        const cut = entry.path.lastIndexOf('/')
+        const imported = await importLocalBuffer(cut >= 0 ? entry.path.slice(cut + 1) : entry.path, entry.data, {
+          group: cut >= 0 ? entry.path.slice(0, cut) : '',
+          tocRules,
+        })
+        const id = String(imported.book.id)
+        if (seen.has(id)) {
+          skipped.push({ name: entry.path, reason: '压缩包内有重复文件' })
+          continue
+        }
+        seen.add(id)
+        books.push(await this.putImportedLocal(imported.book, imported.chapters))
+      } catch (error) {
+        skipped.push({
+          name: entry.path,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+    return { books, skipped, total: entries.length }
+  }
+
+  /**
+   * 网址加书：直接拿详情页 URL 逐个试启用书源，返回可直接 addBook 的字段。
+   * 失败时把每个书源的原因收进 errors，页面能显示「哪个源为什么不行」。
+   */
+  async resolveBookUrl(args: Args) {
+    const rawUrl = stringArg(args, 'url').trim()
+    if (!rawUrl) throw new Error('请填写书籍网址')
+    const wanted = typeof args?.sourceUrl === 'string' ? args.sourceUrl.trim() : ''
+    const sources: BookSource[] = []
+    for (const [, value] of this.requireDb().sources.entries()) {
+      const source = value as BookSource
+      if (source.enabled === false) continue
+      if (wanted && source.bookSourceUrl !== wanted) continue
+      sources.push(source)
+    }
+    if (sources.length === 0) {
+      throw new Error(wanted ? '指定的书源不存在或已停用' : '还没有启用的书源，先到书源管理里开启一个')
+    }
+    const errors: Array<{ sourceUrl: string; sourceName: string; message: string }> = []
+    for (const source of sources) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 20_000)
+      try {
+        const info = await this.fetch({ url: rawUrl, method: 'GET', headers: {} }, source, controller.signal)
+        const parsed = analyzeBookInfo(info.text, source, info.url, info.url)
+        if (!parsed.name.trim()) throw new Error('详情页没有解析到书名')
+        const now = new Date().toISOString()
+        const book: Record<string, unknown> = {
+          name: parsed.name,
+          author: parsed.author ?? '',
+          bookUrl: info.url,
+          tocUrl: parsed.tocUrl || info.url,
+          origin: source.bookSourceUrl,
+          originName: source.bookSourceName,
+          type: 0,
+          group: '',
+          coverUrl: parsed.coverUrl ?? '',
+          intro: parsed.intro ?? '',
+          totalChapterNum: 0,
+          wordCount: '',
+          rating: '',
+          pinned: false,
+          latestChapterTitle: '',
+          lastReadAt: 0,
+          createdAt: now,
+          updatedAt: now,
+        }
+        return { book, sourceUrl: source.bookSourceUrl, sourceName: source.bookSourceName }
+      } catch (error) {
+        if (controller.signal.aborted) {
+          errors.push({ sourceUrl: source.bookSourceUrl, sourceName: source.bookSourceName, message: '请求超时' })
+        } else {
+          errors.push({
+            sourceUrl: source.bookSourceUrl,
+            sourceName: source.bookSourceName,
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    throw new Error(
+      `没有书源能解析这个网址：${errors
+        .slice(0, 3)
+        .map((item) => `${item.sourceName}（${item.message}）`)
+        .join('；')}`,
+    )
   }
 
   /** 详情页用来判断本地书是否为 PDF、是否需要补原文件；非本地书按「不是 PDF」返回。 */
@@ -2980,6 +3107,9 @@ export class ReaderService extends TypertRemoteService {
     // HTTP 朗读规则是用户手填的模板：保存时严格校验，坏规则要报错，不能静默丢掉。
     if (!bookId && patchRecord.ttsHttpRules !== undefined) {
       normalizeTtsHttpRules(patchRecord.ttsHttpRules, { strict: true })
+    }
+    if (!bookId && patchRecord.txtTocRules !== undefined) {
+      normalizeTxtTocRules(patchRecord.txtTocRules, { strict: true })
     }
     // 自定义主题只存在全局层；本书保存时忽略请求里的列表，避免把全局主题表写进覆盖。
     const customThemes = !bookId && patchRecord.customThemes !== undefined

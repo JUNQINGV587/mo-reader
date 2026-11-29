@@ -1,4 +1,8 @@
 import iconv from 'iconv-lite'
+import { compileTxtTocRules, type TxtTocRule } from './txt-rules.js'
+import { CHAPTER_RE, VOLUME_RE, isBuiltinTxtTocLine } from './txt-detect.js'
+
+export { isBuiltinTxtTocLine } from './txt-detect.js'
 
 export interface ImportedChapter {
   title: string
@@ -35,11 +39,6 @@ export function decodeText(buffer: Uint8Array): string {
   }
 }
 
-const CHAPTER_RE =
-  /^(?:第[0-9零一二三四五六七八九十百千万两]+[章回节集部篇][^\n]{0,40}|序章[^\n]{0,40}|楔子[^\n]{0,40}|引子[^\n]{0,40}|前言[^\n]{0,40}|后记[^\n]{0,40}|尾声[^\n]{0,40}|番外[^\n]{0,40})$/
-
-const VOLUME_RE = /^第[0-9零一二三四五六七八九十百千万两]+[卷部篇]/
-
 /** 无章节标题时的兜底切分：按空行/长度切，避免一整本 2MB 塞进一个章节。 */
 function chunkText(text: string, size = 2500): ImportedChapter[] {
   const paragraphs = text.split(/\n{2,}/).map((line) => line.trim()).filter(Boolean)
@@ -60,8 +59,9 @@ function chunkText(text: string, size = 2500): ImportedChapter[] {
   return chapters.length > 0 ? chapters : [{ title: '正文', content: text.trim() }]
 }
 
-/** 按「第X章 / 序章 / 番外」切分 TXT 正文，返回章节列表。 */
-export function splitTxt(text: string): ImportedChapter[] {
+/** 按「第X章 / 序章 / 番外」和用户自定义规则切分 TXT 正文。 */
+export function splitTxt(text: string, rules: readonly TxtTocRule[] = []): ImportedChapter[] {
+  const custom = compileTxtTocRules(rules).patterns
   const normalized = text.replace(/\r\n?/g, '\n')
   const lines = normalized.split('\n')
   const chapters: ImportedChapter[] = []
@@ -82,7 +82,11 @@ export function splitTxt(text: string): ImportedChapter[] {
 
   for (const line of lines) {
     const trimmed = line.trim()
-    if (trimmed.length > 0 && trimmed.length <= 48 && CHAPTER_RE.test(trimmed)) {
+    const matched =
+      trimmed.length > 0 &&
+      trimmed.length <= 48 &&
+      (isBuiltinTxtTocLine(trimmed) || custom.some((pattern) => pattern.test(trimmed)))
+    if (matched) {
       if (current) {
         flush()
       } else {
@@ -112,13 +116,17 @@ export function splitTxt(text: string): ImportedChapter[] {
   return chapters
 }
 
-export function parseTxt(buffer: Uint8Array, fileName: string): ImportedBook {
+export function parseTxt(
+  buffer: Uint8Array,
+  fileName: string,
+  rules: readonly TxtTocRule[] = [],
+): ImportedBook {
   const text = decodeText(buffer)
   const baseName = fileName.replace(/\.[^.]+$/, '').trim() || '未命名'
   return {
     name: baseName,
     author: '',
     intro: '',
-    chapters: splitTxt(text),
+    chapters: splitTxt(text, rules),
   }
 }

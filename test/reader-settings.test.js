@@ -50,6 +50,7 @@ test('默认阅读设置与规格一致', () => {
   assert.deepEqual(settings.ttsHttpRules, [])
   assert.equal(settings.ttsRate, 1)
   assert.equal(settings.ttsContinuous, true)
+  assert.deepEqual(settings.txtTocRules, [])
   assert.deepEqual(settings.replaceRules, [])
 })
 
@@ -351,4 +352,28 @@ test('朗读引擎与 HTTP 规则：全局保存、本书只覆盖引擎选择',
   assert.equal(normalizeReaderSettings({ ttsRate: 0.01 }).ttsRate, 0.1)
   assert.equal('ttsHttpRules' in normalizeReaderSettingsPatch({ ttsHttpRules: 'bad' }), false)
   assert.equal(normalizeReaderSettingsPatch({ ttsHttpRules: [rule] }).ttsHttpRules.length, 1)
+})
+
+test('TXT 目录规则：全局归一化、坏规则丢弃、不进入每书覆盖', async () => {
+  const {
+    mergeReaderSettings,
+    normalizeBookOverrides,
+    normalizeReaderSettings,
+    normalizeReaderSettingsPatch,
+  } = await import('../dist/core/reader/settings.js')
+  const rules = [
+    { id: 'bracket', name: '方括号', pattern: '^【.+】', flags: '', enabled: true },
+    { id: 'bad', pattern: '(', flags: '' },
+    { id: 'badflag', pattern: '^第', flags: 'g' },
+  ]
+  const global = normalizeReaderSettings({ txtTocRules: rules })
+  assert.equal(global.txtTocRules.length, 1)
+  assert.equal(global.txtTocRules[0].id, 'bracket')
+
+  const overrides = normalizeBookOverrides({ txtTocRules: rules, ttsVoice: 'zh' })
+  assert.deepEqual(overrides, { ttsVoice: 'zh' })
+  assert.equal(mergeReaderSettings(global, overrides).txtTocRules.length, 1)
+
+  assert.equal('txtTocRules' in normalizeReaderSettingsPatch({ txtTocRules: 'bad' }), false)
+  assert.equal(normalizeReaderSettingsPatch({ txtTocRules: rules }).txtTocRules.length, 1)
 })

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -56,7 +57,7 @@ async function makeService() {
   }
   const service = Object.create(ReaderService.prototype)
   service.db = { sources: fakeTable(), books, readRecords, settings }
-  return { service, books, readRecords }
+  return { service, books, readRecords, settings }
 }
 
 async function makeEpub() {
@@ -329,4 +330,94 @@ test('PDF 与未知格式的失败导入不写书架', async () => {
 
 test.after(async () => {
   await rm(LOCAL_ROOT, { recursive: true, force: true })
+})
+
+
+test('TXT 目录规则随设置参与本地导入', async () => {
+  const { service, settings } = await makeService()
+  settings.patch = null
+  const global = settings.get()
+  global.txtTocRules = [{ id: 'bracket', name: '方括号', pattern: '^【.+】', flags: '', enabled: true }]
+  await settings.set(global)
+  const text = ['版权', '', '【一】起点', '正文一', '【二】终点', '正文二'].join('\n')
+  const imported = await service.importLocalBook({
+    fileName: '规则书.txt',
+    dataBase64: Buffer.from(text).toString('base64'),
+  })
+  assert.equal(imported.chapters, 3)
+  const toc = await service.getToc({ tocUrl: imported.book.bookUrl })
+  assert.deepEqual(toc.chapters.map((chapter) => chapter.title), ['开始', '【一】起点', '【二】终点'])
+  await rm(join(LOCAL_ROOT, imported.book.id), { recursive: true, force: true })
+})
+
+test('ZIP 批量导入：按目录分组、坏条目逐条跳过', async () => {
+  const { service } = await makeService()
+  const zip = new JSZip()
+  zip.file('小说/甲.txt', '第一章 甲\n甲正文')
+  zip.file('小说/乙.txt', '第一章 乙\n乙正文')
+  zip.file('小说/说明.pdf', 'not really a pdf')
+  zip.file('封面.jpg', Buffer.from([1, 2, 3]))
+  const buffer = await zip.generateAsync({ type: 'nodebuffer' })
+  const result = await service.importLocalArchive({
+    fileName: '合集.zip',
+    dataBase64: buffer.toString('base64'),
+  })
+  assert.equal(result.total, 4)
+  assert.equal(result.books.length, 2)
+  assert.deepEqual(result.books.map((item) => item.book.name).sort(), ['乙', '甲'])
+  assert.equal(result.books[0].book.group, '小说')
+  assert.equal(result.skipped.length, 2)
+  assert.match(result.skipped.map((item) => item.name).join(','), /说明\.pdf/)
+  assert.match(result.skipped.map((item) => item.name).join(','), /封面\.jpg/)
+  const listed = await service.listBooks()
+  assert.equal(listed.books.length, 2)
+  for (const item of result.books) {
+    await rm(join(LOCAL_ROOT, item.book.id), { recursive: true, force: true })
+  }
+})
+
+test('网址加书：启用书源解析详情页并返回可入库字段', async () => {
+  const { service } = await makeService()
+  const server = createServer((request, response) => {
+    if (request.url === '/book/1') {
+      response.setHeader('content-type', 'text/html; charset=utf-8')
+      response.end(
+        '<html><body><h1 class="title">网址之书</h1><span class="author">路人</span><p class="intro">简介</p><img class="cover" src="/cover.jpg"><a class="toc" href="/toc/1">目录</a></body></html>',
+      )
+      return
+    }
+    response.statusCode = 404
+    response.end('missing')
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  const previous = process.env.MO_READER_INSECURE_ALLOW_PRIVATE
+  process.env.MO_READER_INSECURE_ALLOW_PRIVATE = '1'
+  try {
+    service.db.sources.put('demo', {
+      bookSourceUrl: 'https://demo.test',
+      bookSourceName: '演示源',
+      enabled: true,
+      ruleBookInfo: {
+        name: '@css:h1.title',
+        author: '@css:.author',
+        intro: '@css:.intro',
+        coverUrl: '@css:.cover@src',
+        tocUrl: '@css:a.toc@href',
+      },
+    })
+    const result = await service.resolveBookUrl({ url: `http://127.0.0.1:${port}/book/1` })
+    assert.equal(result.book.name, '网址之书')
+    assert.equal(result.book.author, '路人')
+    assert.equal(result.book.originName, '演示源')
+    assert.equal(result.book.tocUrl, `http://127.0.0.1:${port}/toc/1`)
+    await assert.rejects(
+      () => service.resolveBookUrl({ url: `http://127.0.0.1:${port}/missing` }),
+      /详情页没有解析到书名/,
+    )
+  } finally {
+    server.close()
+    if (previous === undefined) delete process.env.MO_READER_INSECURE_ALLOW_PRIVATE
+    else process.env.MO_READER_INSECURE_ALLOW_PRIVATE = previous
+  }
 })

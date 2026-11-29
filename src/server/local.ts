@@ -6,6 +6,7 @@ import { parseEpub } from '../core/import/epub.js'
 import { parseMobi } from '../core/import/mobi.js'
 import { parsePdf } from '../core/import/pdf.js'
 import { parseTxt, type ImportedBook, type ImportedChapter } from '../core/import/txt.js'
+import type { TxtTocRule } from '../core/import/txt-rules.js'
 import { isPdfPageChapters } from '../core/pdf-pages.js'
 
 export interface LocalBookRecord {
@@ -53,13 +54,28 @@ export async function hasLocalPdfOriginal(id: string): Promise<boolean> {
   }
 }
 
+const LOCAL_BOOK_EXTENSIONS = ['.txt', '.epub', '.pdf', '.mobi', '.azw', '.azw3'] as const
+
+/** 本地导入支持的正文格式（压缩包解包后也用它过滤）。 */
+export function isLocalBookFile(fileName: string): boolean {
+  return (LOCAL_BOOK_EXTENSIONS as readonly string[]).includes(extname(fileName).toLowerCase())
+}
+
+export interface ImportLocalOptions {
+  /** 书架分组；文件夹/压缩包导入时用相对目录名。 */
+  group?: string
+  /** TXT 目录规则；只对 .txt 生效。 */
+  tocRules?: readonly TxtTocRule[]
+}
+
 export async function importLocalBuffer(
   fileName: string,
   buffer: Uint8Array,
+  options: ImportLocalOptions = {},
 ): Promise<{ book: Record<string, unknown>; chapters: ImportedChapter[] }> {
   const ext = extname(fileName).toLowerCase()
   let parsed: ImportedBook
-  if (ext === '.txt') parsed = parseTxt(buffer, fileName)
+  if (ext === '.txt') parsed = parseTxt(buffer, fileName, options.tocRules ?? [])
   else if (ext === '.epub') parsed = await parseEpub(buffer, fileName)
   else if (ext === '.pdf') parsed = await parsePdf(buffer, fileName)
   else if (ext === '.mobi' || ext === '.azw' || ext === '.azw3')
@@ -82,7 +98,7 @@ export async function importLocalBuffer(
     origin: 'local',
     originName: '本地',
     type: 0,
-    group: '',
+    group: (options.group ?? '').slice(0, 60),
     coverUrl: '',
     intro: parsed.intro,
     totalChapterNum: readable.length,

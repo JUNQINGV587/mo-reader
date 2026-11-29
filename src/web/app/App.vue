@@ -64,6 +64,8 @@ import { exportFullShelf, exportLegadoShelf } from '../../core/reader/shelf-tran
 import { shelfLoadErrorMessage, shelfShowsEmpty } from '../../core/reader/shelf-load'
 import { readableNetworkError } from '../../core/net-error'
 import { IMPORT_UPLOAD_CHUNK_BYTES } from '../../core/reader/backup-constants'
+import { isBuiltinTxtTocLine } from '../../core/import/txt-detect'
+import { previewTxtTocRules, TXT_TOC_RULE_MAX, type TxtTocRule } from '../../core/import/txt-rules'
 import {
   defaultReaderSettings,
   diffReaderSettings,
@@ -218,6 +220,15 @@ const shelfGroupInput = ref('')
 const shelfSelecting = ref(false)
 const selectedBookIds = ref<Set<string>>(new Set())
 const localInput = ref<HTMLInputElement | null>(null)
+const localFolderInput = ref<HTMLInputElement | null>(null)
+const localUrl = ref('')
+const localImportMessage = ref('')
+const localImportErrors = ref<string[]>([])
+const txtRuleDraft = ref<TxtTocRule[]>([])
+const txtRuleSample = ref('')
+const txtRulePreview = ref<ReturnType<typeof previewTxtTocRules> | null>(null)
+const txtRuleNotice = ref('')
+const ARCHIVE_NAME_RE = /\.(?:zip|rar|7z)$/i
 const shelfInput = ref<HTMLInputElement | null>(null)
 const shelfMessage = ref('')
 let longPressTimer: ReturnType<typeof setTimeout> | undefined
@@ -4383,21 +4394,150 @@ function exportThemes(kind: 'legado' | 'full') {
 
 async function importLocalFile(event: Event) {
   const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
+  const files = Array.from(input.files ?? [])
   input.value = ''
-  if (!file) return
+  if (files.length === 0) return
+  await importLocalFiles(files, '')
+}
+
+/** 文件夹导入：顶层目录名作为书架分组，避免把整棵目录塞进书名。 */
+async function importLocalFolder(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  if (files.length === 0) return
+  await importLocalFiles(files, 'relative')
+}
+
+/**
+ * 批量导入：压缩包走服务端解包，单本逐个导入；任何一个失败只记一行，不阻断整批。
+ * 只导入一本时保持旧行为直接打开，多本/压缩包则留在书架看汇总。
+ */
+async function importLocalFiles(files: File[], groupMode: '' | 'relative') {
   busy.value = true
+  localImportErrors.value = []
+  localImportMessage.value = ''
+  let added = 0
+  let skipped = 0
+  let opened: any = null
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    const result = await call('importLocalBook', {
-      fileName: file.name,
-      dataBase64: toBase64(bytes),
-    })
+    for (const file of files) {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        if (ARCHIVE_NAME_RE.test(file.name)) {
+          const result = await call('importLocalArchive', {
+            fileName: file.name,
+            dataBase64: toBase64(bytes),
+          })
+          added += result.books?.length ?? 0
+          skipped += result.skipped?.length ?? 0
+          for (const item of result.skipped ?? []) {
+            localImportErrors.value.push(`${item.name}：${item.reason}`)
+          }
+          continue
+        }
+        const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath ?? ''
+        const group =
+          groupMode === 'relative' && relative.includes('/') ? relative.slice(0, relative.indexOf('/')) : ''
+        const result = await call('importLocalBook', {
+          fileName: file.name,
+          dataBase64: toBase64(bytes),
+          group,
+        })
+        added += 1
+        opened = result.book ?? opened
+      } catch (error) {
+        localImportErrors.value.push(`${file.name}：${errorText(error)}`)
+      }
+    }
     await refresh()
-    status.value = `已导入《${result.book?.name ?? file.name}》${result.chapters} 章`
-    if (result.book) await openShelfBook(result.book)
+    const parts = [`导入 ${added} 本`]
+    if (skipped) parts.push(`跳过 ${skipped} 个文件`)
+    if (localImportErrors.value.length) parts.push(`${localImportErrors.value.length} 个失败`)
+    localImportMessage.value = parts.join('，')
+    status.value = localImportMessage.value
+    if (added === 1 && opened && localImportErrors.value.length === 0) await openShelfBook(opened)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** 网址加书：交给服务端逐个书源解析详情页，成功后按普通书入库。 */
+async function addBookByUrl() {
+  const url = localUrl.value.trim()
+  if (!url) {
+    localImportMessage.value = '先填书籍网址'
+    return
+  }
+  busy.value = true
+  localImportErrors.value = []
+  try {
+    const resolved = await call('resolveBookUrl', { url })
+    const added = await call('addBook', { book: resolved.book })
+    localUrl.value = ''
+    await refresh()
+    localImportMessage.value = `已加入《${added.book?.name ?? resolved.book?.name ?? url}》`
+    status.value = localImportMessage.value
   } catch (error) {
-    setErrorStatus(errorText(error))
+    localImportErrors.value.push(errorText(error))
+  } finally {
+    busy.value = false
+  }
+}
+
+function onTxtRulesToggle(event: Event) {
+  if ((event.target as HTMLDetailsElement).open) syncTxtRuleDraft()
+}
+
+function syncTxtRuleDraft() {
+  txtRuleDraft.value = (settings.value.txtTocRules ?? []).map((rule: TxtTocRule) => ({ ...rule }))
+  txtRulePreview.value = null
+  txtRuleNotice.value = ''
+}
+
+function addTxtRule() {
+  if (txtRuleDraft.value.length >= TXT_TOC_RULE_MAX) {
+    txtRuleNotice.value = `最多 ${TXT_TOC_RULE_MAX} 条规则`
+    return
+  }
+  txtRuleDraft.value.push({
+    id: `rule-${Date.now().toString(36)}`,
+    name: `规则 ${txtRuleDraft.value.length + 1}`,
+    pattern: '',
+    flags: '',
+    enabled: true,
+  })
+}
+
+function removeTxtRule(index: number) {
+  txtRuleDraft.value.splice(index, 1)
+}
+
+function moveTxtRule(index: number, delta: number) {
+  const target = index + delta
+  if (target < 0 || target >= txtRuleDraft.value.length) return
+  const [rule] = txtRuleDraft.value.splice(index, 1)
+  if (rule) txtRuleDraft.value.splice(target, 0, rule)
+}
+
+function testTxtRules() {
+  txtRulePreview.value = previewTxtTocRules(txtRuleDraft.value, txtRuleSample.value, isBuiltinTxtTocLine)
+}
+
+async function saveTxtRules() {
+  busy.value = true
+  txtRuleNotice.value = ''
+  try {
+    const rules = txtRuleDraft.value
+    for (const [index, rule] of rules.entries()) {
+      if (!rule.pattern.trim()) throw new Error(`第 ${index + 1} 条规则还没填正则`)
+    }
+    await call('saveSettings', { settings: { txtTocRules: rules } })
+    await loadSettings()
+    syncTxtRuleDraft()
+    txtRuleNotice.value = `已保存 ${rules.length} 条规则，导入 TXT 时生效`
+  } catch (error) {
+    txtRuleNotice.value = errorText(error)
   } finally {
     busy.value = false
   }
@@ -6678,9 +6818,20 @@ onMounted(async () => {
             <input
               ref="localInput"
               type="file"
-              accept=".txt,.epub,.pdf,.mobi,.azw,.azw3"
+              accept=".txt,.epub,.pdf,.mobi,.azw,.azw3,.zip,.rar,.7z"
+              multiple
               style="display: none"
+              data-testid="shelf-import-input"
               @change="importLocalFile"
+            />
+            <input
+              ref="localFolderInput"
+              type="file"
+              webkitdirectory
+              multiple
+              style="display: none"
+              data-testid="shelf-import-folder-input"
+              @change="importLocalFolder"
             />
             <button v-if="!shelfSelecting" class="mo-btn" data-testid="shelf-manage" @click="startShelfSelect">管理</button>
             <button v-if="!shelfSelecting" class="mo-btn" data-testid="shelf-import" @click="localInput?.click()">导入本地</button>
@@ -6752,6 +6903,80 @@ onMounted(async () => {
             {{ shelfMessage }}
           </span>
         </div>
+
+        <div class="mo-shelf-transfer mo-import-more">
+          <span class="muted">更多导入</span>
+          <button class="mo-btn" :disabled="busy" data-testid="shelf-import-folder" @click="localFolderInput?.click()">
+            导入文件夹
+          </button>
+          <input
+            v-model="localUrl"
+            class="mo-group-input"
+            placeholder="书籍详情页网址"
+            data-testid="shelf-import-url"
+            @keyup.enter="addBookByUrl"
+          />
+          <button class="mo-btn" :disabled="busy || !localUrl.trim()" data-testid="shelf-add-url" @click="addBookByUrl">
+            网址加书
+          </button>
+        </div>
+
+        <div v-if="localImportMessage || localImportErrors.length" class="mo-import-report">
+          <span v-if="localImportMessage" class="muted">{{ localImportMessage }}</span>
+          <ul v-if="localImportErrors.length" class="mo-import-errors">
+            <li v-for="(item, index) in localImportErrors" :key="index">{{ item }}</li>
+          </ul>
+        </div>
+
+        <details class="mo-import-rules" data-testid="txt-rules" @toggle="onTxtRulesToggle">
+          <summary>TXT 目录规则</summary>
+          <p class="muted">导入 TXT 时按顺序匹配行；内置的「第X章/卷」仍然生效。</p>
+          <textarea
+            v-model="txtRuleSample"
+            class="mo-import-sample"
+            rows="4"
+            placeholder="粘贴一段示例文本，点「试切」看哪些行会被当成章节"
+            data-testid="txt-rules-sample"
+          ></textarea>
+          <div v-if="txtRuleDraft.length" class="mo-rule-list">
+            <div v-for="(rule, index) in txtRuleDraft" :key="rule.id" class="mo-rule-row">
+              <input v-model="rule.name" class="mo-group-input" aria-label="规则名" placeholder="规则名" />
+              <input
+                v-model="rule.pattern"
+                class="mo-rule-pattern"
+                aria-label="正则"
+                placeholder="正则，如 ^【.+】"
+                spellcheck="false"
+              />
+              <input v-model="rule.flags" class="mo-rule-flags" aria-label="flags" placeholder="i" maxlength="4" />
+              <label class="mo-rule-enabled">
+                <input v-model="rule.enabled" type="checkbox" />
+                启用
+              </label>
+              <button class="mo-btn" :disabled="index === 0" @click="moveTxtRule(index, -1)">↑</button>
+              <button class="mo-btn" :disabled="index === txtRuleDraft.length - 1" @click="moveTxtRule(index, 1)">↓</button>
+              <button class="mo-btn danger" @click="removeTxtRule(index)">删除</button>
+            </div>
+          </div>
+          <div class="mo-rule-actions">
+            <button class="mo-btn" :disabled="txtRuleDraft.length >= TXT_TOC_RULE_MAX" @click="addTxtRule">加规则</button>
+            <button class="mo-btn" :disabled="!txtRuleSample.trim()" data-testid="txt-rules-test" @click="testTxtRules">试切</button>
+            <button class="mo-btn" :disabled="busy" data-testid="txt-rules-save" @click="saveTxtRules">保存规则</button>
+            <span v-if="txtRuleNotice" class="muted">{{ txtRuleNotice }}</span>
+          </div>
+          <div v-if="txtRulePreview" class="mo-rule-preview">
+            <p v-if="txtRulePreview.error" class="muted">{{ txtRulePreview.error }}</p>
+            <template v-else>
+              <p class="muted">会切出 {{ txtRulePreview.titles.length }} 个标题：</p>
+              <ol>
+                <li v-for="(title, index) in txtRulePreview.titles" :key="index">
+                  {{ title }}
+                  <span class="muted">{{ txtRulePreview.matchedRules[index] === 0 ? '内置' : `规则 ${txtRulePreview.matchedRules[index]}` }}</span>
+                </li>
+              </ol>
+            </template>
+          </div>
+        </details>
 
         <div v-if="shelfGroups.length" class="mo-shelf-groups">
           <button :class="{ on: shelfGroup === '' }" @click="shelfGroup = ''">全部</button>
@@ -12110,4 +12335,20 @@ textarea {
   font-size: 13px;
 }
 
+
+.mo-import-more { flex-wrap: wrap; }
+.mo-import-more .mo-group-input { min-width: 220px; flex: 1; }
+.mo-import-report { margin: 8px 0; font-size: 13px; }
+.mo-import-errors { margin: 6px 0 0; padding-left: 18px; max-height: 160px; overflow: auto; }
+.mo-import-rules { margin: 10px 0; border-top: 1px solid var(--mo-line, rgba(128, 128, 128, 0.25)); padding-top: 8px; }
+.mo-import-rules summary { cursor: pointer; font-weight: 600; }
+.mo-import-sample { width: 100%; box-sizing: border-box; margin: 6px 0; resize: vertical; font: inherit; }
+.mo-rule-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+.mo-rule-row .mo-group-input { width: 110px; }
+.mo-rule-pattern { flex: 1; min-width: 180px; }
+.mo-rule-flags { width: 48px; }
+.mo-rule-enabled { display: inline-flex; gap: 4px; align-items: center; font-size: 13px; }
+.mo-rule-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.mo-rule-preview { margin-top: 8px; font-size: 13px; max-height: 220px; overflow: auto; }
+.mo-rule-preview ol { margin: 4px 0; padding-left: 22px; }
 </style>

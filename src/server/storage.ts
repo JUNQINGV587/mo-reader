@@ -231,6 +231,8 @@ export const ReaderDomain = defineDomain({
           z.number().min(TTS_RATE_MIN).max(TTS_RATE_MAX).default(1),
         ),
         ttsContinuous: z.preprocess(pickBoolean, z.boolean().default(true)),
+        /** TXT 目录规则；内容由 normalizeTxtTocRules 校验，这里只守住条数。 */
+        txtTocRules: z.array(z.unknown()).max(20).default([]),
         /** 媒体缓存配额（字节）；0 表示跟随环境变量或默认 50GB。 */
         mediaQuotaBytes: z.preprocess(
           clampNumber(0, Number.MAX_SAFE_INTEGER, true),
@@ -279,6 +281,7 @@ export const ReaderDomain = defineDomain({
       ttsVoice: '',
       ttsHttpRuleId: '',
       ttsHttpRules: [],
+      txtTocRules: [],
       ttsRate: 1,
       ttsContinuous: true,
       replaceRules: [],

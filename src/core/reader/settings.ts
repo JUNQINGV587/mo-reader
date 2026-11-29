@@ -13,6 +13,7 @@ import {
   type ReaderPreset,
 } from './reader-config.js'
 import { createCustomTheme, isKnownTheme, type CustomTheme } from './theme.js'
+import { normalizeTxtTocRules, type TxtTocRule } from '../import/txt-rules.js'
 import {
   TTS_ENGINES,
   TTS_RATE_MAX,
@@ -81,6 +82,8 @@ export interface ReaderSettings {
   ttsHttpRules: TtsHttpRule[]
   ttsRate: number
   ttsContinuous: boolean
+  /** TXT 目录正则规则；只保存在全局层，导入 TXT 时生效。 */
+  txtTocRules: TxtTocRule[]
   replaceRules: ReaderReplaceRule[]
   /** 媒体缓存配额（字节）；只保存在全局层。 */
   mediaQuotaBytes: number
@@ -100,7 +103,7 @@ export const BOOK_OVERRIDE_FIELDS = [
 
 export const READER_SETTING_FIELDS = [
   ...BOOK_OVERRIDE_FIELDS,
-  'customThemes', 'ttsHttpRules', 'mediaQuotaBytes', 'shelfSkin',
+  'customThemes', 'ttsHttpRules', 'txtTocRules', 'mediaQuotaBytes', 'shelfSkin',
 ] as const satisfies readonly (keyof ReaderSettings)[]
 
 export type SettingsGroupKey = 'layout' | 'page' | 'operate' | 'speak' | 'replace'
@@ -181,6 +184,7 @@ export function defaultReaderSettings(): ReaderSettings {
     ttsHttpRules: [],
     ttsRate: 1,
     ttsContinuous: true,
+    txtTocRules: [],
     replaceRules: [],
     mediaQuotaBytes: 0,
     shelfSkin: 'grid',
@@ -363,6 +367,7 @@ export function normalizeReaderSettings(
     ttsHttpRules: normalizeTtsHttpRules(source.ttsHttpRules),
     ttsRate: clampStep(source.ttsRate, TTS_RATE_MIN, TTS_RATE_MAX, TTS_RATE_STEP, defaults.ttsRate),
     ttsContinuous: boolOr(source.ttsContinuous, defaults.ttsContinuous),
+    txtTocRules: normalizeTxtTocRules(source.txtTocRules),
     replaceRules: normalizeReplaceRules(source.replaceRules),
     mediaQuotaBytes: clampInt(source.mediaQuotaBytes, 0, Number.MAX_SAFE_INTEGER, defaults.mediaQuotaBytes),
     shelfSkin: enumOr(source.shelfSkin, SHELF_SKINS, defaults.shelfSkin),
@@ -409,6 +414,7 @@ const canNormalizePatchField = (
   }
   if (key === 'replaceRules' || key === 'customThemes') return Array.isArray(value)
   if (key === 'ttsHttpRules') return Array.isArray(value)
+  if (key === 'txtTocRules') return Array.isArray(value)
   return false
 }
 
@@ -457,9 +463,10 @@ export function normalizeBookOverrides(
   if (Array.isArray(patchSource.tapZones) && patchSource.tapZones.length === 9) {
     patch.tapZones = sanitizeTapZones(patchSource.tapZones).zones
   }
-  // 自定义主题列表、媒体配额与书架皮肤只存在全局层，旧覆盖记录里出现的也丢弃
+  // 自定义主题列表、朗读/TXT 规则、媒体配额与书架皮肤只存在全局层，旧覆盖记录里出现的也丢弃
   delete (patch as Record<string, unknown>).customThemes
   delete (patch as Record<string, unknown>).ttsHttpRules
+  delete (patch as Record<string, unknown>).txtTocRules
   delete (patch as Record<string, unknown>).mediaQuotaBytes
   delete (patch as Record<string, unknown>).shelfSkin
   return patch
