@@ -11517,12 +11517,14 @@ onMounted(async () => {
           <div
             v-if="morePanelOpen"
             class="mo-sheet-mask"
+            :class="{ 'is-drawer': showDesktopRail }"
             data-testid="reader-more-mask"
             @click.self="closeReaderMore"
           >
             <div
               ref="morePanelRef"
               class="mo-sheet mo-sheet-scroll mo-reader-more"
+              :class="{ 'is-drawer': showDesktopRail }"
               data-testid="reader-more-panel"
               role="dialog"
               aria-modal="true"
@@ -14326,6 +14328,23 @@ textarea {
   background: var(--mo-paper-2);
   color: var(--mo-ink);
 }
+/* 电脑端「更多」不从底下抽出来，改成贴右侧工具条的抽屉（起点网页版就是右侧抽屉）。 */
+.mo-sheet-mask.is-drawer {
+  align-items: flex-start;
+  justify-content: flex-end;
+  /* 抽屉只轻压一层，别把正文涂黑。 */
+  background: rgba(0, 0, 0, 0.18);
+  padding: 72px 84px 0 0;
+}
+/* 一张贴着工具条的小卡片，高度随内容，不在右边拉一整条空面板。 */
+.mo-sheet.is-drawer {
+  width: 360px;
+  max-width: 86vw;
+  height: auto;
+  border-radius: 16px;
+  padding: 18px 14px 14px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.18);
+}
 .mo-sheet-scroll {
   max-height: 78vh;
   max-height: 78dvh;
@@ -14368,6 +14387,22 @@ textarea {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 0 0 8px;
+}
+/* 平板上别把四格拉成一条横带：内容限宽居中，看起来才像一块面板。 */
+@media (min-width: 600px) {
+  .mo-sheet.mo-reader-more:not(.is-drawer) {
+    width: min(100%, 640px);
+    margin-inline: auto;
+  }
+}
+/* 抽屉里 3×3 正好摆满九个入口，比两列实在。 */
+.mo-sheet.is-drawer .mo-more-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 0;
+  align-content: start;
+}
+.mo-sheet.is-drawer .mo-more-item {
+  padding: 16px 2px;
 }
 .mo-more-item {
   display: flex;
