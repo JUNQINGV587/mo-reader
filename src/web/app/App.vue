@@ -569,7 +569,6 @@ const isReaderFullscreen = ref(false)
 /** 夜间按钮退出时回到上一个白天主题；只留在本次会话里，不新增存储字段。 */
 const nightReturnTheme = ref('light')
 /** 宽屏顶栏随鼠标靠近顶部出现，移开淡出；键盘焦点仍在顶栏时保持。 */
-const desktopTopBarVisible = ref(false)
 
 function syncReaderFullscreen() {
   isReaderFullscreen.value = document.fullscreenElement != null
@@ -604,14 +603,6 @@ async function toggleReaderFullscreen() {
   syncReaderFullscreen()
 }
 
-/** 鼠标移到正文顶部才浮出电脑顶栏；离开顶栏区域就收起，正文保持清爽。 */
-function onReaderPointerMove(event: PointerEvent) {
-  if (!desktopReaderRail.value) return
-  desktopTopBarVisible.value = event.clientY <= 72
-}
-function onReaderPointerLeave() {
-  desktopTopBarVisible.value = false
-}
 
 /** 浮层触发按钮：关闭（Esc、✕ 或遮罩）后把焦点还回去，键盘用户不用重走一遍 Tab。 */
 const overlayTriggers = new Map<string, HTMLElement | null>()
@@ -3790,7 +3781,6 @@ watch(view, (next) => {
     // 离开阅读页时收回全屏，别把剩下的界面锁在无浏览器边框里。
     void document.exitFullscreen?.().catch(() => {})
   }
-  if (next !== 'reader') desktopTopBarVisible.value = false
   if (next === 'search') {
     if (searchJobId.value) void refreshSearchJob()
   } else {
@@ -10904,8 +10894,6 @@ onMounted(async () => {
           '--mo-rail-text': readerThemeColors.text,
           '--mo-rail-line': readerThemeColors.line,
         }"
-        @pointermove="onReaderPointerMove"
-        @pointerleave="onReaderPointerLeave"
       >
         <div v-if="readerBgStyle" class="mo-reader-bg" data-testid="reader-bg" :style="readerBgStyle" />
         <p
@@ -11173,9 +11161,8 @@ onMounted(async () => {
 
         <transition name="mo-fade">
           <div
-            v-if="showDesktopRail || (chrome && !showTouchReaderBar)"
+            v-if="chrome && !showTouchReaderBar && !showDesktopRail"
             class="mo-chrome"
-            :class="{ 'mo-chrome-desktop': showDesktopRail, 'is-top-visible': showDesktopRail && desktopTopBarVisible }"
           >
             <div class="mo-chrome-top">
               <button class="mo-icon-btn" data-testid="reader-back" @click="view = 'detail'">‹</button>
@@ -11316,8 +11303,14 @@ onMounted(async () => {
 
         <!-- 电脑右侧工具条（#183）：常驻竖排四图标；底边 2px 只读进度线；窄屏或触屏自动消失回底栏。 -->
         <nav v-if="showDesktopRail" class="mo-reader-rail" aria-label="阅读工具" data-testid="reader-rail">
+          <button type="button" aria-label="返回详情" title="返回详情" data-testid="reader-rail-back" @click="view = 'detail'">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
           <button type="button" aria-label="目录" title="目录" data-testid="reader-rail-toc" @click="openToc($event)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+          </button>
+          <button v-if="readerKind === 'text'" type="button" aria-label="书内搜索" title="书内搜索" data-testid="reader-rail-search" @click="openReaderSearch($event)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.7" /><path d="m15.8 15.8 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
           </button>
           <button type="button" aria-label="设置" title="设置" data-testid="reader-rail-settings" @click="openSettings($event)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 16h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><circle cx="9" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.7" /><circle cx="15" cy="16" r="2" fill="none" stroke="currentColor" stroke-width="1.7" /></svg>
@@ -14236,8 +14229,12 @@ textarea {
   z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   padding: 6px;
+  /* 矮窗口（比如 405px 高）里七个按钮放不下时自己滚，别顶出屏幕。 */
+  max-height: calc(100% - 28px);
+  overflow-y: auto;
+  scrollbar-width: none;
   border: 1px solid var(--mo-rail-line, rgba(255, 255, 255, 0.14));
   border-radius: 14px;
   background: color-mix(in srgb, var(--mo-rail-bg, #1b1d22) 92%, transparent);
@@ -14288,22 +14285,6 @@ textarea {
   opacity: 0.5;
   pointer-events: none;
   transition: width 160ms ease;
-}
-.mo-chrome-desktop {
-  /* 电脑顶栏默认收起：鼠标靠近顶部或键盘焦点进入时滑出，正文保持清爽。 */
-  pointer-events: none;
-}
-.mo-chrome-desktop .mo-chrome-top {
-  opacity: 0;
-  transform: translateY(calc(-100% - 12px));
-  transition: opacity 180ms ease, transform 220ms ease;
-  pointer-events: none;
-}
-.mo-chrome-desktop.is-top-visible .mo-chrome-top,
-.mo-chrome-desktop .mo-chrome-top:focus-within {
-  opacity: 1;
-  transform: none;
-  pointer-events: auto;
 }
 .mo-sheet-mask {
   position: absolute;

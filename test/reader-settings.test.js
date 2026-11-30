@@ -34,7 +34,7 @@ test('默认阅读设置与规格一致', () => {
   assert.equal(settings.kinsoku, true)
   assert.equal(settings.theme, 'light')
   assert.deepEqual(settings.padding, { left: 22, top: 5, right: 22, bottom: 4 })
-  assert.deepEqual(settings.headerSlots, [1, 0, 0])
+  assert.deepEqual(settings.headerSlots, [0, 0, 0])
   assert.deepEqual(settings.footerSlots, [0, 0, 0])
   assert.equal(settings.headerMode, 1)
   assert.equal(settings.footerMode, 0)
@@ -43,7 +43,7 @@ test('默认阅读设置与规格一致', () => {
   assert.equal(settings.presetPalette, '')
   assert.equal(settings.replaceEnabled, true)
   assert.deepEqual(settings.topMenuItems, ['bookmark', 'bookmarks', 'notes', 'review', 'search', 'edit', 'toc', 'pdf'])
-  assert.equal(settings.showHeaderLine, true)
+  assert.equal(settings.showHeaderLine, false)
   assert.equal(settings.showFooterLine, true)
   assert.equal(settings.dualColumn, false)
   assert.equal(settings.inkMode, false)
@@ -93,6 +93,15 @@ test('设置分组覆盖排版、页面、操作、朗读、替换', () => {
   assert.ok(fields.includes('ttsRate'))
   assert.ok(fields.includes('replaceRules'))
 })
+test('旧版默认页眉（章名 + 页眉线）跟着新默认关掉，改过的配置不动', () => {
+  const legacy = normalizeReaderSettings({ headerSlots: [1, 0, 0], showHeaderLine: true })
+  assert.deepEqual(legacy.headerSlots, [0, 0, 0])
+  assert.equal(legacy.showHeaderLine, false)
+  const custom = normalizeReaderSettings({ headerSlots: [3, 2, 1], showHeaderLine: true })
+  assert.deepEqual(custom.headerSlots, [3, 2, 1])
+  assert.equal(custom.showHeaderLine, true)
+})
+
 test('旧记录缺字段时补齐默认值，旧值原样保留', () => {
   const settings = normalizeReaderSettings({
     fontSize: 22,

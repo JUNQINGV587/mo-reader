@@ -248,13 +248,13 @@ export function defaultReaderSettings(): ReaderSettings {
     theme: 'light',
     customThemes: [],
     padding: { ...fallbackPreset.padding },
-    headerSlots: [1, 0, 0],
+    headerSlots: [0, 0, 0],
     footerSlots: [0, 0, 0],
     headerMode: 1,
     footerMode: 0,
     titleFontId: '',
     coverFontId: '',
-    showHeaderLine: true,
+    showHeaderLine: false,
     showFooterLine: true,
     dualColumn: false,
     inkMode: false,
@@ -378,6 +378,16 @@ const normalizeMenuItems = (value: unknown, fallback: string[], keys: Set<string
  * 三槽页眉/页脚：越界回 0；旧配置只有单槽时放进第一槽。
  * 4（页码）与 6（页码/总页）随分页路径删除，旧备份里的值回落为 0。
  */
+/**
+ * 旧版默认在正文顶上放章名 + 画一条页眉线（headerSlots [1,0,0] + 页眉开）。
+ * 原样没改过的配置跟着新默认走（#188：顶端不要页头页眉），改过的不动。
+ */
+const isLegacyDefaultHeader = (slots: unknown, showLine: unknown): boolean =>
+  Array.isArray(slots) &&
+  slots.length === 3 &&
+  slots.every((value, index) => clampInt(value, 0, 11, 0) === [1, 0, 0][index]) &&
+  showLine !== false
+
 const normalizeTipSlots = (value: unknown, legacy: unknown, fallback: number[]): number[] => {
   const source = Array.isArray(value) ? value : [typeof legacy === 'number' ? legacy : fallback[0], 0, 0]
   return Array.from({ length: 3 }, (_, index) => {
@@ -471,13 +481,17 @@ export function normalizeReaderSettings(
     theme: themeAllowed(requestedTheme) ? requestedTheme : defaults.theme,
     customThemes,
     padding: normalizePadding(source.padding, defaults.padding),
-    headerSlots: normalizeTipSlots(source.headerSlots, source.headerMode, defaults.headerSlots),
+    headerSlots: isLegacyDefaultHeader(source.headerSlots, source.showHeaderLine)
+      ? [0, 0, 0]
+      : normalizeTipSlots(source.headerSlots, source.headerMode, defaults.headerSlots),
     footerSlots: normalizeTipSlots(source.footerSlots, source.footerMode, defaults.footerSlots),
     headerMode: normalizeTipSlots(source.headerSlots, source.headerMode, defaults.headerSlots)[0]!,
     footerMode: normalizeTipSlots(source.footerSlots, source.footerMode, defaults.footerSlots)[0]!,
     titleFontId: stringOr(source.titleFontId, defaults.titleFontId, 80),
     coverFontId: stringOr(source.coverFontId, defaults.coverFontId, 80),
-    showHeaderLine: boolOr(source.showHeaderLine, defaults.showHeaderLine),
+    showHeaderLine: isLegacyDefaultHeader(source.headerSlots, source.showHeaderLine)
+      ? false
+      : boolOr(source.showHeaderLine, defaults.showHeaderLine),
     showFooterLine: boolOr(source.showFooterLine, defaults.showFooterLine),
     dualColumn: boolOr(source.dualColumn, defaults.dualColumn),
     inkMode: boolOr(source.inkMode, defaults.inkMode),
