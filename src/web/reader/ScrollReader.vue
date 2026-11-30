@@ -1624,6 +1624,7 @@ defineExpose({
       >
         <span class="mo-scroll-progress-fill" :style="progressFillStyle"></span>
       </span>
+      <span v-if="props.progressMode !== 'hidden'" class="mo-scroll-pct" data-testid="scroll-percent">{{ Math.round(props.chapterPercent) }}%</span>
     </div>
   </div>
 </template>
@@ -1790,5 +1791,16 @@ defineExpose({
   display: block;
   height: 1px;
   background: var(--mo-accent);
+}
+/* 进度线右端带一个百分比，扫一眼就知道读到本章哪儿了。 */
+.mo-scroll-pct {
+  position: absolute;
+  right: var(--mo-pad-right);
+  bottom: calc(var(--mo-pad-bottom) + 15px);
+  font-size: calc(var(--mo-font-size) - 13px);
+  line-height: 1;
+  color: var(--mo-muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
 }
 </style>

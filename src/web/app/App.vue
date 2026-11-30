@@ -6847,6 +6847,27 @@ const readerMoreEntries = computed(() =>
   }),
 )
 
+/**
+ * 更多面板的图标（照起点的一排四格）：线性图标 + 12px 文字，
+ * 只画描边不填充，随主题取色。键与 ReaderMoreAction 对齐。
+ */
+const MORE_ENTRY_ICONS: Record<string, string[]> = {
+  bookmark: ['M12 4.3l2.35 4.76 5.25.77-3.8 3.7.9 5.23L12 16.25 6.3 18.76l.9-5.23-3.8-3.7 5.25-.77z'],
+  bookmarks: ['M7 4.5h10a1 1 0 0 1 1 1V20l-6-3.7L6 20V5.5a1 1 0 0 1 1-1z'],
+  notes: ['M4.5 19.5h4L19 9l-4-4L4.5 15.5v4z', 'M13.8 6.2l4 4'],
+  review: ['M5 5.5h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H9.5L5 19V6.5a1 1 0 0 1 1-1z'],
+  edit: ['M4.5 5.5h9M4.5 12h6M4.5 18.5h6', 'M14.5 19.5l5-5-2-2-5 5v2h2z'],
+  speech: ['M4.5 10v4h3l4 3.2V6.8L7.5 10h-3z', 'M15 9.5a4 4 0 0 1 0 5', 'M17.6 7.4a7.5 7.5 0 0 1 0 9.2'],
+  'speech-stop': ['M4.5 10v4h3l4 3.2V6.8L7.5 10h-3z', 'M15 9.5v5M18 9.5v5'],
+  'switch-source': ['M4 8.5h11l-3-3', 'M20 15.5H9l3 3'],
+  'prev-chapter': ['M6.5 14.5L12 9l5.5 5.5'],
+  'next-chapter': ['M6.5 9.5L12 15l5.5-5.5'],
+}
+
+function moreEntryIcon(action: string): string[] {
+  return MORE_ENTRY_ICONS[action] ?? MORE_ENTRY_ICONS.notes!
+}
+
 function clearSpeechVoiceWait() {
   if (speechVoiceWaitTimer) {
     window.clearTimeout(speechVoiceWaitTimer)
@@ -11511,22 +11532,26 @@ onMounted(async () => {
               @click.stop
               @keydown.tab="trapDialogFocus($event, 'more')"
             >
-              <div class="mo-sheet-head">
+              <div class="mo-more-head">
                 <strong id="mo-reader-more-title">更多</strong>
-                <span class="muted">不常驻，用完即收</span>
-                <button class="mo-icon-btn" data-testid="reader-more-close" title="关闭" @click="closeReaderMore">✕</button>
+                <button class="mo-more-close" data-testid="reader-more-close" title="关闭" aria-label="关闭" @click="closeReaderMore">✕</button>
               </div>
-              <div class="mo-reader-more-grid">
+              <div class="mo-more-grid">
                 <button
                   v-for="entry in readerMoreEntries"
                   :key="entry.action"
-                  class="mo-btn"
-                  :class="{ 'is-active': entry.active }"
+                  class="mo-more-item"
+                  :class="{ on: entry.active }"
                   :disabled="entry.disabled"
                   :aria-pressed="entry.active ? 'true' : undefined"
                   :data-testid="`reader-more-${entry.action}`"
                   @click="runReaderMore(entry.action)"
-                >{{ entry.label }}</button>
+                >
+                  <svg class="mo-more-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path v-for="(d, i) in moreEntryIcon(entry.action)" :key="i" :d="d" />
+                  </svg>
+                  <span class="mo-more-label">{{ entry.label }}</span>
+                </button>
               </div>
             </div>
           </div>
@@ -14306,22 +14331,80 @@ textarea {
   max-height: 78dvh;
   overflow-y: auto;
 }
-/* 更多面板（#185）：两列按钮，底栏形态不变；用完整子能力不常驻正文。 */
-.mo-reader-more-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 4px;
+/* 更多面板（#185）：照起点的一排四格图标，居中标题 + 右上角关闭，不要按钮边框。 */
+.mo-more-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 0 12px;
 }
-.mo-reader-more-grid .mo-btn {
+.mo-more-head strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mo-ink);
+}
+.mo-more-close {
+  position: absolute;
+  top: -6px;
+  right: -8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 40px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--mo-muted);
+  font-size: 17px;
+  cursor: pointer;
 }
-.mo-reader-more-grid .mo-btn.is-active {
-  border-color: var(--mo-accent);
+.mo-more-close:hover {
+  background: color-mix(in srgb, var(--mo-ink) 6%, transparent);
+  color: var(--mo-ink);
+}
+.mo-more-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 0 0 8px;
+}
+.mo-more-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 2px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--mo-ink-2);
+  cursor: pointer;
+}
+.mo-more-item:active,
+.mo-more-item.on {
+  background: color-mix(in srgb, var(--mo-ink) 6%, transparent);
+}
+.mo-more-item.on {
   color: var(--mo-accent);
+}
+.mo-more-item:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.mo-more-icon {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mo-more-label {
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 .mo-confirm-mask {
   z-index: 6;
