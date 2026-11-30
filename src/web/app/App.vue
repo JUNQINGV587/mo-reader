@@ -557,7 +557,7 @@ const tocFilter = ref('')
 const tocOpen = ref(false)
 /** 触屏底栏与电脑工具条共用的「更多」面板（#185）：书签、笔记、朗读、换源、上下章。 */
 const morePanelOpen = ref(false)
-const morePanelAnchor = ref<{ top: number; right: number } | null>(null)
+const morePanelAnchor = ref<{ top: number; right: number; max: number } | null>(null)
 const chrome = ref(true)
 /** 手指指针（手机/平板）；配合视口宽度决定走底栏还是电脑工具条。 */
 const coarsePointer = ref(false)
@@ -7645,8 +7645,29 @@ function leaveReader() {
 
 function openReaderMore(event?: Event) {
   rememberOverlayTrigger('more', event)
+  morePanelAnchor.value = readerMoreAnchor(event)
   morePanelOpen.value = true
   focusDialogPanel('more')
+}
+
+/**
+ * 电脑上「更多」贴着触发按钮弹出：顶边与按钮顶边齐平，右边距工具条 12px，
+ * 高度随内容；窗口不够高时由 CSS 的 max-height 兜住再滚。
+ */
+function readerMoreAnchor(event?: Event): { top: number; right: number; max: number } | null {
+  if (!showDesktopRail.value) return null
+  const trigger = (event?.currentTarget ?? null) as HTMLElement | null
+  const reader = (document.querySelector('.mo-reader') as HTMLElement | null) ?? null
+  if (!trigger || !reader) return null
+  const rect = trigger.getBoundingClientRect()
+  const area = reader.getBoundingClientRect()
+  const top = Math.max(12, Math.round(rect.top - area.top))
+  return {
+    top,
+    right: Math.max(12, Math.round(area.right - rect.left + 12)),
+    // 顶边钉在按钮上，剩下的空间就是它能占的高度，超出让它自己滚。
+    max: Math.max(160, Math.round(area.height - top - 16)),
+  }
 }
 
 function closeReaderMore() {
@@ -11526,6 +11547,15 @@ onMounted(async () => {
             v-if="morePanelOpen"
             class="mo-sheet-mask"
             :class="{ 'is-drawer': showDesktopRail }"
+            :style="
+              showDesktopRail && morePanelAnchor
+                ? {
+                    '--mo-more-top': morePanelAnchor.top + 'px',
+                    '--mo-more-right': morePanelAnchor.right + 'px',
+                    '--mo-more-max': morePanelAnchor.max + 'px',
+                  }
+                : undefined
+            "
             data-testid="reader-more-mask"
             @click.self="closeReaderMore"
           >
@@ -14338,43 +14368,42 @@ textarea {
 }
 /* 电脑端「更多」不从底下抽出来，改成贴右侧工具条的抽屉（起点网页版就是右侧抽屉）。 */
 .mo-sheet-mask.is-drawer {
-  align-items: stretch;
+  align-items: flex-start;
   justify-content: flex-end;
-  /* 抽屉只轻压一层，别把正文涂黑。 */
+  /* 起点的浮层只轻压一层，别把正文涂黑。 */
   background: rgba(0, 0, 0, 0.16);
-  padding: 0;
+  /* 顶边与触发按钮齐平，右边留出工具条的位置，由 openReaderMore 写进变量。 */
+  padding: var(--mo-more-top, 72px) var(--mo-more-right, 84px) 16px 0;
 }
-/* 整条抽屉贴着阅读区右边滑进来；颜色跟当前阅读主题走，不套面板的白底。 */
 .mo-sheet.is-drawer {
   width: 360px;
   max-width: 86vw;
-  height: 100%;
-  max-height: none;
+  height: auto;
+  max-height: 100%;
   box-sizing: border-box;
   margin: 0;
-  border-radius: 0;
-  border-left: 1px solid var(--mo-rail-line, var(--mo-line));
-  padding: 20px 18px calc(18px + var(--mo-safe-bottom));
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 10%, transparent);
+  padding: 14px 14px 10px;
+  /* 颜色跟阅读主题走，不套面板的白底。 */
   background: var(--mo-rail-bg, var(--mo-paper));
   color: var(--mo-rail-text, var(--mo-ink));
-  box-shadow: -20px 0 48px rgba(0, 0, 0, 0.12);
-  animation: mo-drawer-in 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.16);
+  animation: mo-drawer-in 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 @keyframes mo-drawer-in {
   from {
-    transform: translateX(100%);
+    opacity: 0;
+    transform: translateX(18px);
   }
   to {
+    opacity: 1;
     transform: translateX(0);
   }
 }
-.mo-fade-leave-active .mo-sheet.is-drawer {
-  transform: translateX(100%);
-  transition: transform 160ms ease-in;
-}
 .mo-sheet.is-drawer .mo-more-head {
   border-bottom: 1px solid color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 12%, transparent);
-  padding-bottom: 12px;
+  padding-bottom: 8px;
 }
 .mo-sheet.is-drawer .mo-more-item {
   color: color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 62%, transparent);
@@ -14388,6 +14417,10 @@ textarea {
   max-height: 78vh;
   max-height: 78dvh;
   overflow-y: auto;
+}
+/* 贴着工具条弹出的浮层：高度按遮罩里剩下的空间算，超出就自己滚。 */
+.mo-sheet.is-drawer {
+  max-height: var(--mo-more-max, 100%);
 }
 /* 更多面板（#185）：照起点的一排四格图标，居中标题 + 右上角关闭，不要按钮边框。 */
 .mo-more-head {
@@ -14441,7 +14474,8 @@ textarea {
   align-content: start;
 }
 .mo-sheet.is-drawer .mo-more-item {
-  padding: 16px 2px;
+  /* 贴着 ⋯ 打开时可用高度紧，条目收一点，九项刚好放得下不用滚。 */
+  padding: 10px 2px;
 }
 .mo-more-item {
   display: flex;
