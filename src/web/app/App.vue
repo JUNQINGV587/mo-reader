@@ -7645,33 +7645,8 @@ function leaveReader() {
 
 function openReaderMore(event?: Event) {
   rememberOverlayTrigger('more', event)
-  morePanelAnchor.value = desktopMoreAnchor(event)
   morePanelOpen.value = true
   focusDialogPanel('more')
-  // 面板渲染完拿到真实高度再对一次，卡片才能和按钮竖直居中。
-  nextTick(() => {
-    if (!morePanelOpen.value) return
-    morePanelAnchor.value = desktopMoreAnchor(event)
-  })
-}
-
-/**
- * 电脑上「更多」贴着工具条按钮弹出（起点是右侧浮层）。
- * 竖直方向对齐按钮中心，水平贴在工具条左侧，并夹在阅读区内。
- */
-function desktopMoreAnchor(event?: Event): { top: number; right: number } | null {
-  if (!showDesktopRail.value) return null
-  const trigger = (event?.currentTarget ?? null) as HTMLElement | null
-  const reader = (document.querySelector('.mo-reader') as HTMLElement | null) ?? null
-  if (!trigger || !reader) return null
-  const rect = trigger.getBoundingClientRect()
-  const area = reader.getBoundingClientRect()
-  const height = morePanelRef.value?.getBoundingClientRect().height || 330
-  const centered = rect.top + rect.height / 2 - height / 2 - area.top
-  const maxTop = Math.max(12, area.height - height - 12)
-  const top = Math.min(Math.max(12, centered), maxTop)
-  const right = Math.max(12, area.right - rect.left + 12)
-  return { top: Math.round(top), right: Math.round(right) }
 }
 
 function closeReaderMore() {
@@ -11558,11 +11533,6 @@ onMounted(async () => {
               ref="morePanelRef"
               class="mo-sheet mo-sheet-scroll mo-reader-more"
               :class="{ 'is-drawer': showDesktopRail }"
-              :style="
-                showDesktopRail && morePanelAnchor
-                  ? { '--mo-more-top': morePanelAnchor.top + 'px', '--mo-more-right': morePanelAnchor.right + 'px' }
-                  : undefined
-              "
               data-testid="reader-more-panel"
               role="dialog"
               aria-modal="true"
@@ -14368,22 +14338,51 @@ textarea {
 }
 /* 电脑端「更多」不从底下抽出来，改成贴右侧工具条的抽屉（起点网页版就是右侧抽屉）。 */
 .mo-sheet-mask.is-drawer {
-  align-items: flex-start;
+  align-items: stretch;
   justify-content: flex-end;
   /* 抽屉只轻压一层，别把正文涂黑。 */
-  background: rgba(0, 0, 0, 0.18);
+  background: rgba(0, 0, 0, 0.16);
   padding: 0;
 }
-/* 一张贴着工具条的小卡片，高度随内容，不在右边拉一整条空面板。 */
+/* 整条抽屉贴着阅读区右边滑进来；颜色跟当前阅读主题走，不套面板的白底。 */
 .mo-sheet.is-drawer {
-  /* 位置由 openReaderMore 按触发按钮算好，写进 --mo-more-top / --mo-more-right。 */
-  margin: var(--mo-more-top, 72px) var(--mo-more-right, 84px) 0 0;
   width: 360px;
   max-width: 86vw;
-  height: auto;
-  border-radius: 16px;
-  padding: 18px 14px 14px;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.18);
+  height: 100%;
+  max-height: none;
+  box-sizing: border-box;
+  margin: 0;
+  border-radius: 0;
+  border-left: 1px solid var(--mo-rail-line, var(--mo-line));
+  padding: 20px 18px calc(18px + var(--mo-safe-bottom));
+  background: var(--mo-rail-bg, var(--mo-paper));
+  color: var(--mo-rail-text, var(--mo-ink));
+  box-shadow: -20px 0 48px rgba(0, 0, 0, 0.12);
+  animation: mo-drawer-in 220ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+@keyframes mo-drawer-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+.mo-fade-leave-active .mo-sheet.is-drawer {
+  transform: translateX(100%);
+  transition: transform 160ms ease-in;
+}
+.mo-sheet.is-drawer .mo-more-head {
+  border-bottom: 1px solid color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 12%, transparent);
+  padding-bottom: 12px;
+}
+.mo-sheet.is-drawer .mo-more-item {
+  color: color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 62%, transparent);
+}
+.mo-sheet.is-drawer .mo-more-item:hover,
+.mo-sheet.is-drawer .mo-more-item:focus-visible {
+  background: color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 8%, transparent);
+  color: var(--mo-rail-text, var(--mo-ink));
 }
 .mo-sheet-scroll {
   max-height: 78vh;
