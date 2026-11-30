@@ -28,7 +28,7 @@ export interface PaginateOptions {
   title?: string
   /** 0 左对齐、1 居中、2 隐藏、3 右对齐 */
   titleMode?: number
-  /** 标题字号增量：标题字号 = fontSize + titleSize * 2 */
+  /** 标题字号增量（px）：标题字号 = fontSize + titleSize */
   titleSize?: number
   /** 两端对齐只作用于段落的非末行 */
   align?: PaginateTextAlign
@@ -135,14 +135,25 @@ export function punctuationCompressionWidth(fontSize: number): number {
   return fontSize * 0.5
 }
 
-/** 标题字号 = 正文字号 + 档位 * 2px。 */
+/** 标题字号 = 正文字号 + 档位 px（默认档位 4 → 正文 24 时标题 28）。 */
 export function titleFontSizeOf(fontSize: number, titleSize?: number): number {
-  return fontSize + Math.max(0, titleSize ?? 0) * 2
+  return fontSize + Math.max(0, titleSize ?? 0)
 }
 
 /** 标题行高 = 正文行高 *（标题字号 / 正文字号）。 */
 export function titleLineHeightOf(fontSize: number, lineHeight: number, titleSize?: number): number {
   return fontSize > 0 ? lineHeight * (titleFontSizeOf(fontSize, titleSize) / fontSize) : lineHeight
+}
+
+/**
+ * 单栏版心宽度 = 每行字数 * 字号 + 每行字数 * 字距。
+ * 渲染层按它给正文容器限宽，排版与渲染共用同一条换算（默认规格 42 字单栏）。
+ */
+export function columnWidthOf(fontSize: number, letterSpacing = 0, columns = 42): number {
+  const size = Number.isFinite(fontSize) && fontSize > 0 ? fontSize : 0
+  const spacing = Number.isFinite(letterSpacing) ? Math.max(0, letterSpacing) : 0
+  const count = Number.isFinite(columns) && columns > 0 ? Math.floor(columns) : 0
+  return (size + spacing) * count
 }
 
 /** 正文可用宽度是否够放双栏。 */

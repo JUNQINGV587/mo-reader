@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { wordAt } from '../../core/reader/hit-test'
 import { createLayoutJob, LayoutCache, layoutCacheKey, type LayoutJob } from '../../core/reader/layout-cache'
 import {
+  columnWidthOf,
   paginate,
   pageIndexForOffset,
   titleFontSizeOf,
@@ -11,11 +12,7 @@ import {
   type PaginateResult,
 } from '../../core/reader/paginate'
 import { DEFAULT_TAP_ZONES, tapZoneIndex, tipText } from '../../core/reader/reader-config'
-import {
-  pageForScrollRatio,
-  scrollRatio,
-  scrollTopForPage,
-} from '../../core/reader/scroll-progress'
+import { scrollTopForPage, smallScrollStep } from '../../core/reader/scroll-progress'
 import {
   buildScrollParagraphs,
   normalizeScrollText,
@@ -23,6 +20,7 @@ import {
   type ScrollParagraph,
   type ScrollSegment,
 } from '../../core/reader/scroll-text'
+import type { ParagraphAnchor, ScrollChapter, ScrollMetrics, ScrollWindowNotice } from '../../core/reader/scroll-session'
 import { LONG_PRESS_MS, LONG_PRESS_TOLERANCE, resolveReaderGesture } from '../../core/reader/swipe-gesture'
 import type { ThemeColors } from '../../core/reader/theme'
 
@@ -42,6 +40,8 @@ const props = withDefaults(
     indent?: number
     padding?: { left: number; top: number; right: number; bottom: number }
     initialPage?: number
+    /** 恢复位置用的段落锚点；有它时优先于 initialPage（旧页码迁移由宿主完成）。 */
+    initialAnchor?: ParagraphAnchor | null
     palette: ThemeColors
     darkTheme?: boolean
     headerSlots?: number[]
@@ -61,6 +61,8 @@ const props = withDefaults(
     translucentBg?: boolean
     tapZones?: number[]
     bookPercent?: number
+    /** 本章内百分比，只做提示；滑杆/百分比文案用 bookPercent。 */
+    chapterPercent?: number
     batteryPercent?: number | null
     highlight?: { start: number; end: number } | null
     underlines?: string[]
@@ -73,8 +75,24 @@ const props = withDefaults(
     kinsoku?: boolean
     dualColumn?: boolean
     inkMode?: boolean
-    /** 段落模式：连续滚动排版，段间距略大，页码进度不变 */
+    /** 段落模式：连续滚动排版，段间距略大 */
     paragraphMode?: boolean
+    /** 章滚动窗里已装的章；空时退回只渲染当前章（text/title）。 */
+    chapters?: ScrollChapter[]
+    /** 宿主正在读的章序号；回补后它可能不在窗口首位，高亮/下划线据此归属。 */
+    currentChapter?: number | null
+    /** 章滚动窗的追加状态。 */
+    appendState?: 'idle' | 'loading' | 'failed'
+    /** 还能否向后追加；末章为 false，不显示加载行。 */
+    canAppend?: boolean
+    /** 还能否向上回补；首章为 false，不显示顶部加载行。 */
+    canPrepend?: boolean
+    /** 向上回补的请求状态。 */
+    prependState?: 'idle' | 'loading' | 'failed'
+    /** 距底部几屏触发追加。 */
+    requestScreens?: number
+    /** 宿主插入/裁剪窗口后的变化通知；阅读页据此补偿滚动位置（#180）。 */
+    windowNotice?: ScrollWindowNotice | null
   }>(),
   {
     title: '',
@@ -89,9 +107,9 @@ const props = withDefaults(
     initialPage: 0,
     darkTheme: false,
     headerSlots: () => [1, 0, 0],
-    footerSlots: () => [6, 0, 0],
+    footerSlots: () => [0, 0, 0],
     headerMode: 1,
-    footerMode: 6,
+    footerMode: 0,
     showHeaderLine: true,
     showFooterLine: true,
     underlineStyle: 'solid',
@@ -105,6 +123,7 @@ const props = withDefaults(
     translucentBg: false,
     tapZones: () => DEFAULT_TAP_ZONES,
     bookPercent: 0,
+    chapterPercent: 0,
     batteryPercent: null,
     highlight: null,
     underlines: () => [],
@@ -118,6 +137,14 @@ const props = withDefaults(
     dualColumn: false,
     inkMode: false,
     paragraphMode: false,
+    chapters: () => [],
+    currentChapter: null,
+    appendState: 'idle',
+    canAppend: false,
+    canPrepend: false,
+    prependState: 'idle',
+    requestScreens: 2,
+    windowNotice: null,
   },
 )
 
@@ -134,10 +161,20 @@ interface ReaderSelection {
 }
 
 const emit = defineEmits<{
-  page: [payload: { page: number; total: number }]
   tapAction: [code: number]
   select: [selection: ReaderSelection]
-  chapterBoundary: [payload: { direction: 1 | -1 }]
+  /** 滚到距底触发区：宿主去取下一章，取到后通过 chapters 追加。 */
+  appendRequest: [metrics: ScrollMetrics]
+  /** 加载失败后点「加载失败，点重试」。 */
+  appendRetry: []
+  /** 滚到距顶触发区：宿主去取上一章，取到后通过 chapters 插入。 */
+  prependRequest: [metrics: ScrollMetrics]
+  /** 向上回补失败后点「加载失败，点重试」。 */
+  prependRetry: []
+  /** 视口顶部段落变化：宿主防抖落盘，用于「存哪读哪」。 */
+  anchor: [anchor: ParagraphAnchor]
+  /** 非程序性滚动（手动滚轮/触摸/键盘或平滑下滚）：宿主据此重置自动滚动计时。 */
+  scrollActivity: []
 }>()
 
 const SERIF = "'Noto Serif SC', 'Songti SC', 'Noto Sans SC', serif"
@@ -160,8 +197,9 @@ let layoutJob: LayoutJob<PaginateResult> | null = null
 let layoutToken = 0
 let settingsTimer = 0
 let scrollFrame = 0
-let pendingMode: 'page' | 'offset' = 'page'
+let pendingMode: 'page' | 'offset' | 'anchor' = 'page'
 let pendingOffset = 0
+let pendingAnchor: ParagraphAnchor | null = null
 let measureCtx: CanvasRenderingContext2D | null = null
 let observer: ResizeObserver | null = null
 let motionQuery: MediaQueryList | null = null
@@ -169,7 +207,7 @@ const reducedMotion = ref(false)
 
 let programmatic = false
 let programmaticTimer = 0
-let lastEmittedPage = -1
+let lastEmittedAnchor = ''
 
 const fontStack = computed(() => (props.fontFamily ? "'" + props.fontFamily.replace(/'/g, '') + "', " + SERIF : SERIF))
 const titleStack = computed(() =>
@@ -210,13 +248,41 @@ const paragraphs = computed<ScrollParagraph[]>(() =>
   buildScrollParagraphs(props.text, { highlight: props.highlight, underlines: props.underlines }),
 )
 
-const titleVisible = computed(() => showScrollTitle(props.text, props.title, props.titleMode))
+interface ScrollWindowChapter {
+  index: number
+  title: string
+  paragraphs: ScrollParagraph[]
+  titleVisible: boolean
+}
+
+/**
+ * 章滚动窗里要连续渲染的章。宿主没给窗口时退回只渲染当前章，
+ * 让段落模式 / 单章状态保持原样。
+ */
+const windowChapters = computed<ScrollWindowChapter[]>(() => {
+  const list: ScrollChapter[] = props.chapters.length
+    ? props.chapters
+    : [{ index: 0, title: props.title, text: props.text }]
+  // 高亮/下划线属于宿主正在读的那一章；向上回补后它不再排在首位，按章号认。
+  const readerIndex = props.currentChapter ?? list[0].index
+  return list.map((chapter, position) => {
+    const title = chapter.title || (position === 0 ? props.title : '')
+    const isReaderChapter = chapter.index === readerIndex
+    return {
+      index: chapter.index,
+      title,
+      paragraphs: buildScrollParagraphs(chapter.text, {
+        highlight: isReaderChapter ? props.highlight : null,
+        underlines: isReaderChapter ? props.underlines : [],
+      }),
+      titleVisible: showScrollTitle(chapter.text, title, props.titleMode),
+    }
+  })
+})
 
 const tipContext = computed(() => ({
   bookName: props.bookName,
   chapterTitle: props.title,
-  page: page.value + 1,
-  totalPages: total.value,
   bookPercent: props.bookPercent,
   batteryPercent: props.batteryPercent ?? undefined,
   time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
@@ -228,7 +294,11 @@ const headerTexts = computed(() =>
 const footerTexts = computed(() =>
   (props.footerSlots ?? []).map((slot) => tipText(slot, tipContext.value)).filter(Boolean),
 )
-const progressRatio = computed(() => (total.value <= 1 ? 1 : (page.value + 1) / total.value))
+// 滚动模式进度条显示全书百分比（#179）。
+const progressRatio = computed(() => {
+  if (props.chapters.length > 0) return Math.min(1, Math.max(0, props.bookPercent / 100))
+  return 1
+})
 const highlightColor = computed(() =>
   props.inkMode ? 'rgba(0,0,0,0.12)' : props.darkTheme ? 'rgba(214,193,148,0.24)' : 'rgba(61,107,83,0.18)',
 )
@@ -255,6 +325,8 @@ const hostStyle = computed(() => ({
   '--mo-title-size': titleFontSize() + 'px',
   '--mo-title-line-height': titleLineHeight() + 'px',
   '--mo-title-align': props.titleMode === 1 ? 'center' : props.titleMode === 3 ? 'right' : 'left',
+  // 42 字单栏（#186）：宽度按字号与字距换算，排版与渲染共用同一条口径。
+  '--mo-measure': columnWidthOf(props.fontSize, props.letterSpacing) + 'px',
   '--mo-pad-left': props.padding.left + 'px',
   '--mo-pad-right': props.padding.right + 'px',
   '--mo-pad-bottom': props.padding.bottom + 'px',
@@ -262,7 +334,7 @@ const hostStyle = computed(() => ({
 
 const contentStyle = computed(() => ({
   paddingTop: headerHeight() + props.padding.top + 'px',
-  paddingRight: props.padding.right + 'px',
+  // 右侧页边距由 CSS 叠加 --mo-rail-safe（电脑工具条安全区），这里不写死。
   paddingBottom: footerHeight() + props.padding.bottom + 28 + 'px',
   paddingLeft: props.padding.left + 'px',
 }))
@@ -329,12 +401,6 @@ function clampPage(value: number): number {
   return Math.max(0, Math.min(last, index))
 }
 
-function emitPage(force = false) {
-  if (!force && lastEmittedPage === page.value) return
-  lastEmittedPage = page.value
-  emit('page', { page: page.value, total: total.value })
-}
-
 function markProgrammatic() {
   programmatic = true
   window.clearTimeout(programmaticTimer)
@@ -343,15 +409,11 @@ function markProgrammatic() {
   }, PROGRAMMATIC_MS)
 }
 
-function syncPage(force: boolean) {
-  const scroller = scrollerRef.value
-  if (!scroller) return
-  const ratio = scrollRatio(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight)
-  const next = pageForScrollRatio(ratio, total.value)
-  if (force || next !== page.value) {
-    page.value = next
-    emitPage(force)
-  }
+/** 视口变化后刷新锚点缓存；不再从滚动位置反推页码（#184 起文字阅读无页码）。 */
+function syncViewport(force: boolean) {
+  if (!scrollerRef.value) return
+  emitAnchor(force)
+  cacheChapterTops()
 }
 
 function onScroll() {
@@ -359,8 +421,137 @@ function onScroll() {
   if (scrollFrame) return
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
-    syncPage(false)
+    emit('scrollActivity')
+    syncViewport(false)
+    maybeRequestAppend()
+    maybeRequestPrepend()
   })
+}
+
+let appendLatch = false
+let prependLatch = false
+
+function bottomMetrics(): ScrollMetrics | null {
+  const scroller = scrollerRef.value
+  if (!scroller) return null
+  return {
+    scrollTop: scroller.scrollTop,
+    viewportHeight: scroller.clientHeight,
+    contentHeight: scroller.scrollHeight,
+  }
+}
+
+/**
+ * 距底两屏内只发一次追加请求；失败态必须等用户点重试，
+ * 窗口追加成功后再由 chapters 侦听器解锁下一次。
+ */
+function maybeRequestAppend(force = false) {
+  if (!props.canAppend) {
+    appendLatch = false
+    return
+  }
+  if (props.appendState !== 'idle') return
+  const metrics = bottomMetrics()
+  if (!metrics || metrics.viewportHeight <= 0) return
+  const distanceToBottom = metrics.contentHeight - metrics.scrollTop - metrics.viewportHeight
+  const threshold = Math.max(0, props.requestScreens) * metrics.viewportHeight
+  if (distanceToBottom > threshold) {
+    if (distanceToBottom > threshold * 1.5) appendLatch = false
+    return
+  }
+  if (appendLatch && !force) return
+  appendLatch = true
+  emit('appendRequest', metrics)
+}
+
+function onAppendRowClick() {
+  if (props.appendState === 'failed') emit('appendRetry')
+  else if (props.appendState === 'idle') maybeRequestAppend(true)
+}
+
+/**
+ * 距顶两屏内只发一次回补请求；失败态等用户点重试。
+ * 视口离开触发区（超过 1.5 倍阈值）后解锁下一次。
+ */
+function maybeRequestPrepend(force = false) {
+  if (!props.canPrepend) {
+    prependLatch = false
+    return
+  }
+  if (props.prependState !== 'idle') return
+  const metrics = bottomMetrics()
+  if (!metrics || metrics.viewportHeight <= 0) return
+  const threshold = Math.max(0, props.requestScreens) * metrics.viewportHeight
+  if (metrics.scrollTop > threshold) {
+    if (metrics.scrollTop > threshold * 1.5) prependLatch = false
+    return
+  }
+  if (prependLatch && !force) return
+  prependLatch = true
+  emit('prependRequest', metrics)
+}
+
+function onPrependRowClick() {
+  if (props.prependState === 'failed') emit('prependRetry')
+  else if (props.prependState === 'idle') maybeRequestPrepend(true)
+}
+
+/** 窗口末尾那一行：待加载 / 在飞 / 失败三种说法，成功接上后行随新章下移。 */
+const appendRowText = computed(() => {
+  if (props.appendState === 'failed') return '加载失败，点重试'
+  if (props.appendState === 'loading') return '正在加载下一章…'
+  return '继续滑动加载本章'
+})
+
+/** 窗口顶部那一行：和末尾对称的三态。 */
+const prependRowText = computed(() => {
+  if (props.prependState === 'failed') return '加载失败，点重试'
+  if (props.prependState === 'loading') return '正在加载上一章…'
+  return '继续上滑加载上一章'
+})
+
+/**
+ * 章首在滚动内容里的位置缓存：窗口插入/裁剪的 DOM 补丁发生在别处，
+ * 阅读页在新窗渲染后拿同一章的旧位置对比，差值就是内容整体位移。
+ */
+const chapterTopCache = new Map<number, number>()
+
+function cacheChapterTops() {
+  const content = contentRef.value
+  if (!content) return
+  const elements = content.querySelectorAll<HTMLElement>('[data-scroll-chapter]')
+  for (const element of Array.from(elements)) {
+    const index = Number(element.dataset.scrollChapter)
+    if (Number.isFinite(index)) chapterTopCache.set(index, element.offsetTop)
+  }
+}
+
+/**
+ * 插入上方章或裁掉前缀后，内容整体位移 delta。把 scrollTop 一起挪 delta，
+ * 视口里的文字就停在原处。整窗换章（没有公共章）不补偿，交给锚点恢复。
+ */
+function compensateWindow(notice: ScrollWindowNotice): void {
+  const scroller = scrollerRef.value
+  const content = contentRef.value
+  if (!scroller || !content) return
+  const dropped = new Set([...notice.change.trim.droppedStart, ...notice.change.trim.droppedEnd])
+  for (const index of dropped) chapterTopCache.delete(index)
+  let delta = 0
+  let measured = false
+  for (const element of Array.from(content.querySelectorAll<HTMLElement>('[data-scroll-chapter]'))) {
+    const index = Number(element.dataset.scrollChapter)
+    const before = chapterTopCache.get(index)
+    if (before === undefined) continue
+    delta = element.offsetTop - before
+    measured = true
+    break
+  }
+  if (!measured || !Number.isFinite(delta) || Math.abs(delta) < 1) return
+  markProgrammatic()
+  scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
+  syncViewport(true)
+  // 补偿后若仍贴着窗口顶部（补入的是短章），继续向上回补，和向下的行为对称。
+  maybeRequestPrepend()
 }
 
 function paragraphElements(): HTMLElement[] {
@@ -397,6 +588,85 @@ function scrollToOffset(offset: number) {
   scroller.scrollTop = Math.max(0, target.offsetTop - inset)
 }
 
+/** 段落正文字数（不把拼音/注音算进去）。 */
+function paragraphLengthOf(element: HTMLElement): number {
+  const value = Number(element.dataset.length)
+  if (Number.isFinite(value) && value > 0) return value
+  return (element.textContent ?? '').length
+}
+
+/** 视口顶部（正文起点）落在哪个段落的第几个字符。 */
+function visibleAnchor(): ParagraphAnchor | null {
+  const scroller = scrollerRef.value
+  if (!scroller) return null
+  const elements = paragraphElements()
+  if (elements.length === 0) return null
+  const top = scroller.getBoundingClientRect().top + headerHeight() + props.padding.top
+  let element = elements[elements.length - 1]
+  for (const candidate of elements) {
+    if (candidate.getBoundingClientRect().bottom > top + 1) {
+      element = candidate
+      break
+    }
+  }
+  const chapterElement = element.closest('[data-scroll-chapter]') as HTMLElement | null
+  const chapterIndex = Number(chapterElement?.dataset.scrollChapter ?? 0)
+  const paragraphIndex = Number(element.dataset.scrollParagraph ?? 0)
+  const length = paragraphLengthOf(element)
+  const rect = element.getBoundingClientRect()
+  const inside = rect.height > 0 ? Math.max(0, Math.min(1, (top - rect.top) / rect.height)) : 0
+  return {
+    chapterIndex: Number.isFinite(chapterIndex) ? chapterIndex : 0,
+    paragraphIndex: Number.isFinite(paragraphIndex) ? paragraphIndex : 0,
+    charOffset: Math.max(0, Math.min(length, Math.floor(inside * length))),
+  }
+}
+
+function paragraphElementFor(anchor: ParagraphAnchor): HTMLElement | null {
+  const elements = paragraphElements()
+  for (const element of elements) {
+    const chapterElement = element.closest('[data-scroll-chapter]') as HTMLElement | null
+    const chapterIndex = Number(chapterElement?.dataset.scrollChapter ?? 0)
+    const paragraphIndex = Number(element.dataset.scrollParagraph ?? 0)
+    if (chapterIndex === anchor.chapterIndex && paragraphIndex === anchor.paragraphIndex) return element
+  }
+  return null
+}
+
+/** 滚到段落锚点：段首对齐正文起点，再按段内字符比例补一点偏移。 */
+function scrollToAnchor(anchor: ParagraphAnchor): boolean {
+  const scroller = scrollerRef.value
+  if (!scroller) return false
+  const element = paragraphElementFor(anchor)
+  if (!element) return false
+  const length = paragraphLengthOf(element)
+  const fraction = length > 0 ? Math.max(0, Math.min(1, anchor.charOffset / length)) : 0
+  const rect = element.getBoundingClientRect()
+  const extra = rect.height > 0 ? rect.height * fraction : 0
+  const inset = headerHeight() + props.padding.top
+  scroller.scrollTop = Math.max(0, element.offsetTop - inset + extra)
+  return true
+}
+
+function emitAnchor(force = false) {
+  const anchor = visibleAnchor()
+  if (!anchor) return
+  const key = `${anchor.chapterIndex}:${anchor.paragraphIndex}:${anchor.charOffset}`
+  if (!force && key === lastEmittedAnchor) return
+  lastEmittedAnchor = key
+  emit('anchor', anchor)
+}
+
+/** 重排/换字号后按当前视口锚点复位，绝不拿页码猜位置。 */
+function scheduleAnchorLayout() {
+  pendingAnchor = visibleAnchor() ?? props.initialAnchor ?? null
+  if (!pendingAnchor) {
+    scheduleLayout('offset', visibleOffset())
+    return
+  }
+  scheduleLayout('anchor', 0)
+}
+
 function scrollToPage(target: number) {
   const scroller = scrollerRef.value
   if (!scroller) return
@@ -421,18 +691,26 @@ function applyLayout(next: PaginateResult) {
   result.value = next
   const mode = pendingMode
   const offset = pendingOffset
+  const anchor = pendingAnchor
   nextTick(() => {
-    if (mode === 'offset') {
+    if (mode === 'anchor' && anchor) {
+      markProgrammatic()
+      if (!scrollToAnchor(anchor)) scrollToOffset(0)
+      syncViewport(true)
+    } else if (mode === 'offset') {
       markProgrammatic()
       scrollToOffset(offset)
-      syncPage(true)
+      syncViewport(true)
     } else {
       const target = clampPage(page.value)
       page.value = target
       markProgrammatic()
       scrollToPage(target)
-      emitPage(true)
+      // 从旧页码迁入时，排版完成后把视口顶部段落作为新锚点交给宿主落盘
+      emitAnchor(true)
     }
+    maybeRequestAppend()
+    maybeRequestPrepend()
   })
 }
 
@@ -498,7 +776,7 @@ function runLayout() {
     })
 }
 
-function scheduleLayout(mode: 'page' | 'offset', offset = 0, immediate = false) {
+function scheduleLayout(mode: 'page' | 'offset' | 'anchor', offset = 0, immediate = false) {
   pendingMode = mode
   pendingOffset = offset
   window.clearTimeout(settingsTimer)
@@ -519,7 +797,31 @@ function goto(target: number) {
   page.value = next
   markProgrammatic()
   scrollToPage(next)
-  emitPage(true)
+  emitAnchor(true)
+}
+
+/** 恢复段落锚点：段落已在 DOM 里就直接滚，否则等下一次排版。 */
+function restoreAnchor(anchor: ParagraphAnchor | null | undefined): boolean {
+  if (!anchor || !Number.isFinite(anchor.chapterIndex)) return false
+  pendingAnchor = {
+    chapterIndex: Math.max(0, Math.trunc(anchor.chapterIndex)),
+    paragraphIndex: Math.max(0, Math.trunc(Number(anchor.paragraphIndex) || 0)),
+    charOffset: Math.max(0, Math.trunc(Number(anchor.charOffset) || 0)),
+  }
+  if (result.value && scrollToAnchor(pendingAnchor)) {
+    markProgrammatic()
+    syncViewport(true)
+    emitAnchor(true)
+    return true
+  }
+  scheduleLayout('anchor', 0, true)
+  return false
+}
+
+/** 外部按段落锚点定位（旧页码迁移折算后对齐视口；不改变排版与锚点算法）。 */
+function gotoAnchor(anchor: ParagraphAnchor | null | undefined) {
+  if (!anchor) return
+  restoreAnchor(anchor)
 }
 
 function atBottom(): boolean {
@@ -532,7 +834,7 @@ function next() {
   const scroller = scrollerRef.value
   if (!scroller) return
   if (atBottom()) {
-    emit('chapterBoundary', { direction: 1 })
+    maybeRequestAppend(true)
     return
   }
   scroller.scrollBy({ top: contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
@@ -541,11 +843,27 @@ function next() {
 function prev() {
   const scroller = scrollerRef.value
   if (!scroller) return
+  // 到顶再上一页：交给宿主回补上一章；没有上一章就停住。
   if (scroller.scrollTop <= 1) {
-    emit('chapterBoundary', { direction: -1 })
+    maybeRequestPrepend(true)
     return
   }
   scroller.scrollBy({ top: -contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
+}
+
+/** 方向键小步滚动：约 1/10 屏，连续按保持跟手，不做整屏动画。 */
+function nudge(direction: 1 | -1) {
+  const scroller = scrollerRef.value
+  if (!scroller) return
+  if (direction > 0 && atBottom()) {
+    maybeRequestAppend(true)
+    return
+  }
+  if (direction < 0 && scroller.scrollTop <= 1) {
+    maybeRequestPrepend(true)
+    return
+  }
+  scroller.scrollBy({ top: smallScrollStep(contentBox().height) * direction, behavior: 'auto' })
 }
 
 function pageLinesOf(pageData: PaginatePage) {
@@ -815,20 +1133,53 @@ function handleResize() {
     scheduleLayout('page', 0, true)
     return
   }
-  scheduleLayout('offset', visibleOffset())
+  scheduleAnchorLayout()
 }
 
 watch(
   () => props.text,
   () => {
+    appendLatch = false
+    prependLatch = false
+    if (props.initialAnchor) {
+      restoreAnchor(props.initialAnchor)
+      return
+    }
     page.value = Math.max(0, Number.isFinite(props.initialPage) ? Math.trunc(props.initialPage) : 0)
     scheduleLayout('page', 0, true)
   },
 )
 
 watch(
+  () => props.chapters.length,
+  () => {
+    appendLatch = false
+    prependLatch = false
+    // 追加成功后若仍在距底两屏内（短章），继续向后要；向上回补由窗口补偿后接着判断。
+    nextTick(() => maybeRequestAppend())
+  },
+)
+
+let lastWindowVersion = 0
+
+watch(
+  () => props.windowNotice,
+  (notice) => {
+    if (!notice) {
+      lastWindowVersion = 0
+      return
+    }
+    if (notice.version === lastWindowVersion) return
+    lastWindowVersion = notice.version
+    // 等新窗渲染完再量位置；旧位置来自滚动时缓存的章首偏移。
+    nextTick(() => compensateWindow(notice))
+  },
+)
+
+watch(
   () => props.initialPage,
   (value) => {
+    if (props.initialAnchor) return
     const target = Math.max(0, Number.isFinite(value) ? Math.trunc(value) : 0)
     if (result.value) {
       if (clampPage(target) !== page.value) goto(target)
@@ -836,6 +1187,19 @@ watch(
     }
     page.value = target
   },
+)
+
+watch(
+  () => props.initialAnchor,
+  (value) => {
+    if (!value) return
+    // 自己发出的锚点会原样回传成 prop；这时不能再滚一次，否则每帧互相拉扯。
+    const key = `${value.chapterIndex}:${value.paragraphIndex}:${value.charOffset}`
+    if (key === lastEmittedAnchor) return
+    lastEmittedAnchor = ''
+    restoreAnchor(value)
+  },
+  { deep: true },
 )
 
 watch(
@@ -861,7 +1225,7 @@ watch(
       scheduleLayout('page', 0, true)
       return
     }
-    scheduleLayout('offset', visibleOffset())
+    scheduleAnchorLayout()
   },
   { deep: true },
 )
@@ -879,7 +1243,12 @@ onMounted(() => {
     observer = new ResizeObserver(handleResize)
     observer.observe(wrapperRef.value)
   }
-  scheduleLayout('page', 0, true)
+  if (props.initialAnchor) {
+    pendingAnchor = props.initialAnchor
+    scheduleLayout('anchor', 0, true)
+  } else {
+    scheduleLayout('page', 0, true)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -903,6 +1272,8 @@ onBeforeUnmount(() => {
 defineExpose({
   next,
   prev,
+  nudge,
+  gotoAnchor,
   total,
   page,
   goto,
@@ -911,7 +1282,9 @@ defineExpose({
   pageForOffset,
   currentPageRange,
   currentPageLines,
+  currentAnchor: () => visibleAnchor(),
   isAnimating: () => false,
+  atBottom,
 })
 </script>
 
@@ -925,24 +1298,58 @@ defineExpose({
         :data-paragraph-mode="props.paragraphMode ? 'on' : 'off'"
         :style="contentStyle"
       >
-        <h2 v-if="titleVisible" class="mo-scroll-title" :style="{ fontFamily: titleStack }">{{ props.title }}</h2>
-        <template v-for="(paragraph, index) in paragraphs" :key="index">
-          <p
-            v-if="paragraph.text"
-            class="mo-scroll-paragraph"
-            :data-scroll-paragraph="index"
-            :data-start="paragraph.start"
-          >
-            <span v-for="(segment, segmentIndex) in paragraph.segments" :key="segmentIndex" :style="segmentStyle(segment)">
-              <template v-if="showPinyin">
-                <ruby v-for="(char, charIndex) in charsOf(segment.text)" :key="charIndex" class="mo-pinyin">{{ char }}<rt>{{ pinyinOf(char) }}</rt></ruby>
-              </template>
-              <template v-else>{{ segment.text }}</template>
-            </span>
-          </p>
-          <div v-else class="mo-scroll-blank" :data-scroll-paragraph="index" :data-start="paragraph.start"></div>
-        </template>
-        <div class="mo-scroll-end">本章完 · 点下一页继续</div>
+        <div
+          v-if="props.canPrepend"
+          class="mo-scroll-more mo-scroll-more-top"
+          :class="{ 'is-failed': props.prependState === 'failed', 'is-loading': props.prependState === 'loading' }"
+          :role="props.prependState === 'failed' ? 'button' : 'status'"
+          :tabindex="props.prependState === 'failed' ? 0 : undefined"
+          @click.stop="onPrependRowClick"
+          @keydown.enter.prevent="onPrependRowClick"
+          @keydown.space.prevent="onPrependRowClick"
+        >{{ prependRowText }}</div>
+        <div
+          v-for="(chapter, chapterIndex) in windowChapters"
+          :key="chapter.index"
+          class="mo-scroll-chapter"
+          :class="{ 'is-first': chapterIndex === 0 }"
+          :data-scroll-chapter="chapter.index"
+        >
+          <h2 v-if="chapter.titleVisible" class="mo-scroll-title" :style="{ fontFamily: titleStack }">{{ chapter.title }}</h2>
+          <template v-for="(paragraph, index) in chapter.paragraphs" :key="index">
+            <p
+              v-if="paragraph.text"
+              class="mo-scroll-paragraph"
+              :data-scroll-paragraph="index"
+              :data-start="paragraph.start"
+              :data-length="paragraph.end - paragraph.start"
+            >
+              <span v-for="(segment, segmentIndex) in paragraph.segments" :key="segmentIndex" :style="segmentStyle(segment)">
+                <template v-if="showPinyin">
+                  <ruby v-for="(char, charIndex) in charsOf(segment.text)" :key="charIndex" class="mo-pinyin">{{ char }}<rt>{{ pinyinOf(char) }}</rt></ruby>
+                </template>
+                <template v-else>{{ segment.text }}</template>
+              </span>
+            </p>
+            <div
+              v-else
+              class="mo-scroll-blank"
+              :data-scroll-paragraph="index"
+              :data-start="paragraph.start"
+              :data-length="paragraph.end - paragraph.start"
+            ></div>
+          </template>
+        </div>
+        <div
+          v-if="props.canAppend"
+          class="mo-scroll-more"
+          :class="{ 'is-failed': props.appendState === 'failed', 'is-loading': props.appendState === 'loading' }"
+          :role="props.appendState === 'failed' ? 'button' : 'status'"
+          :tabindex="props.appendState === 'failed' ? 0 : undefined"
+          @click.stop="onAppendRowClick"
+          @keydown.enter.prevent="onAppendRowClick"
+          @keydown.space.prevent="onAppendRowClick"
+        >{{ appendRowText }}</div>
       </div>
     </div>
     <div class="mo-scroll-header" :style="headerStyle">
@@ -961,7 +1368,11 @@ defineExpose({
         class="mo-scroll-tip mo-scroll-footer-text"
         :class="`mo-tip-slot-${footerTexts.length === 1 ? 2 : index}`"
       >{{ text }}</span>
-      <span v-if="props.progressMode !== 'hidden'" class="mo-scroll-progress">
+      <span
+        v-if="props.progressMode !== 'hidden'"
+        class="mo-scroll-progress"
+        :title="props.chapters.length ? `本章 ${Math.round(props.chapterPercent)}%` : undefined"
+      >
         <span class="mo-scroll-progress-fill" :style="progressFillStyle"></span>
       </span>
     </div>
@@ -996,16 +1407,29 @@ defineExpose({
   position: relative;
   box-sizing: border-box;
   min-height: 100%;
+  /* 规格：42 字单栏（#186）。按字号与字距换算版心宽度，窄屏自然满宽、宽屏水平居中。 */
+  width: 100%;
+  max-width: calc(
+    var(--mo-measure, 42em) + var(--mo-pad-left, 0px) + var(--mo-pad-right, 0px) + var(--mo-rail-safe, 0px)
+  );
+  margin-inline: auto;
+  /* 电脑右侧工具条占位（#183）：正文右边多留一段，末行不会被竖条压住。 */
+  padding-right: calc(var(--mo-pad-right, 0px) + var(--mo-rail-safe, 0px));
 }
 .mo-scroll-title {
-  margin: 0 0 var(--mo-para-gap);
+  margin: 0 0 1.4em;
   font-family: var(--mo-font-family);
   font-size: var(--mo-title-size);
   font-weight: var(--mo-font-weight);
   line-height: var(--mo-title-line-height);
   letter-spacing: var(--mo-letter-spacing);
-  text-align: var(--mo-title-align);
+  /* 章滚动窗的章界标题统一居中；显隐仍按「标题位置」设置。 */
+  text-align: center;
   text-indent: 0;
+}
+.mo-scroll-chapter + .mo-scroll-chapter {
+  /* 章前留白：即使标题隐藏，章界也有呼吸空间。 */
+  padding-top: 8vh;
 }
 .mo-scroll-content.paragraph-mode .mo-scroll-paragraph {
   margin-bottom: calc(var(--mo-para-gap) + 0.25em);
@@ -1030,13 +1454,25 @@ defineExpose({
 .mo-scroll-blank {
   height: var(--mo-line-height);
 }
-.mo-scroll-end {
-  margin: 18px 0 8px;
+.mo-scroll-more {
+  padding: 28px 0 8px;
   text-align: center;
   font-family: var(--mo-font-family);
   font-size: calc(var(--mo-font-size) - 4px);
   color: var(--mo-muted);
   opacity: 0.7;
+  /* 与设计样张一致：加载/失败提示带虚线下划线。 */
+  text-decoration: underline dashed;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.mo-scroll-more.is-failed {
+  color: var(--mo-accent, var(--mo-muted));
+  opacity: 1;
+  cursor: pointer;
+}
+.mo-scroll-more-top {
+  padding: 8px 0 20px;
 }
 .mo-scroll-header {
   position: absolute;

@@ -49,7 +49,9 @@ test('7 种划线 CSS 与 0 粗细', () => {
   assert.equal(details.underlineCss('solid', 0, 3, '#123456').textDecorationLine, 'none')
 })
 
-test('滑动阈值可调：40px 在默认 60 下不翻页，在 30 下翻页', () => {
-  assert.equal(swipe.resolveReaderGesture({ dx: -40, dy: 0, durationMs: 300, mode: 'page' }), 'none')
-  assert.equal(swipe.resolveReaderGesture({ dx: -40, dy: 0, durationMs: 300, mode: 'page', threshold: 30 }), 'next')
+test('文字阅读只认长按：滑动一律交给原生滚动', () => {
+  assert.equal(swipe.resolveReaderGesture({ dx: -40, dy: 0, durationMs: 300 }), 'none')
+  assert.equal(swipe.resolveReaderGesture({ dx: -120, dy: 0, durationMs: 60 }), 'none')
+  assert.equal(swipe.resolveReaderGesture({ dx: 0, dy: -600, durationMs: 800 }), 'none')
+  assert.equal(swipe.resolveReaderGesture({ dx: 0, dy: 0, durationMs: 600 }), 'longpress')
 })

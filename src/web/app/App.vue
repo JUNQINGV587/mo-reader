@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import CanvasReader from '../reader/CanvasReader.vue'
 import ComicReader from '../reader/ComicReader.vue'
 import PdfReader from '../reader/PdfReader.vue'
@@ -8,6 +8,18 @@ import VideoReader from '../reader/VideoReader.vue'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
+import {
+  bookProgressOf,
+  createScrollSession,
+  resolveLegacyOpenAnchor,
+  type ParagraphAnchor,
+  type ScrollChapter,
+  type ScrollMetrics,
+  type ScrollSession,
+  type ScrollWindowNotice,
+} from '../../core/reader/scroll-session'
+import { normalizeScrollText } from '../../core/reader/scroll-text'
+import { isScrollReading } from '../../core/reader/swipe-gesture'
 import {
   filterRssArticles,
   normalizeRssGroup,
@@ -58,6 +70,21 @@ import {
   visibleTapActions,
 } from '../../core/reader/reader-config'
 import {
+  chapterStartAnchor,
+  clampBookPercent,
+  formatBookPercent,
+  fullscreenToggleState,
+  isNightTheme,
+  nextNightTheme,
+  readerBarTitle,
+  usesReaderBarChrome,
+  usesReaderRailChrome,
+} from '../../core/reader/reader-bar'
+import {
+  morePanelEntries,
+  type ReaderMoreAction,
+} from '../../core/reader/reader-more'
+import {
   BUILTIN_THEMES,
   BUILTIN_THEME_NAMES,
   createCustomTheme,
@@ -87,7 +114,7 @@ import {
 } from '../../core/reader/settings'
 import { dualColumnAvailability } from '../../core/reader/paginate'
 import { TOC_PAGE_SIZE, parseChapterJump, tocDisplayIndex, tocPageForIndex } from '../../core/reader/toc-page'
-import { AutoPageController } from '../../core/reader/auto-page'
+import { AutoScrollController, type AutoScrollPauseReason } from '../../core/reader/auto-scroll'
 import { ReadingTimer, formatReadingDuration, localDateKey, shouldCountReading, type ReadingStats } from '../../core/reader/stats'
 import { KeepAwake } from '../../core/reader/wake-lock'
 import { enabledDictRules, lookupAll, type DictLookupOutcome } from '../../core/dict/lookup-all'
@@ -97,7 +124,6 @@ import { filterSources, hasExplore, needsLogin, sourceHost } from '../../core/so
 import { sortSources } from '../../core/source/sort'
 import { isHanChar } from '../../core/reader/chinese'
 import {
-  ANIMATION_SPEEDS,
   CHINESE_MODES,
   PROGRESS_MODES,
   UNDERLINE_STYLES,
@@ -112,7 +138,6 @@ const props = defineProps<{ remote?: any; layout?: any }>()
 
 type View = 'shelf' | 'sources' | 'search' | 'explore' | 'detail' | 'reader' | 'storage' | 'profile'
 type Theme = 'light' | 'sepia' | 'dark'
-type Turn = 'none' | 'cover' | 'slide' | 'simulate' | 'scroll'
 type DictResult = DictLookupOutcome
 
 /** 旧数据里存的是原始 HTML 简介，展示前转成纯文本。 */
@@ -415,35 +440,28 @@ const readerMediaRetryAvailable = ref(false)
 const readerMediaRetryBusy = ref(false)
 const readerMediaRetryChapter = ref<number | null>(null)
 let mediaFallbackBusy = false
-const replacedContent = computed(() => {
-  let text = content.value
+/** 替换规则按作用域应用到一段文本；标题只跑标题规则，正文只跑正文规则。 */
+function applyReaderReplaceRules(text: string, kind: 'title' | 'content'): string {
   if (!effectiveSettings.value.replaceEnabled) return text
+  let result = text
   for (const rule of effectiveSettings.value.replaceRules) {
-    if (!rule.enabled || !rule.pattern || rule.scope === 'title') continue
+    if (!rule.enabled || !rule.pattern) continue
+    const scope = rule.scope ?? 'content'
+    if (kind === 'title' ? scope === 'content' : scope === 'title') continue
     try {
-      if (rule.regex) text = text.replace(new RegExp(rule.pattern, 'g'), rule.replacement ?? '')
-      else text = text.split(rule.pattern).join(rule.replacement ?? '')
+      result = rule.regex
+        ? result.replace(new RegExp(rule.pattern, 'g'), rule.replacement ?? '')
+        : result.split(rule.pattern).join(rule.replacement ?? '')
     } catch {
       // 非法正则跳过
     }
   }
-  return text
-})
+  return result
+}
+const replacedContent = computed(() => applyReaderReplaceRules(content.value, 'content'))
 const readerTitle = ref('')
 /** 书名/章节标题替换：只作用于标题，不动正文。 */
-const readerDisplayTitle = computed(() => {
-  let text = readerTitle.value
-  if (!effectiveSettings.value.replaceEnabled) return text
-  for (const rule of effectiveSettings.value.replaceRules) {
-    if (!rule.enabled || !rule.pattern || (rule.scope ?? 'content') === 'content') continue
-    try {
-      text = rule.regex ? text.replace(new RegExp(rule.pattern, 'g'), rule.replacement ?? '') : text.split(rule.pattern).join(rule.replacement ?? '')
-    } catch {
-      // 非法正则跳过
-    }
-  }
-  return text
-})
+const readerDisplayTitle = computed(() => applyReaderReplaceRules(readerTitle.value, 'title'))
 const chapterEditOpen = ref(false)
 const chapterEditTitle = ref('')
 const chapterEditText = ref('')
@@ -463,14 +481,6 @@ const isPdfBook = computed(() => Boolean(localPdfStatus.value?.isPdf))
 const isPdfReadable = computed(() => Boolean(localPdfStatus.value?.isPdf && localPdfStatus.value?.hasOriginal && localPdfStatus.value?.originalUrl))
 const hasPdfProgress = computed(() => progress.value?.pdfPage !== undefined || progress.value?.pdfZoom !== undefined)
 const batteryPercent = ref<number | null>(null)
-const bookPercent = computed(() => {
-  const total = chapters.value.length
-  if (!total) return 0
-  const chapter = currentChapter.value
-  const index = chapter ? chapters.value.findIndex((item: any) => item.url && item.url === chapter.url) : -1
-  const done = index >= 0 ? index : Number(progress.value?.chapterIndex ?? 0)
-  return Math.min(100, Math.max(0, ((done + 1) / total) * 100))
-})
 
 async function loadBattery() {
   const getBattery = (navigator as any).getBattery
@@ -534,12 +544,75 @@ let settingsPersistTimer: ReturnType<typeof setTimeout> | null = null
 let panelFocusTimer: ReturnType<typeof setTimeout> | undefined
 const readerRef = ref<any>(null)
 const initialPage = ref(0)
+/** 滚动阅读的位置锚点：章序号 + 段序号 + 段内字符偏移（#179，存哪读哪）。 */
+const readingAnchor = ref<ParagraphAnchor | null>(null)
+/** 首次用旧页码打开：ScrollReader 按页码滚到对应位置后回报段落锚点，只迁一次。 */
+let anchorSaveTimer: ReturnType<typeof setTimeout> | undefined
+let queuedAnchor: ParagraphAnchor | null = null
+/** 旧页码迁移（#186）：从已存进度打开且无锚点时，等本章排版完成再按章内比例折算一次。 */
+let legacyOpenMigration: { chapterIndex: number; legacyPosition: number } | null = null
 /** 音频本章播完后自动进下一章并继续播放；只在该次切换时置 true。 */
 const audioAutoPlay = ref(false)
 const audioPlaying = ref(false)
 const tocFilter = ref('')
 const tocOpen = ref(false)
+/** 触屏底栏与电脑工具条共用的「更多」面板（#185）：书签、笔记、朗读、换源、上下章。 */
+const morePanelOpen = ref(false)
 const chrome = ref(true)
+/** 手指指针（手机/平板）；配合视口宽度决定走底栏还是电脑工具条。 */
+const coarsePointer = ref(false)
+let coarsePointerQuery: MediaQueryList | null = null
+function onCoarsePointerChange(event: MediaQueryListEvent) {
+  coarsePointer.value = event.matches
+}
+/** 电脑右侧工具条的全屏状态：只认 document.fullscreenElement。 */
+const isReaderFullscreen = ref(false)
+/** 夜间按钮退出时回到上一个白天主题；只留在本次会话里，不新增存储字段。 */
+const nightReturnTheme = ref('light')
+/** 宽屏顶栏随鼠标靠近顶部出现，移开淡出；键盘焦点仍在顶栏时保持。 */
+const desktopTopBarVisible = ref(false)
+
+function syncReaderFullscreen() {
+  isReaderFullscreen.value = document.fullscreenElement != null
+}
+
+/** 夜间按钮：复用现有主题与夜间主题设置，写入即持久化，退出阅读后仍生效。 */
+async function toggleNightTheme() {
+  const current = settings.value.theme
+  const active = isNightTheme(readerThemeId.value, settings.value.nightThemeId)
+  if (!active) nightReturnTheme.value = current
+  const target = nextNightTheme(
+    active ? settings.value.nightThemeId || 'dark' : current,
+    settings.value.nightThemeId,
+    nightReturnTheme.value,
+  )
+  await selectTheme(target)
+}
+
+/** 全屏可进可出：状态由 fullscreenchange 同步，按钮只发动作。 */
+async function toggleReaderFullscreen() {
+  const state = fullscreenToggleState(document.fullscreenElement)
+  try {
+    if (state.action === 'exit') {
+      await document.exitFullscreen?.()
+    } else {
+      await document.documentElement.requestFullscreen?.()
+    }
+  } catch {
+    showReaderHint(state.action === 'exit' ? '退出全屏失败' : '这台设备不支持全屏')
+    return
+  }
+  syncReaderFullscreen()
+}
+
+/** 鼠标移到正文顶部才浮出电脑顶栏；离开顶栏区域就收起，正文保持清爽。 */
+function onReaderPointerMove(event: PointerEvent) {
+  if (!desktopReaderRail.value) return
+  desktopTopBarVisible.value = event.clientY <= 72
+}
+function onReaderPointerLeave() {
+  desktopTopBarVisible.value = false
+}
 
 /** 浮层触发按钮：关闭（Esc、✕ 或遮罩）后把焦点还回去，键盘用户不用重走一遍 Tab。 */
 const overlayTriggers = new Map<string, HTMLElement | null>()
@@ -565,6 +638,7 @@ function releaseOverlayTrigger(name: string) {
 }
 
 const tocPanelRef = ref<HTMLElement | null>(null)
+const morePanelRef = ref<HTMLElement | null>(null)
 const bookmarksPanelRef = ref<HTMLElement | null>(null)
 const notesPanelRef = ref<HTMLElement | null>(null)
 const readerSearchPanelRef = ref<HTMLElement | null>(null)
@@ -588,6 +662,7 @@ function focusableIn(root: HTMLElement): HTMLElement[] {
 function activeDialogPanel(): { name: string; root: HTMLElement } | null {
   const candidates: Array<[string, boolean, HTMLElement | null]> = [
     ['confirm', Boolean(pendingConfirm.value), confirmPanelRef.value],
+    ['more', morePanelOpen.value, morePanelRef.value],
     ['underline', underlineOpen.value, underlinePanelRef.value],
     ['search', readerSearchOpen.value, readerSearchPanelRef.value],
     ['toc', tocOpen.value, tocPanelRef.value],
@@ -886,33 +961,39 @@ const readerHintLive = ref('')
 let readerSearchToken = 0
 let readerHintTimer: ReturnType<typeof setTimeout> | undefined
 
-// ---- 自动翻页（#126）：控制器、章末续章、常亮与状态条 ----
-const autoPage = new AutoPageController()
-const autoPageStatus = ref<'idle' | 'running' | 'paused'>('idle')
-const autoPageLabel = ref('')
-const autoPageNotice = ref('')
+// ---- 自动滚动（#181）：每 N 秒平滑下滚一屏，跨章不停 ----
+const autoScroll = new AutoScrollController()
+const autoScrollStatus = ref<'idle' | 'running' | 'paused'>('idle')
+const autoScrollLabel = ref('')
+const autoScrollNotice = ref('')
+const autoScrollPauseLabel = ref('')
 const tapActionChoices = computed(() => visibleTapActions())
-const readerTotalPages = ref(0)
-const boundaryLoading = ref(false)
-const boundaryDirection = ref<1 | -1>(1)
-let autoPageTimer: ReturnType<typeof setInterval> | undefined
-let autoPagePendingChapter = false
-let autoPageChapterFailed = false
+let autoScrollTimer: ReturnType<typeof setInterval> | undefined
 let keepAwake: KeepAwake | null = null
 let tapZonesRevertedNotified = false
 
-function refreshAutoPageState() {
-  autoPageStatus.value = autoPage.status
-  autoPageLabel.value = autoPage.label
-  autoPageNotice.value = autoPage.notice
+function refreshAutoScrollState() {
+  autoScrollStatus.value = autoScroll.status
+  autoScrollLabel.value = autoScroll.label
+  autoScrollNotice.value = autoScroll.notice
+  autoScrollPauseLabel.value = autoScroll.pauseLabel
 }
 
-function autoPageHasNextChapter(): boolean {
-  return chapterIndex.value >= 0 && chapterIndex.value < chapters.value.length - 1
+function setAutoScrollPause(reason: AutoScrollPauseReason, active: boolean) {
+  if (active) autoScroll.addPauseReason(reason)
+  else autoScroll.removePauseReason(reason)
+  refreshAutoScrollState()
 }
 
-function syncAutoPagePosition(page = initialPage.value, pages = readerTotalPages.value) {
-  autoPage.setPosition({ page, pages, hasNextChapter: autoPageHasNextChapter() })
+/** 自动滚动只服务文字滚动阅读；分页模式与 PDF 不支持。 */
+function autoScrollAvailable(): boolean {
+  return view.value === 'reader' && readerKind.value === 'text' && scrollReading.value
+}
+
+/** 全书末尾：已到最后一章、没有可追加的下一章，且视口就在底部。 */
+function autoScrollAtBookEnd(): boolean {
+  if (!autoScrollAvailable() || scrollCanAppend.value) return false
+  return readerRef.value?.atBottom?.() === true
 }
 
 function ensureKeepAwake(): KeepAwake {
@@ -936,160 +1017,85 @@ function releaseKeepAwake() {
   void keepAwake.release()
 }
 
-async function startAutoPage() {
-  if (view.value !== 'reader' || readerKind.value !== 'text') {
-    showReaderHint('仅文字阅读支持自动翻页')
+async function startAutoScroll() {
+  if (!autoScrollAvailable()) {
+    showReaderHint('仅滚动阅读支持自动滚动')
     return
   }
   if (settingsOpen.value) closeSettings()
   chrome.value = false
-  // 自动翻页与朗读互斥：暂停朗读但保留游标，之后再继续。
+  // 自动滚动与朗读互斥：暂停朗读但保留游标，之后再继续。
   if (speechStatus.value === 'speaking') pauseSpeech()
-  autoPage.setSeconds(effectiveSettings.value.autoPageSeconds)
-  syncAutoPagePosition()
-  autoPage.start()
-  autoPageChapterFailed = false
-  autoPagePendingChapter = false
-  refreshAutoPageState()
+  autoScroll.setSeconds(effectiveSettings.value.autoPageSeconds)
+  autoScroll.start()
+  // start 会清空暂停原因；若此刻正在加载/加载失败，把原因补回来，别边加载边滚。
+  setAutoScrollPause('loading', scrollAppendKind.value === 'loading' || scrollPrependKind.value === 'loading')
+  setAutoScrollPause('load-failed', scrollAppendKind.value === 'failed' || scrollPrependKind.value === 'failed')
+  refreshAutoScrollState()
   void ensureKeepAwake().acquire()
 }
 
-function pauseAutoPage() {
-  autoPage.pause()
-  refreshAutoPageState()
+function pauseAutoScroll() {
+  autoScroll.pause()
+  refreshAutoScrollState()
 }
 
-async function resumeAutoPage() {
-  autoPage.resume()
-  refreshAutoPageState()
-  if (autoPageChapterFailed) {
-    autoPageChapterFailed = false
-    await loadAutoPageChapter()
-    return
+async function resumeAutoScroll() {
+  autoScroll.resume()
+  // 加载失败时「继续」即重试当前方向；重试会先转 loading，成功后再自动恢复。
+  if (autoScroll.pausedReasons.includes('load-failed')) {
+    if (scrollAppendKind.value === 'failed') void retryScrollAppend()
+    else if (scrollPrependKind.value === 'failed') void retryScrollPrepend()
   }
+  refreshAutoScrollState()
   void ensureKeepAwake().acquire()
 }
 
-function stopAutoPage() {
-  autoPage.stop()
-  autoPageChapterFailed = false
-  autoPagePendingChapter = false
-  refreshAutoPageState()
+function stopAutoScroll() {
+  autoScroll.stop()
+  refreshAutoScrollState()
   releaseKeepAwake()
 }
 
-/** 章末续章：先加载，成功后才由 onReaderPageState 恢复计时。 */
-async function loadAutoPageChapter() {
-  if (view.value !== 'reader' || boundaryLoading.value) return
-  const target = chapters.value[chapterIndex.value + 1]
-  if (!target) {
-    autoPageChapterFailed = true
-    autoPage.failedChapter('没有下一章可续')
-    refreshAutoPageState()
-    releaseKeepAwake()
-    return
-  }
-  boundaryDirection.value = 1
-  boundaryLoading.value = true
-  try {
-    const ok = await openChapter(target, 0)
-    if (!ok) {
-      autoPageChapterFailed = true
-      autoPage.failedChapter('下一章加载失败，点「继续」重试')
+/** 设置面板上的开始/暂停按钮：与状态条保持一致，运行中再点即暂停。 */
+function toggleAutoScroll() {
+  if (autoScrollStatus.value === 'running') pauseAutoScroll()
+  else if (autoScrollStatus.value === 'paused') void resumeAutoScroll()
+  else void startAutoScroll()
+}
+
+/** 到点滚一屏；跨章由滚动窗口自行追加/回补，不重开会话也不换章。 */
+function runAutoScrollTick() {
+  if (!autoScrollAvailable() || autoScroll.status !== 'running') return
+  if (autoScrollAtBookEnd()) {
+    if (autoScroll.end()) {
+      refreshAutoScrollState()
+      showReaderHint(autoScroll.notice)
       releaseKeepAwake()
-    } else {
-      autoPagePendingChapter = true
     }
-  } finally {
-    boundaryLoading.value = false
-    refreshAutoPageState()
-  }
-}
-
-function runAutoPageTick() {
-  if (view.value !== 'reader' || autoPage.status !== 'running') return
-  if (chrome.value || tocOpen.value || settingsOpen.value) return
-  const action = autoPage.tick()
-  if (action.kind === 'turn') {
-    readerRef.value?.goto?.(action.page)
-    refreshAutoPageState()
     return
   }
-  if (action.kind === 'load-chapter') {
-    refreshAutoPageState()
-    void loadAutoPageChapter()
-    return
-  }
-  if (action.kind === 'book-end') {
-    refreshAutoPageState()
-    showReaderHint(action.message)
-    releaseKeepAwake()
-  }
+  if (autoScroll.tick().kind === 'scroll') readerRef.value?.next?.()
 }
 
-/** 翻页到章边界：先加载相邻章，成功后再落到新章首页/末页。 */
-async function onChapterBoundary(payload: { direction: 1 | -1 }) {
-  if (boundaryLoading.value || busy.value) return
-  const target = chapters.value[chapterIndex.value + payload.direction]
-  if (!target) {
-    showReaderHint(payload.direction > 0 ? '已到全书末尾' : '已是第一章')
-    return
-  }
-  boundaryDirection.value = payload.direction
-  boundaryLoading.value = true
-  autoPage.addPauseReason('loading')
-  refreshAutoPageState()
-  try {
-    const page = payload.direction > 0 ? 0 : Number.MAX_SAFE_INTEGER
-    const ok = await openChapter(target, page)
-    if (!ok) {
-      showReaderHint(payload.direction > 0 ? '下一章加载失败，请重试' : '上一章加载失败，请重试')
-      if (autoPage.status !== 'idle') {
-        autoPageChapterFailed = true
-        autoPage.failedChapter('相邻章节加载失败，点「继续」重试')
-      }
-    } else if (autoPage.status !== 'idle') {
-      autoPage.removePauseReason('loading')
-      autoPage.notifyTurn()
-    }
-  } finally {
-    boundaryLoading.value = false
-    refreshAutoPageState()
-  }
-}
-
-function onReaderTurnState(animating: boolean) {
-  if (animating) autoPage.addPauseReason('turn')
-  else autoPage.removePauseReason('turn')
-  refreshAutoPageState()
-}
-
-function onReaderPageState(payload: { page: number; total: number }) {
-  readerTotalPages.value = Math.max(0, payload.total)
-  syncAutoPagePosition(payload.page, payload.total)
-  if (autoPagePendingChapter) {
-    autoPagePendingChapter = false
-    autoPage.loadedChapter({ pages: payload.total })
-    autoPage.setPosition({ page: payload.page })
-    void ensureKeepAwake().acquire()
-  } else {
-    autoPage.notifyTurn()
-  }
-  refreshAutoPageState()
-}
-
-function setAutoPause(reason: 'menu' | 'toc' | 'settings' | 'hidden' | 'loading', active: boolean) {
-  if (active) autoPage.addPauseReason(reason)
-  else autoPage.removePauseReason(reason)
-  refreshAutoPageState()
+/** 任何非程序性滚动（手动或平滑下滚）都重置计时，避免紧接着再滚一屏。 */
+function onReaderScrollActivity() {
+  // 开始滚正文就把底栏收起来，把正文还回去。
+  if (showTouchReaderBar.value) chrome.value = false
+  autoScroll.notifyManualScroll()
+  refreshAutoScrollState()
 }
 
 function onReaderVisibilityChange() {
   const hidden = document.hidden
   syncReadingTimer()
-  setAutoPause('hidden', hidden)
+  setAutoScrollPause('hidden', hidden)
   if (keepAwake) void keepAwake.visibilityChanged(!hidden)
-  if (hidden) return
+  if (hidden) {
+    // 切后台前把最后读到的段落落盘，回来才能存哪读哪。
+    flushReadingAnchor()
+    return
+  }
   // 后台朗读可能被系统打断：回前台发现已不在 speaking 就显示「朗读已暂停」，位置保留可继续。
   if (speechStatus.value === 'speaking' && !window.speechSynthesis?.speaking) {
     speechStatus.value = 'paused'
@@ -1103,6 +1109,11 @@ function onReaderVisibilityChange() {
 function closeReaderOverlays(): boolean {
   if (settingsOpen.value) {
     closeSettings()
+    return true
+  }
+  // 更多面板从底栏/工具条打开，先收它再收底栏。
+  if (morePanelOpen.value) {
+    closeReaderMore()
     return true
   }
   // 先收最上层：划线是从笔记里打开的二级面板，Esc 不能先关掉下面的笔记。
@@ -1148,19 +1159,16 @@ function onReaderEscape(event: KeyboardEvent) {
 }
 
 watch(
-  [chrome, bookmarksOpen, notesOpen, readerSearchOpen, dictPanelOpen, underlineOpen],
-  ([bar, bookmarks, notes, search, dict, underline]) => {
-    if (view.value === 'reader') setAutoPause('menu', Boolean(bar || bookmarks || notes || search || dict || underline))
+  [chrome, bookmarksOpen, notesOpen, readerSearchOpen, dictPanelOpen, underlineOpen, morePanelOpen],
+  ([bar, bookmarks, notes, search, dict, underline, more]) => {
+    if (view.value === 'reader') setAutoScrollPause('chrome', Boolean(bar || bookmarks || notes || search || dict || underline || more))
   },
 )
-watch(busy, (loading) => {
-  if (view.value === 'reader') setAutoPause('loading', loading)
-})
 watch(tocOpen, (open) => {
-  if (view.value === 'reader') setAutoPause('toc', open)
+  if (view.value === 'reader') setAutoScrollPause('toc', open)
 })
 watch(settingsOpen, (open) => {
-  if (view.value === 'reader') setAutoPause('settings', open)
+  if (view.value === 'reader') setAutoScrollPause('settings', open)
 })
 // 关闭浮层（Esc、✕、点遮罩）时把焦点还给触发按钮。
 watch(tocOpen, (open) => {
@@ -1175,18 +1183,21 @@ watch(notesOpen, (open) => {
 watch(readerSearchOpen, (open) => {
   if (!open) releaseOverlayTrigger('search')
 })
+watch(morePanelOpen, (open) => {
+  if (!open) releaseOverlayTrigger('more')
+})
 watch(underlineOpen, (open) => {
   if (!open) releaseOverlayTrigger('underline')
 })
 // 面板打开/关闭时同步背景 inert；次级面板（划线）关闭后焦点回到笔记里的触发按钮。
-watch([tocOpen, bookmarksOpen, notesOpen, readerSearchOpen, underlineOpen, pendingConfirm], () => {
+watch([tocOpen, bookmarksOpen, notesOpen, readerSearchOpen, underlineOpen, pendingConfirm, morePanelOpen], () => {
   nextTick(syncDialogInert)
 })
 watch(
   () => effectiveSettings.value.autoPageSeconds,
   (value) => {
-    autoPage.setSeconds(value)
-    refreshAutoPageState()
+    autoScroll.setSeconds(value)
+    refreshAutoScrollState()
   },
 )
 watch(
@@ -1230,7 +1241,7 @@ watch(
 watch(view, (next, prev) => {
   if (prev === 'reader' && next !== 'reader') {
     stopSpeech()
-    stopAutoPage()
+    stopAutoScroll()
     flushReaderProgress()
   }
 })
@@ -1287,6 +1298,8 @@ const readerThemeColors = computed<ThemeColors>(() => {
 const readerAccent = computed(() => effectiveSettings.value.themeAccent || '')
 // 简繁词典在服务端：只在开启转换时请求一次，客户端 bundle 不背词典。
 const renderContent = ref('')
+/** renderContent 对应的替换后原文，避免换章时把上一章的转换结果当成本章正文。 */
+const renderSource = ref('')
 const pinyinMap = ref<Record<string, string>>({})
 let chineseToken = 0
 watch(
@@ -1295,13 +1308,20 @@ watch(
     const token = ++chineseToken
     if (!text || mode === 'off') {
       renderContent.value = text
+      renderSource.value = text
       return
     }
     try {
       const result = await call<{ text: string }>('convertChinese', { text, mode })
-      if (token === chineseToken) renderContent.value = result.text
+      if (token === chineseToken) {
+        renderContent.value = result.text
+        renderSource.value = text
+      }
     } catch {
-      if (token === chineseToken) renderContent.value = text
+      if (token === chineseToken) {
+        renderContent.value = text
+        renderSource.value = text
+      }
     }
   },
   { immediate: true },
@@ -1323,6 +1343,393 @@ watch(
   },
   { immediate: true },
 )
+/**
+ * 滚动会话窗口：当前章 + 已追加的相邻章，宿主只负责接线与取内容。
+ * 窗口的边界、去重、在飞与末章判断都在纯模块 scroll-session 里。
+ */
+const scrollSession = shallowRef<ScrollSession | null>(null)
+const scrollAppendKind = ref<'idle' | 'loading' | 'failed'>('idle')
+const scrollPrependKind = ref<'idle' | 'loading' | 'failed'>('idle')
+const scrollCanAppend = ref(false)
+const scrollCanPrepend = ref(false)
+const scrollRequestScreens = ref(2)
+const scrollWindowRevision = ref(0)
+const scrollWindowNotice = ref<ScrollWindowNotice | null>(null)
+const scrollDisplayTexts = ref<Record<number, string>>({})
+let scrollWindowToken = 0
+let scrollTextToken = 0
+const scrollTextTokens = new Map<number, number>()
+const scrollChapters = computed<ScrollChapter[]>(() => {
+  void scrollWindowRevision.value
+  const session = scrollSession.value
+  if (!session) return []
+  return session.snapshot().chapters.map((chapter) => {
+    const replaced = applyReaderReplaceRules(chapter.text, 'content')
+    // 当前章的正文来自 renderContent（已做简繁转换）；其余章等异步转换结果，
+    // 未完成前先用替换规则处理过的原文，保证插入后立刻可见。
+    // 回补后当前章可能不在窗口首位，所以按章号判断而不是位置。
+    const text =
+      chapter.index === chapterIndex.value
+        ? renderSource.value === replaced
+          ? renderContent.value || replaced
+          : replaced
+        : (scrollDisplayTexts.value[chapter.index] ?? replaced)
+    return { index: chapter.index, title: applyReaderReplaceRules(chapter.title, 'title'), text }
+  })
+})
+
+/** 换章时重建滚动窗口：当前章为第一章，可继续向后追加。 */
+function buildScrollWindow(): void {
+  scrollWindowToken += 1
+  scrollTextToken += 1
+  scrollTextTokens.clear()
+  scrollDisplayTexts.value = {}
+  const start = chapterIndex.value
+  if (readerKind.value !== 'text' || !content.value || start < 0) {
+    scrollSession.value = null
+    scrollAppendKind.value = 'idle'
+    scrollPrependKind.value = 'idle'
+    scrollCanAppend.value = false
+    scrollCanPrepend.value = false
+    scrollWindowRevision.value += 1
+    return
+  }
+  const readableOrder = chapters.value
+    .map((chapter: any, index: number) => (!chapter.isVolume && chapter.url ? index : -1))
+    .filter((index: number) => index >= 0)
+  const session = createScrollSession({
+    order: readableOrder,
+    startChapter: start,
+    chapter: { index: start, title: readerTitle.value, text: content.value },
+  })
+  scrollSession.value = session
+  scrollAppendKind.value = session.snapshot().phase
+  scrollPrependKind.value = session.snapshot().prependPhase
+  scrollCanAppend.value = session.snapshot().canAppend
+  scrollCanPrepend.value = session.snapshot().canPrepend
+  scrollRequestScreens.value = session.snapshot().screensBeforeRequest
+  scrollWindowNotice.value = null
+  scrollWindowRevision.value += 1
+}
+
+/** 离开阅读页（回详情/书架）时丢弃窗口，下次进入重新建。 */
+function resetScrollWindow(): void {
+  scrollWindowToken += 1
+  scrollTextToken += 1
+  scrollTextTokens.clear()
+  scrollDisplayTexts.value = {}
+  scrollSession.value = null
+  scrollAppendKind.value = 'idle'
+  scrollPrependKind.value = 'idle'
+  scrollCanAppend.value = false
+  scrollCanPrepend.value = false
+  scrollWindowNotice.value = null
+  scrollWindowRevision.value += 1
+}
+
+watch(view, (next) => {
+  if (next !== 'reader') resetScrollWindow()
+})
+
+/** 追加章节的正文显示：先替换规则，再按当前简繁设置异步转换。 */
+async function buildScrollDisplayText(raw: string): Promise<string> {
+  const text = applyReaderReplaceRules(raw, 'content')
+  const mode = effectiveSettings.value.chineseMode
+  if (!text || mode === 'off') return text
+  try {
+    const result = await call<{ text: string }>('convertChinese', { text, mode })
+    return result.text || text
+  } catch {
+    return text
+  }
+}
+
+/** 取相邻章并插入窗口（next 追加 / previous 回补）；失败只标失败行，不动已读内容与滚动位置。 */
+async function fetchScrollChapter(
+  session: ScrollSession,
+  index: number,
+  direction: 'next' | 'previous',
+): Promise<void> {
+  const token = scrollWindowToken
+  const stale = () => token !== scrollWindowToken || session !== scrollSession.value
+  const markFailed = () => {
+    if (direction === 'next') scrollAppendKind.value = 'failed'
+    else scrollPrependKind.value = 'failed'
+    scrollWindowRevision.value += 1
+  }
+  try {
+    const target = chapters.value[index]
+    if (!target || target.isVolume || !target.url) throw new Error('相邻章节不可读')
+    const result = await call('getContent', {
+      sourceUrl: currentBook.value.origin,
+      chapterUrl: target.url,
+      bookId: currentBook.value?.id,
+      chapterIndex: index,
+      chapterTitle: target.title,
+    })
+    if (stale()) return
+    if ((result.kind ?? 'text') !== 'text') throw new Error('相邻章节不是文本')
+    const raw = String(result.content ?? '')
+    const chapter = { index, title: String(target.title ?? ''), text: raw }
+    const inserted = direction === 'next' ? session.appendChapter(chapter) : session.prependChapter(chapter)
+    if (!inserted) {
+      if (direction === 'next') session.failNext()
+      else session.failPrevious()
+      markFailed()
+      return
+    }
+    const snap = session.snapshot()
+    if (direction === 'next') scrollAppendKind.value = 'idle'
+    else scrollPrependKind.value = 'idle'
+    scrollCanAppend.value = snap.canAppend
+    scrollCanPrepend.value = snap.canPrepend
+    // 插入/裁剪后的窗口变化交给阅读页做滚动补偿，保证视口内文字不动。
+    scrollWindowNotice.value = snap.lastChange ? { version: snap.version, change: snap.lastChange } : null
+    scrollWindowRevision.value += 1
+    const textToken = ++scrollTextToken
+    scrollTextTokens.set(index, textToken)
+    const display = await buildScrollDisplayText(raw)
+    if (!stale() && scrollTextTokens.get(index) === textToken) {
+      scrollDisplayTexts.value = { ...scrollDisplayTexts.value, [index]: display }
+    }
+  } catch {
+    if (stale()) return
+    if (direction === 'next') session.failNext()
+    else session.failPrevious()
+    markFailed()
+  }
+}
+
+/** ScrollReader 已滑到距底两屏：请求并追加下一章。 */
+async function requestScrollAppend(metrics?: ScrollMetrics): Promise<void> {
+  const session = scrollSession.value
+  if (!session) return
+  // 触发区判断也走纯模块，和 ScrollReader 的入口条件保持同一份规则。
+  if (metrics && !session.shouldRequestNext(metrics)) return
+  const index = session.requestNext()
+  if (index === null) return
+  scrollAppendKind.value = 'loading'
+  scrollWindowRevision.value += 1
+  await fetchScrollChapter(session, index, 'next')
+}
+
+/** 加载失败后点「加载失败，点重试」：重试同一章。 */
+async function retryScrollAppend(): Promise<void> {
+  const session = scrollSession.value
+  if (!session) return
+  const index = session.retryNext()
+  if (index === null) return
+  scrollAppendKind.value = 'loading'
+  scrollWindowRevision.value += 1
+  await fetchScrollChapter(session, index, 'next')
+}
+
+/** ScrollReader 已滑到距顶两屏：请求并插入上一章。 */
+async function requestScrollPrepend(metrics?: ScrollMetrics): Promise<void> {
+  const session = scrollSession.value
+  if (!session) return
+  // 触发区判断走纯模块，和 ScrollReader 的入口条件保持同一份规则。
+  if (metrics && !session.shouldRequestPrevious(metrics)) return
+  const index = session.requestPrevious()
+  if (index === null) return
+  scrollPrependKind.value = 'loading'
+  scrollWindowRevision.value += 1
+  await fetchScrollChapter(session, index, 'previous')
+}
+
+/** 向上回补失败后点「加载失败，点重试」：重试同一章。 */
+async function retryScrollPrepend(): Promise<void> {
+  const session = scrollSession.value
+  if (!session) return
+  const index = session.retryPrevious()
+  if (index === null) return
+  scrollPrependKind.value = 'loading'
+  scrollWindowRevision.value += 1
+  await fetchScrollChapter(session, index, 'previous')
+}
+
+/** 滚动阅读（含段落模式）：这时位置只认段落锚点，不再写旧页码。 */
+const scrollReading = computed(() => isScrollReading(effectiveSettings.value.pageAnimation))
+
+// 滚动窗口追加/回补：加载中暂停、失败保持暂停；重试转 loading 时先摘失败，成功后再恢复计时。
+watch([scrollAppendKind, scrollPrependKind], ([next, prev]) => {
+  if (view.value !== 'reader') return
+  setAutoScrollPause('loading', next === 'loading' || prev === 'loading')
+  setAutoScrollPause('load-failed', next === 'failed' || prev === 'failed')
+})
+
+/** 全书可读章在目录里的下标，按阅读顺序。 */
+const scrollReadingOrder = computed(() =>
+  chapters.value.map((chapter: any, index: number) => (!chapter.isVolume && chapter.url ? index : -1)).filter((index: number) => index >= 0),
+)
+
+/** 曾经装进窗口的章的实际字数，重开后用来稳定全书百分比（避免估算值反复漂移）。 */
+const scrollKnownLengths = ref<Record<number, number>>({})
+
+watch(scrollWindowRevision, () => {
+  const session = scrollSession.value
+  if (!session) return
+  const next = { ...scrollKnownLengths.value }
+  let changed = false
+  for (const chapter of session.snapshot().chapters) {
+    const length = session.chapterLengthOf(chapter.index)
+    if (length && length > 0 && next[chapter.index] !== length) {
+      next[chapter.index] = length
+      changed = true
+    }
+  }
+  if (changed) scrollKnownLengths.value = next
+})
+
+watch(
+  () => currentBook.value?.id,
+  () => {
+    scrollKnownLengths.value = {}
+  },
+)
+
+/**
+ * 全书各章字数估算（按阅读顺序）：已装进窗口的章用正文字数，
+ * 还没加载的章先用已加载章的平均字数顶上，窗口长到哪算到哪。
+ */
+const scrollBookLengths = computed(() => {
+  void scrollWindowRevision.value
+  const session = scrollSession.value
+  const lengths = scrollReadingOrder.value.map((index: number) => {
+    const known = scrollKnownLengths.value[index]
+    if (known && known > 0) return known
+    if (index === chapterIndex.value && content.value) return normalizeScrollText(content.value).length
+    const length = session?.chapterLengthOf(index) ?? null
+    return length && length > 0 ? length : null
+  })
+  const known = lengths.filter((length): length is number => typeof length === 'number' && length > 0)
+  const average = known.length ? Math.round(known.reduce((sum, length) => sum + length, 0) / known.length) : 1000
+  return lengths.map((length) => length ?? Math.max(1, average))
+})
+
+/** 锚点 → 全书/章内百分比；章不在窗口内时返回 null。 */
+function scrollProgressForAnchor(anchor: ParagraphAnchor | null | undefined) {
+  if (!anchor) return null
+  const position = scrollReadingOrder.value.indexOf(anchor.chapterIndex)
+  if (position < 0) return null
+  const lengths = scrollBookLengths.value
+  if (!lengths.length) return null
+  // 章不在窗口里（如详情页/书架）时交给旧的章节序号估算，避免进度显示突然回退。
+  const offset = scrollSession.value ? scrollSession.value.chapterOffsetOf(anchor) : null
+  if (offset === null) return null
+  return bookProgressOf({ chapterLengths: lengths, chapterIndex: position, offsetInChapter: offset })
+}
+
+function currentProgressAnchor(): ParagraphAnchor | null {
+  return readingAnchor.value ?? (progress.value?.anchor as ParagraphAnchor | null | undefined) ?? null
+}
+
+const bookPercent = computed(() => {
+  const anchor = currentProgressAnchor()
+  const progressPercent = scrollProgressForAnchor(anchor)
+  if (progressPercent) return progressPercent.bookPercent
+  // 兼容：还没拿到锚点的旧记录按章节序号估算。
+  const total = chapters.value.length
+  if (!total) return 0
+  const chapter = currentChapter.value
+  const index = chapter ? chapters.value.findIndex((item: any) => item.url && item.url === chapter.url) : -1
+  const done = index >= 0 ? index : Number(progress.value?.chapterIndex ?? 0)
+  return Math.min(100, Math.max(0, ((done + 1) / total) * 100))
+})
+
+/** 本章内百分比：只做进度提示用，滑杆与百分比文案仍用全书百分比。 */
+const chapterPercent = computed(() => scrollProgressForAnchor(currentProgressAnchor())?.chapterPercent ?? 0)
+
+/** 手机/平板阅读页：底栏路径（电脑宽屏精确指针走右侧工具条）。 */
+const touchReaderChrome = computed(() =>
+  usesReaderBarChrome({ coarsePointer: coarsePointer.value, viewportWidth: viewportWidth.value }),
+)
+/** 电脑：宽度 ≥1024 且精确指针，走右侧竖排工具条与底边进度线。 */
+const desktopReaderRail = computed(() =>
+  usesReaderRailChrome({ coarsePointer: coarsePointer.value, viewportWidth: viewportWidth.value }),
+)
+/** 只有文字滚动阅读在触屏上换新底栏；漫画/PDF/音视频保持原工具条，免得没有返回入口。 */
+const showTouchReaderBar = computed(() => touchReaderChrome.value && readerKind.value === 'text')
+/** 只有文字阅读在电脑上换右侧工具条；其他阅读器仍用原工具条。 */
+const showDesktopRail = computed(() => desktopReaderRail.value && readerKind.value === 'text')
+/** 电脑底边 2px 只读进度线：宽度就是全书百分比。 */
+const readerRailProgress = computed(() => `${clampBookPercent(bookPercent.value)}%`)
+const readerFullscreenState = computed(() => fullscreenToggleState(isReaderFullscreen.value))
+/** 夜间按钮的按下态跟阅读页真正生效的主题走（含系统夜间）。 */
+const readerNightActive = computed(() => isNightTheme(readerThemeId.value, settings.value.nightThemeId))
+/** 触屏点击只认中间格，其余位置无动作，不跟随电脑的九宫格自定义。 */
+const readerTapZones = computed(() =>
+  showTouchReaderBar.value ? DEFAULT_TAP_ZONES : effectiveSettings.value.tapZones,
+)
+/** 顶栏章名取当前锚点所在章（滚动跨章后跟着变），不是窗口首章。 */
+const readerBarAnchorIndex = computed(() => {
+  const raw = readingAnchor.value ? Number(readingAnchor.value.chapterIndex) : chapterIndex.value
+  return Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : Math.max(0, chapterIndex.value)
+})
+const readerBarChapter = computed(() => chapters.value[readerBarAnchorIndex.value] ?? currentChapter.value)
+const readerBarText = computed(() =>
+  readerBarTitle(
+    currentBook.value?.name ?? '',
+    String(readerBarChapter.value?.title ?? readerDisplayTitle.value ?? ''),
+    readerBarAnchorIndex.value,
+  ),
+)
+/** 底栏中间只读滑杆：显示全书百分比。 */
+const readerBarPercent = computed(() => formatBookPercent(bookPercent.value))
+const readerBarPercentValue = computed(() => Number.parseInt(readerBarPercent.value, 10) || 0)
+
+/** 防抖保存锚点；退出/切后台/切章时用 immediate 立刻落盘。 */
+function saveReadingAnchor(anchor: ParagraphAnchor | null | undefined, immediate = false): void {
+  if (!anchor || !currentBook.value?.id || !currentChapter.value) return
+  queuedAnchor = {
+    chapterIndex: Math.max(0, Math.trunc(Number(anchor.chapterIndex) || 0)),
+    paragraphIndex: Math.max(0, Math.trunc(Number(anchor.paragraphIndex) || 0)),
+    charOffset: Math.max(0, Math.trunc(Number(anchor.charOffset) || 0)),
+  }
+  if (anchorSaveTimer) {
+    clearTimeout(anchorSaveTimer)
+    anchorSaveTimer = undefined
+  }
+  const flush = () => {
+    const value = queuedAnchor
+    queuedAnchor = null
+    if (!value || !currentBook.value?.id || !currentChapter.value) return
+    // 锚点可能已经滚到下一章：进度记在锚点所在的章，别记成窗口起始章。
+    const anchorChapter = chapters.value[Number(value.chapterIndex)]
+    const targetChapterIndex = Number.isFinite(Number(value.chapterIndex)) ? Number(value.chapterIndex) : chapterIndex.value
+    const targetTitle = anchorChapter?.title ?? currentChapter.value.title
+    const targetUrl = anchorChapter?.url ?? currentChapter.value.url
+    // 同会话内重开本章时直接读这条锚点，避免再走一次旧页码恢复。
+    if (progress.value) {
+      progress.value = {
+        ...progress.value,
+        chapterIndex: targetChapterIndex,
+        chapterTitle: targetTitle,
+        chapterUrl: targetUrl,
+        anchor: value,
+      }
+    }
+    call('saveProgress', {
+      bookId: currentBook.value.id,
+      chapterIndex: targetChapterIndex,
+      chapterTitle: targetTitle,
+      chapterUrl: targetUrl,
+      anchor: value,
+    }).catch(() => undefined)
+  }
+  if (immediate) {
+    flush()
+    return
+  }
+  anchorSaveTimer = setTimeout(flush, 600)
+}
+
+/** 离开阅读页/切后台/切章：把最后一次锚点立刻落盘。 */
+function flushReadingAnchor(): void {
+  if (!scrollReading.value || !readingAnchor.value) return
+  saveReadingAnchor(readingAnchor.value, true)
+}
+
 const readerBgStyle = computed(() => {
   const image = effectiveSettings.value.themeBgImage
   if (!image) return null
@@ -2026,10 +2433,10 @@ const BACKUP_IMPORT_SETTING_LABELS: Record<string, string> = {
   showFooterLine: '页脚线',
   dualColumn: '双栏',
   inkMode: '墨水屏',
-  pageAnimation: '翻页动画',
+  pageAnimation: '阅读方式',
   tapZones: '点击区域',
   menuItems: '菜单项',
-  autoPageSeconds: '自动翻页',
+  autoPageSeconds: '自动滚动',
   ttsVoice: '朗读音色',
   ttsRate: '朗读语速',
   ttsContinuous: '连续朗读',
@@ -3375,6 +3782,12 @@ async function deleteMediaDownloaded() {
 }
 
 watch(view, (next) => {
+  if (next !== 'reader') flushReadingAnchor()
+  if (next !== 'reader' && isReaderFullscreen.value) {
+    // 离开阅读页时收回全屏，别把剩下的界面锁在无浏览器边框里。
+    void document.exitFullscreen?.().catch(() => {})
+  }
+  if (next !== 'reader') desktopTopBarVisible.value = false
   if (next === 'search') {
     if (searchJobId.value) void refreshSearchJob()
   } else {
@@ -3393,9 +3806,12 @@ watch(view, (next) => {
 
 onUnmounted(() => {
   if (systemDarkQuery) systemDarkQuery.removeEventListener('change', onSystemDarkChange)
+  if (coarsePointerQuery) coarsePointerQuery.removeEventListener('change', onCoarsePointerChange)
+  document.removeEventListener('fullscreenchange', syncReaderFullscreen)
   window.removeEventListener('focus', syncReadingTimer)
   window.removeEventListener('blur', syncReadingTimer)
   window.removeEventListener('pagehide', flushReadingTimer)
+  window.removeEventListener('pagehide', flushReaderProgress)
   readingTimer?.stop()
   stopDownloadTimer()
   stopMediaTimer()
@@ -3405,9 +3821,9 @@ onUnmounted(() => {
   stopSearchTimer()
   stopQrCamera()
   if (settingsPersistTimer) clearTimeout(settingsPersistTimer)
-  if (autoPageTimer) {
-    clearInterval(autoPageTimer)
-    autoPageTimer = undefined
+  if (autoScrollTimer) {
+    clearInterval(autoScrollTimer)
+    autoScrollTimer = undefined
   }
   if (autoTaskTimer) {
     clearInterval(autoTaskTimer)
@@ -5575,9 +5991,13 @@ async function addToShelf(): Promise<boolean> {
 async function openChapter(
   chapter: any,
   page?: number,
-  options: { afterMediaRetry?: boolean; keepSpeech?: boolean; retry?: boolean } = {},
+  options: { afterMediaRetry?: boolean; keepSpeech?: boolean; retry?: boolean; anchor?: ParagraphAnchor | null } = {},
 ) {
   if (!chapter || chapter.isVolume || !chapter.url) return false
+  // 换章/重开时丢掉上一章没走完的旧页码迁移，只对本次打开生效。
+  legacyOpenMigration = null
+  // 切章前先把上一章最后读到的段落落盘，别被新章的进度覆盖。
+  flushReadingAnchor()
   if (!options.afterMediaRetry) {
     // 用户重新打开章节时重置「本章只重下一次」额度；重下后的自动重开不重置。
     readerMediaRetryUsed = false
@@ -5588,19 +6008,27 @@ async function openChapter(
   tocOpen.value = false
   bookmarksOpen.value = false
   closeReaderDict()
-  // 换章、换书停止朗读；自动翻页续章（keepSpeech）不打断其状态。
-  if (!options.keepSpeech) stopSpeech('', { keepAutoPage: autoPageStatus.value === 'running' })
+  // 换章、换书停止朗读；自动滚动续章（keepSpeech）不打断其状态。
+  if (!options.keepSpeech) stopSpeech('')
   busy.value = true
   chrome.value = false
   // 重试同一章时保留错误面板直到有结果；普通换章立即清掉上次的章节错误。
   if (!options.retry) clearChapterError()
   pdfError.value = ''
-  initialPage.value =
-    typeof page === 'number'
-      ? page
-      : progress.value?.chapterUrl === chapter.url
-        ? Number(progress.value.position ?? 0)
-        : 0
+  const sameChapter = progress.value?.chapterUrl === chapter.url
+  const savedAnchor =
+    options.anchor ??
+    (sameChapter && progress.value?.anchor && Number.isFinite(Number(progress.value.anchor.chapterIndex))
+      ? (progress.value.anchor as ParagraphAnchor)
+      : null)
+  readingAnchor.value = savedAnchor
+    ? {
+        chapterIndex: Math.max(0, Math.trunc(Number(savedAnchor.chapterIndex) || 0)),
+        paragraphIndex: Math.max(0, Math.trunc(Number(savedAnchor.paragraphIndex) || 0)),
+        charOffset: Math.max(0, Math.trunc(Number(savedAnchor.charOffset) || 0)),
+      }
+    : null
+  initialPage.value = typeof page === 'number' ? page : sameChapter ? Number(progress.value.position ?? 0) : 0
   const index = chapters.value.indexOf(chapter)
   try {
     const result = await call('getContent', {
@@ -5627,16 +6055,31 @@ async function openChapter(
     readerTitle.value = chapter.title
     view.value = 'reader'
     clearChapterError()
+    // 旧页码迁移（#186）：从已存进度打开、还没有锚点但有旧页码时，等排版完成后折算一次。
+    legacyOpenMigration =
+      readerKind.value === 'text' &&
+      !savedAnchor &&
+      sameChapter &&
+      typeof page !== 'number' &&
+      Number.isInteger(index) &&
+      index >= 0 &&
+      Number(progress.value?.position) > 0
+        ? { chapterIndex: index, legacyPosition: Number(progress.value?.position) }
+        : null
     if (currentBook.value?.id) {
       call('saveProgress', {
         bookId: currentBook.value.id,
         chapterIndex: index,
         chapterTitle: chapter.title,
         chapterUrl: chapter.url,
-        // 跳章末时是 MAX_SAFE_INTEGER，先按 0 记，等页面渲染后由 onPage 写入真实页码。
-        position: initialPage.value === Number.MAX_SAFE_INTEGER ? 0 : initialPage.value,
+        // 有锚点时只写锚点，旧页码字段保持迁移前的值不再回写；
+        // 没锚点时（首次读完本章/旧记录）沿用旧页码字段。
+        ...(readingAnchor.value
+          ? { anchor: readingAnchor.value }
+          : { position: initialPage.value === Number.MAX_SAFE_INTEGER ? 0 : initialPage.value }),
       }).catch(() => undefined)
     }
+    buildScrollWindow()
     return true
   } catch (error) {
     const message = readableNetworkError(errorText(error))
@@ -5680,7 +6123,8 @@ async function saveChapterEdit() {
     chapterEditError.value = '章节标题不能为空'
     return
   }
-  const page = Number(readerRef.value?.page)
+  // 重新排版后按当前可见段落恢复位置，不再依赖页码（#184）
+  const anchor = (readerRef.value?.currentAnchor?.() as ParagraphAnchor | null | undefined) ?? readingAnchor.value
   chapterEditBusy.value = true
   chapterEditError.value = ''
   try {
@@ -5698,8 +6142,8 @@ async function saveChapterEdit() {
       })
     }
     chapterEditOpen.value = false
-    // 重新取本章：本地书从书档读回，在线书命中刚写的缓存，再按原页码重新分页。
-    await openChapter(chapter, Number.isInteger(page) && page >= 0 ? page : 0)
+    // 重新取本章：本地书从书档读回，在线书命中刚写的缓存，再按当前段落恢复位置。
+    await openChapter(chapter, undefined, { anchor })
     showReaderHint(chapterEditIsLocal.value ? '已保存到本地书档' : '已保存到本地缓存，源站未改动')
   } catch (error) {
     chapterEditError.value = errorText(error)
@@ -5783,33 +6227,33 @@ async function loadNotes() {
   }
 }
 
-const bookmarkedHere = computed(() =>
-  bookmarks.value.some(
-    (item) =>
-      (item.type ?? 'bookmark') === 'bookmark' &&
-      Number(item.chapterIndex) === chapterIndex.value &&
-      Number(item.page) === initialPage.value,
-  ),
-)
+/** 当前阅读位置的书签：有锚点时按「同章同段」算，旧书签仍按页码算。 */
+function isBookmarkAtCurrentPosition(item: any): boolean {
+  if ((item.type ?? 'bookmark') !== 'bookmark') return false
+  const anchor = readingAnchor.value
+  if (Number(item.chapterIndex) !== (anchor ? Number(anchor.chapterIndex) : chapterIndex.value)) return false
+  if (anchor && item.anchor) return Number(item.anchor.paragraphIndex) === anchor.paragraphIndex
+  return Number(item.page) === initialPage.value
+}
+
+const bookmarkedHere = computed(() => bookmarks.value.some((item: any) => isBookmarkAtCurrentPosition(item)))
 
 async function toggleBookmark() {
   if (!currentBook.value?.id || !currentChapter.value) return
   try {
-    const existing = bookmarks.value.find(
-      (item) =>
-        (item.type ?? 'bookmark') === 'bookmark' &&
-        Number(item.chapterIndex) === chapterIndex.value &&
-        Number(item.page) === initialPage.value,
-    )
+    const existing = bookmarks.value.find((item: any) => isBookmarkAtCurrentPosition(item))
     if (existing) {
       askDeleteBookmark(existing)
     } else {
+      const anchor = readingAnchor.value
+      const bookmarkChapter = anchor ? chapters.value[Number(anchor.chapterIndex)] : currentChapter.value
       await call('saveBookmark', {
         bookId: currentBook.value.id,
-        chapterIndex: chapterIndex.value,
-        chapterTitle: currentChapter.value.title,
-        chapterUrl: currentChapter.value.url,
+        chapterIndex: anchor ? Number(anchor.chapterIndex) : chapterIndex.value,
+        chapterTitle: bookmarkChapter?.title ?? currentChapter.value.title,
+        chapterUrl: bookmarkChapter?.url ?? currentChapter.value.url,
         page: initialPage.value,
+        ...(anchor ? { anchor } : {}),
       })
       status.value = '已加书签'
     }
@@ -5822,7 +6266,9 @@ async function toggleBookmark() {
 
 function askDeleteBookmark(bookmark: any) {
   const chapter = bookmark?.chapterTitle || `第 ${Number(bookmark?.chapterIndex ?? 0) + 1} 章`
-  const page = `第 ${Number(bookmark?.page ?? 0) + 1} 页`
+  const page = bookmark?.anchor
+    ? `第 ${Number(bookmark.anchor.paragraphIndex ?? 0) + 1} 段`
+    : `第 ${Number(bookmark?.page ?? 0) + 1} 页`
   requestConfirm({
     kind: 'bookmark',
     title: '删除书签',
@@ -5990,6 +6436,10 @@ async function jumpBookmark(bookmark: any) {
   const chapter = chapters.value[Number(bookmark.chapterIndex)]
   if (!chapter) return
   bookmarksOpen.value = false
+  if (bookmark.anchor) {
+    await openChapter(chapter, undefined, { anchor: bookmark.anchor })
+    return
+  }
   await openChapter(chapter, Number(bookmark.page ?? 0))
 }
 
@@ -6027,6 +6477,21 @@ async function openTocChapter(chapter: any) {
     return
   }
   await openChapter(chapter)
+}
+
+/** 阅读页目录选章：滚动阅读用锚点落在该章第一段，openChapter 顺手收起底栏。 */
+async function openChapterInReader(chapter: any) {
+  if (!scrollReading.value) {
+    await openChapter(chapter)
+    return
+  }
+  const raw = typeof chapter?.index === 'number' ? chapter.index : chapters.value.indexOf(chapter)
+  // 认不出章号就按原来的方式打开，别把书首章当成落点。
+  if (!(raw >= 0)) {
+    await openChapter(chapter)
+    return
+  }
+  await openChapter(chapter, undefined, { anchor: chapterStartAnchor(raw) })
 }
 
 /** 打开 PDF 原版视图：指定页优先，否则从阅读进度里恢复页码与缩放。 */
@@ -6253,8 +6718,8 @@ async function confirmSwitch() {
   }
 }
 
+/** 漫画翻到新页：页码是图片页的进度（文字阅读已无页码，位置由 anchor 事件保存）。 */
 function onPage(payload: { page: number; total: number }) {
-  onReaderPageState(payload)
   initialPage.value = payload.page
   if (!currentBook.value?.id) return
   if (pageTimer) clearTimeout(pageTimer)
@@ -6268,6 +6733,36 @@ function onPage(payload: { page: number; total: number }) {
       position: payload.page,
     }).catch(() => undefined)
   }, 600)
+}
+
+/** ScrollReader 视口顶部段落变化：滚动阅读的唯一位置来源。 */
+function onReaderAnchor(anchor: ParagraphAnchor) {
+  if (!anchor) return
+  // 旧页码迁移（#186）：首次从旧进度打开时，用刚排好的本章总页数把旧页码折算成段落锚点。
+  // 只做一次；已有锚点的书不会再走到这里，之后一律只认锚点。
+  const pending = legacyOpenMigration
+  if (pending && pending.chapterIndex === anchor.chapterIndex) {
+    const totalPages = Number(readerRef.value?.total) || 1
+    if (totalPages > 1) {
+      legacyOpenMigration = null
+      const resolution = resolveLegacyOpenAnchor({
+        chapterIndex: pending.chapterIndex,
+        chapterText: renderContent.value,
+        fromSavedProgress: true,
+        legacyPosition: pending.legacyPosition,
+        legacyTotalPages: totalPages,
+      })
+      if (resolution?.migrated) {
+        readingAnchor.value = resolution.anchor
+        saveReadingAnchor(resolution.anchor, true)
+        // 视口也挪到折算位置：随后滚动回报的锚点与已落盘的一致，重开不会漂。
+        readerRef.value?.gotoAnchor?.(resolution.anchor)
+        return
+      }
+    }
+  }
+  readingAnchor.value = anchor
+  saveReadingAnchor(anchor)
 }
 
 let comicQualityTimer: ReturnType<typeof setTimeout> | null = null
@@ -6346,6 +6841,19 @@ watch([view, readerKind, speechBlockedReason], ([current, kind, reason]) => {
 /** 阅读页高亮：朗读范围优先，其次搜索命中范围 */
 const readerHighlight = computed(() => speechHighlight.value ?? highlightText.value)
 
+/** 更多面板的入口：底栏/工具条只放「更多」，具体能力由纯模块列清单（#185）。 */
+const readerMoreEntries = computed(() =>
+  morePanelEntries({
+    readerKind: readerKind.value,
+    canSwitchSource: Boolean(currentBook.value) && String(currentBook.value?.origin ?? '') !== 'local',
+    chapterIndex: chapterIndex.value,
+    chapterCount: chapters.value.length,
+    bookmarked: bookmarkedHere.value,
+    speechStatus: speechStatus.value,
+    speechBlocked: speechBlockedReason.value !== '',
+  }),
+)
+
 function clearSpeechVoiceWait() {
   if (speechVoiceWaitTimer) {
     window.clearTimeout(speechVoiceWaitTimer)
@@ -6399,7 +6907,7 @@ function currentSpeechRate(): number {
   return normalizeTtsRate(effectiveSettings.value.ttsRate)
 }
 
-/** 高亮越屏时静默切页（goto 会取消翻页动画），不做子串匹配 */
+/** 高亮越屏时静默切页（goto 直接复位视口），不做子串匹配 */
 function alignSpeechPage(offset: number) {
   if (readerKind.value !== 'text' || document.hidden) return
   const reader = readerRef.value
@@ -6787,9 +7295,9 @@ function startSpeech() {
     stopSpeech('本章没有可朗读的内容')
     return
   }
-  if (autoPageStatus.value !== 'idle') {
-    autoPage.addPauseReason('tts')
-    refreshAutoPageState()
+  if (autoScrollStatus.value !== 'idle') {
+    autoScroll.addPauseReason('tts')
+    refreshAutoScrollState()
   }
   void ensureKeepAwake().acquire()
   const reader = readerRef.value
@@ -6846,9 +7354,9 @@ function resumeSpeech() {
   if (speechStatus.value !== 'paused') return
   speechUserCancel = false
   speechNotice.value = ''
-  if (autoPageStatus.value === 'running') {
-    autoPage.addPauseReason('tts')
-    refreshAutoPageState()
+  if (autoScrollStatus.value === 'running') {
+    autoScroll.addPauseReason('tts')
+    refreshAutoScrollState()
   }
   if (speechEnginePlan.value.kind === 'http') {
     speechStatus.value = 'speaking'
@@ -6930,10 +7438,7 @@ function moveSpeechSegment(direction: -1 | 1) {
   speakCurrentSegment()
 }
 
-function stopSpeech(
-  notice = '',
-  options: { keepAutoPage?: boolean } = {},
-) {
+function stopSpeech(notice = '') {
   const wasActive = speechStatus.value !== 'idle' || speechLoading.value || speechCursor !== null
   speechUserCancel = true
   cancelSpeechUtterance()
@@ -6952,27 +7457,28 @@ function stopSpeech(
   speechSegmentTotal.value = 0
   speechChapterTitle.value = ''
   if (!wasActive) return
-  // 只处理「因朗读而暂停」的自动翻页：先补一个暂停原因再摘掉 tts，避免摘掉后自动重启；
-  // 自动翻页本来就在跑/暂停时不因停止朗读而改变它。
-  if (autoPage.pausedReasons.includes('tts')) {
-    if (!options.keepAutoPage) autoPage.pause()
-    autoPage.removePauseReason('tts')
-    refreshAutoPageState()
+  // 朗读结束只摘掉 tts 原因：自动滚动应从暂停处继续，用户自己的暂停不受影响。
+  if (autoScroll.pausedReasons.includes('tts')) {
+    autoScroll.removePauseReason('tts')
+    refreshAutoScrollState()
   }
-  if (autoPage.status !== 'running') releaseKeepAwake()
+  if (autoScroll.status !== 'running') releaseKeepAwake()
   // 停止朗读立即落一次阅读进度，不等 600ms 防抖
   flushReaderProgress()
   if (notice) showReaderHint(notice)
 }
 
-/** 离开阅读页立即落一次进度，避免 600ms 防抖丢掉最后一次翻页 */
+/** 离开阅读页立即落一次进度，避免 600ms 防抖丢掉最后一次滚动 */
 function flushReaderProgress() {
+  flushReadingAnchor()
   if (pageTimer) {
     clearTimeout(pageTimer)
     pageTimer = undefined
   }
   if (!currentBook.value?.id || !currentChapter.value) return
   if (readerKind.value === 'pdf') return
+  // 滚动阅读的位置已经由锚点落盘，旧页码字段不再回写（#179）。
+  if (scrollReading.value) return
   const raw = Number(initialPage.value)
   const position = Number.isFinite(raw) && raw >= 0 && raw !== Number.MAX_SAFE_INTEGER ? raw : 0
   call('saveProgress', {
@@ -7113,6 +7619,53 @@ function openReaderSearch(event?: Event) {
 
 function closeReaderSearch() {
   readerSearchOpen.value = false
+}
+
+function openReaderMore(event?: Event) {
+  rememberOverlayTrigger('more', event)
+  morePanelOpen.value = true
+  focusDialogPanel('more')
+}
+
+function closeReaderMore() {
+  morePanelOpen.value = false
+}
+
+/** 更多面板只做入口分发，具体逻辑全部复用既有按钮的处理函数。 */
+function runReaderMore(action: ReaderMoreAction) {
+  morePanelOpen.value = false
+  switch (action) {
+    case 'bookmark':
+      void toggleBookmark()
+      break
+    case 'bookmarks':
+      openBookmarks()
+      break
+    case 'notes':
+      openNotes()
+      break
+    case 'review':
+      void openReview()
+      break
+    case 'edit':
+      openChapterEdit()
+      break
+    case 'speech':
+      toggleSpeechPlay()
+      break
+    case 'speech-stop':
+      stopSpeech()
+      break
+    case 'switch-source':
+      void openSwitchPanel()
+      break
+    case 'prev-chapter':
+      openAdjacent(-1)
+      break
+    case 'next-chapter':
+      openAdjacent(1)
+      break
+  }
 }
 
 async function runReaderSearch(fromIndex: number, reset: boolean) {
@@ -7262,6 +7815,11 @@ function onMediaProgress(seconds: number) {
 }
 
 function onTapAction(code: number) {
+  // 触屏底栏路径：只有正文正中间开合底栏，其余位置一律无动作（不翻页、不误触）。
+  if (showTouchReaderBar.value) {
+    if (code === 0) chrome.value = !chrome.value
+    return
+  }
   // 无动作与尚未开放的隐藏动作都按「什么都不做」处理。
   if (code === -1 || isHiddenTapAction(code)) return
   if (code === 0) {
@@ -7321,12 +7879,6 @@ function onTapAction(code: number) {
 
 function applyPreset(preset: (typeof READER_PRESETS)[number]) {
   Object.assign(settings.value, presetSettingsPatch(preset))
-  persistSettings()
-}
-
-function setTapZone(index: number, event: Event) {
-  const value = Number((event.target as HTMLSelectElement).value)
-  settings.value.tapZones[index] = value
   persistSettings()
 }
 
@@ -7987,7 +8539,12 @@ onMounted(async () => {
     systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)')
     systemPrefersDark.value = systemDarkQuery.matches
     systemDarkQuery.addEventListener('change', onSystemDarkChange)
+    coarsePointerQuery = window.matchMedia('(pointer: coarse)')
+    coarsePointer.value = coarsePointerQuery.matches
+    coarsePointerQuery.addEventListener('change', onCoarsePointerChange)
   }
+  document.addEventListener('fullscreenchange', syncReaderFullscreen)
+  syncReaderFullscreen()
   window.addEventListener('keydown', onReaderEscape)
   window.addEventListener('resize', syncViewportWidth)
   document.addEventListener('focusin', keepPanelFieldVisible)
@@ -7996,10 +8553,11 @@ onMounted(async () => {
   window.addEventListener('focus', syncReadingTimer)
   window.addEventListener('blur', syncReadingTimer)
   window.addEventListener('pagehide', flushReadingTimer)
+  window.addEventListener('pagehide', flushReaderProgress)
   loadSpeechVoices()
   window.speechSynthesis?.addEventListener?.('voiceschanged', loadSpeechVoices)
-  autoPage.setSeconds(effectiveSettings.value.autoPageSeconds)
-  if (!autoPageTimer) autoPageTimer = setInterval(runAutoPageTick, 250)
+  autoScroll.setSeconds(effectiveSettings.value.autoPageSeconds)
+  if (!autoScrollTimer) autoScrollTimer = setInterval(runAutoScrollTick, 250)
   try {
     const raw = localStorage.getItem(SEARCH_HISTORY_KEY)
     if (raw) {
@@ -10333,7 +10891,19 @@ onMounted(async () => {
           <button v-else class="mo-btn danger" data-testid="clear-all-media" @click="storageClearAllOpen = true">清空媒体</button>
         </div>
       </section>
-      <section v-if="view === 'reader'" class="mo-reader" :style="{ '--reader-accent': readerAccent || undefined }">
+      <section
+        v-if="view === 'reader'"
+        class="mo-reader"
+        :class="{ 'is-desktop-rail': showDesktopRail }"
+        :style="{
+          '--reader-accent': readerAccent || undefined,
+          '--mo-rail-bg': readerThemeColors.bg,
+          '--mo-rail-text': readerThemeColors.text,
+          '--mo-rail-line': readerThemeColors.line,
+        }"
+        @pointermove="onReaderPointerMove"
+        @pointerleave="onReaderPointerLeave"
+      >
         <div v-if="readerBgStyle" class="mo-reader-bg" data-testid="reader-bg" :style="readerBgStyle" />
         <p
           v-if="readerMediaNotice"
@@ -10359,6 +10929,14 @@ onMounted(async () => {
             ref="readerRef"
             :text="renderContent"
             :title="readerDisplayTitle"
+            :chapters="scrollChapters"
+            :current-chapter="chapterIndex"
+            :append-state="scrollAppendKind"
+            :can-append="scrollCanAppend"
+            :can-prepend="scrollCanPrepend"
+            :prepend-state="scrollPrependKind"
+            :request-screens="scrollRequestScreens"
+            :window-notice="scrollWindowNotice"
             :book-name="currentBook?.name || ''"
             :font-size="effectiveSettings.fontSize"
             :font-family="activeFontFamily"
@@ -10393,21 +10971,24 @@ onMounted(async () => {
             :pinyin-map="pinyinMap"
             :text-shadow="effectiveSettings.textShadow"
             :progress-mode="effectiveSettings.progressMode"
-            :animation-speed="effectiveSettings.animationSpeed"
             :translucent-bg="!!readerBgStyle"
-            :gesture-threshold="effectiveSettings.gestureThreshold"
             :header-mode="effectiveSettings.headerMode"
             :footer-mode="effectiveSettings.footerMode"
             :show-header-line="effectiveSettings.showHeaderLine"
             :show-footer-line="effectiveSettings.showFooterLine"
-            :tap-zones="effectiveSettings.tapZones"
+            :tap-zones="readerTapZones"
             :book-percent="bookPercent"
+            :chapter-percent="chapterPercent"
             :battery-percent="batteryPercent"
-            @page="onPage"
+            :initial-anchor="readingAnchor"
+            @anchor="onReaderAnchor"
             @tap-action="onTapAction"
             @select="onReaderSelect"
-            @chapter-boundary="onChapterBoundary"
-            @turn-state="onReaderTurnState"
+            @append-request="requestScrollAppend"
+            @append-retry="retryScrollAppend"
+            @prepend-request="requestScrollPrepend"
+            @prepend-retry="retryScrollPrepend"
+            @scroll-activity="onReaderScrollActivity"
           />
           <PdfReader
             v-else-if="readerKind === 'pdf' && pdfOriginalUrl && !pdfError"
@@ -10494,10 +11075,6 @@ onMounted(async () => {
           </StatePanel>
         </div>
 
-        <p v-if="boundaryLoading" class="mo-reader-hint" data-testid="chapter-boundary-loading">
-          {{ boundaryDirection > 0 ? '正在加载下一章…' : '正在加载上一章…' }}
-        </p>
-
         <transition name="mo-fade">
           <div v-if="chapterEditOpen" class="mo-sheet-mask" data-testid="chapter-edit-mask" @click.self="closeChapterEdit">
             <div class="mo-sheet mo-sheet-scroll mo-chapter-edit" data-testid="chapter-edit-panel" role="dialog" aria-modal="true">
@@ -10535,7 +11112,7 @@ onMounted(async () => {
           v-if="speechStatus !== 'idle'"
           class="mo-auto-page"
           data-testid="speech-bar"
-          :style="autoPageStatus !== 'idle' ? 'bottom: 64px' : ''"
+          :style="autoScrollStatus !== 'idle' ? 'bottom: 64px' : ''"
         >
           <span class="mo-auto-page-label">朗读 · 第 {{ speechSegmentIndex + 1 }}/{{ speechSegmentTotal }} 段</span>
           <span class="mo-auto-page-notice">{{ speechNotice || speechChapterTitle }}</span>
@@ -10582,16 +11159,21 @@ onMounted(async () => {
           <button class="mo-btn tiny" data-testid="speech-stop" @click="stopSpeech()">关闭</button>
         </div>
 
-        <div v-if="autoPageStatus !== 'idle'" class="mo-auto-page" data-testid="auto-page-bar">
-          <span class="mo-auto-page-label">{{ autoPageLabel }}</span>
-          <span v-if="autoPageNotice" class="mo-auto-page-notice">{{ autoPageNotice }}</span>
-          <button v-if="autoPageStatus === 'running'" class="mo-btn tiny" data-testid="auto-page-pause" @click="pauseAutoPage">暂停</button>
-          <button v-else class="mo-btn tiny" data-testid="auto-page-resume" @click="resumeAutoPage">继续</button>
-          <button class="mo-btn tiny" data-testid="auto-page-stop" @click="stopAutoPage">停止</button>
+        <div v-if="autoScrollStatus !== 'idle'" class="mo-auto-page" data-testid="auto-page-bar">
+          <span class="mo-auto-page-label">{{ autoScrollLabel }}</span>
+          <span v-if="autoScrollStatus === 'paused' && autoScrollPauseLabel" class="mo-auto-page-notice">{{ autoScrollPauseLabel }}</span>
+          <span v-else-if="autoScrollNotice" class="mo-auto-page-notice">{{ autoScrollNotice }}</span>
+          <button v-if="autoScrollStatus === 'running'" class="mo-btn tiny" data-testid="auto-page-pause" @click="pauseAutoScroll">暂停</button>
+          <button v-else class="mo-btn tiny" data-testid="auto-page-resume" @click="resumeAutoScroll">继续</button>
+          <button class="mo-btn tiny" data-testid="auto-page-stop" @click="stopAutoScroll">停止</button>
         </div>
 
         <transition name="mo-fade">
-          <div v-if="chrome" class="mo-chrome">
+          <div
+            v-if="showDesktopRail || (chrome && !showTouchReaderBar)"
+            class="mo-chrome"
+            :class="{ 'mo-chrome-desktop': showDesktopRail, 'is-top-visible': showDesktopRail && desktopTopBarVisible }"
+          >
             <div class="mo-chrome-top">
               <button class="mo-icon-btn" data-testid="reader-back" @click="view = 'detail'">‹</button>
               <div class="mo-chrome-title">
@@ -10664,7 +11246,7 @@ onMounted(async () => {
                 {{ readerKind === 'pdf' ? '文本' : '原版' }}
               </button>
             </div>
-            <div class="mo-chrome-bottom">
+            <div v-if="!showDesktopRail" class="mo-chrome-bottom">
               <span class="mo-chrome-today" :aria-label="`今日阅读 ${formatReadingDuration(todayReadingMs)}`">今日 {{ formatReadingDuration(todayReadingMs) }}</span>
               <button v-if="settings.menuItems.includes('prev')" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('prev') }" :disabled="chapterIndex <= 0" @click="openAdjacent(-1)">上一章</button>
               <button v-if="settings.menuItems.includes('settings') && readerKind === 'text'" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('settings') }" data-testid="reader-settings" @click="openSettings($event)">Aa</button>
@@ -10689,6 +11271,90 @@ onMounted(async () => {
             </div>
           </div>
         </transition>
+
+        <!-- 手机/平板底栏（#182）：浮在正文上，默认隐藏；点正文中间开合，开始滚动自动收起。 -->
+        <transition name="mo-fade">
+          <div v-if="chrome && showTouchReaderBar" class="mo-reader-bars" data-testid="reader-bars">
+            <header class="mo-reader-bar-top">
+              <button class="mo-bar-icon" data-testid="reader-bar-back" aria-label="返回详情" @click="view = 'detail'">‹</button>
+              <span class="mo-bar-title" data-testid="reader-bar-title" :title="readerBarText">{{ readerBarText }}</span>
+              <button class="mo-bar-icon" data-testid="reader-bar-search" aria-label="书内搜索" @click="openReaderSearch($event)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="m15.8 15.8 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+              </button>
+              <button class="mo-bar-icon" data-testid="reader-bar-more" aria-label="更多" title="更多" @click="openReaderMore($event)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor" /><circle cx="12" cy="12" r="1.8" fill="currentColor" /><circle cx="19" cy="12" r="1.8" fill="currentColor" /></svg>
+              </button>
+            </header>
+            <footer class="mo-reader-bar-bottom">
+              <button class="mo-bar-item" data-testid="reader-bar-toc" aria-label="目录" @click="openToc($event)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+                <span>目录</span>
+              </button>
+              <div
+                class="mo-bar-progress"
+                role="progressbar"
+                aria-label="全书进度"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                :aria-valuenow="readerBarPercentValue"
+                :aria-valuetext="readerBarPercent"
+                data-testid="reader-bar-progress"
+              >
+                <i class="mo-bar-track" :style="{ '--mo-bar-fill': readerBarPercent }"><b /></i>
+                <span class="mo-bar-pct" data-testid="reader-bar-percent">{{ readerBarPercent }}</span>
+              </div>
+              <button class="mo-bar-item" data-testid="reader-bar-settings" aria-label="设置" @click="openSettings($event)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="M12 3.6v2.2M12 18.2v2.2M4.6 12h2.2M17.2 12h2.2M6.7 6.7l1.6 1.6M15.7 15.7l1.6 1.6M17.3 6.7l-1.6 1.6M8.3 15.7l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+                <span>设置</span>
+              </button>
+            </footer>
+          </div>
+        </transition>
+
+        <!-- 电脑右侧工具条（#183）：常驻竖排四图标；底边 2px 只读进度线；窄屏或触屏自动消失回底栏。 -->
+        <nav v-if="showDesktopRail" class="mo-reader-rail" aria-label="阅读工具" data-testid="reader-rail">
+          <button type="button" aria-label="目录" title="目录" data-testid="reader-rail-toc" @click="openToc($event)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
+          </button>
+          <button type="button" aria-label="设置" title="设置" data-testid="reader-rail-settings" @click="openSettings($event)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 16h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><circle cx="9" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.7" /><circle cx="15" cy="16" r="2" fill="none" stroke="currentColor" stroke-width="1.7" /></svg>
+          </button>
+          <button
+            type="button"
+            aria-label="夜间"
+            :title="readerNightActive ? '切回白天' : '夜间'"
+            :aria-pressed="readerNightActive"
+            data-testid="reader-rail-night"
+            @click="toggleNightTheme"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" /></svg>
+          </button>
+          <button
+            type="button"
+            :aria-label="readerFullscreenState.label"
+            :title="readerFullscreenState.label"
+            :aria-pressed="readerFullscreenState.active"
+            data-testid="reader-rail-fullscreen"
+            @click="toggleReaderFullscreen"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </button>
+          <button type="button" aria-label="更多" title="更多" data-testid="reader-rail-more" @click="openReaderMore($event)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor" /><circle cx="12" cy="12" r="1.8" fill="currentColor" /><circle cx="19" cy="12" r="1.8" fill="currentColor" /></svg>
+          </button>
+        </nav>
+        <i
+          v-if="showDesktopRail"
+          class="mo-reader-rail-progress"
+          role="progressbar"
+          aria-label="全书进度"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-valuenow="readerBarPercentValue"
+          :aria-valuetext="readerBarPercent"
+          data-testid="reader-rail-progress"
+          :style="{ width: readerRailProgress }"
+        />
 
         <div v-if="readerHint" class="mo-reader-hint" data-testid="reader-hint">{{ readerHint }}</div>
         <div class="mo-sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="reader-hint-live">
@@ -10825,6 +11491,47 @@ onMounted(async () => {
                 <p class="muted">{{ readerSearchDone ? '换个关键词试试。' : '可继续搜索后面的章节。' }}</p>
               </div>
               <p v-else-if="!readerSearchStarted" class="muted">输入关键词，逐章查找正文。</p>
+            </div>
+          </div>
+        </transition>
+
+        <!-- 更多面板（#185）：触屏底栏与电脑工具条共用，底栏形态不变。 -->
+        <transition name="mo-fade">
+          <div
+            v-if="morePanelOpen"
+            class="mo-sheet-mask"
+            data-testid="reader-more-mask"
+            @click.self="closeReaderMore"
+          >
+            <div
+              ref="morePanelRef"
+              class="mo-sheet mo-sheet-scroll mo-reader-more"
+              data-testid="reader-more-panel"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="mo-reader-more-title"
+              tabindex="-1"
+              @pointerdown.stop
+              @click.stop
+              @keydown.tab="trapDialogFocus($event, 'more')"
+            >
+              <div class="mo-sheet-head">
+                <strong id="mo-reader-more-title">更多</strong>
+                <span class="muted">不常驻，用完即收</span>
+                <button class="mo-icon-btn" data-testid="reader-more-close" title="关闭" @click="closeReaderMore">✕</button>
+              </div>
+              <div class="mo-reader-more-grid">
+                <button
+                  v-for="entry in readerMoreEntries"
+                  :key="entry.action"
+                  class="mo-btn"
+                  :class="{ 'is-active': entry.active }"
+                  :disabled="entry.disabled"
+                  :aria-pressed="entry.active ? 'true' : undefined"
+                  :data-testid="`reader-more-${entry.action}`"
+                  @click="runReaderMore(entry.action)"
+                >{{ entry.label }}</button>
+              </div>
             </div>
           </div>
         </transition>
@@ -10971,7 +11678,7 @@ onMounted(async () => {
                 <label class="mo-slider">
                   <span>标题字号</span>
                   <input v-model.number="settings.titleSize" type="range" min="0" max="8" step="1" @input="schedulePersistSettings" />
-                  <b>+{{ settings.titleSize * 2 }}px</b>
+                  <b>+{{ settings.titleSize }}px</b>
                 </label>
                 <div class="mo-theme-row">
                   <span>对齐</span>
@@ -11053,8 +11760,8 @@ onMounted(async () => {
                   <b>{{ settings.padding.bottom }}</b>
                 </label>
                 <div class="mo-theme-row">
-                  <span>翻页</span>
-                  <button v-for="item in [{ value: 'cover', label: '覆盖' }, { value: 'slide', label: '平移' }, { value: 'simulate', label: '仿真' }, { value: 'scroll', label: '滚动' }, { value: 'paragraph', label: '段落' }, { value: 'none', label: '无动画' }]" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" @click="settings.pageAnimation = item.value as any; persistSettings()">{{ item.label }}</button>
+                  <span>阅读</span>
+                  <button v-for="item in [{ value: 'scroll', label: '滚动' }, { value: 'paragraph', label: '段落' }]" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" data-testid="reading-mode" @click="settings.pageAnimation = item.value as any; persistSettings()">{{ item.label }}</button>
                 </div>
                 <div class="mo-theme-row mo-tip-row">
                   <span>页眉</span>
@@ -11093,14 +11800,14 @@ onMounted(async () => {
                   <label class="mo-switch"><input v-model="settings.inkMode" type="checkbox" @change="persistSettings" />墨水屏</label>
                 </div>
                 <p class="muted" style="font-size: 12px; line-height: 1.6; margin: 4px 0 0">
-                  双栏在屏幕可用宽度不足 480px 时不可开启（会改单栏），滚动翻页只支持单栏。墨水屏下自动关掉翻页动画，退出后恢复原来的选择。
+                  双栏在屏幕可用宽度不足 480px 时不可开启（会改单栏），滚动阅读只支持单栏。墨水屏下自动关闭平滑滚动，退出后恢复原来的选择。
                 </p>
               </details>
               
               <details class="mo-settings-group" data-testid="reader-details">
                 <summary>阅读细节</summary>
                 <div class="mo-group-bar">
-                  <span class="muted">背景、划线、动画与中文排版</span>
+                  <span class="muted">背景、划线、亮度与中文排版</span>
                 </div>
                 <div class="mo-theme-row">
                   <span>背景图</span>
@@ -11146,12 +11853,6 @@ onMounted(async () => {
                   <b>{{ settings.underlineOffset }}px</b>
                 </label>
                 <label class="mo-theme-row">
-                  <span>翻页动画</span>
-                  <select v-model.number="settings.animationSpeed" class="mo-select" data-testid="animation-speed" @change="persistSettings">
-                    <option v-for="speed in ANIMATION_SPEEDS" :key="speed" :value="speed">{{ speed }}×</option>
-                  </select>
-                </label>
-                <label class="mo-theme-row">
                   <span>进度条</span>
                   <select v-model="settings.progressMode" class="mo-select" data-testid="progress-mode" @change="persistSettings">
                     <option v-for="item in PROGRESS_MODES" :key="item.id" :value="item.id">{{ item.label }}</option>
@@ -11170,12 +11871,7 @@ onMounted(async () => {
                 </label>
                 <label class="mo-switch"><input v-model="settings.showPinyin" type="checkbox" data-testid="show-pinyin" @change="persistSettings" />拼音注音</label>
                 <label class="mo-switch"><input v-model="settings.textShadow" type="checkbox" data-testid="text-shadow" @change="persistSettings" />文字阴影</label>
-                <label class="mo-slider">
-                  <span>滑动阈值</span>
-                  <input v-model.number="settings.gestureThreshold" type="range" min="30" max="120" step="5" data-testid="gesture-threshold" @input="schedulePersistSettings" />
-                  <b>{{ settings.gestureThreshold }}px</b>
-                </label>
-                <p class="muted">亮度是阅读区遮罩，不改系统亮度；拼音在分页/滚动都可显示，字体太小可能拥挤。</p>
+                <p class="muted">亮度是阅读区遮罩，不改系统亮度；拼音在滚动阅读中显示，字体太小可能拥挤。</p>
               </details>
 
               <details class="mo-settings-group">
@@ -11184,14 +11880,7 @@ onMounted(async () => {
                   <span class="muted">点击区域与底栏</span>
                   <button class="mo-btn tiny" data-testid="settings-reset-operate" @click="resetSettingsSection('operate')">恢复本节默认</button>
                 </div>
-                <div class="mo-zone-grid">
-                  <div v-for="(zone, index) in settings.tapZones" :key="index" class="mo-zone-cell">
-                    <span>{{ TAP_ZONE_NAMES[index] }}</span>
-                    <select :value="zone" class="mo-select" @change="setTapZone(index, $event)">
-                      <option v-for="action in tapActionChoices" :key="action.code" :value="action.code">{{ action.label }}</option>
-                    </select>
-                  </div>
-                </div>
+                <p class="muted" data-testid="tap-zone-note">点正文中间呼出或收起菜单；上下滑动始终滚动正文。</p>
                 <div class="mo-theme-row mo-menu-row">
                   <span>底栏</span>
                   <div v-for="item in orderedBottomMenus" :key="item.key" class="mo-menu-order">
@@ -11224,14 +11913,14 @@ onMounted(async () => {
                   <button class="mo-btn tiny" data-testid="menu-reset" @click="settings.menuItems = [...MENU_ITEMS.map((item) => item.key)]; settings.topMenuItems = TOP_MENU_ITEMS.map((item) => item.key); persistSettings()">恢复默认菜单</button>
                 </div>
                 <label class="mo-slider">
-                  <span>自动翻页</span>
+                  <span>自动滚动</span>
                   <input v-model.number="settings.autoPageSeconds" type="range" min="1" max="60" step="1" @input="schedulePersistSettings" />
                   <b>{{ settings.autoPageSeconds }} 秒</b>
                 </label>
                 <div class="mo-theme-row">
-                  <span>自动翻页</span>
-                  <button class="mo-btn tiny" data-testid="auto-page-start" :disabled="view !== 'reader' || readerKind !== 'text'" @click="startAutoPage">
-                    {{ autoPageStatus === 'idle' ? '开始' : autoPageStatus === 'running' ? '重新计时' : '继续' }}
+                  <span>自动滚动</span>
+                  <button class="mo-btn tiny" data-testid="auto-page-start" :disabled="!autoScrollAvailable()" @click="toggleAutoScroll">
+                    {{ autoScrollStatus === 'idle' ? '开始' : autoScrollStatus === 'running' ? '暂停' : '继续' }}
                   </button>
                 </div>
               </details>
@@ -11385,7 +12074,7 @@ onMounted(async () => {
                 <li v-for="item in bookmarks" :key="item.id">
                   <button class="mo-bookmark-jump" @click="jumpBookmark(item)">
                     {{ item.chapterTitle || `第 ${Number(item.chapterIndex) + 1} 章` }}
-                    <span class="muted">· 第 {{ Number(item.page) + 1 }} 页</span>
+                    <span class="muted">· {{ item.anchor ? `第 ${Number(item.anchor.paragraphIndex) + 1} 段` : `第 ${Number(item.page) + 1} 页` }}</span>
                   </button>
                   <button class="mo-icon-btn" title="删除" data-testid="bookmark-delete" @click="removeBookmark(item)">✕</button>
                 </li>
@@ -11423,7 +12112,7 @@ onMounted(async () => {
                   <button class="mo-bookmark-jump" @click="jumpNote(item)">
                     <template v-if="item.type === 'underline'">划线：{{ item.quote }}</template>
                     <template v-else>{{ item.quote || '笔记' }}<span class="muted"> · {{ item.content }}</span></template>
-                    <span class="muted"> · 第 {{ Number(item.page) + 1 }} 页</span>
+                    <span class="muted"> · {{ item.anchor ? `第 ${Number(item.anchor.paragraphIndex) + 1} 段` : `第 ${Number(item.page) + 1} 页` }}</span>
                   </button>
                   <button class="mo-icon-btn" title="删除" data-testid="note-delete" @click="removeNote(item)">✕</button>
                 </li>
@@ -11525,7 +12214,7 @@ onMounted(async () => {
                   <button class="mo-btn tiny" @click="cancelTocEdit">取消</button>
                 </template>
                 <template v-else>
-                  <button v-if="!chapter.isVolume" @click="openChapter(chapter)">{{ chapter.title }}</button>
+                  <button v-if="!chapter.isVolume" @click="openChapterInReader(chapter)">{{ chapter.title }}</button>
                   <span v-else>{{ chapter.title }}</span>
                   <button
                     v-if="localBookOpen"
@@ -13412,6 +14101,207 @@ textarea {
 .mo-chrome .mo-icon-btn {
   color: #d8d4c8;
 }
+/* 手机/平板底栏（#182）：叠加层浮在正文上，不占排版高度，展开时正文不跳。 */
+.mo-reader-bars {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.mo-reader-bar-top,
+.mo-reader-bar-bottom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #ece7da;
+  background: rgba(20, 21, 24, 0.82);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+.mo-reader-bar-top {
+  min-height: calc(44px + var(--mo-safe-top));
+  padding: calc(6px + var(--mo-safe-top)) 10px 6px;
+}
+.mo-reader-bar-bottom {
+  gap: 10px;
+  padding: 8px 12px calc(8px + var(--mo-safe-bottom));
+}
+.mo-bar-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mo-bar-icon svg {
+  width: 22px;
+  height: 22px;
+}
+.mo-bar-title {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mo-bar-item {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.mo-bar-item svg {
+  width: 22px;
+  height: 22px;
+}
+.mo-bar-icon:focus-visible,
+.mo-bar-item:focus-visible {
+  outline: 2px solid #ece7da;
+  outline-offset: 2px;
+}
+.mo-bar-icon:active,
+.mo-bar-item:active {
+  background: rgba(255, 255, 255, 0.12);
+}
+.mo-bar-progress {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mo-bar-track {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(236, 231, 218, 0.28);
+  overflow: hidden;
+}
+.mo-bar-track b {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--mo-bar-fill, 0%);
+  border-radius: 2px;
+  background: #ece7da;
+}
+.mo-bar-pct {
+  min-width: 38px;
+  text-align: right;
+  font-size: 12px;
+  color: rgba(236, 231, 218, 0.85);
+  font-variant-numeric: tabular-nums;
+}
+/* 电脑右侧工具条（#183）：常驻竖排四图标，随主题取色，悬停加深。 */
+.mo-reader.is-desktop-rail {
+  /* 工具条悬浮在右侧，正文留出安全边距，末行不被压住。 */
+  --mo-rail-safe: 88px;
+}
+.mo-reader-rail {
+  position: absolute;
+  top: 50%;
+  right: 18px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--mo-rail-line, rgba(255, 255, 255, 0.14));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--mo-rail-bg, #1b1d22) 92%, transparent);
+  color: var(--mo-rail-text, #d8d4c8);
+  backdrop-filter: blur(10px);
+  transform: translateY(-50%);
+}
+.mo-reader-rail button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  opacity: 0.72;
+  cursor: pointer;
+}
+.mo-reader-rail button:hover,
+.mo-reader-rail button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--mo-rail-text, #d8d4c8) 10%, transparent);
+  opacity: 1;
+}
+.mo-reader-rail button:active {
+  background: color-mix(in srgb, var(--mo-rail-text, #d8d4c8) 18%, transparent);
+}
+.mo-reader-rail button:focus-visible {
+  outline: 2px solid var(--mo-rail-text, #d8d4c8);
+  outline-offset: 2px;
+  opacity: 1;
+}
+.mo-reader-rail svg {
+  width: 20px;
+  height: 20px;
+}
+/* 底边 2px 只读进度线：宽度就是全书百分比，不接收指针事件，拖不动。 */
+.mo-reader-rail-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 2;
+  display: block;
+  height: 2px;
+  background: var(--mo-rail-text, #d8d4c8);
+  opacity: 0.5;
+  pointer-events: none;
+  transition: width 160ms ease;
+}
+.mo-chrome-desktop {
+  /* 电脑顶栏默认收起：鼠标靠近顶部或键盘焦点进入时滑出，正文保持清爽。 */
+  pointer-events: none;
+}
+.mo-chrome-desktop .mo-chrome-top {
+  opacity: 0;
+  transform: translateY(calc(-100% - 12px));
+  transition: opacity 180ms ease, transform 220ms ease;
+  pointer-events: none;
+}
+.mo-chrome-desktop.is-top-visible .mo-chrome-top,
+.mo-chrome-desktop .mo-chrome-top:focus-within {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
 .mo-sheet-mask {
   position: absolute;
   inset: 0;
@@ -13431,6 +14321,23 @@ textarea {
   max-height: 78vh;
   max-height: 78dvh;
   overflow-y: auto;
+}
+/* 更多面板（#185）：两列按钮，底栏形态不变；用完整子能力不常驻正文。 */
+.mo-reader-more-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+.mo-reader-more-grid .mo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+}
+.mo-reader-more-grid .mo-btn.is-active {
+  border-color: var(--mo-accent);
+  color: var(--mo-accent);
 }
 .mo-confirm-mask {
   z-index: 6;
@@ -13780,24 +14687,6 @@ textarea {
   border-color: var(--mo-accent);
   background: var(--mo-accent-soft);
   color: var(--mo-accent);
-}
-.mo-zone-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin: 10px 0;
-}
-.mo-zone-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--mo-ink-3);
-}
-.mo-zone-cell .mo-select {
-  width: 100%;
-  padding: 4px 6px;
-  font-size: 12px;
 }
 .mo-sheet-head {
   display: flex;
