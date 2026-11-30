@@ -135,7 +135,7 @@ import { dedupeSearchResults } from '../../core/source/search-results'
 
 const props = defineProps<{ remote?: any; layout?: any }>()
 
-type View = 'shelf' | 'sources' | 'search' | 'explore' | 'detail' | 'reader' | 'storage' | 'profile'
+type View = 'shelf' | 'sources' | 'search' | 'explore' | 'detail' | 'reader' | 'storage' | 'profile' | 'rss'
 type Theme = 'light' | 'sepia' | 'dark'
 type DictResult = DictLookupOutcome
 
@@ -1865,7 +1865,7 @@ watch(tocFilter, () => {
   tocJumpNotice.value = ''
 })
 
-async function call(method: string, args?: any) {
+async function call<T = any>(method: string, args?: any): Promise<T> {
   const fn = props.remote?.[method]
   if (typeof fn !== 'function') throw new Error(`Remote 未就绪：${method}`)
   const result = args === undefined ? await fn.call(props.remote) : await fn.call(props.remote, args)
@@ -1874,7 +1874,7 @@ async function call(method: string, args?: any) {
     const error = result.error
     throw new Error(typeof error === 'string' ? error : error?.message || '操作失败')
   }
-  return result && result.ok === true ? result.value : result
+  return (result && result.ok === true ? result.value : result) as T
 }
 
 function errorText(error: unknown) {
@@ -7767,7 +7767,7 @@ async function jumpToSearchResult(item: { chapterIndex: number }) {
   }
   readerSearchOpen.value = false
   readerSearchHint.value = ''
-  highlightText.value = ''
+  highlightText.value = null
   await openChapter(chapter, 0)
   if (currentChapter.value !== chapter) {
     showReaderHint('章节打开失败')

@@ -24,6 +24,7 @@ import {
 } from '../../core/reader/paginate'
 import { DEFAULT_TAP_ZONES, tapZoneIndex, tipText } from '../../core/reader/reader-config'
 import { scrollTopForPage, smallScrollStep } from '../../core/reader/scroll-progress'
+import { underlineCss, withAlpha } from '../../core/reader/reader-details'
 import {
   buildScrollParagraphs,
   normalizeScrollText,

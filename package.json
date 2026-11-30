@@ -23,9 +23,10 @@
     "build": "npm run build:server && npm run build:client",
     "build:server": "tsc -p tsconfig.server.json",
     "build:client": "vite build --config vite.client.config.ts && node scripts/wrap-client.mjs",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && vue-tsc --noEmit -p tsconfig.web.json",
     "test": "node --test test/*.test.js",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "typecheck:web": "vue-tsc --noEmit -p tsconfig.web.json"
   },
   "dsh": {
     "bundle": {
@@ -69,6 +70,7 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "typescript": "^5.9.3",
-    "vite": "^7.3.7"
+    "vite": "^7.3.7",
+    "vue-tsc": "^3.3.14"
   }
 }

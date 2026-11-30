@@ -164,7 +164,8 @@ async function openDocument(): Promise<void> {
     const doc = await task.promise
     if (seq !== loadSeq) {
       try {
-        doc.destroy()
+        // pdfjs 的 PDFDocumentProxy 在运行时有 destroy()，类型声明里偶尔缺失。
+        await (doc as unknown as { destroy?: () => Promise<void> }).destroy?.()
       } catch {
         // 卸载竞态：忽略。
       }

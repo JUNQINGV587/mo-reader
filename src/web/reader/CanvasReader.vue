@@ -175,8 +175,10 @@ const emit = defineEmits<{
 }>()
 
 interface ScrollReaderApi {
-  next(): void
-  prev(): void
+  next(fromAutoScroll?: boolean): void
+  prev(fromAutoScroll?: boolean): void
+  nudge(direction: 1 | -1): void
+  gotoAnchor(anchor: ParagraphAnchor | null | undefined): void
   total: number
   goto(target: number): void
   findPageFor(text: string): number
