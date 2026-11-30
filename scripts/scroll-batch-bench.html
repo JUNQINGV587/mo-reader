@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>长章分块渲染：DOM 成本量测</title>
+<style>
+  body { margin: 0; font: 15px/1.7 -apple-system, "PingFang SC", sans-serif; background: #f7f1e3; color: #2f2a24; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  p { margin: 0 0 10px; }
+  pre { background: #efe6d3; padding: 12px; border-radius: 8px; font-size: 13px; white-space: pre-wrap; }
+  #stage { position: absolute; left: -99999px; top: 0; width: 390px; }
+  .mo-scroll-paragraph { margin: 0 0 6px; text-indent: 2em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>长章分块渲染：DOM 成本量测</h1>
+  <p>用真实模块 <code>buildScrollParagraphs</code> 切一章十万字级文本，分别「整章一次插入」与「只挂首屏预算 120 段」，量插入耗时与节点数。</p>
+  <pre id="out">点下面按钮开始</pre>
+  <button id="run" type="button">开始量测</button>
+</main>
+<div id="stage"></div>
+<script type="module">
+import { buildScrollParagraphs } from '../dist/core/reader/scroll-text.js'
+
+const line = '雨停之后，巷子里的灯一盏接一盏亮起来，像有人在暗处依次划着火柴。陈默把伞收起来，靠在墙边，抖了抖袖口的水。'
+const CHAPTERS = 1000
+const BUDGET = 120
+
+function measure(label, paragraphs, slice) {
+  const stage = document.getElementById('stage')
+  stage.textContent = ''
+  const chapter = document.createElement('div')
+  stage.appendChild(chapter)
+  const list = slice ? paragraphs.slice(0, slice) : paragraphs
+  const t0 = performance.now()
+  const fragment = document.createDocumentFragment()
+  for (const paragraph of list) {
+    if (!paragraph.text) continue
+    const p = document.createElement('p')
+    p.className = 'mo-scroll-paragraph'
+    for (const segment of paragraph.segments) {
+      const span = document.createElement('span')
+      span.textContent = segment.text
+      p.appendChild(span)
+    }
+    fragment.appendChild(p)
+  }
+  chapter.appendChild(fragment)
+  // 强制一次布局，量到的是真的建树+排版成本
+  void chapter.offsetHeight
+  const ms = performance.now() - t0
+  const nodes = chapter.querySelectorAll('*').length
+  stage.textContent = ''
+  return { label, paragraphs: list.length, ms: Number(ms.toFixed(1)), nodes }
+}
+
+window.runBench = () => {
+  const text = Array.from({ length: CHAPTERS }, () => line).join('\n')
+  const buildStart = performance.now()
+  const paragraphs = buildScrollParagraphs(text)
+  const buildMs = Number((performance.now() - buildStart).toFixed(1))
+  // 先热身一次，避免把首次 JIT 算进插入耗时
+  measure('warmup', paragraphs, BUDGET)
+  const full = measure('整章一次插入', paragraphs, 0)
+  const windowed = measure('只挂首屏预算', paragraphs, BUDGET)
+  // 章滚动窗的真实形态：7 章 × 500 段一起挂
+  const stage = document.getElementById('stage')
+  const measureWindow = (slice) => {
+    stage.textContent = ''
+    const root = document.createElement('div')
+    stage.appendChild(root)
+    const start = performance.now()
+    for (let chapter = 0; chapter < 7; chapter += 1) {
+      const block = document.createElement('div')
+      const list = slice > 0 ? paragraphs.slice(0, slice) : paragraphs
+      for (const paragraph of list) {
+        if (!paragraph.text) continue
+        const p = document.createElement('p')
+        p.className = 'mo-scroll-paragraph'
+        for (const segment of paragraph.segments) {
+          const span = document.createElement('span')
+          span.textContent = segment.text
+          p.appendChild(span)
+        }
+        block.appendChild(p)
+      }
+      root.appendChild(block)
+    }
+    void root.offsetHeight
+    const ms = Number((performance.now() - start).toFixed(1))
+    const nodes = root.querySelectorAll('*').length
+    stage.textContent = ''
+    return { ms, nodes }
+  }
+  measureWindow(BUDGET)
+  const windowFull = measureWindow(0)
+  const windowBatched = measureWindow(BUDGET)
+  return {
+    chars: text.length,
+    paragraphs: paragraphs.length,
+    buildMs,
+    full,
+    windowed,
+    sevenChaptersFull: windowFull,
+    sevenChaptersWindowed: windowBatched,
+    nodeReduction: Number((full.nodes / Math.max(1, windowed.nodes)).toFixed(1)),
+    timeReduction: Number((full.ms / Math.max(0.1, windowed.ms)).toFixed(1)),
+  }
+}
+
+document.getElementById('run').addEventListener('click', () => {
+  const result = window.runBench()
+  document.getElementById('out').textContent = JSON.stringify(result, null, 2)
+})
+</script>
+</body>
+</html>

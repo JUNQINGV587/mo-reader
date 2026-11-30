@@ -1,7 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { wordAt } from '../../core/reader/hit-test'
 import { createLayoutJob, LayoutCache, layoutCacheKey, type LayoutJob } from '../../core/reader/layout-cache'
+import {
+  PARAGRAPH_BUDGET,
+  clampParagraphWindow,
+  ensureParagraphVisible,
+  expandParagraphWindow,
+  initialParagraphWindow,
+  nearParagraphEdge,
+  windowIsComplete,
+  type ParagraphWindow,
+} from '../../core/reader/scroll-batch'
 import {
   columnWidthOf,
   paginate,
@@ -280,6 +290,65 @@ const windowChapters = computed<ScrollWindowChapter[]>(() => {
   })
 })
 
+interface ChapterView extends ScrollWindowChapter {
+  /** 挂载出来的段落，index 仍是章内原始序号 */
+  visible: Array<ScrollParagraph & { index: number }>
+}
+
+/**
+ * 每章已挂载到哪一段（#189）。长章首屏只挂一段预算，
+ * 视口碰到窗口边界再向外扩，避免十万字单章一次性建几万个 DOM 节点。
+ */
+const mountWindows = reactive(new Map<number, ParagraphWindow>())
+
+function windowFor(chapterIndex: number, count: number): ParagraphWindow {
+  const override = mountWindows.get(chapterIndex)
+  if (override) return clampParagraphWindow(override, count)
+  // 首帧就落在该恢复的段落上，别先画章首再跳（#189）。
+  const anchor = props.initialAnchor
+  const anchorIndex =
+    anchor && Number(anchor.chapterIndex) === chapterIndex ? Number(anchor.paragraphIndex) : undefined
+  return initialParagraphWindow(count, Number.isFinite(anchorIndex) ? anchorIndex : undefined)
+}
+
+const chapterViews = computed<ChapterView[]>(() =>
+  windowChapters.value.map((chapter) => {
+    const window = windowFor(chapter.index, chapter.paragraphs.length)
+    const visible = chapter.paragraphs
+      .slice(window.start, window.end)
+      .map((paragraph, offset) => ({ ...paragraph, index: window.start + offset }))
+    return { ...chapter, visible }
+  }),
+)
+
+/**
+ * 窗口里新出现的章要挂在正确的那一头（#189）：
+ * 向后追加的章从章首挂起，向上回补的章从章尾挂起——回补后读者就站在它的末尾，
+ * 挂章首会把这章剩下的段落整段吞掉。正在读的那章交给 windowFor 按锚点决定。
+ */
+function seedWindows() {
+  const chapters = windowChapters.value
+  if (chapters.length === 0) return
+  const readerIndex = props.currentChapter ?? chapters[0].index
+  const keep = new Set(chapters.map((chapter) => chapter.index))
+  for (const index of Array.from(mountWindows.keys())) {
+    if (!keep.has(index)) mountWindows.delete(index)
+  }
+  for (const chapter of chapters) {
+    if (chapter.index === readerIndex || mountWindows.has(chapter.index)) continue
+    const count = chapter.paragraphs.length
+    if (count === 0) continue
+    mountWindows.set(
+      chapter.index,
+      chapter.index < readerIndex
+        ? { start: Math.max(0, count - PARAGRAPH_BUDGET), end: count }
+        : initialParagraphWindow(count),
+    )
+  }
+}
+
+watch(() => windowChapters.value.map((chapter) => chapter.index).join('|'), seedWindows, { immediate: true })
+
 const tipContext = computed(() => ({
   bookName: props.bookName,
   chapterTitle: props.title,
@@ -423,6 +492,8 @@ function onScroll() {
     scrollFrame = 0
     emit('scrollActivity')
     syncViewport(false)
+    // 本帧要先补挂段落的话，章节请求下一帧再判，避免内容还没长出来就误判到底。
+    if (expandAtViewport()) return
     maybeRequestAppend()
     maybeRequestPrepend()
   })
@@ -451,6 +522,7 @@ function maybeRequestAppend(force = false) {
     return
   }
   if (props.appendState !== 'idle') return
+  if (!force && expandAtViewport()) return
   const metrics = bottomMetrics()
   if (!metrics || metrics.viewportHeight <= 0) return
   const distanceToBottom = metrics.contentHeight - metrics.scrollTop - metrics.viewportHeight
@@ -459,6 +531,8 @@ function maybeRequestAppend(force = false) {
     if (distanceToBottom > threshold * 1.5) appendLatch = false
     return
   }
+  // 末章还有没挂出来的段落时，先补挂，别急着拉下一章（#189）。
+  if (growEdgeChapter('bottom')) return
   if (appendLatch && !force) return
   appendLatch = true
   emit('appendRequest', metrics)
@@ -466,6 +540,7 @@ function maybeRequestAppend(force = false) {
 
 function onAppendRowClick() {
   if (props.appendState === 'failed') emit('appendRetry')
+  // 行写着「继续滑动加载本章」时，点它是把本章剩下的段落挂出来（#189），不是要下一章。
   else if (props.appendState === 'idle') maybeRequestAppend(true)
 }
 
@@ -479,6 +554,7 @@ function maybeRequestPrepend(force = false) {
     return
   }
   if (props.prependState !== 'idle') return
+  if (!force && expandAtViewport()) return
   const metrics = bottomMetrics()
   if (!metrics || metrics.viewportHeight <= 0) return
   const threshold = Math.max(0, props.requestScreens) * metrics.viewportHeight
@@ -486,6 +562,8 @@ function maybeRequestPrepend(force = false) {
     if (metrics.scrollTop > threshold * 1.5) prependLatch = false
     return
   }
+  // 窗首章还有没挂出来的段落时，先向上补挂，别急着回补上一章（#189）。
+  if (growEdgeChapter('top')) return
   if (prependLatch && !force) return
   prependLatch = true
   emit('prependRequest', metrics)
@@ -561,17 +639,8 @@ function paragraphElements(): HTMLElement[] {
 }
 
 function visibleOffset(): number {
-  const scroller = scrollerRef.value
-  if (!scroller) return 0
-  const elements = paragraphElements()
-  if (elements.length === 0) return 0
-  const top = scroller.getBoundingClientRect().top + headerHeight() + props.padding.top
-  for (const element of elements) {
-    if (element.getBoundingClientRect().bottom > top + 1) {
-      return Number(element.dataset.start ?? '0')
-    }
-  }
-  return Number(elements[elements.length - 1].dataset.start ?? '0')
+  const position = viewportParagraph()
+  return position ? Number(position.element.dataset.start ?? '0') : 0
 }
 
 function scrollToOffset(offset: number) {
@@ -579,6 +648,11 @@ function scrollToOffset(offset: number) {
   if (!scroller) return
   const elements = paragraphElements()
   if (elements.length === 0) return
+  // 目标段还没挂进窗口（长章分块后可能超出预算）：先补挂，下一帧再滚。
+  if (offsetOutsideWindow(offset) && mountForOffset(offset)) {
+    nextTick(() => scrollToOffset(offset))
+    return
+  }
   let target = elements[0]
   for (const element of elements) {
     if (Number(element.dataset.start ?? '0') <= offset) target = element
@@ -588,6 +662,32 @@ function scrollToOffset(offset: number) {
   scroller.scrollTop = Math.max(0, target.offsetTop - inset)
 }
 
+/** 偏移落在已挂段落的范围之外（前面或后面都算）。 */
+function offsetOutsideWindow(offset: number): boolean {
+  const elements = paragraphElements()
+  if (elements.length === 0) return false
+  const firstStart = Number(elements[0].dataset.start ?? '0')
+  const last = elements[elements.length - 1]
+  const lastStart = Number(last.dataset.start ?? '0')
+  const lastLength = Number(last.dataset.length ?? '0')
+  if (offset < firstStart) return true
+  return offset >= lastStart + Math.max(1, lastLength)
+}
+
+/** 正文字符偏移落在哪一段就挂哪一段（偏移口径与 paginate 一致，属当前章）。 */
+function mountForOffset(offset: number): boolean {
+  const index = props.currentChapter ?? windowChapters.value[0]?.index ?? 0
+  const chapter = chapterByIndex(index)
+  if (!chapter) return false
+  let paragraphIndex = -1
+  for (let position = 0; position < chapter.paragraphs.length; position += 1) {
+    if (chapter.paragraphs[position].start <= offset) paragraphIndex = position
+    else break
+  }
+  if (paragraphIndex < 0) return false
+  return mountForAnchor({ chapterIndex: index, paragraphIndex, charOffset: 0 })
+}
+
 /** 段落正文字数（不把拼音/注音算进去）。 */
 function paragraphLengthOf(element: HTMLElement): number {
   const value = Number(element.dataset.length)
@@ -595,8 +695,14 @@ function paragraphLengthOf(element: HTMLElement): number {
   return (element.textContent ?? '').length
 }
 
-/** 视口顶部（正文起点）落在哪个段落的第几个字符。 */
-function visibleAnchor(): ParagraphAnchor | null {
+interface ViewportParagraph {
+  element: HTMLElement
+  chapterIndex: number
+  paragraphIndex: number
+}
+
+/** 视口顶部（正文起点）当前落在那一段。 */
+function viewportParagraph(): ViewportParagraph | null {
   const scroller = scrollerRef.value
   if (!scroller) return null
   const elements = paragraphElements()
@@ -612,12 +718,27 @@ function visibleAnchor(): ParagraphAnchor | null {
   const chapterElement = element.closest('[data-scroll-chapter]') as HTMLElement | null
   const chapterIndex = Number(chapterElement?.dataset.scrollChapter ?? 0)
   const paragraphIndex = Number(element.dataset.scrollParagraph ?? 0)
+  return {
+    element,
+    chapterIndex: Number.isFinite(chapterIndex) ? chapterIndex : 0,
+    paragraphIndex: Number.isFinite(paragraphIndex) ? paragraphIndex : 0,
+  }
+}
+
+/** 视口顶部（正文起点）落在哪个段落的第几个字符。 */
+function visibleAnchor(): ParagraphAnchor | null {
+  const scroller = scrollerRef.value
+  if (!scroller) return null
+  const position = viewportParagraph()
+  if (!position) return null
+  const { element, chapterIndex, paragraphIndex } = position
+  const top = scroller.getBoundingClientRect().top + headerHeight() + props.padding.top
   const length = paragraphLengthOf(element)
   const rect = element.getBoundingClientRect()
   const inside = rect.height > 0 ? Math.max(0, Math.min(1, (top - rect.top) / rect.height)) : 0
   return {
-    chapterIndex: Number.isFinite(chapterIndex) ? chapterIndex : 0,
-    paragraphIndex: Number.isFinite(paragraphIndex) ? paragraphIndex : 0,
+    chapterIndex,
+    paragraphIndex,
     charOffset: Math.max(0, Math.min(length, Math.floor(inside * length))),
   }
 }
@@ -655,6 +776,108 @@ function emitAnchor(force = false) {
   if (!force && key === lastEmittedAnchor) return
   lastEmittedAnchor = key
   emit('anchor', anchor)
+}
+
+function chapterByIndex(index: number): ScrollWindowChapter | null {
+  return windowChapters.value.find((chapter) => chapter.index === index) ?? null
+}
+
+/**
+ * 视口贴住某章窗口的边界时把段落补挂进来（#189）。
+ * 向下补挂只加 DOM，不动视口；向上补挂会顶起已有内容，
+ * 量 scrollHeight 差值把 scrollTop 一起挪过去，视口里的文字不动。
+ * 返回 true 表示这一帧补挂了，章节请求应该让路。
+ */
+function expandAtViewport(): boolean {
+  const position = viewportParagraph()
+  if (!position) return false
+  const chapter = chapterByIndex(position.chapterIndex)
+  if (!chapter) return false
+  const count = chapter.paragraphs.length
+  const current = windowFor(position.chapterIndex, count)
+  const edge = nearParagraphEdge(current, position.paragraphIndex, count)
+  if (!edge) return false
+  const next = expandParagraphWindow(current, count, edge)
+  if (!next) return false
+  if (edge === 'bottom') {
+    mountWindows.set(position.chapterIndex, next)
+    nextTick(cacheChapterTops)
+    return true
+  }
+  shiftForPrepend(position.chapterIndex, next)
+  return true
+}
+
+/**
+ * 向上补挂段落：新段落插在视口上方会把已有内容顶下去，
+ * 量 scrollHeight 差值把 scrollTop 一起挪，视口里的文字就停在原处。
+ */
+function shiftForPrepend(chapterIndex: number, next: ParagraphWindow) {
+  const scroller = scrollerRef.value
+  const before = scroller?.scrollHeight ?? 0
+  mountWindows.set(chapterIndex, next)
+  nextTick(() => {
+    const current = scrollerRef.value
+    if (!current) return
+    const delta = current.scrollHeight - before
+    markProgrammatic()
+    if (delta > 0) current.scrollTop += delta
+    cacheChapterTops()
+    syncViewport(true)
+  })
+}
+
+/**
+ * 窗口顶端/末尾那一章还有没挂出来的段落时，先把它们补挂，
+ * 让章节请求只负责换章（#189）。返回 true 表示这一帧补挂了。
+ */
+function growEdgeChapter(edge: 'top' | 'bottom'): boolean {
+  const chapters = windowChapters.value
+  if (chapters.length === 0) return false
+  const chapter = edge === 'bottom' ? chapters[chapters.length - 1] : chapters[0]
+  const count = chapter.paragraphs.length
+  const current = windowFor(chapter.index, count)
+  const next = expandParagraphWindow(current, count, edge)
+  if (!next) return false
+  if (edge === 'top') {
+    shiftForPrepend(chapter.index, next)
+  } else {
+    mountWindows.set(chapter.index, next)
+    nextTick(cacheChapterTops)
+  }
+  return true
+}
+
+/** 定位前把目标段落纳入挂载窗口；已在窗口里则返回 false。 */
+function mountForAnchor(anchor: ParagraphAnchor): boolean {
+  const chapter = chapterByIndex(anchor.chapterIndex)
+  if (!chapter) return false
+  const count = chapter.paragraphs.length
+  const current = windowFor(anchor.chapterIndex, count)
+  const next = ensureParagraphVisible(current, count, anchor.paragraphIndex)
+  if (next.start === current.start && next.end === current.end) return false
+  mountWindows.set(anchor.chapterIndex, next)
+  return true
+}
+
+/** 滚到锚点；目标段落还没挂就先补挂，下一帧再滚。 */
+function locateAnchor(anchor: ParagraphAnchor) {
+  if (scrollToAnchor(anchor)) return
+  if (!mountForAnchor(anchor)) return
+  nextTick(() => {
+    markProgrammatic()
+    scrollToAnchor(anchor)
+    cacheChapterTops()
+    syncViewport(true)
+  })
+}
+
+/** 末章段落是否已全部挂载；没挂满时「到底」只是挂载窗口的底。 */
+function lastChapterComplete(): boolean {
+  const chapters = windowChapters.value
+  if (chapters.length === 0) return true
+  const last = chapters[chapters.length - 1]
+  return windowIsComplete(windowFor(last.index, last.paragraphs.length), last.paragraphs.length)
 }
 
 /** 重排/换字号后按当前视口锚点复位，绝不拿页码猜位置。 */
@@ -695,7 +918,7 @@ function applyLayout(next: PaginateResult) {
   nextTick(() => {
     if (mode === 'anchor' && anchor) {
       markProgrammatic()
-      if (!scrollToAnchor(anchor)) scrollToOffset(0)
+      locateAnchor(anchor)
       syncViewport(true)
     } else if (mode === 'offset') {
       markProgrammatic()
@@ -824,16 +1047,24 @@ function gotoAnchor(anchor: ParagraphAnchor | null | undefined) {
   restoreAnchor(anchor)
 }
 
-function atBottom(): boolean {
+/** 内容滚到底（只看已挂载的部分）。 */
+function contentAtBottom(): boolean {
   const scroller = scrollerRef.value
   if (!scroller) return true
   return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1
 }
 
+/** 真正到底：内容到底且末章段落已全部挂载。长章分块时前者会先到。 */
+function atBottom(): boolean {
+  if (!contentAtBottom()) return false
+  return lastChapterComplete()
+}
+
 function next() {
   const scroller = scrollerRef.value
   if (!scroller) return
-  if (atBottom()) {
+  if (contentAtBottom()) {
+    if (expandAtViewport()) return
     maybeRequestAppend(true)
     return
   }
@@ -855,7 +1086,8 @@ function prev() {
 function nudge(direction: 1 | -1) {
   const scroller = scrollerRef.value
   if (!scroller) return
-  if (direction > 0 && atBottom()) {
+  if (direction > 0 && contentAtBottom()) {
+    if (expandAtViewport()) return
     maybeRequestAppend(true)
     return
   }
@@ -1309,18 +1541,18 @@ defineExpose({
           @keydown.space.prevent="onPrependRowClick"
         >{{ prependRowText }}</div>
         <div
-          v-for="(chapter, chapterIndex) in windowChapters"
+          v-for="(chapter, chapterIndex) in chapterViews"
           :key="chapter.index"
           class="mo-scroll-chapter"
           :class="{ 'is-first': chapterIndex === 0 }"
           :data-scroll-chapter="chapter.index"
         >
           <h2 v-if="chapter.titleVisible" class="mo-scroll-title" :style="{ fontFamily: titleStack }">{{ chapter.title }}</h2>
-          <template v-for="(paragraph, index) in chapter.paragraphs" :key="index">
+          <template v-for="paragraph in chapter.visible" :key="paragraph.index">
             <p
               v-if="paragraph.text"
               class="mo-scroll-paragraph"
-              :data-scroll-paragraph="index"
+              :data-scroll-paragraph="paragraph.index"
               :data-start="paragraph.start"
               :data-length="paragraph.end - paragraph.start"
             >
@@ -1334,7 +1566,7 @@ defineExpose({
             <div
               v-else
               class="mo-scroll-blank"
-              :data-scroll-paragraph="index"
+              :data-scroll-paragraph="paragraph.index"
               :data-start="paragraph.start"
               :data-length="paragraph.end - paragraph.start"
             ></div>
@@ -1393,6 +1625,8 @@ defineExpose({
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
   overscroll-behavior: contain;
+  /* 向上补挂自己补偿 scrollTop；浏览器滚动锚定再补一次会跳（#189）。 */
+  overflow-anchor: none;
   scrollbar-width: none;
   -ms-overflow-style: none;
   -webkit-user-select: none;
