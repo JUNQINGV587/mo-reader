@@ -557,6 +557,7 @@ const tocFilter = ref('')
 const tocOpen = ref(false)
 /** 触屏底栏与电脑工具条共用的「更多」面板（#185）：书签、笔记、朗读、换源、上下章。 */
 const morePanelOpen = ref(false)
+const morePanelAnchor = ref<{ top: number; right: number } | null>(null)
 const chrome = ref(true)
 /** 手指指针（手机/平板）；配合视口宽度决定走底栏还是电脑工具条。 */
 const coarsePointer = ref(false)
@@ -7635,10 +7636,42 @@ function closeReaderSearch() {
   readerSearchOpen.value = false
 }
 
+/** 退出阅读页：先把最后读到的段落落盘，再回详情（否则抖动中的锚点会丢）。 */
+function leaveReader() {
+  flushReadingAnchor()
+  closeReaderMore()
+  view.value = 'detail'
+}
+
 function openReaderMore(event?: Event) {
   rememberOverlayTrigger('more', event)
+  morePanelAnchor.value = desktopMoreAnchor(event)
   morePanelOpen.value = true
   focusDialogPanel('more')
+  // 面板渲染完拿到真实高度再对一次，卡片才能和按钮竖直居中。
+  nextTick(() => {
+    if (!morePanelOpen.value) return
+    morePanelAnchor.value = desktopMoreAnchor(event)
+  })
+}
+
+/**
+ * 电脑上「更多」贴着工具条按钮弹出（起点是右侧浮层）。
+ * 竖直方向对齐按钮中心，水平贴在工具条左侧，并夹在阅读区内。
+ */
+function desktopMoreAnchor(event?: Event): { top: number; right: number } | null {
+  if (!showDesktopRail.value) return null
+  const trigger = (event?.currentTarget ?? null) as HTMLElement | null
+  const reader = (document.querySelector('.mo-reader') as HTMLElement | null) ?? null
+  if (!trigger || !reader) return null
+  const rect = trigger.getBoundingClientRect()
+  const area = reader.getBoundingClientRect()
+  const height = morePanelRef.value?.getBoundingClientRect().height || 330
+  const centered = rect.top + rect.height / 2 - height / 2 - area.top
+  const maxTop = Math.max(12, area.height - height - 12)
+  const top = Math.min(Math.max(12, centered), maxTop)
+  const right = Math.max(12, area.right - rect.left + 12)
+  return { top: Math.round(top), right: Math.round(right) }
 }
 
 function closeReaderMore() {
@@ -11287,7 +11320,7 @@ onMounted(async () => {
         <transition name="mo-fade">
           <div v-if="chrome && showTouchReaderBar" class="mo-reader-bars" data-testid="reader-bars">
             <header class="mo-reader-bar-top">
-              <button class="mo-bar-icon" data-testid="reader-bar-back" aria-label="返回详情" @click="view = 'detail'">‹</button>
+              <button class="mo-bar-icon" data-testid="reader-bar-back" aria-label="返回详情" @click="leaveReader()">‹</button>
               <span class="mo-bar-title" data-testid="reader-bar-title" :title="readerBarText">{{ readerBarText }}</span>
               <button class="mo-bar-icon" data-testid="reader-bar-search" aria-label="书内搜索" @click="openReaderSearch($event)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="m15.8 15.8 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
@@ -11324,7 +11357,7 @@ onMounted(async () => {
 
         <!-- 电脑右侧工具条（#183）：常驻竖排四图标；底边 2px 只读进度线；窄屏或触屏自动消失回底栏。 -->
         <nav v-if="showDesktopRail" class="mo-reader-rail" aria-label="阅读工具" data-testid="reader-rail">
-          <button type="button" aria-label="返回详情" title="返回详情" data-testid="reader-rail-back" @click="view = 'detail'">
+          <button type="button" aria-label="返回详情" title="返回详情" data-testid="reader-rail-back" @click="leaveReader()">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </button>
           <button type="button" aria-label="目录" title="目录" data-testid="reader-rail-toc" @click="openToc($event)">
@@ -11525,6 +11558,11 @@ onMounted(async () => {
               ref="morePanelRef"
               class="mo-sheet mo-sheet-scroll mo-reader-more"
               :class="{ 'is-drawer': showDesktopRail }"
+              :style="
+                showDesktopRail && morePanelAnchor
+                  ? { '--mo-more-top': morePanelAnchor.top + 'px', '--mo-more-right': morePanelAnchor.right + 'px' }
+                  : undefined
+              "
               data-testid="reader-more-panel"
               role="dialog"
               aria-modal="true"
@@ -14334,10 +14372,12 @@ textarea {
   justify-content: flex-end;
   /* 抽屉只轻压一层，别把正文涂黑。 */
   background: rgba(0, 0, 0, 0.18);
-  padding: 72px 84px 0 0;
+  padding: 0;
 }
 /* 一张贴着工具条的小卡片，高度随内容，不在右边拉一整条空面板。 */
 .mo-sheet.is-drawer {
+  /* 位置由 openReaderMore 按触发按钮算好，写进 --mo-more-top / --mo-more-right。 */
+  margin: var(--mo-more-top, 72px) var(--mo-more-right, 84px) 0 0;
   width: 360px;
   max-width: 86vw;
   height: auto;

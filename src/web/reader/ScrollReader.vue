@@ -218,6 +218,28 @@ const reducedMotion = ref(false)
 
 const activityGate = createScrollActivityGate()
 let lastEmittedAnchor = ''
+/**
+ * 章节文本是异步到的：首帧排版时那一章的段落可能还没解析出来，
+ * 直接按锚点找段会落空、退回窗口顶端，然后把这个「顶端」当成阅读位置回报上去。
+ * 恢复落地前先别回报，等章段齐了再补一次定位（#188：回来不是原来的位置）。
+ */
+let anchorRestorePending = false
+let anchorRestoreTimer = 0
+
+function beginAnchorRestore() {
+  anchorRestorePending = true
+  window.clearTimeout(anchorRestoreTimer)
+  anchorRestoreTimer = window.setTimeout(finishAnchorRestore, 2000)
+}
+
+function finishAnchorRestore() {
+  window.clearTimeout(anchorRestoreTimer)
+  anchorRestoreTimer = 0
+  if (!anchorRestorePending) return
+  anchorRestorePending = false
+  lastEmittedAnchor = ''
+  emitAnchor(true)
+}
 
 const fontStack = computed(() => (props.fontFamily ? "'" + props.fontFamily.replace(/'/g, '') + "', " + SERIF : SERIF))
 const titleStack = computed(() =>
@@ -348,6 +370,17 @@ function seedWindows() {
 }
 
 watch(() => windowChapters.value.map((chapter) => chapter.index).join('|'), seedWindows, { immediate: true })
+
+// 章文本晚到：段数一变就再试一次锚点定位，别等用户滚一下才归位。
+watch(
+  () =>
+    windowChapters.value
+      .map((chapter) => `${chapter.index}:${chapter.paragraphs.length}`)
+      .join('|'),
+  () => {
+    if (anchorRestorePending && pendingAnchor) locateAnchor(pendingAnchor)
+  },
+)
 
 const tipContext = computed(() => ({
   bookName: props.bookName,
@@ -508,6 +541,8 @@ function onScroll() {
   if (scrollFrame) return
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
+    // 用户自己滚了：说明锚点恢复这条线已经结束，别再压着回报。
+    if (!programmatic) finishAnchorRestore()
     if (!programmatic) emit('scrollActivity')
     syncViewport(false)
     // 本帧要先补挂段落的话，章节请求下一帧再判，避免内容还没长出来就误判到底。
@@ -788,6 +823,7 @@ function scrollToAnchor(anchor: ParagraphAnchor): boolean {
 }
 
 function emitAnchor(force = false) {
+  if (anchorRestorePending) return
   const anchor = visibleAnchor()
   if (!anchor) return
   const key = `${anchor.chapterIndex}:${anchor.paragraphIndex}:${anchor.charOffset}`
@@ -879,14 +915,48 @@ function mountForAnchor(anchor: ParagraphAnchor): boolean {
 }
 
 /** 滚到锚点；目标段落还没挂就先补挂，下一帧再滚。 */
+/**
+ * 恢复位置时窗口可能还没挂满（长章分块）：一次 scrollTop 会被「内容到底」夹住，
+ * 落到目标上面几段。等窗口长出来再补滚，最多四帧（#188：回来要落在原来的位置）。
+ */
+function settleAnchorScroll(anchor: ParagraphAnchor, attempt = 0) {
+  if (!anchorRestorePending) return
+  requestAnimationFrame(() => {
+    if (!anchorRestorePending) return
+    const scroller = scrollerRef.value
+    const element = paragraphElementFor(anchor)
+    if (!scroller || !element) {
+      if (attempt < 4) settleAnchorScroll(anchor, attempt + 1)
+      else finishAnchorRestore()
+      return
+    }
+    const inset = headerHeight() + props.padding.top
+    const target = Math.max(0, element.offsetTop - inset)
+    if (Math.abs(scroller.scrollTop - target) > 8) {
+      markProgrammatic()
+      scroller.scrollTop = target
+      cacheChapterTops()
+      syncViewport(true)
+      if (attempt < 4) settleAnchorScroll(anchor, attempt + 1)
+      else finishAnchorRestore()
+      return
+    }
+    finishAnchorRestore()
+  })
+}
+
 function locateAnchor(anchor: ParagraphAnchor) {
-  if (scrollToAnchor(anchor)) return
+  if (scrollToAnchor(anchor)) {
+    settleAnchorScroll(anchor)
+    return
+  }
   if (!mountForAnchor(anchor)) return
   nextTick(() => {
     markProgrammatic()
     scrollToAnchor(anchor)
     cacheChapterTops()
     syncViewport(true)
+    settleAnchorScroll(anchor)
   })
 }
 
@@ -1044,6 +1114,7 @@ function goto(target: number) {
 /** 恢复段落锚点：段落已在 DOM 里就直接滚，否则等下一次排版。 */
 function restoreAnchor(anchor: ParagraphAnchor | null | undefined): boolean {
   if (!anchor || !Number.isFinite(anchor.chapterIndex)) return false
+  beginAnchorRestore()
   pendingAnchor = {
     chapterIndex: Math.max(0, Math.trunc(anchor.chapterIndex)),
     paragraphIndex: Math.max(0, Math.trunc(Number(anchor.paragraphIndex) || 0)),
@@ -1495,6 +1566,7 @@ onMounted(() => {
   }
   if (props.initialAnchor) {
     pendingAnchor = props.initialAnchor
+    beginAnchorRestore()
     scheduleLayout('anchor', 0, true)
   } else {
     scheduleLayout('page', 0, true)
