@@ -2,6 +2,7 @@ import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import { DEFAULT_MENU_ITEMS, DEFAULT_TAP_ZONES, MENU_ITEMS } from '../core/reader/reader-config.js'
 import { READER_ALIGNS, READER_PAGE_ANIMATIONS, SHELF_SKINS } from '../core/reader/settings.js'
+import type { ReaderPageAnimation } from '../core/reader/settings.js'
 import { TTS_ENGINES, TTS_RATE_MAX, TTS_RATE_MIN, TTS_RULE_MAX } from '../core/reader/tts.js'
 import { COMIC_BRIGHTNESS_MAX, COMIC_BRIGHTNESS_MIN } from '../core/reader/comic-zoom.js'
 
@@ -194,7 +195,7 @@ export const ReaderDomain = defineDomain({
           .default({ left: 22, top: 5, right: 22, bottom: 4 }),
         pageAnimation: z.preprocess(
           pickEnum(READER_PAGE_ANIMATIONS, 'scroll'),
-          z.enum(['scroll', 'paragraph']).default('scroll'),
+          z.enum(READER_PAGE_ANIMATIONS as [ReaderPageAnimation, ...ReaderPageAnimation[]]).default('scroll'),
         ),
         // 不填默认值：旧数据只有 headerMode/footerMode，交给 normalizeTipSlots 迁移。
         headerSlots: z.array(z.preprocess(clampNumber(0, 11, true), z.number().int().min(0).max(11))).length(3).optional(),

@@ -63,11 +63,9 @@ import {
   TOP_MENU_ITEMS,
   READER_PRESETS,
   presetPalette,
-  TAP_ZONE_NAMES,
   TIP_MODES,
   isHiddenTapAction,
   sanitizeTapZones,
-  visibleTapActions,
 } from '../../core/reader/reader-config'
 import {
   chapterStartAnchor,
@@ -108,6 +106,7 @@ import {
   diffReaderSettings,
   mergeReaderSettings,
   presetSettingsPatch,
+  type ReaderPageAnimation,
   type ReaderSettings,
   type SettingsGroupKey,
   type ShelfSkin,
@@ -962,12 +961,16 @@ let readerSearchToken = 0
 let readerHintTimer: ReturnType<typeof setTimeout> | undefined
 
 // ---- 自动滚动（#181）：每 N 秒平滑下滚一屏，跨章不停 ----
+/** 阅读方式只留两种：连续滚动 / 段落之间多留白（#184）。 */
+const READING_MODE_OPTIONS: { value: ReaderPageAnimation; label: string }[] = [
+  { value: 'scroll', label: '滚动' },
+  { value: 'paragraph', label: '段落' },
+]
 const autoScroll = new AutoScrollController()
 const autoScrollStatus = ref<'idle' | 'running' | 'paused'>('idle')
 const autoScrollLabel = ref('')
 const autoScrollNotice = ref('')
 const autoScrollPauseLabel = ref('')
-const tapActionChoices = computed(() => visibleTapActions())
 let autoScrollTimer: ReturnType<typeof setInterval> | undefined
 let keepAwake: KeepAwake | null = null
 let tapZonesRevertedNotified = false
@@ -1075,7 +1078,7 @@ function runAutoScrollTick() {
     }
     return
   }
-  if (autoScroll.tick().kind === 'scroll') readerRef.value?.next?.()
+  if (autoScroll.tick().kind === 'scroll') readerRef.value?.next?.(true)
 }
 
 /** 任何非程序性滚动（手动或平滑下滚）都重置计时，避免紧接着再滚一屏。 */
@@ -11761,7 +11764,7 @@ onMounted(async () => {
                 </label>
                 <div class="mo-theme-row">
                   <span>阅读</span>
-                  <button v-for="item in [{ value: 'scroll', label: '滚动' }, { value: 'paragraph', label: '段落' }]" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" data-testid="reading-mode" @click="settings.pageAnimation = item.value as any; persistSettings()">{{ item.label }}</button>
+                  <button v-for="item in READING_MODE_OPTIONS" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" data-testid="reading-mode" @click="settings.pageAnimation = item.value; persistSettings()">{{ item.label }}</button>
                 </div>
                 <div class="mo-theme-row mo-tip-row">
                   <span>页眉</span>

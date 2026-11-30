@@ -43,7 +43,8 @@ import { COMIC_BRIGHTNESS_MAX, COMIC_BRIGHTNESS_MIN } from './comic-zoom.js'
 
 export type ReaderAlign = 'left' | 'justify'
 
-export type ReaderPageAnimation = 'none' | 'cover' | 'slide' | 'simulate' | 'scroll' | 'paragraph'
+/** 阅读方式：连续滚动 / 段落间距加大；翻页动画已删除（#184）。旧值由 enumOr 回落迁移。 */
+export type ReaderPageAnimation = 'scroll' | 'paragraph'
 
 /** 书架皮肤：封面网格 / 简洁列表；只保存在全局层。 */
 export type ShelfSkin = 'grid' | 'list'

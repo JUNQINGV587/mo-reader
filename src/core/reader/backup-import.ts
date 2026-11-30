@@ -256,7 +256,7 @@ const SETTING_LABELS: Record<string, string> = {
   showFooterLine: '页脚线',
   dualColumn: '双栏',
   inkMode: '墨水屏',
-  pageAnimation: '翻页动画',
+  pageAnimation: '阅读方式',
   tapZones: '点击区域',
   menuItems: '菜单项',
   autoPageSeconds: '自动滚动',
