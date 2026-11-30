@@ -3,11 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { BUILTIN_THEMES, isDarkColor, type ThemeColors } from '../../core/reader/theme'
 import { withAlpha } from '../../core/reader/reader-details'
 import { DEFAULT_TAP_ZONES } from '../../core/reader/reader-config'
+import type { ReaderPageAnimation } from '../../core/reader/settings'
 import type { ParagraphAnchor, ScrollChapter, ScrollMetrics, ScrollWindowNotice } from '../../core/reader/scroll-session'
 import ScrollReader from './ScrollReader.vue'
 
 type Theme = 'light' | 'sepia' | 'dark'
-type Turn = 'none' | 'cover' | 'slide' | 'simulate' | 'scroll' | 'paragraph'
 type TextAlign = 'left' | 'justify'
 
 /**
@@ -31,7 +31,7 @@ const props = withDefaults(
     theme?: Theme
     themeColors?: ThemeColors | null
     /** 旧设置仍可能是翻页形态；文字阅读一律按滚动渲染。 */
-    animation?: Turn
+    animation?: ReaderPageAnimation
     headerSlots?: number[]
     footerSlots?: number[]
     headerMode?: number
@@ -245,8 +245,8 @@ onMounted(() => window.addEventListener('keydown', onKey))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 defineExpose({
-  next: () => scrollRef.value?.next(),
-  prev: () => scrollRef.value?.prev(),
+  next: (fromAutoScroll = false) => scrollRef.value?.next(fromAutoScroll),
+  prev: (fromAutoScroll = false) => scrollRef.value?.prev(fromAutoScroll),
   nudge: (direction: 1 | -1) => scrollRef.value?.nudge(direction),
   gotoAnchor: (anchor: ParagraphAnchor) => scrollRef.value?.gotoAnchor(anchor),
   get total() {

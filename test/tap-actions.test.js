@@ -7,7 +7,6 @@ import test from 'node:test'
 const {
   TAP_ACTIONS,
   HIDDEN_TAP_ACTION_CODES,
-  visibleTapActions,
   isHiddenTapAction,
   sanitizeTapZones,
 } = await import('../dist/core/reader/reader-config.js')
@@ -20,8 +19,8 @@ test('只隐藏同步进度，正文编辑/替换/搜索已开放', () => {
   }
 })
 
-test('选择器只列未隐藏的动作', () => {
-  const codes = visibleTapActions().map((action) => action.code)
+test('未隐藏的动作覆盖全部朗读项', () => {
+  const codes = TAP_ACTIONS.filter((action) => action.hidden !== true).map((action) => action.code)
   assert.deepEqual(codes, [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13])
   for (const code of [5, 6, 13]) {
     assert.ok(codes.includes(code), `朗读动作 ${code} 不应被隐藏`)

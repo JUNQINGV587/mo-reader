@@ -38,8 +38,9 @@ export interface TapAction {
 export const TAP_ACTIONS: TapAction[] = [
   { code: -1, label: '无', available: true },
   { code: 0, label: '菜单', available: true },
-  { code: 1, label: '下一页', available: true },
-  { code: 2, label: '上一页', available: true },
+  // 滚动阅读没有页：1/2 是「往下滚一屏 / 往上滚一屏」，保留动作码兼容旧配置。
+  { code: 1, label: '往下滚', available: true },
+  { code: 2, label: '往上滚', available: true },
   { code: 3, label: '下一章', available: true },
   { code: 4, label: '上一章', available: true },
   { code: 5, label: '朗读上段', available: true },
@@ -67,11 +68,6 @@ export const HIDDEN_TAP_ACTION_CODES: readonly number[] = [12]
 
 export const isHiddenTapAction = (code: number): boolean => HIDDEN_TAP_ACTION_CODES.includes(code)
 
-/** 九宫格动作选择器可选项：隐藏动作不出现在列表里。 */
-export function visibleTapActions(): TapAction[] {
-  return TAP_ACTIONS.filter((action) => action.hidden !== true)
-}
-
 export interface TapZoneSanitizeResult {
   zones: number[]
   /** 被回退成「无动作」的格子序号（0~8） */
@@ -93,7 +89,6 @@ export function sanitizeTapZones(input: unknown): TapZoneSanitizeResult {
   return { zones: next, resetZones, changed: resetZones.length > 0 }
 }
 
-export const TAP_ZONE_NAMES = ['左上', '上中', '右上', '左中', '中间', '右中', '左下', '下中', '右下']
 
 /** 按点击坐标比例取九宫格序号（0~8）。 */
 export function tapZoneIndex(xRatio: number, yRatio: number): number {

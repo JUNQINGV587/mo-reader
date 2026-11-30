@@ -3,7 +3,6 @@ import test from 'node:test'
 const {
   READER_PRESETS,
   TAP_ACTIONS,
-  TAP_ZONE_NAMES,
   DEFAULT_TAP_ZONES,
   TIP_MODES,
   tipText,
@@ -39,7 +38,6 @@ test('顶栏菜单 8 项，键唯一且带中文标签', () => {
 
 test('九宫格：9 个区域、默认中间为菜单、13 个动作', () => {
   assert.equal(DEFAULT_TAP_ZONES.length, 9)
-  assert.equal(TAP_ZONE_NAMES.length, 9)
   assert.equal(DEFAULT_TAP_ZONES[4], 0)
   const codes = TAP_ACTIONS.map((action) => action.code)
   assert.ok(codes.includes(-1))

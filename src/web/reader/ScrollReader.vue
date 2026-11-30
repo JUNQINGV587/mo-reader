@@ -12,6 +12,7 @@ import {
   windowIsComplete,
   type ParagraphWindow,
 } from '../../core/reader/scroll-batch'
+import { INSTANT_SCROLL_MS, SMOOTH_SCROLL_MS, createScrollActivityGate } from '../../core/reader/scroll-activity'
 import {
   columnWidthOf,
   paginate,
@@ -190,7 +191,6 @@ const emit = defineEmits<{
 const SERIF = "'Noto Serif SC', 'Songti SC', 'Noto Sans SC', serif"
 const ACCENT = '#3d6b53'
 const SETTINGS_DEBOUNCE_MS = 120
-const PROGRAMMATIC_MS = 200
 
 const wrapperRef = ref<HTMLDivElement | null>(null)
 const scrollerRef = ref<HTMLDivElement | null>(null)
@@ -215,8 +215,7 @@ let observer: ResizeObserver | null = null
 let motionQuery: MediaQueryList | null = null
 const reducedMotion = ref(false)
 
-let programmatic = false
-let programmaticTimer = 0
+const activityGate = createScrollActivityGate()
 let lastEmittedAnchor = ''
 
 const fontStack = computed(() => (props.fontFamily ? "'" + props.fontFamily.replace(/'/g, '') + "', " + SERIF : SERIF))
@@ -470,12 +469,26 @@ function clampPage(value: number): number {
   return Math.max(0, Math.min(last, index))
 }
 
-function markProgrammatic() {
-  programmatic = true
-  window.clearTimeout(programmaticTimer)
-  programmaticTimer = window.setTimeout(() => {
-    programmatic = false
-  }, PROGRAMMATIC_MS)
+/**
+ * 标记「这次滚动是我自己发起的」：平滑滚动盖满动画时长，即时滚动用短窗口。
+ * 窗口内到达的 scroll 事件会续期（见 scroll-activity.ts），所以跑得慢的平滑滚动
+ * 也不会在后半程被当成手动滚动去重置自动滚动计时（#190）。
+ */
+function markProgrammatic(durationMs = SMOOTH_SCROLL_MS) {
+  activityGate.markProgrammatic(performance.now(), durationMs)
+}
+
+/**
+ * 整屏平滑滚动：动效关掉时浏览器直接跳，窗口也只等一小会儿。
+ * fromAutoScroll 只有自动滚动自己调时为 true——那次滚动不能被算成用户活动，
+ * 否则自动滚动会把自己的每一次推进都当成手动滚动、把计时重置掉（#190）。
+ */
+function scrollOneScreen(direction: 1 | -1, fromAutoScroll = false) {
+  const scroller = scrollerRef.value
+  if (!scroller) return
+  const instant = reducedMotion.value
+  if (fromAutoScroll) markProgrammatic(instant ? INSTANT_SCROLL_MS : SMOOTH_SCROLL_MS)
+  scroller.scrollBy({ top: direction * contentBox().height, behavior: instant ? 'auto' : 'smooth' })
 }
 
 /** 视口变化后刷新锚点缓存；不再从滚动位置反推页码（#184 起文字阅读无页码）。 */
@@ -486,11 +499,15 @@ function syncViewport(force: boolean) {
 }
 
 function onScroll() {
-  if (programmatic) return
+  const now = performance.now()
+  const programmatic = activityGate.isProgrammatic(now)
+  // 程序化滚动也要照常刷新锚点、补挂段落，否则自动滚动时进度不更新、遇到加载行会卡住；
+  // 只是不把这次滚动当成「用户在滚」报给宿主（#190）。
+  if (programmatic) activityGate.noteScroll(now)
   if (scrollFrame) return
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
-    emit('scrollActivity')
+    if (!programmatic) emit('scrollActivity')
     syncViewport(false)
     // 本帧要先补挂段落的话，章节请求下一帧再判，避免内容还没长出来就误判到底。
     if (expandAtViewport()) return
@@ -1060,7 +1077,7 @@ function atBottom(): boolean {
   return lastChapterComplete()
 }
 
-function next() {
+function next(fromAutoScroll = false) {
   const scroller = scrollerRef.value
   if (!scroller) return
   if (contentAtBottom()) {
@@ -1068,18 +1085,18 @@ function next() {
     maybeRequestAppend(true)
     return
   }
-  scroller.scrollBy({ top: contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
+  scrollOneScreen(1, fromAutoScroll)
 }
 
-function prev() {
+function prev(fromAutoScroll = false) {
   const scroller = scrollerRef.value
   if (!scroller) return
-  // 到顶再上一页：交给宿主回补上一章；没有上一章就停住。
+  // 到顶再往上：交给宿主回补上一章；没有上一章就停住。
   if (scroller.scrollTop <= 1) {
     maybeRequestPrepend(true)
     return
   }
-  scroller.scrollBy({ top: -contentBox().height, behavior: reducedMotion.value ? 'auto' : 'smooth' })
+  scrollOneScreen(-1, fromAutoScroll)
 }
 
 /** 方向键小步滚动：约 1/10 屏，连续按保持跟手，不做整屏动画。 */
@@ -1323,7 +1340,7 @@ function onWindowPointerEnd(event: PointerEvent) {
     return
   }
 
-  const gesture = resolveReaderGesture({ dx, dy, durationMs, mode: 'scroll' })
+  const gesture = resolveReaderGesture({ dx, dy, durationMs })
   if (gesture === 'longpress') {
     active.x = event.clientX
     active.y = event.clientY
@@ -1490,7 +1507,6 @@ onBeforeUnmount(() => {
   layoutJob = null
   layoutToken += 1
   window.clearTimeout(settingsTimer)
-  window.clearTimeout(programmaticTimer)
   window.clearTimeout(clickSuppressTimer)
   cancelAnimationFrame(scrollFrame)
   scrollFrame = 0
