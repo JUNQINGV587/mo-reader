@@ -269,8 +269,18 @@ function titleLineHeight(): number {
   return titleLineHeightOf(props.fontSize, lineHeightPx(), props.titleSize)
 }
 
+/** 宿主「打开侧栏」悬浮按钮让出来的高度（--mo-top-guard，#196）。 */
+const topGuard = ref(0)
+
+function syncTopGuard() {
+  if (typeof document === 'undefined') return
+  const value = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mo-top-guard'))
+  topGuard.value = Number.isFinite(value) ? Math.max(0, value) : 0
+}
+
 function headerHeight(): number {
-  return headerTexts.value.length === 0 && !props.showHeaderLine ? 18 : 48
+  const base = headerTexts.value.length === 0 && !props.showHeaderLine ? 18 : 48
+  return Math.max(base, topGuard.value)
 }
 
 function footerHeight(): number {
@@ -1563,6 +1573,8 @@ watch(
 )
 
 onMounted(() => {
+  syncTopGuard()
+  window.addEventListener('resize', syncTopGuard)
   ensureMeasure()
   motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
   reducedMotion.value = motionQuery.matches

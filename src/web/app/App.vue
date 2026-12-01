@@ -3799,6 +3799,8 @@ watch(view, (next) => {
 })
 
 onUnmounted(() => {
+  document.documentElement.classList.remove('mo-reading')
+  window.removeEventListener('resize', syncHostInset)
   if (systemDarkQuery) systemDarkQuery.removeEventListener('change', onSystemDarkChange)
   if (coarsePointerQuery) coarsePointerQuery.removeEventListener('change', onCoarsePointerChange)
   document.removeEventListener('fullscreenchange', syncReaderFullscreen)
@@ -8591,7 +8593,14 @@ function syncHostInset() {
   }
   const inset = Math.max(0, Math.round(host.getBoundingClientRect().top))
   root.style.setProperty('--mo-host-inset', `${inset}px`)
+  // 阅读页里宿主那个悬浮「打开侧栏」按钮会压在正文开头，
+  // 阅读时用 html.mo-reading 把它收起来，退出阅读自动恢复，正文因此可以顶到最上。
+  root.classList.toggle('mo-reading', view.value === 'reader')
+  root.style.setProperty('--mo-top-guard', '0px')
 }
+
+// 进出阅读页都要重算：阅读时收起宿主悬浮按钮，退出时还回去。
+watch(view, () => syncHostInset(), { flush: 'post' })
 
 onMounted(async () => {
   if (typeof window.matchMedia === 'function') {
@@ -14074,6 +14083,15 @@ textarea {
 }
 /* 阅读模式把宿主给面板留的顶部空白收掉，正文顶到屏幕最上（#194）。
    宿主只在窄屏留这段空白，实测 48px，由 syncHostInset 写进变量。 */
+/* #196：宿主的 mainPanel 在窄屏给业务面板留了 48px 顶部 padding，
+   露出来就是一条白边。这里只对装着墨读的那个面板把它清掉。 */
+[class*="mainPanel"]:has(.mo-reader-host) {
+  padding-top: 0 !important;
+}
+/* 阅读页里收起宿主的悬浮「打开侧栏」按钮，避免压在正文第一行上（#196）。 */
+html.mo-reading button[aria-label="Open sidebar"] {
+  display: none !important;
+}
 .mo-reader-host:has(.mo-reading-mode) {
   /* 宿主在窄屏给面板留的那 48px 空白，用纸色描上去：
      正文位置一点不动（不挪高度、不挪 padding），只是顶上不再是白色横带。 */
