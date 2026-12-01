@@ -11347,7 +11347,9 @@ onMounted(async () => {
         <transition name="mo-fade">
           <div v-if="chrome && showTouchReaderBar" class="mo-reader-bars" data-testid="reader-bars">
             <header class="mo-reader-bar-top">
-              <button class="mo-bar-icon" data-testid="reader-bar-back" aria-label="返回详情" @click="leaveReader()">‹</button>
+              <button class="mo-bar-icon" data-testid="reader-bar-back" aria-label="返回详情" @click="leaveReader()">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              </button>
               <span class="mo-bar-title" data-testid="reader-bar-title" :title="readerBarText">{{ readerBarText }}</span>
               <button class="mo-bar-icon" data-testid="reader-bar-search" aria-label="书内搜索" @click="openReaderSearch($event)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="m15.8 15.8 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
@@ -14302,7 +14304,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 .mo-bar-icon:active,
 .mo-bar-item:active {
-  background: rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, var(--mo-rail-text, #2a2620) 10%, transparent);
 }
 .mo-bar-progress {
   flex: 1;
