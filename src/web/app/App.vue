@@ -13494,7 +13494,7 @@ onMounted(async () => {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.mo-bar-track {
+.mo-bars .mo-bar-track {
   display: flex;
   align-items: flex-end;
   width: 100%;
@@ -14177,8 +14177,11 @@ textarea {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #ece7da;
-  background: rgba(20, 21, 24, 0.82);
+  /* #193：栏跟纸色同族，不再是一块深色玻璃。 */
+  color: var(--mo-rail-text, #2a2620);
+  background: color-mix(in srgb, var(--mo-rail-bg, #fbf5e9) 96%, transparent);
+  border-bottom: 1px solid var(--mo-rail-line, rgba(42, 38, 32, 0.12));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--mo-rail-text, #2a2620) 6%, transparent);
   backdrop-filter: blur(8px);
   pointer-events: auto;
 }
@@ -14189,6 +14192,8 @@ textarea {
 .mo-reader-bar-bottom {
   gap: 10px;
   padding: 8px 12px calc(8px + var(--mo-safe-bottom));
+  border-bottom: 0;
+  border-top: 1px solid var(--mo-rail-line, rgba(42, 38, 32, 0.12));
 }
 .mo-bar-icon {
   display: inline-flex;
@@ -14261,10 +14266,9 @@ textarea {
 .mo-bar-track {
   position: relative;
   flex: 1;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(236, 231, 218, 0.28);
-  overflow: hidden;
+  height: 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--mo-rail-text, #2a2620) 16%, transparent);
 }
 .mo-bar-track b {
   position: absolute;
@@ -14272,14 +14276,27 @@ textarea {
   bottom: 0;
   left: 0;
   width: var(--mo-bar-fill, 0%);
-  border-radius: 2px;
-  background: #ece7da;
+  border-radius: 3px;
+  background: var(--mo-accent, var(--reader-accent, #8c5a3b));
+}
+/* 轨右端一个圆点，手指拖的时候有落点感。 */
+.mo-bar-track b::after {
+  content: "";
+  position: absolute;
+  right: -5px;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--mo-accent, var(--reader-accent, #8c5a3b));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mo-rail-bg, #fbf5e9) 70%, transparent);
 }
 .mo-bar-pct {
   min-width: 38px;
   text-align: right;
   font-size: 12px;
-  color: rgba(236, 231, 218, 0.85);
+  color: var(--mo-muted, #6f6657);
   font-variant-numeric: tabular-nums;
 }
 /* 电脑右侧工具条（#183）：常驻竖排四图标，随主题取色，悬停加深。 */
@@ -14763,7 +14780,7 @@ textarea {
   .mo-section-head {
     flex-wrap: wrap;
   }
-  .mo-bar-track {
+  .mo-bars .mo-bar-track {
     height: 70px;
   }
   .mo-bar-value {

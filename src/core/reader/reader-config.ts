@@ -16,8 +16,9 @@ export interface ReaderPreset {
   palette: { bg: string; text: string }
 }
 
-/** 6 套预设：微信读书 + 预设 1~5（阅读的 readConfig.json 有 6 套）。 */
+/** 预设：纸书（默认）+ 微信读书 + 预设 1~5。 */
 export const READER_PRESETS: ReaderPreset[] = [
+  { key: 'paper', name: '纸书', fontSize: 19, lineSpacing: 1.9, paragraphSpacing: 18, indent: 0, padding: { left: 24, top: 6, right: 24, bottom: 6 }, palette: { bg: '#fbf5e9', text: '#2a2620' } },
   { key: 'wechat', name: '微信读书', fontSize: 24, lineSpacing: 1.8, paragraphSpacing: 6, indent: 2, padding: { left: 22, top: 5, right: 22, bottom: 4 }, palette: { bg: '#f7f1e3', text: '#2f2a24' } },
   { key: 'p1', name: '预设 1', fontSize: 22, lineSpacing: 1.6, paragraphSpacing: 4, indent: 2, padding: { left: 16, top: 4, right: 16, bottom: 4 }, palette: { bg: '#fbfaf6', text: '#333333' } },
   { key: 'p2', name: '预设 2', fontSize: 20, lineSpacing: 1.5, paragraphSpacing: 0, indent: 2, padding: { left: 14, top: 4, right: 14, bottom: 4 }, palette: { bg: '#eef4f0', text: '#2f3a34' } },

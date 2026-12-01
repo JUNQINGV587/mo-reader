@@ -13,9 +13,10 @@ const {
   presetPalette,
 } = await import('../dist/core/reader/reader-config.js')
 
-test('6 套排版预设，数值在可用范围', () => {
-  assert.equal(READER_PRESETS.length, 6)
-  assert.equal(READER_PRESETS[0].name, '微信读书')
+test('排版预设：纸书打头，数值在可用范围', () => {
+  assert.equal(READER_PRESETS.length, 7)
+  assert.equal(READER_PRESETS[0].name, '纸书')
+  assert.equal(READER_PRESETS[1].name, '微信读书')
   for (const preset of READER_PRESETS) {
     assert.ok(preset.fontSize >= 14 && preset.fontSize <= 34, preset.key)
     assert.ok(preset.lineSpacing >= 1.2 && preset.lineSpacing <= 2.6, preset.key)

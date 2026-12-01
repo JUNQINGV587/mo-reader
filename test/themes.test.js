@@ -15,7 +15,7 @@ const {
 
 test('内置主题保持独立，自定义主题可解析并应用', () => {
   const light = resolveThemeColors('light')
-  assert.equal(light.bg, '#f6f1e7')
+  assert.equal(light.bg, '#fbf5e9')
   const custom = createCustomTheme(
     { name: ' 我的纸色 ', bg: '#faf5e8', text: '#332f27', muted: '#7b7468', line: '#ddd3c1' },
     { id: 'theme-abc12345' },
@@ -28,7 +28,7 @@ test('内置主题保持独立，自定义主题可解析并应用', () => {
     muted: '#7b7468',
     line: '#ddd3c1',
   })
-  assert.equal(BUILTIN_THEMES.light.bg, '#f6f1e7')
+  assert.equal(BUILTIN_THEMES.light.bg, '#fbf5e9')
 })
 
 test('颜色支持 rgba 转换、短十六进制和 Android 整数', () => {

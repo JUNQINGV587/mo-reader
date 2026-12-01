@@ -242,6 +242,17 @@ function finishAnchorRestore() {
 }
 
 const fontStack = computed(() => (props.fontFamily ? "'" + props.fontFamily.replace(/'/g, '') + "', " + SERIF : SERIF))
+/**
+ * 章首小字：书名 · 第 N 章（#193 纸书排法）。
+ * 书名优先用 props.bookName，没有就只留章序；章序取章在全书里的下标 + 1。
+ */
+function chapterEyebrow(chapter: { index: number; title?: string }): string {
+  // 章名本身已经带「第 N 章」时，小字只留书名，别把章序写两遍。
+  const titled = typeof chapter.title === 'string' && /^第\s*[0-9零一二三四五六七八九十百千]+\s*章/.test(chapter.title.trim())
+  if (props.bookName) return titled ? props.bookName : `${props.bookName} · 第 ${chapter.index + 1} 章`
+  return titled ? '' : `第 ${chapter.index + 1} 章`
+}
+
 const titleStack = computed(() =>
   props.titleFontFamily ? `'${props.titleFontFamily.replace(/'/g, '')}', ${fontStack.value}` : fontStack.value,
 )
@@ -1636,7 +1647,10 @@ defineExpose({
           :class="{ 'is-first': chapterIndex === 0 }"
           :data-scroll-chapter="chapter.index"
         >
-          <h2 v-if="chapter.titleVisible" class="mo-scroll-title" :style="{ fontFamily: titleStack }">{{ chapter.title }}</h2>
+          <template v-if="chapter.titleVisible">
+            <p v-if="chapterEyebrow(chapter)" class="mo-scroll-eyebrow" :style="{ fontFamily: fontStack }">{{ chapterEyebrow(chapter) }}</p>
+            <h2 class="mo-scroll-title" :style="{ fontFamily: titleStack }">{{ chapter.title }}</h2>
+          </template>
           <template v-for="paragraph in chapter.visible" :key="paragraph.index">
             <p
               v-if="paragraph.text"
@@ -1740,8 +1754,18 @@ defineExpose({
   /* 电脑右侧工具条占位（#183）：正文右边多留一段，末行不会被竖条压住。 */
   padding-right: calc(var(--mo-pad-right, 0px) + var(--mo-rail-safe, 0px));
 }
+.mo-scroll-eyebrow {
+  margin: 0 0 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  letter-spacing: 0.18em;
+  /* 字距会让最后一个字偏左，补同量缩进视觉才居中。 */
+  text-align: center;
+  color: var(--mo-muted);
+  text-indent: 0.18em;
+}
 .mo-scroll-title {
-  margin: 0 0 1.4em;
+  margin: 0 0 1.2em;
   font-family: var(--mo-font-family);
   font-size: var(--mo-title-size);
   font-weight: var(--mo-font-weight);
@@ -1750,6 +1774,17 @@ defineExpose({
   /* 章滚动窗的章界标题统一居中；显隐仍按「标题位置」设置。 */
   text-align: center;
   text-indent: 0;
+  letter-spacing: calc(var(--mo-letter-spacing) + 0.12em);
+  /* 字距补回缩进，标题才真的居中。 */
+  text-indent: 0.12em;
+}
+.mo-scroll-title::after {
+  content: "";
+  display: block;
+  width: 28px;
+  height: 1px;
+  margin: 14px auto 0;
+  background: var(--mo-line);
 }
 .mo-scroll-chapter + .mo-scroll-chapter {
   /* 章前留白：即使标题隐藏，章界也有呼吸空间。 */

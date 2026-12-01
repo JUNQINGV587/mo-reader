@@ -21,11 +21,11 @@ const {
 test('默认阅读设置与规格一致', () => {
   const settings = defaultReaderSettings()
   assert.equal(settings.fontId, '')
-  assert.equal(settings.fontSize, 24)
+  assert.equal(settings.fontSize, 19)
   assert.equal(settings.letterSpacing, 0)
-  assert.equal(settings.lineSpacing, 1.8)
-  assert.equal(settings.paragraphSpacing, 6)
-  assert.equal(settings.indent, 2)
+  assert.equal(settings.lineSpacing, 1.9)
+  assert.equal(settings.paragraphSpacing, 18)
+  assert.equal(settings.indent, 0)
   assert.equal(settings.bold, false)
   assert.equal(settings.titleMode, 0)
   assert.equal(settings.titleSize, 4)
@@ -33,7 +33,7 @@ test('默认阅读设置与规格一致', () => {
   assert.equal(settings.compressPunctuation, true)
   assert.equal(settings.kinsoku, true)
   assert.equal(settings.theme, 'light')
-  assert.deepEqual(settings.padding, { left: 22, top: 5, right: 22, bottom: 4 })
+  assert.deepEqual(settings.padding, { left: 24, top: 6, right: 24, bottom: 6 })
   assert.deepEqual(settings.headerSlots, [0, 0, 0])
   assert.deepEqual(settings.footerSlots, [0, 0, 0])
   assert.equal(settings.headerMode, 1)
@@ -77,7 +77,7 @@ test('默认值是独立副本，改一份不影响另一份', () => {
   first.replaceRules.push({ id: 'r1', pattern: 'a', replacement: 'b', regex: false, enabled: true })
   const second = defaultReaderSettings()
   assert.equal(second.tapZones[4], 0)
-  assert.equal(second.padding.left, 22)
+  assert.equal(second.padding.left, 24)
   assert.equal(second.replaceRules.length, 0)
 })
 
@@ -265,7 +265,7 @@ test('本书覆盖的边距与全局深合并', () => {
     { fontSize: 24, padding: { left: 22, top: 5, right: 22, bottom: 4 } },
     { padding: { left: 30 } },
   )
-  assert.deepEqual(merged.padding, { left: 30, top: 5, right: 22, bottom: 4 })
+  assert.deepEqual(merged.padding, { left: 30, top: 6, right: 24, bottom: 6 })
 })
 
 test('本书覆盖不落全局专属字段，主题按全局主题表校验', () => {
@@ -293,7 +293,7 @@ test('diff 只返回变化字段，padding 需要整块更新', () => {
   const changed = diffReaderSettings(before, { ...before, fontSize: 30 })
   assert.deepEqual(changed, { fontSize: 30 })
   const padding = diffReaderSettings(before, { ...before, padding: { ...before.padding, left: 30 } })
-  assert.deepEqual(padding, { padding: { left: 30, top: 5, right: 22, bottom: 4 } })
+  assert.deepEqual(padding, { padding: { left: 30, top: 6, right: 24, bottom: 6 } })
 })
 
 test('hasBookOverrides 判断是否存在覆盖', () => {
@@ -302,8 +302,8 @@ test('hasBookOverrides 判断是否存在覆盖', () => {
   assert.equal(hasBookOverrides({ id: 'b1', fontSize: 30 }), true)
 })
 
-test('6 套预设只写排版与页面字段，不改操作、朗读、替换', () => {
-  assert.equal(READER_PRESETS.length, 6)
+test('预设只写排版与页面字段，不改操作、朗读、替换', () => {
+  assert.equal(READER_PRESETS.length, 7)
   for (const preset of READER_PRESETS) {
     const patch = presetSettingsPatch(preset)
     assert.deepEqual(Object.keys(patch).sort(), ['fontSize', 'indent', 'lineSpacing', 'padding', 'paragraphSpacing', 'presetPalette'])
