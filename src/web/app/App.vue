@@ -1277,6 +1277,9 @@ const readerTheme = computed<Theme>(() => {
   const value = readerThemeId.value
   return isBuiltinThemeName(value) ? value : 'light'
 })
+/** 打包时写死的时间戳，用来看「现在跑的是哪一版」。 */
+const BUILD_STAMP = typeof __MO_BUILD__ === 'string' ? __MO_BUILD__ : 'dev'
+
 const readerThemeColors = computed<ThemeColors>(() => {
   const base = resolveThemeColors(readerThemeId.value, effectiveSettings.value.customThemes)
   const palette = presetPalette(effectiveSettings.value.presetPalette)
@@ -11650,7 +11653,7 @@ onMounted(async () => {
               @keydown.tab="trapSettingsFocus"
             >
               <div class="mo-sheet-head">
-                <strong id="mo-settings-title">阅读设置</strong>
+                <strong id="mo-settings-title">阅读设置 <small class="mo-build-stamp" data-testid="settings-build" title="构建时间">构建 {{ BUILD_STAMP }}</small></strong>
                 <button class="mo-icon-btn" data-testid="settings-close" title="关闭" @click="closeSettings">✕</button>
               </div>
               <p class="muted mo-settings-today" data-testid="settings-today">今日阅读 {{ formatReadingDuration(todayReadingMs) }}</p>
@@ -14244,6 +14247,13 @@ html.mo-reading button[aria-label="Open sidebar"] {
   padding: 4px 12px calc(4px + var(--mo-safe-bottom));
   border-bottom: 0;
   border-top: 1px solid var(--mo-rail-line, rgba(42, 38, 32, 0.12));
+}
+.mo-build-stamp {
+  margin-left: 6px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  opacity: 0.55;
 }
 .mo-bar-icon {
   display: inline-flex;

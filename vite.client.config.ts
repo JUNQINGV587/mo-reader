@@ -6,6 +6,8 @@ export default defineConfig({
   plugins: [vue()],
   define: {
     'process.env.NODE_ENV': JSON.stringify('production'),
+    // 构建戳：界面上直接显示，用来区分「跑的是哪一版」，免得靠图标猜（#196 的经验）。
+    __MO_BUILD__: JSON.stringify(new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ')),
   },
   build: {
     outDir: 'dist/client',
