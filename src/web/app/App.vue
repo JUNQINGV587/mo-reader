@@ -8577,6 +8577,22 @@ function onSystemDarkChange(event: MediaQueryListEvent) {
   systemPrefersDark.value = event.matches
 }
 
+/**
+ * 宿主（DSH 面板）在窄屏下会给内容区留一截顶部空白（实测 48px），
+ * 阅读页把它收掉，正文直接顶到屏幕最上（#194）。只在阅读模式生效。
+ */
+function syncHostInset() {
+  if (typeof document === 'undefined') return
+  const host = document.querySelector('.mo-reader-host') as HTMLElement | null
+  const root = document.documentElement
+  if (!host) {
+    root.style.setProperty('--mo-host-inset', '0px')
+    return
+  }
+  const inset = Math.max(0, Math.round(host.getBoundingClientRect().top))
+  root.style.setProperty('--mo-host-inset', `${inset}px`)
+}
+
 onMounted(async () => {
   if (typeof window.matchMedia === 'function') {
     systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)')
@@ -8586,6 +8602,8 @@ onMounted(async () => {
     coarsePointer.value = coarsePointerQuery.matches
     coarsePointerQuery.addEventListener('change', onCoarsePointerChange)
   }
+  syncHostInset()
+  window.addEventListener('resize', syncHostInset)
   document.addEventListener('fullscreenchange', syncReaderFullscreen)
   syncReaderFullscreen()
   window.addEventListener('keydown', onReaderEscape)
@@ -14049,6 +14067,16 @@ textarea {
 /* 阅读页 */
 .mo-reading-mode {
   background: #141518;
+}
+/* 阅读模式把宿主给面板留的顶部空白收掉，正文顶到屏幕最上（#194）。
+   宿主只在窄屏留这段空白，实测 48px，由 syncHostInset 写进变量。 */
+.mo-reader-host:has(.mo-reading-mode) {
+  margin-top: calc(-1 * var(--mo-host-inset, 0px));
+  height: calc(100% + var(--mo-host-inset, 0px));
+  padding-top: var(--mo-host-inset, 0px);
+  box-sizing: border-box;
+  /* 宿主那块白边改成纸色：正文位置不动，顶上不再是白色横带。 */
+  background: var(--mo-bg, #fbf5e9);
 }
 .mo-reader {
   position: relative;
