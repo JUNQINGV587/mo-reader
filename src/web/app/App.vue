@@ -8642,7 +8642,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="mo" :class="{ 'mo-reading-mode': view === 'reader' }">
+  <div
+    class="mo"
+    :class="{ 'mo-reading-mode': view === 'reader' }"
+    :style="view === 'reader' ? { background: readerThemeColors.bg } : undefined"
+  >
     <template v-if="view !== 'reader'">
       <header class="mo-head">
         <div class="mo-brand">
@@ -14071,12 +14075,10 @@ textarea {
 /* 阅读模式把宿主给面板留的顶部空白收掉，正文顶到屏幕最上（#194）。
    宿主只在窄屏留这段空白，实测 48px，由 syncHostInset 写进变量。 */
 .mo-reader-host:has(.mo-reading-mode) {
-  margin-top: calc(-1 * var(--mo-host-inset, 0px));
-  height: calc(100% + var(--mo-host-inset, 0px));
-  padding-top: var(--mo-host-inset, 0px);
-  box-sizing: border-box;
-  /* 宿主那块白边改成纸色：正文位置不动，顶上不再是白色横带。 */
-  background: var(--mo-bg, #fbf5e9);
+  /* 宿主在窄屏给面板留的那 48px 空白，用纸色描上去：
+     正文位置一点不动（不挪高度、不挪 padding），只是顶上不再是白色横带。 */
+  box-shadow: 0 calc(-1 * var(--mo-host-inset, 0px)) 0 0 var(--mo-bg, #fbf5e9);
+  border-radius: var(--mo-host-inset, 0px) var(--mo-host-inset, 0px) 0 0;
 }
 .mo-reader {
   position: relative;
