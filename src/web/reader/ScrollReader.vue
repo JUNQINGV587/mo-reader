@@ -448,7 +448,7 @@ const hostStyle = computed(() => ({
 const contentStyle = computed(() => ({
   paddingTop: headerHeight() + props.padding.top + 'px',
   // 右侧页边距由 CSS 叠加 --mo-rail-safe（电脑工具条安全区），这里不写死。
-  paddingBottom: footerHeight() + props.padding.bottom + 28 + 'px',
+  paddingBottom: footerHeight() + props.padding.bottom + 4 + 'px',
   paddingLeft: props.padding.left + 'px',
 }))
 

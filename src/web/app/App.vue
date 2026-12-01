@@ -14186,12 +14186,12 @@ textarea {
   pointer-events: auto;
 }
 .mo-reader-bar-top {
-  min-height: calc(44px + var(--mo-safe-top));
-  padding: calc(6px + var(--mo-safe-top)) 10px 6px;
+  min-height: calc(40px + var(--mo-safe-top));
+  padding: calc(3px + var(--mo-safe-top)) 10px 3px;
 }
 .mo-reader-bar-bottom {
   gap: 10px;
-  padding: 8px 12px calc(8px + var(--mo-safe-bottom));
+  padding: 4px 12px calc(4px + var(--mo-safe-bottom));
   border-bottom: 0;
   border-top: 1px solid var(--mo-rail-line, rgba(42, 38, 32, 0.12));
 }
