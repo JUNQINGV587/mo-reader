@@ -159,6 +159,15 @@ function plainText(input?: string | null): string {
 }
 
 const view = ref<View>('shelf')
+// 详情页沿用进入前的导航高亮（从书架进就亮书架，从搜索进就亮搜索）
+const navHome = ref('shelf')
+watch(view, (next) => {
+  if (next !== 'detail' && next !== 'reader') navHome.value = next
+})
+function navOn(key: string) {
+  const current = view.value === 'detail' ? navHome.value : view.value
+  return current === key
+}
 const version = ref('')
 const dataDir = ref('')
 const status = ref('')
@@ -202,6 +211,7 @@ const importText = ref('')
 const rssSources = ref<any[]>([])
 const rssImportInput = ref<HTMLTextAreaElement | null>(null)
 const rssImportText = ref('')
+const rssImportOpen = ref(false)
 const rssMessage = ref('')
 const rssBusy = ref(false)
 const rssActive = ref<any>(null)
@@ -270,6 +280,10 @@ const selectedSourceIds = ref<Set<string>>(new Set())
 const checkReport = ref<{ total: number; ok: number; problems: Array<{ name: string; message: string }> } | null>(null)
 const sourceLogin = ref<'all' | 'required' | 'none'>('all')
 const sourceExploreOnly = ref(false)
+/** 书源页：书源 / 字典两个分区，导入与分组管理收进弹层。 */
+const sourceTab = ref<'sources' | 'dict'>('sources')
+const sourceImportOpen = ref(false)
+const sourceGroupOpen = ref(false)
 const sourceMessage = ref('')
 const onlineCheckBusy = ref(false)
 const onlineCheckReport = ref<{
@@ -420,8 +434,40 @@ const explorePage = ref(0)
 const exploreHasMore = ref(false)
 const exploreBusy = ref(false)
 const exploreError = ref('')
+/** 发现页按名称/分类过滤书源，避免几百个源一起铺开。 */
+const exploreQuery = ref('')
+/** 单个书源展开全部分类（默认只露前 8 个）。 */
+const exploreExpanded = ref<Set<string>>(new Set())
+const exploreFilteredSections = computed(() => {
+  const query = exploreQuery.value.trim().toLowerCase()
+  if (!query) return exploreSections.value
+  return exploreSections.value
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((group: any) => {
+        const name = String(group.source?.bookSourceName || '').toLowerCase()
+        if (name.includes(query)) return true
+        return (group.categories || []).some((category: any) => String(category.name || '').toLowerCase().includes(query))
+      }),
+    }))
+    .filter((section) => section.items.length > 0)
+})
+function toggleExploreExpand(url: string) {
+  const next = new Set(exploreExpanded.value)
+  if (next.has(url)) next.delete(url)
+  else next.add(url)
+  exploreExpanded.value = next
+}
+function closeExploreCategory() {
+  exploreActive.value = null
+  exploreBooks.value = []
+  explorePage.value = 0
+  exploreHasMore.value = false
+  exploreError.value = ''
+}
 
 const currentBook = ref<any>(null)
+const introOpen = ref(false)
 const introText = computed(() => plainText(currentBook.value?.intro))
 const chapters = ref<any[]>([])
 const currentChapter = ref<any>(null)
@@ -3078,6 +3124,21 @@ function clearChapterError() {
 let downloadTimer: ReturnType<typeof setInterval> | null = null
 let downloadSummaryAt = 0
 
+function storagePercent(bytes?: number): number {
+  const total = Number(storageUsage.value?.total?.bytes || 0)
+  const value = Number(bytes || 0)
+  if (!total || !value) return 0
+  return Math.min(100, Math.max(2, Math.round((value / total) * 100)))
+}
+
+function compactDuration(ms: number) {
+  if (!ms) return ''
+  const minutes = Math.round(ms / 60000)
+  if (minutes < 60) return `${minutes} 分`
+  const hours = ms / 3600000
+  return `${hours >= 10 ? Math.round(hours) : hours.toFixed(1)} 时`
+}
+
 function formatBytes(value: number) {
   const size = Number(value) || 0
   if (size < 1024) return `${size} B`
@@ -3927,6 +3988,16 @@ const shelfSortedBooks = computed(() => {
   }
   list.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
   return list
+})
+
+/** 书架首屏的「接着读」：优先有进度且能直接读的书。 */
+const continueBook = computed(() => {
+  const readable = (book: any) => book && !book.localMissing && !book.metadataOnly
+  return (
+    shelfSortedBooks.value.find((book) => readable(book) && book.progress) ??
+    shelfSortedBooks.value.find((book) => readable(book)) ??
+    null
+  )
 })
 const selectedBookCount = computed(() => selectedBookIds.value.size)
 
@@ -5156,6 +5227,14 @@ async function openShelfBook(book: any) {
   } finally {
     busy.value = false
   }
+}
+
+/** 书架「接着读」：进详情后直接落到上次的章节，少点一次。 */
+async function continueShelfBook(book: any) {
+  if (!book) return
+  await openShelfBook(book)
+  if (view.value !== 'detail') return
+  continueReading()
 }
 
 function toggleShelfSelect(book: any) {
@@ -8336,10 +8415,13 @@ async function importRssSources() {
   }
 }
 
-/** 订阅空态里的「导入订阅源」：把焦点送到上方导入框，手机上会同时滚到键盘上方。 */
+/** 订阅空态里的「导入订阅源」：打开导入弹层并把焦点送到输入框。 */
 function focusRssImport() {
-  rssImportInput.value?.scrollIntoView({ block: 'center' })
-  rssImportInput.value?.focus()
+  rssImportOpen.value = true
+  void nextTick(() => {
+    rssImportInput.value?.scrollIntoView({ block: 'center' })
+    rssImportInput.value?.focus()
+  })
 }
 
 function rssSourceUnread(source: any): number {
@@ -8659,287 +8741,232 @@ onMounted(async () => {
     :class="{ 'mo-reading-mode': view === 'reader' }"
     :style="view === 'reader' ? { background: readerThemeColors.bg } : undefined"
   >
+    <svg class="mo-sprite" aria-hidden="true" focusable="false">
+      <symbol id="mo-i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3" /><path d="M20 4v7h-7" /></symbol>
+      <symbol id="mo-i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></symbol>
+      <symbol id="mo-i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></symbol>
+      <symbol id="mo-i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
+      <symbol id="mo-i-down" viewBox="0 0 24 24"><path d="M5 9l7 7 7-7" /></symbol>
+      <symbol id="mo-i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.6-3.6" /></symbol>
+      <symbol id="mo-i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="mo-i-star" viewBox="0 0 24 24"><path d="M12 4.5l2.3 4.9 5.2.7-3.8 3.7.9 5.3-4.6-2.5-4.6 2.5.9-5.3L4.5 10l5.2-.7z" /></symbol>
+      <symbol id="mo-i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></symbol>
+      <symbol id="mo-i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" /></symbol>
+      <symbol id="mo-i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z" /><path d="M4 17.5h16" /></symbol>
+      <symbol id="mo-i-rss" viewBox="0 0 24 24"><path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8" /><circle cx="6" cy="18" r="1.6" /></symbol>
+      <symbol id="mo-i-download" viewBox="0 0 24 24"><path d="M12 4v10M8 11l4 4 4-4M5 19h14" /></symbol>
+      <symbol id="mo-i-upload" viewBox="0 0 24 24"><path d="M12 20V10M8 13l4-4 4 4M5 5h14" /></symbol>
+      <symbol id="mo-i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" /><path d="M12 3v2.4M12 18.6V21M3 12h2.4M18.6 12H21M5.6 5.6l1.7 1.7M16.7 16.7l1.7 1.7M18.4 5.6l-1.7 1.7M7.3 16.7l-1.7 1.7" /></symbol>
+      <symbol id="mo-i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></symbol>
+      <symbol id="mo-i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" /></symbol>
+      <symbol id="mo-i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="19" cy="12" r="1.4" /></symbol>
+      <symbol id="mo-i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></symbol>
+      <symbol id="mo-i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2" /></symbol>
+      <symbol id="mo-i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" /></symbol>
+      <symbol id="mo-i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1" /><rect x="13.5" y="3.5" width="7" height="7" rx="1" /><rect x="3.5" y="13.5" width="7" height="7" rx="1" /><rect x="13.5" y="13.5" width="7" height="7" rx="1" /></symbol>
+      <symbol id="mo-i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></symbol>
+      <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
+    </svg>
     <template v-if="view !== 'reader'">
       <header class="mo-head">
         <div class="mo-brand">
-          <span class="mo-brand-cn">墨读</span>
-          <span class="mo-brand-en">MOREAD · DSH READER</span>
+          <span class="mo-brand-mark" aria-hidden="true">墨</span>
+          <span class="mo-brand-text">
+            <span class="mo-brand-cn">墨读</span>
+            <span class="mo-brand-en">MOREAD READER</span>
+          </span>
         </div>
-        <div
-          class="mo-status"
-          :class="{ 'mo-status-alert': statusAlert }"
-          :role="statusAlert && !inlineErrorVisible ? 'alert' : 'status'"
-          :aria-live="inlineErrorVisible ? 'off' : statusAlert ? 'assertive' : 'polite'"
-          aria-atomic="true"
-        >
-          {{ statusAlert || status || (busy ? '加载中…' : '') }}
-        </div>
-        <button class="mo-icon-btn" title="刷新" data-testid="refresh" @click="refresh">↻</button>
-      </header>
 
-      <nav class="mo-nav">
-        <button :class="{ on: view === 'shelf' }" data-testid="nav-shelf" @click="view = 'shelf'">书架</button>
-        <button :class="{ on: view === 'search' || view === 'detail' }" data-testid="nav-search" @click="view = 'search'">搜索</button>
-        <button :class="{ on: view === 'explore' }" data-testid="nav-explore" @click="openExplore">发现</button>
-        <button :class="{ on: view === 'sources' }" data-testid="nav-sources" @click="view = 'sources'">书源</button>
-        <button :class="{ on: view === 'rss' }" data-testid="nav-rss" @click="view = 'rss'">订阅</button>
-        <button :class="{ on: view === 'profile' }" data-testid="nav-profile" @click="view = 'profile'">我的</button>
-        <button :class="{ on: view === 'storage' }" data-testid="nav-storage" @click="view = 'storage'">存储</button>
-        <span class="mo-version">v{{ version }}</span>
-      </nav>
+        <nav class="mo-nav" aria-label="主要页面">
+          <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="view = 'shelf'">书架</button>
+          <button :class="{ on: navOn('search') }" data-testid="nav-search" @click="view = 'search'">搜索</button>
+          <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore">发现</button>
+          <button :class="{ on: navOn('sources') }" data-testid="nav-sources" @click="view = 'sources'">书源</button>
+          <button :class="{ on: navOn('rss') }" data-testid="nav-rss" @click="view = 'rss'">订阅</button>
+          <button :class="{ on: navOn('profile') }" data-testid="nav-profile" @click="view = 'profile'">我的</button>
+          <button :class="{ on: navOn('storage') }" data-testid="nav-storage" @click="view = 'storage'">存储</button>
+        </nav>
+
+        <div class="mo-head-side">
+          <div
+            class="mo-status"
+            :class="{ 'mo-status-alert': statusAlert }"
+            :role="statusAlert && !inlineErrorVisible ? 'alert' : 'status'"
+            :aria-live="inlineErrorVisible ? 'off' : statusAlert ? 'assertive' : 'polite'"
+            aria-atomic="true"
+          >
+            {{ statusAlert || status || (busy ? '加载中…' : '') }}
+          </div>
+          <span class="mo-version">v{{ version }}</span>
+          <button class="mo-icon-btn" title="刷新" aria-label="刷新" data-testid="refresh" @click="refresh">
+            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
+          </button>
+        </div>
+      </header>
     </template>
 
     <main class="mo-body" tabindex="-1" :class="{ 'mo-body-reader': view === 'reader' }">
-      <section v-if="view === 'shelf'" class="mo-pane">
-        <div class="mo-section-head">
-          <h2>书架</h2>
-          <span class="muted">{{ shelfBooks.length }} 本 · {{ enabledCount }} 个书源启用</span>
-          <div class="mo-shelf-tools">
+      <section v-if="view === 'shelf'" class="mo-pane mo-shelf-pane">
+        <input
+          ref="localInput"
+          type="file"
+          accept=".txt,.epub,.pdf,.mobi,.azw,.azw3,.zip,.rar,.7z"
+          multiple
+          style="display: none"
+          data-testid="shelf-import-input"
+          @change="importLocalFile"
+        />
+        <input
+          ref="localFolderInput"
+          type="file"
+          webkitdirectory
+          multiple
+          style="display: none"
+          data-testid="shelf-import-folder-input"
+          @change="importLocalFolder"
+        />
+
+        <header class="mo-page-head">
+          <div class="mo-page-title">
+            <p class="mo-kicker">书架</p>
+            <h2>{{ shelfGroup || '全部藏书' }}</h2>
+            <p class="mo-page-sub">
+              {{ shelfBooks.length }} 本
+              <span v-if="shelfSelecting" class="mo-dot-sep">·</span>
+              <span v-if="shelfSelecting" class="mo-batch-hint">已选 {{ selectedBookCount }} 本</span>
+              <span v-else class="mo-dot-sep">·</span>
+              <span v-if="!shelfSelecting">{{ enabledCount }} 个书源启用</span>
+            </p>
+          </div>
+          <div class="mo-page-actions">
+            <button v-if="!shelfSelecting" class="mo-btn primary" data-testid="shelf-import" @click="localInput?.click()">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-plus" /></svg>
+              导入本地
+            </button>
+            <button v-else class="mo-btn" @click="exitShelfSelect">退出管理</button>
+          </div>
+        </header>
+
+        <section v-if="continueBook && !shelfSelecting" class="mo-continue" data-testid="shelf-continue">
+          <span class="mo-continue-cover" :style="coverStyle(continueBook)" aria-hidden="true">
+            <img v-if="continueBook.coverUrl" :src="continueBook.coverUrl" alt="" />
+            <span v-else class="mo-cover-glyph" :style="{ fontFamily: activeCoverFontFamily || undefined }">
+              {{ String(continueBook.name || '书').slice(0, 1) }}
+            </span>
+          </span>
+          <div class="mo-continue-body">
+            <p class="mo-kicker">接着读</p>
+            <h3>{{ continueBook.name }}</h3>
+            <p class="mo-continue-meta">
+              {{ continueBook.author || '未知作者' }}
+              <span>·</span>
+              {{ shelfProgress(continueBook)?.text || '还没开始' }}
+            </p>
+            <div class="mo-continue-bar" aria-hidden="true">
+              <i :style="{ width: `${shelfProgress(continueBook)?.percent ?? 0}%` }" />
+            </div>
+          </div>
+          <button class="mo-btn primary mo-btn-lg" @click="continueShelfBook(continueBook)">
+            {{ shelfProgress(continueBook) ? '继续阅读' : '开始阅读' }}
+          </button>
+        </section>
+
+        <div class="mo-shelf-bar">
+          <label class="mo-field mo-field-search">
+            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
             <input
               v-model="shelfQuery"
-              class="mo-group-input"
-              placeholder="筛选书名/作者/分组"
+              placeholder="筛选书名、作者、分组"
               data-testid="shelf-search"
               aria-label="书架内搜索"
             />
-            <button class="mo-btn" data-testid="all-bookmarks" @click="openAllBookmarks">全部书签</button>
-            <select v-model="shelfSort" class="mo-select" aria-label="书架排序">
+          </label>
+          <label class="mo-select-wrap" aria-label="书架排序">
+            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-list" /></svg>
+            <select v-model="shelfSort" class="mo-select">
               <option value="recent">最近阅读</option>
               <option value="name">按书名</option>
               <option value="progress">按进度</option>
             </select>
-            <input
-              ref="localInput"
-              type="file"
-              accept=".txt,.epub,.pdf,.mobi,.azw,.azw3,.zip,.rar,.7z"
-              multiple
-              style="display: none"
-              data-testid="shelf-import-input"
-              @change="importLocalFile"
-            />
-            <input
-              ref="localFolderInput"
-              type="file"
-              webkitdirectory
-              multiple
-              style="display: none"
-              data-testid="shelf-import-folder-input"
-              @change="importLocalFolder"
-            />
-            <button v-if="!shelfSelecting" class="mo-btn" data-testid="shelf-manage" @click="startShelfSelect">管理</button>
-            <button v-if="!shelfSelecting" class="mo-btn" data-testid="shelf-import" @click="localInput?.click()">导入本地</button>
-            <template v-else>
-              <span class="muted">已选 {{ selectedBookCount }} 本</span>
-              <input v-model="shelfGroupInput" class="mo-group-input" placeholder="分组名" />
-              <button class="mo-btn" :disabled="selectedBookCount === 0 || busy" @click="applyGroupToSelected">设分组</button>
-              <button class="mo-btn" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(true)">置顶</button>
-              <button class="mo-btn" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(false)">取消置顶</button>
-              <button class="mo-btn" :disabled="selectedBookCount === 0 || busy" @click="refreshSelectedToc">更新目录</button>
-              <button
-                class="mo-btn"
-                data-testid="shelf-book-edit"
-                :disabled="selectedBookCount !== 1"
-                @click="beginBookEdit"
-              >
-                书籍信息
-              </button>
-              <button
-                v-if="selectedBookCount === 1"
-                class="mo-btn"
-                data-testid="shelf-book-copy"
-                @click="copyBookInfo(shelfBooks.find((item) => item.id === [...selectedBookIds][0]))"
-              >
-                复制信息
-              </button>
-              <button
-                class="mo-btn danger"
-                data-testid="shelf-remove"
-                :disabled="selectedBookCount === 0 || busy"
-                @click="removeSelectedBooks"
-              >
-                移出书架
-              </button>
-              <button class="mo-btn" @click="exitShelfSelect">取消</button>
-            </template>
-          </div>
-        </div>
-
-        <div class="mo-shelf-viewbar">
-          <div class="mo-skins" role="group" aria-label="书架皮肤">
+          </label>
+          <button class="mo-btn ghost mo-bar-text" data-testid="all-bookmarks" @click="openAllBookmarks">
+            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-star" /></svg>
+            <span>书签</span>
+          </button>
+          <div class="mo-viewtoggle" role="group" aria-label="书架视图">
             <button
               type="button"
-              class="mo-skin-btn"
               :class="{ on: shelfSkin === 'grid' }"
               :aria-pressed="shelfSkin === 'grid'"
+              aria-label="网格视图"
               data-testid="shelf-skin-grid"
               @click="setShelfSkin('grid')"
             >
-              网格
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-grid" /></svg>
             </button>
             <button
               type="button"
-              class="mo-skin-btn"
               :class="{ on: shelfSkin === 'list' }"
               :aria-pressed="shelfSkin === 'list'"
+              aria-label="列表视图"
               data-testid="shelf-skin-list"
               @click="setShelfSkin('list')"
             >
-              列表
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-list" /></svg>
             </button>
           </div>
+          <button
+            v-if="!shelfSelecting"
+            class="mo-btn ghost mo-bar-text"
+            data-testid="shelf-manage"
+            @click="startShelfSelect"
+          >
+            管理
+          </button>
         </div>
 
-        <div class="mo-shelf-transfer">
-          <span class="muted">书架迁移</span>
-          <input
-            ref="shelfInput"
-            type="file"
-            accept=".json,application/json"
-            style="display: none"
-            data-testid="shelf-import-input"
-            @change="importShelfFile"
-          />
-          <button class="mo-btn" :disabled="busy" data-testid="shelf-import-meta" @click="shelfInput?.click()">
-            导入书目
-          </button>
-          <button class="mo-btn" :disabled="busy" data-testid="shelf-export-legado" @click="exportShelf('legado')">
-            导出兼容版
-          </button>
-          <button class="mo-btn" :disabled="busy" data-testid="shelf-export-full" @click="exportShelf('full')">
-            导出全量版
-          </button>
-          <span v-if="shelfMessage" class="muted mo-shelf-message" data-testid="shelf-transfer-status">
-            {{ shelfMessage }}
-          </span>
-        </div>
-
-        <div class="mo-shelf-transfer mo-import-more">
-          <span class="muted">更多导入</span>
-          <button class="mo-btn" :disabled="busy" data-testid="shelf-import-folder" @click="localFolderInput?.click()">
-            导入文件夹
-          </button>
-          <input
-            v-model="localUrl"
-            class="mo-group-input"
-            placeholder="书籍详情页网址"
-            data-testid="shelf-import-url"
-            @keyup.enter="addBookByUrl"
-          />
-          <button class="mo-btn" :disabled="busy || !localUrl.trim()" data-testid="shelf-add-url" @click="addBookByUrl">
-            网址加书
-          </button>
-          <input
-            v-model="remoteBookListUrl"
-            class="mo-group-input"
-            placeholder="远程 books.json 地址"
-            data-testid="shelf-remote-list-url"
-            @keyup.enter="importRemoteBookList"
-          />
-          <button class="mo-btn" :disabled="busy || !remoteBookListUrl.trim()" data-testid="shelf-remote-list" @click="importRemoteBookList">
-            导入远程书单
-          </button>
-          <span v-if="remoteBookListMessage" class="muted" data-testid="shelf-remote-list-message">{{ remoteBookListMessage }}</span>
-        </div>
-        <ul v-if="remoteBookListErrors.length" class="mo-import-errors">
-          <li v-for="(item, index) in remoteBookListErrors" :key="index">{{ item }}</li>
-        </ul>
-
-        <div v-if="localImportMessage || localImportErrors.length" class="mo-import-report">
-          <span v-if="localImportMessage" class="muted">{{ localImportMessage }}</span>
-          <ul v-if="localImportErrors.length" class="mo-import-errors">
-            <li v-for="(item, index) in localImportErrors" :key="index">{{ item }}</li>
-          </ul>
-        </div>
-
-        <details class="mo-import-rules" data-testid="txt-rules" @toggle="onTxtRulesToggle">
-          <summary>TXT 目录规则</summary>
-          <p class="muted">导入 TXT 时按顺序匹配行；内置的「第X章/卷」仍然生效。</p>
-          <textarea
-            v-model="txtRuleSample"
-            class="mo-import-sample"
-            rows="4"
-            placeholder="粘贴一段示例文本，点「试切」看哪些行会被当成章节"
-            data-testid="txt-rules-sample"
-          ></textarea>
-          <div v-if="txtRuleDraft.length" class="mo-rule-list">
-            <div v-for="(rule, index) in txtRuleDraft" :key="rule.id" class="mo-rule-row">
-              <input v-model="rule.name" class="mo-group-input" aria-label="规则名" placeholder="规则名" />
-              <input
-                v-model="rule.pattern"
-                class="mo-rule-pattern"
-                aria-label="正则"
-                placeholder="正则，如 ^【.+】"
-                spellcheck="false"
-              />
-              <input v-model="rule.flags" class="mo-rule-flags" aria-label="flags" placeholder="i" maxlength="4" />
-              <label class="mo-rule-enabled">
-                <input v-model="rule.enabled" type="checkbox" />
-                启用
-              </label>
-              <button class="mo-btn" :disabled="index === 0" @click="moveTxtRule(index, -1)">↑</button>
-              <button class="mo-btn" :disabled="index === txtRuleDraft.length - 1" @click="moveTxtRule(index, 1)">↓</button>
-              <button class="mo-btn danger" @click="removeTxtRule(index)">删除</button>
-            </div>
+        <div v-if="shelfSelecting" class="mo-batchbar" data-testid="shelf-batchbar">
+          <span class="mo-batch-count">已选 {{ selectedBookCount }} 本</span>
+          <div class="mo-batch-actions">
+            <input v-model="shelfGroupInput" class="mo-group-input" placeholder="分组名" aria-label="分组名" />
+            <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="applyGroupToSelected">设分组</button>
+            <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(true)">置顶</button>
+            <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(false)">取消置顶</button>
+            <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="refreshSelectedToc">更新目录</button>
+            <button
+              class="mo-btn tiny"
+              data-testid="shelf-book-edit"
+              :disabled="selectedBookCount !== 1"
+              @click="beginBookEdit"
+            >
+              书籍信息
+            </button>
+            <button
+              v-if="selectedBookCount === 1"
+              class="mo-btn tiny"
+              data-testid="shelf-book-copy"
+              @click="copyBookInfo(shelfBooks.find((item) => item.id === [...selectedBookIds][0]))"
+            >
+              复制信息
+            </button>
+            <button
+              class="mo-btn tiny danger"
+              data-testid="shelf-remove"
+              :disabled="selectedBookCount === 0 || busy"
+              @click="removeSelectedBooks"
+            >
+              移出书架
+            </button>
+            <button class="mo-btn tiny" @click="exitShelfSelect">取消</button>
           </div>
-          <div class="mo-rule-actions">
-            <button class="mo-btn" :disabled="txtRuleDraft.length >= TXT_TOC_RULE_MAX" @click="addTxtRule">加规则</button>
-            <button class="mo-btn" :disabled="!txtRuleSample.trim()" data-testid="txt-rules-test" @click="testTxtRules">试切</button>
-            <button class="mo-btn" :disabled="busy" data-testid="txt-rules-save" @click="saveTxtRules">保存规则</button>
-            <span v-if="txtRuleNotice" class="muted">{{ txtRuleNotice }}</span>
-          </div>
-          <div v-if="txtRulePreview" class="mo-rule-preview">
-            <p v-if="txtRulePreview.error" class="muted">{{ txtRulePreview.error }}</p>
-            <template v-else>
-              <p class="muted">会切出 {{ txtRulePreview.titles.length }} 个标题：</p>
-              <ol>
-                <li v-for="(title, index) in txtRulePreview.titles" :key="index">
-                  {{ title }}
-                  <span class="muted">{{ txtRulePreview.matchedRules[index] === 0 ? '内置' : `规则 ${txtRulePreview.matchedRules[index]}` }}</span>
-                </li>
-              </ol>
-            </template>
-          </div>
-        </details>
+        </div>
 
-        <div v-if="shelfGroups.length" class="mo-shelf-groups">
+        <div v-if="shelfGroups.length && !shelfSelecting" class="mo-chips mo-shelf-groups">
           <button :class="{ on: shelfGroup === '' }" @click="shelfGroup = ''">全部</button>
           <button v-for="group in shelfGroups" :key="group" :class="{ on: shelfGroup === group }" @click="shelfGroup = group">
             {{ group }}
           </button>
         </div>
-
-        <details class="mo-group-manager" data-testid="shelf-group-manager">
-          <summary>分组管理</summary>
-          <div v-for="(group, index) in bookGroups" :key="group.id" class="mo-group-manage-row">
-            <input v-model="groupDrafts[group.id]" class="mo-group-input" :aria-label="`分组名 ${group.name}`" />
-            <label class="mo-switch" title="整个分组跳过「更新目录」">
-              <input
-                type="checkbox"
-                :checked="group.noRefresh"
-                @change="toggleBookGroupFlag(group, 'noRefresh')"
-              />
-              禁刷
-            </label>
-            <label class="mo-switch" title="只更新有阅读进度的书">
-              <input
-                type="checkbox"
-                :checked="group.readOnly"
-                @change="toggleBookGroupFlag(group, 'readOnly')"
-              />
-              只更新已读
-            </label>
-            <button class="mo-btn tiny" data-testid="shelf-group-save" @click="saveBookGroupRow(group)">保存</button>
-            <button class="mo-btn tiny" :disabled="index === 0" @click="moveBookGroup(index, -1)">↑</button>
-            <button class="mo-btn tiny" :disabled="index === bookGroups.length - 1" @click="moveBookGroup(index, 1)">↓</button>
-            <button class="mo-btn tiny danger" data-testid="shelf-group-remove" @click="removeBookGroup(group)">删除</button>
-          </div>
-          <div class="mo-group-manage-row">
-            <input v-model="newGroupName" class="mo-group-input" placeholder="新分组名" data-testid="shelf-group-new" @keyup.enter="createBookGroup" />
-            <button class="mo-btn" data-testid="shelf-group-create" :disabled="!newGroupName.trim()" @click="createBookGroup">新建分组</button>
-          </div>
-          <p v-if="groupNotice" class="muted" data-testid="shelf-group-notice">{{ groupNotice }}</p>
-          <p class="muted">「只更新已读」只跳过从没打开过的书；禁刷分组整组跳过。</p>
-        </details>
 
         <StatePanel
           v-if="shelfError"
@@ -9005,6 +9032,161 @@ onMounted(async () => {
             </span>
           </button>
         </div>
+
+        <details class="mo-fold mo-shelf-toolbox" data-testid="shelf-toolbox">
+          <summary>
+            <span class="mo-fold-title">书架工具</span>
+            <span class="muted">迁移 · 批量导入 · TXT 目录规则 · 分组</span>
+          </summary>
+          <div class="mo-fold-body">
+            <div class="mo-shelf-transfer">
+              <span class="muted">书架迁移</span>
+              <input
+                ref="shelfInput"
+                type="file"
+                accept=".json,application/json"
+                style="display: none"
+                data-testid="shelf-import-input"
+                @change="importShelfFile"
+              />
+              <button class="mo-btn" :disabled="busy" data-testid="shelf-import-meta" @click="shelfInput?.click()">
+                导入书目
+              </button>
+              <button class="mo-btn" :disabled="busy" data-testid="shelf-export-legado" @click="exportShelf('legado')">
+                导出兼容版
+              </button>
+              <button class="mo-btn" :disabled="busy" data-testid="shelf-export-full" @click="exportShelf('full')">
+                导出全量版
+              </button>
+              <span v-if="shelfMessage" class="muted mo-shelf-message" data-testid="shelf-transfer-status">
+                {{ shelfMessage }}
+              </span>
+            </div>
+
+            <div class="mo-shelf-transfer mo-import-more">
+              <span class="muted">更多导入</span>
+              <button class="mo-btn" :disabled="busy" data-testid="shelf-import-folder" @click="localFolderInput?.click()">
+                导入文件夹
+              </button>
+              <input
+                v-model="localUrl"
+                class="mo-group-input"
+                placeholder="书籍详情页网址"
+                data-testid="shelf-import-url"
+                @keyup.enter="addBookByUrl"
+              />
+              <button class="mo-btn" :disabled="busy || !localUrl.trim()" data-testid="shelf-add-url" @click="addBookByUrl">
+                网址加书
+              </button>
+              <input
+                v-model="remoteBookListUrl"
+                class="mo-group-input"
+                placeholder="远程 books.json 地址"
+                data-testid="shelf-remote-list-url"
+                @keyup.enter="importRemoteBookList"
+              />
+              <button class="mo-btn" :disabled="busy || !remoteBookListUrl.trim()" data-testid="shelf-remote-list" @click="importRemoteBookList">
+                导入远程书单
+              </button>
+              <span v-if="remoteBookListMessage" class="muted" data-testid="shelf-remote-list-message">{{ remoteBookListMessage }}</span>
+            </div>
+
+            <ul v-if="remoteBookListErrors.length" class="mo-import-errors">
+              <li v-for="(item, index) in remoteBookListErrors" :key="index">{{ item }}</li>
+            </ul>
+
+            <div v-if="localImportMessage || localImportErrors.length" class="mo-import-report">
+              <span v-if="localImportMessage" class="muted">{{ localImportMessage }}</span>
+              <ul v-if="localImportErrors.length" class="mo-import-errors">
+                <li v-for="(item, index) in localImportErrors" :key="index">{{ item }}</li>
+              </ul>
+            </div>
+
+            <details class="mo-import-rules" data-testid="txt-rules" @toggle="onTxtRulesToggle">
+              <summary>TXT 目录规则</summary>
+              <p class="muted">导入 TXT 时按顺序匹配行；内置的「第X章/卷」仍然生效。</p>
+              <textarea
+                v-model="txtRuleSample"
+                class="mo-import-sample"
+                rows="4"
+                placeholder="粘贴一段示例文本，点「试切」看哪些行会被当成章节"
+                data-testid="txt-rules-sample"
+              ></textarea>
+              <div v-if="txtRuleDraft.length" class="mo-rule-list">
+                <div v-for="(rule, index) in txtRuleDraft" :key="rule.id" class="mo-rule-row">
+                  <input v-model="rule.name" class="mo-group-input" aria-label="规则名" placeholder="规则名" />
+                  <input
+                    v-model="rule.pattern"
+                    class="mo-rule-pattern"
+                    aria-label="正则"
+                    placeholder="正则，如 ^【.+】"
+                    spellcheck="false"
+                  />
+                  <input v-model="rule.flags" class="mo-rule-flags" aria-label="flags" placeholder="i" maxlength="4" />
+                  <label class="mo-rule-enabled">
+                    <input v-model="rule.enabled" type="checkbox" />
+                    启用
+                  </label>
+                  <button class="mo-btn tiny" :disabled="index === 0" aria-label="上移" @click="moveTxtRule(index, -1)">↑</button>
+                  <button class="mo-btn tiny" :disabled="index === txtRuleDraft.length - 1" aria-label="下移" @click="moveTxtRule(index, 1)">↓</button>
+                  <button class="mo-btn tiny danger" @click="removeTxtRule(index)">删除</button>
+                </div>
+              </div>
+              <div class="mo-rule-actions">
+                <button class="mo-btn" :disabled="txtRuleDraft.length >= TXT_TOC_RULE_MAX" @click="addTxtRule">加规则</button>
+                <button class="mo-btn" :disabled="!txtRuleSample.trim()" data-testid="txt-rules-test" @click="testTxtRules">试切</button>
+                <button class="mo-btn" :disabled="busy" data-testid="txt-rules-save" @click="saveTxtRules">保存规则</button>
+                <span v-if="txtRuleNotice" class="muted">{{ txtRuleNotice }}</span>
+              </div>
+              <div v-if="txtRulePreview" class="mo-rule-preview">
+                <p v-if="txtRulePreview.error" class="muted">{{ txtRulePreview.error }}</p>
+                <template v-else>
+                  <p class="muted">会切出 {{ txtRulePreview.titles.length }} 个标题：</p>
+                  <ol>
+                    <li v-for="(title, index) in txtRulePreview.titles" :key="index">
+                      {{ title }}
+                      <span class="muted">{{ txtRulePreview.matchedRules[index] === 0 ? '内置' : `规则 ${txtRulePreview.matchedRules[index]}` }}</span>
+                    </li>
+                  </ol>
+                </template>
+              </div>
+            </details>
+
+            <details class="mo-group-manager" data-testid="shelf-group-manager">
+              <summary>分组管理</summary>
+              <div v-for="(group, index) in bookGroups" :key="group.id" class="mo-group-manage-row">
+                <input v-model="groupDrafts[group.id]" class="mo-group-input" :aria-label="`分组名 ${group.name}`" />
+                <label class="mo-switch" title="整个分组跳过「更新目录」">
+                  <input
+                    type="checkbox"
+                    :checked="group.noRefresh"
+                    @change="toggleBookGroupFlag(group, 'noRefresh')"
+                  />
+                  禁刷
+                </label>
+                <label class="mo-switch" title="只更新有阅读进度的书">
+                  <input
+                    type="checkbox"
+                    :checked="group.readOnly"
+                    @change="toggleBookGroupFlag(group, 'readOnly')"
+                  />
+                  只更新已读
+                </label>
+                <button class="mo-btn tiny" data-testid="shelf-group-save" @click="saveBookGroupRow(group)">保存</button>
+                <button class="mo-btn tiny" :disabled="index === 0" @click="moveBookGroup(index, -1)">↑</button>
+                <button class="mo-btn tiny" :disabled="index === bookGroups.length - 1" @click="moveBookGroup(index, 1)">↓</button>
+                <button class="mo-btn tiny danger" data-testid="shelf-group-remove" @click="removeBookGroup(group)">删除</button>
+              </div>
+              <div class="mo-group-manage-row">
+                <input v-model="newGroupName" class="mo-group-input" placeholder="新分组名" data-testid="shelf-group-new" @keyup.enter="createBookGroup" />
+                <button class="mo-btn" data-testid="shelf-group-create" :disabled="!newGroupName.trim()" @click="createBookGroup">新建分组</button>
+              </div>
+              <p v-if="groupNotice" class="muted" data-testid="shelf-group-notice">{{ groupNotice }}</p>
+              <p class="muted">「只更新已读」只跳过从没打开过的书；禁刷分组整组跳过。</p>
+            </details>
+          </div>
+        </details>
+
         <div v-if="bookEditOpen && bookEditDraft" class="mo-sheet-mask" data-testid="book-edit-mask" @click.self="bookEditOpen = false">
           <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="书籍信息">
             <div class="mo-sheet-head">
@@ -9039,59 +9221,94 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section v-if="view === 'search'" class="mo-pane">
-        <div class="mo-section-head">
-          <h2>搜索</h2>
-          <span class="muted">在 {{ searchScopeLabel }} 里找书</span>
-        </div>
-        <div class="mo-searchbar">
-          <input
-            v-model="searchKey"
-            data-testid="search-key"
-            placeholder="书名 / 作者"
-            @keyup.enter="search"
-          />
-          <button class="mo-btn primary" :disabled="searching || !searchKey.trim()" data-testid="search" @click="search">
+      <section v-if="view === 'search'" class="mo-pane mo-search-pane">
+        <header class="mo-page-head">
+          <div class="mo-page-title">
+            <p class="mo-kicker">搜索</p>
+            <h2>找一本书</h2>
+            <p class="mo-page-sub">在 {{ searchScopeLabel }} 里检索</p>
+          </div>
+        </header>
+
+        <div class="mo-search-hero">
+          <label class="mo-search-big">
+            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
+            <input
+              v-model="searchKey"
+              data-testid="search-key"
+              placeholder="输入书名或作者"
+              aria-label="搜索书名或作者"
+              @keyup.enter="search"
+            />
+            <button v-if="searchKey" type="button" class="mo-icon-btn" aria-label="清空" @click="searchKey = ''">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
+            </button>
+          </label>
+          <button class="mo-btn primary mo-btn-lg" :disabled="searching || !searchKey.trim()" data-testid="search" @click="search">
             {{ searching ? '搜索中…' : '搜索' }}
           </button>
-          <button v-if="searching" class="mo-btn" data-testid="search-cancel" @click="cancelSearch">取消</button>
         </div>
-        <p v-if="searchJob && searching" class="muted" data-testid="search-progress">{{ searchProgressText(searchJob) }}</p>
-        <div class="mo-search-scope">
-          <select v-model="searchScope" class="mo-select" aria-label="搜索范围">
-            <option value="">全部启用源</option>
-            <optgroup label="按分组">
-              <option v-for="group in sourceGroups" :key="`g-${group}`" :value="`group:${group}`">分组：{{ group }}</option>
-            </optgroup>
-            <optgroup label="按书源">
-              <option v-for="source in enabledSources" :key="`s-${source.id}`" :value="`source:${source.bookSourceUrl}`">
-                书源：{{ source.bookSourceName || source.bookSourceUrl }}
-              </option>
-            </optgroup>
-          </select>
-          <label class="mo-switch"><input v-model="searchExact" type="checkbox" />精确书名</label>
-          <span class="muted">范围：{{ searchScopeLabel }}</span>
+
+        <div class="mo-search-options">
+          <label class="mo-select-wrap" aria-label="搜索范围">
+            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-folder" /></svg>
+            <select v-model="searchScope" class="mo-select">
+              <option value="">全部启用源</option>
+              <optgroup label="按分组">
+                <option v-for="group in sourceGroups" :key="`g-${group}`" :value="`group:${group}`">分组：{{ group }}</option>
+              </optgroup>
+              <optgroup label="按书源">
+                <option v-for="source in enabledSources" :key="`s-${source.id}`" :value="`source:${source.bookSourceUrl}`">
+                  书源：{{ source.bookSourceName || source.bookSourceUrl }}
+                </option>
+              </optgroup>
+            </select>
+          </label>
+          <label class="mo-check"><input v-model="searchExact" type="checkbox" />精确书名</label>
+          <button v-if="searching" class="mo-btn ghost" data-testid="search-cancel" @click="cancelSearch">取消</button>
         </div>
+        <p v-if="searchJob && searching" class="mo-progress" data-testid="search-progress">{{ searchProgressText(searchJob) }}</p>
+
         <div v-if="searchHistory.length" class="mo-history">
-          <span class="muted">最近：</span>
+          <span class="mo-kicker">最近搜索</span>
           <button v-for="item in searchHistory" :key="item" class="mo-chip" @click="useHistory(item)">{{ item }}</button>
         </div>
 
-        <div v-if="books.length" class="mo-results">
-          <button v-for="book in books" :key="book.origin + book.bookUrl" class="mo-result" data-testid="book" @click="openBook(book)">
-            <span class="mo-result-cover" :style="coverStyle(book)">
-              <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
-              <span v-else>{{ String(book.name || '书').slice(0, 1) }}</span>
-            </span>
-            <span class="mo-result-main">
-              <span class="mo-result-name">{{ book.name }}</span>
-              <span class="muted">{{ book.author || '未知作者' }} · {{ book.kind || '小说' }}</span>
-              <span class="muted">
-                <template v-if="(book.sourceCount || 1) > 1">{{ book.sourceCount }} 个来源 · </template>{{ book.originName || book.origin }}
+        <div v-if="!searching && !searchFinished && !books.length" class="mo-search-landing">
+          <p class="mo-search-landing-text">输入书名或作者，一次检索全部启用书源；结果会按来源合并。</p>
+          <div class="mo-search-links">
+            <button class="mo-link-btn" @click="openExplore">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-spark" /></svg>
+              按分类逛逛
+            </button>
+            <button class="mo-link-btn" @click="view = 'sources'">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-book" /></svg>
+              管理书源
+            </button>
+          </div>
+        </div>
+
+        <div v-if="books.length" class="mo-results-block">
+          <div class="mo-result-head">
+            <h3>搜索结果</h3>
+            <span class="muted">{{ books.length }} 本</span>
+          </div>
+          <div class="mo-results">
+            <button v-for="book in books" :key="book.origin + book.bookUrl" class="mo-result" data-testid="book" @click="openBook(book)">
+              <span class="mo-result-cover" :style="coverStyle(book)">
+                <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
+                <span v-else>{{ String(book.name || '书').slice(0, 1) }}</span>
               </span>
-            </span>
-            <span class="mo-result-arrow">›</span>
-          </button>
+              <span class="mo-result-main">
+                <span class="mo-result-name">{{ book.name }}</span>
+                <span class="muted">{{ book.author || '未知作者' }} · {{ book.kind || '小说' }}</span>
+                <span class="muted">
+                  <template v-if="(book.sourceCount || 1) > 1">{{ book.sourceCount }} 个来源 · </template>{{ book.originName || book.origin }}
+                </span>
+              </span>
+              <svg class="mo-result-arrow mo-i" aria-hidden="true"><use href="#mo-i-right" /></svg>
+            </button>
+          </div>
         </div>
 
         <StatePanel v-if="searchFailure" kind="error" glyph="!" title="搜索中断" :message="searchFailure" data-testid="search-error">
@@ -9132,12 +9349,12 @@ onMounted(async () => {
           <template v-if="searchErrors.length">
             <div class="mo-failure-head">
               <p class="muted" data-testid="search-failure-count">{{ searchErrors.length }} 个书源检索失败</p>
-              <button class="mo-btn" data-testid="search-failures-toggle" @click="searchFailuresOpen = !searchFailuresOpen">
+              <button class="mo-btn tiny" data-testid="search-failures-toggle" @click="searchFailuresOpen = !searchFailuresOpen">
                 {{ searchFailuresOpen ? '收起' : '展开' }}
               </button>
               <button
                 v-if="!searching && !searchFailure && !searchAllFailed && retryableSourceUrls.length"
-                class="mo-btn"
+                class="mo-btn tiny"
                 data-testid="search-retry"
                 @click="retryFailedSources"
               >
@@ -9161,14 +9378,20 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section v-if="view === 'explore'" class="mo-pane">
-        <div class="mo-section-head">
-          <h2>发现</h2>
-          <span class="muted">{{ exploreSources.length }} 个书源可发现</span>
-          <button class="mo-btn" :disabled="exploreLoading" data-testid="explore-refresh" @click="loadExploreGroups(true)">
-            {{ exploreLoading ? '加载中…' : '刷新分类' }}
-          </button>
-        </div>
+      <section v-if="view === 'explore'" class="mo-pane mo-explore-pane">
+        <header class="mo-page-head">
+          <div class="mo-page-title">
+            <p class="mo-kicker">发现</p>
+            <h2>按分类找书</h2>
+            <p class="mo-page-sub">{{ exploreSources.length }} 个书源可发现</p>
+          </div>
+          <div class="mo-page-actions">
+            <button class="mo-btn ghost" :disabled="exploreLoading" data-testid="explore-refresh" @click="loadExploreGroups(true)">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
+              {{ exploreLoading ? '加载中…' : '刷新分类' }}
+            </button>
+          </div>
+        </header>
 
         <StatePanel
           v-if="exploreError && exploreSources.length > 0 && !exploreActive"
@@ -9213,96 +9436,133 @@ onMounted(async () => {
           </button>
         </StatePanel>
 
-        <template v-else>
-          <div v-for="section in exploreSections" :key="section.name" class="mo-explore-section">
-            <h3 class="mo-explore-section-title">{{ section.name }}</h3>
-            <div v-for="group in section.items" :key="group.source.bookSourceUrl" class="mo-explore-group">
-              <div class="mo-explore-head">
-                <h3>{{ group.source.bookSourceName || group.source.bookSourceUrl }}</h3>
-                <span class="muted">{{ group.categories.length }} 个分类</span>
-              </div>
-              <p v-if="group.error" class="muted mo-explore-error">{{ group.error }}</p>
-              <p v-else-if="group.categories.length === 0" class="muted">这个源没有分类</p>
-              <div v-else class="mo-explore-chips">
-                <button
-                  v-for="category in group.categories"
-                  :key="category.url"
-                  class="mo-chip"
-                  :class="{ on: isActiveCategory(group, category) }"
-                  @click="selectExploreCategory(group, category)"
-                >
-                  {{ category.name }}
-                </button>
-              </div>
+        <template v-else-if="!exploreActive">
+          <div class="mo-explore-tools">
+            <label class="mo-field mo-field-search">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
+              <input v-model="exploreQuery" placeholder="找书源或分类" aria-label="筛选书源分类" />
+            </label>
+            <span class="muted">共 {{ exploreFilteredSections.reduce((total, section) => total + section.items.length, 0) }} 个源</span>
+          </div>
+
+          <div v-for="section in exploreFilteredSections" :key="section.name" class="mo-explore-section">
+            <div class="mo-explore-section-head">
+              <h3>{{ section.name }}</h3>
+              <span class="muted">{{ section.items.length }} 个源</span>
+            </div>
+            <div class="mo-source-grid">
+              <article v-for="group in section.items" :key="group.source.bookSourceUrl" class="mo-explore-card">
+                <header class="mo-explore-head">
+                  <div>
+                    <h4>{{ group.source.bookSourceName || group.source.bookSourceUrl }}</h4>
+                    <p class="muted">{{ group.source.bookSourceGroup || '未分组' }}</p>
+                  </div>
+                  <span class="mo-explore-count">{{ group.categories.length }}</span>
+                </header>
+                <p v-if="group.error" class="muted mo-explore-error">{{ group.error }}</p>
+                <p v-else-if="group.categories.length === 0" class="muted">这个源没有分类</p>
+                <div v-else class="mo-explore-chips">
+                  <button
+                    v-for="category in (exploreExpanded.has(group.source.bookSourceUrl) ? group.categories : group.categories.slice(0, 8))"
+                    :key="category.url"
+                    class="mo-chip"
+                    :class="{ on: isActiveCategory(group, category) }"
+                    @click="selectExploreCategory(group, category)"
+                  >
+                    {{ category.name }}
+                  </button>
+                  <button
+                    v-if="group.categories.length > 8"
+                    type="button"
+                    class="mo-chip mo-chip-more"
+                    @click="toggleExploreExpand(group.source.bookSourceUrl)"
+                  >
+                    {{ exploreExpanded.has(group.source.bookSourceUrl) ? '收起' : `更多 ${group.categories.length - 8}` }}
+                  </button>
+                </div>
+              </article>
             </div>
           </div>
 
-          <div v-if="exploreActive" class="mo-explore-result">
-            <div class="mo-section-head">
-              <h3>{{ exploreActive.sourceName }} · {{ exploreActive.name }}</h3>
-              <span class="muted">
-                {{ exploreBooks.length }} 本<span v-if="explorePage"> · 第 {{ explorePage }} 页</span>
-              </span>
-            </div>
-
-            <div v-if="exploreBusy && exploreBooks.length === 0" class="mo-empty small">
-              <p class="muted">正在加载书目…</p>
-            </div>
-            <div v-else-if="exploreBooks.length" class="mo-results">
-              <button
-                v-for="book in exploreBooks"
-                :key="book.origin + book.bookUrl"
-                class="mo-result"
-                data-testid="explore-book"
-                @click="openBook(book)"
-              >
-                <span class="mo-result-cover" :style="coverStyle(book)">
-                  <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
-                  <span v-else>{{ String(book.name || '书').slice(0, 1) }}</span>
-                </span>
-                <span class="mo-result-main">
-                  <span class="mo-result-name">{{ book.name }}</span>
-                  <span class="muted">{{ book.author || '未知作者' }} · {{ book.kind || '小说' }}</span>
-                  <span v-if="book.lastChapter" class="muted">最新：{{ book.lastChapter }}</span>
-                  <span class="muted">{{ book.originName || book.origin }}</span>
-                </span>
-                <span class="mo-result-arrow">›</span>
-              </button>
-            </div>
-            <StatePanel
-              v-if="exploreError"
-              kind="error"
-              glyph="!"
-              compact
-              title="书目加载失败"
-              :message="exploreError"
-              data-testid="explore-books-error"
-            >
-              <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-books-retry" @click="loadExplorePage(explorePage || 1, true)">
-                {{ exploreBusy ? '重试中…' : '重试' }}
-              </button>
-            </StatePanel>
-            <StatePanel
-              v-else-if="!exploreBusy && exploreBooks.length === 0"
-              compact
-              glyph="空"
-              title="这个分类暂时没有书"
-              message="换个分类，或稍后再试。"
-              data-testid="explore-books-empty"
-            >
-              <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-books-empty-retry" @click="loadExplorePage(explorePage || 1, true)">
-                重试
-              </button>
-            </StatePanel>
-
-            <div v-if="exploreHasMore && !exploreError" class="mo-explore-more">
-              <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-more" @click="loadExplorePage(explorePage + 1, false)">
-                {{ exploreBusy ? '加载中…' : '加载更多' }}
-              </button>
-            </div>
-            <p v-else-if="!exploreError && exploreBooks.length" class="muted mo-explore-note">没有更多了</p>
-          </div>
+          <StatePanel
+            v-if="exploreFilteredSections.length === 0"
+            glyph="寻"
+            title="没有匹配的书源"
+            message="换个关键词，或清空筛选看看全部分类。"
+          >
+            <button class="mo-btn" @click="exploreQuery = ''">清空筛选</button>
+          </StatePanel>
         </template>
+
+        <div v-else class="mo-explore-result">
+          <header class="mo-result-head">
+            <div class="mo-result-head-title">
+              <p class="mo-kicker">{{ exploreActive.sourceName }}</p>
+              <h3>{{ exploreActive.name }}</h3>
+            </div>
+            <button class="mo-btn ghost" @click="closeExploreCategory">换个分类</button>
+          </header>
+          <p class="mo-page-sub">
+            {{ exploreBooks.length }} 本<span v-if="explorePage"> · 第 {{ explorePage }} 页</span>
+          </p>
+
+          <div v-if="exploreBusy && exploreBooks.length === 0" class="mo-empty small">
+            <p class="muted" role="status">正在加载书目…</p>
+          </div>
+          <div v-else-if="exploreBooks.length" class="mo-results">
+            <button
+              v-for="book in exploreBooks"
+              :key="book.origin + book.bookUrl"
+              class="mo-result"
+              data-testid="explore-book"
+              @click="openBook(book)"
+            >
+              <span class="mo-result-cover" :style="coverStyle(book)">
+                <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
+                <span v-else>{{ String(book.name || '书').slice(0, 1) }}</span>
+              </span>
+              <span class="mo-result-main">
+                <span class="mo-result-name">{{ book.name }}</span>
+                <span class="muted">{{ book.author || '未知作者' }} · {{ book.kind || '小说' }}</span>
+                <span v-if="book.lastChapter" class="muted">最新：{{ book.lastChapter }}</span>
+                <span class="muted">{{ book.originName || book.origin }}</span>
+              </span>
+              <svg class="mo-result-arrow mo-i" aria-hidden="true"><use href="#mo-i-right" /></svg>
+            </button>
+          </div>
+          <StatePanel
+            v-if="exploreError"
+            kind="error"
+            glyph="!"
+            compact
+            title="书目加载失败"
+            :message="exploreError"
+            data-testid="explore-books-error"
+          >
+            <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-books-retry" @click="loadExplorePage(explorePage || 1, true)">
+              {{ exploreBusy ? '重试中…' : '重试' }}
+            </button>
+          </StatePanel>
+          <StatePanel
+            v-else-if="!exploreBusy && exploreBooks.length === 0"
+            compact
+            glyph="空"
+            title="这个分类暂时没有书"
+            message="换个分类，或稍后再试。"
+            data-testid="explore-books-empty"
+          >
+            <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-books-empty-retry" @click="loadExplorePage(explorePage || 1, true)">
+              重试
+            </button>
+          </StatePanel>
+
+          <div v-if="exploreHasMore && !exploreError" class="mo-explore-more">
+            <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-more" @click="loadExplorePage(explorePage + 1, false)">
+              {{ exploreBusy ? '加载中…' : '加载更多' }}
+            </button>
+          </div>
+          <p v-else-if="!exploreError && exploreBooks.length" class="muted mo-explore-note">没有更多了</p>
+        </div>
       </section>
 
       <section v-if="view === 'detail' && currentBook" class="mo-pane">
@@ -9326,7 +9586,7 @@ onMounted(async () => {
               <span v-if="isPdfBook" class="mo-tag soft" data-testid="pdf-tag">PDF · 原版</span>
             </p>
             <div class="mo-hero-actions">
-              <button class="mo-btn primary" data-testid="read-start" @click="continueReading">
+              <button class="mo-btn primary mo-btn-lg" data-testid="read-start" @click="continueReading">
                 {{ isPdfReadable ? (hasPdfProgress ? '继续原版' : '原版阅读') : progress ? '继续阅读' : '开始阅读' }}
               </button>
               <button v-if="isPdfReadable" class="mo-btn" data-testid="read-text" @click="continueReadingText">文本模式</button>
@@ -9340,24 +9600,40 @@ onMounted(async () => {
               >
                 换源
               </button>
-              <button class="mo-btn" data-testid="simulate" @click="openSimulate">模拟阅读</button>
-              <button class="mo-btn" :disabled="cacheBusy" data-testid="cache-book" @click="cacheBookChapters">{{ cacheBusy ? '缓存中…' : '缓存 20 章' }}</button>
-              <button
-                class="mo-btn"
-                :disabled="exportBusy || isExportRunning(exportJob)"
-                data-testid="export-start"
-                @click="startExport('txt')"
-              >
-                {{ isExportRunning(exportJob) && exportJob?.format === 'txt' ? '导出中…' : '导出 TXT' }}
-              </button>
-              <button
-                class="mo-btn"
-                :disabled="exportBusy || isExportRunning(exportJob)"
-                data-testid="export-epub"
-                @click="startExport('epub')"
-              >
-                {{ isExportRunning(exportJob) && exportJob?.format === 'epub' ? '导出中…' : '导出 EPUB' }}
-              </button>
+              <details class="mo-more-actions">
+                <summary class="mo-btn ghost">
+                  更多
+                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-down" /></svg>
+                </summary>
+                <div class="mo-more-menu" role="menu">
+                  <button type="button" role="menuitem" data-testid="simulate" @click="openSimulate">
+                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-clock" /></svg>
+                    模拟阅读
+                  </button>
+                  <button type="button" role="menuitem" :disabled="cacheBusy" data-testid="cache-book" @click="cacheBookChapters">
+                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-download" /></svg>
+                    {{ cacheBusy ? '缓存中…' : '缓存 20 章' }}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    :disabled="exportBusy || isExportRunning(exportJob)"
+                    data-testid="export-start"
+                    @click="startExport('txt')"
+                  >
+                    {{ isExportRunning(exportJob) && exportJob?.format === 'txt' ? '导出中…' : '导出 TXT' }}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    :disabled="exportBusy || isExportRunning(exportJob)"
+                    data-testid="export-epub"
+                    @click="startExport('epub')"
+                  >
+                    {{ isExportRunning(exportJob) && exportJob?.format === 'epub' ? '导出中…' : '导出 EPUB' }}
+                  </button>
+                </div>
+              </details>
               <span v-if="currentBook.simulateEnabled" class="mo-tag soft">模拟至 {{ simulatedChapterCount(currentBook) }} 章</span>
               <span v-if="progress" class="muted">
                 {{ progress.chapterTitle || `第 ${progress.chapterIndex + 1} 章` }}
@@ -9366,11 +9642,18 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div v-if="currentBook.origin !== 'local'" class="mo-download" data-testid="download-panel">
-          <div class="mo-download-head">
-            <h3>离线下载</h3>
+        <details
+          v-if="currentBook.origin !== 'local'"
+          class="mo-download mo-fold"
+          data-testid="download-panel"
+          :open="isDownloadRunning(downloadJob)"
+        >
+          <summary class="mo-fold-summary">
+            <span class="mo-fold-title">离线下载</span>
             <span v-if="downloadJob" class="mo-tag" data-testid="download-status">{{ downloadStatusText(downloadJob) }}</span>
-          </div>
+            <span class="muted mo-fold-hint">已下 {{ downloadSummary?.downloaded ?? 0 }} 章 · {{ formatBytes(downloadSummary?.bytes ?? 0) }}</span>
+            <svg class="mo-i mo-fold-chevron" aria-hidden="true"><use href="#mo-i-down" /></svg>
+          </summary>
           <p class="mo-download-summary" data-testid="download-summary">
             已下载 {{ downloadSummary?.downloaded ?? 0 }}/{{ downloadSummary?.total || chapters.length }} 章 · 占用
             {{ formatBytes(downloadSummary?.bytes ?? 0) }}
@@ -9464,17 +9747,20 @@ onMounted(async () => {
               重试失败章
             </button>
           </div>
-        </div>
+        </details>
 
-        <div
+        <details
           v-if="currentBook.origin !== 'local' && mediaSummary?.kind"
-          class="mo-download"
+          class="mo-download mo-fold"
           data-testid="media-download-panel"
+          :open="isDownloadRunning(mediaJob)"
         >
-          <div class="mo-download-head">
-            <h3>离线媒体</h3>
+          <summary class="mo-fold-summary">
+            <span class="mo-fold-title">离线媒体</span>
             <span v-if="mediaJob" class="mo-tag" data-testid="media-download-status">{{ downloadStatusText(mediaJob) }}</span>
-          </div>
+            <span class="muted mo-fold-hint">已离线 {{ mediaSummary?.downloaded ?? 0 }} {{ mediaUnit() }} · {{ formatBytes(mediaSummary?.bytes ?? 0) }}</span>
+            <svg class="mo-i mo-fold-chevron" aria-hidden="true"><use href="#mo-i-down" /></svg>
+          </summary>
           <p class="mo-download-summary" data-testid="media-download-summary">
             已离线 {{ mediaSummary?.downloaded ?? 0 }}/{{ mediaSummary?.total || chapters.length }} {{ mediaUnit() }} · 占用
             {{ formatBytes(mediaSummary?.bytes ?? 0) }}
@@ -9570,13 +9856,20 @@ onMounted(async () => {
               重试失败章
             </button>
           </div>
-        </div>
+        </details>
 
-        <div v-if="currentBook.origin !== 'local'" class="mo-download" data-testid="export-panel">
-          <div class="mo-download-head">
-            <h3>导出全本</h3>
+        <details
+          v-if="currentBook.origin !== 'local'"
+          class="mo-download mo-fold"
+          data-testid="export-panel"
+          :open="Boolean(exportJob)"
+        >
+          <summary class="mo-fold-summary">
+            <span class="mo-fold-title">导出全本</span>
             <span v-if="exportJob" class="mo-tag" data-testid="export-status">{{ exportStatusText(exportJob) }}</span>
-          </div>
+            <span class="muted mo-fold-hint">TXT · EPUB · PDF，文件保留 24 小时</span>
+            <svg class="mo-i mo-fold-chevron" aria-hidden="true"><use href="#mo-i-down" /></svg>
+          </summary>
           <p class="mo-download-summary">导出 TXT、EPUB 或 PDF 全本，目录多少章都导完；生成的文件保留 24 小时。</p>
           <div class="mo-download-actions">
             <label class="mo-export-font">
@@ -9652,7 +9945,7 @@ onMounted(async () => {
               重新导出
             </button>
           </div>
-        </div>
+        </details>
 
         <p
           v-if="localPdfStatus?.isPdf && localPdfStatus?.needsReimport"
@@ -9662,7 +9955,13 @@ onMounted(async () => {
           这是旧版本导入的 PDF，缺少原文件；重新导入同一文件即可补齐，文字与阅读进度不受影响
         </p>
 
-        <p v-if="introText" class="mo-intro">{{ introText }}</p>
+        <details v-if="introText" class="mo-intro-box" :open="introOpen" @toggle="introOpen = ($event.target as HTMLDetailsElement).open">
+          <summary>
+            <span>作品简介</span>
+            <span class="muted">{{ introOpen ? '收起' : '展开' }}</span>
+          </summary>
+          <p class="mo-intro">{{ introText }}</p>
+        </details>
 
         <div class="mo-toc-block">
           <div class="mo-section-head">
@@ -9732,15 +10031,59 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section v-if="view === 'sources'" class="mo-pane">
-        <div class="mo-section-head">
-          <h2>书源</h2>
-          <span class="muted">{{ sources.length }} 个 · 启用 {{ enabledCount }}</span>
+      <section v-if="view === 'sources'" class="mo-pane mo-sources-pane">
+        <header class="mo-page-head">
+          <div class="mo-page-title">
+            <p class="mo-kicker">书源</p>
+            <h2>{{ sourceTab === 'dict' ? '字典规则' : '我的书源' }}</h2>
+            <p class="mo-page-sub">{{ sources.length }} 个书源 · 启用 {{ enabledCount }}</p>
+          </div>
+          <div class="mo-page-actions">
+            <button v-if="sourceTab === 'sources'" class="mo-btn ghost" @click="sourceGroupOpen = true">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-folder" /></svg>
+              分组
+            </button>
+            <button
+              class="mo-btn primary"
+              data-testid="source-open-import"
+              @click="sourceTab === 'dict' ? beginDictEdit() : (sourceImportOpen = true)"
+            >
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-plus" /></svg>
+              {{ sourceTab === 'dict' ? '新增字典' : '导入书源' }}
+            </button>
+          </div>
+        </header>
+
+        <div class="mo-tabs" role="tablist" aria-label="书源分区">
+          <button
+            type="button"
+            role="tab"
+            :class="{ on: sourceTab === 'sources' }"
+            :aria-selected="sourceTab === 'sources'"
+            @click="sourceTab = 'sources'"
+          >
+            书源<span class="mo-tab-count">{{ sources.length }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :class="{ on: sourceTab === 'dict' }"
+            :aria-selected="sourceTab === 'dict'"
+            @click="sourceTab = 'dict'"
+          >
+            字典<span class="mo-tab-count">{{ dictRules.length }}</span>
+          </button>
         </div>
 
-        <div class="mo-card">
-          <h3 class="mo-card-title">导入书源</h3>
-          <p class="muted">粘贴书源 JSON 或地址，也可选 .json 文件。</p>
+        <div v-if="sourceImportOpen" class="mo-sheet-mask" data-testid="source-import-mask" @click.self="sourceImportOpen = false">
+          <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="导入书源">
+            <div class="mo-sheet-head">
+              <h3>导入书源</h3>
+              <button class="mo-icon-btn" aria-label="关闭" @click="sourceImportOpen = false">
+                <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
+              </button>
+            </div>
+            <p class="muted">粘贴书源 JSON 或地址，也可选 .json 文件。</p>
           <textarea v-model="importText" data-testid="import-text" rows="5" placeholder='https://…/sources.json 或 [{"bookSourceUrl":"https://…","bookSourceName":"…"}]' />
           <div class="mo-row">
             <label class="mo-file" title="选择 Legado 书源 JSON 文件">
@@ -9757,15 +10100,19 @@ onMounted(async () => {
             <button class="mo-btn" :disabled="!sourceJsText.trim()" data-testid="source-js-submit" @click="importSourceJs">解析并导入</button>
             <span v-if="sourceJsMessage" class="muted" data-testid="source-js-message">{{ sourceJsMessage }}</span>
           </details>
+          </div>
         </div>
 
-        <div class="mo-card">
+        <div v-if="sourceTab === 'sources'" class="mo-card mo-source-list-card">
           <div class="mo-card-head">
             <h3 class="mo-card-title">书源列表</h3>
             <span class="muted">{{ filteredSortedSources.length }} 个 · 启用 {{ enabledCount }}</span>
           </div>
-          <div class="mo-source-tools">
-            <input v-model="sourceFilter" class="mo-filter" placeholder="筛选名称 / 地址 / 分组" />
+          <div class="mo-toolbar">
+            <label class="mo-field mo-field-search">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
+              <input v-model="sourceFilter" class="mo-filter" placeholder="筛选名称 / 地址 / 分组" aria-label="筛选书源" />
+            </label>
             <select v-model="sourceGroup" class="mo-select" aria-label="分组筛选">
               <option value="">全部分组</option>
               <option v-for="group in sourceGroups" :key="group" :value="group">{{ group }}</option>
@@ -9783,19 +10130,33 @@ onMounted(async () => {
               <option value="type">按类型</option>
               <option value="explore">按发现</option>
             </select>
-            <select v-model="sourceLogin" class="mo-select" aria-label="登录要求">
-              <option value="all">全部</option>
-              <option value="required">需登录</option>
-              <option value="none">免登录</option>
-            </select>
-            <label class="mo-switch" title="只看开启发现且有发现地址的书源">
-              <input v-model="sourceExploreOnly" type="checkbox" data-testid="source-explore-only" />
-              有发现
-            </label>
-            <button class="mo-btn" data-testid="source-check" @click="runSourceCheck">结构检查</button>
+            <details class="mo-filter-more">
+              <summary class="mo-btn ghost">
+                更多筛选
+                <svg class="mo-i" aria-hidden="true"><use href="#mo-i-down" /></svg>
+              </summary>
+              <div class="mo-filter-menu">
+                <select v-model="sourceLogin" class="mo-select" aria-label="登录要求">
+                  <option value="all">全部登录要求</option>
+                  <option value="required">需登录</option>
+                  <option value="none">免登录</option>
+                </select>
+                <label class="mo-switch" title="只看开启发现且有发现地址的书源">
+                  <input v-model="sourceExploreOnly" type="checkbox" data-testid="source-explore-only" />
+                  只看有发现的源
+                </label>
+                <button class="mo-btn" data-testid="source-check" @click="runSourceCheck">结构检查</button>
+              </div>
+            </details>
           </div>
-          <details class="mo-source-group-manager" data-testid="source-group-manager">
-            <summary>分组管理</summary>
+          <div v-if="sourceGroupOpen" class="mo-sheet-mask" data-testid="source-group-manager" @click.self="sourceGroupOpen = false">
+            <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="书源分组">
+              <div class="mo-sheet-head">
+                <h3>书源分组</h3>
+                <button class="mo-icon-btn" aria-label="关闭" @click="sourceGroupOpen = false">
+                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
+                </button>
+              </div>
             <div v-for="(group, index) in sourceGroupEntities" :key="group.id" class="mo-group-manage-row">
               <input v-model="sourceGroupDrafts[group.id]" class="mo-group-input" :aria-label="`书源分组 ${group.name}`" />
               <button class="mo-btn tiny" data-testid="source-group-save" @click="saveSourceGroupRow(group)">保存</button>
@@ -9809,15 +10170,15 @@ onMounted(async () => {
             </div>
             <p v-if="sourceGroupNotice" class="muted" data-testid="source-group-notice">{{ sourceGroupNotice }}</p>
             <p class="muted">删除分组只把书源移回未分组，不删书源。</p>
-          </details>
-          <div class="mo-source-bulk">
-            <label class="mo-switch"><input type="checkbox" :checked="allPageSelected" @change="toggleSelectPage" />本页全选</label>
-            <span class="muted">已选 {{ selectedCount }} 个</span>
-            <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-enable" @click="batchSetEnabled(true)">批量启用</button>
-            <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-disable" @click="batchSetEnabled(false)">批量禁用</button>
-            <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-export" @click="exportSelectedSources">导出选中</button>
-            <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-explore-on" @click="batchSetExplore(true)">开启发现</button>
-            <button class="mo-btn" :disabled="selectedCount === 0 || busy" data-testid="batch-explore-off" @click="batchSetExplore(false)">关闭发现</button>
+            </div>
+          </div>
+          <div v-show="selectedCount > 0" class="mo-batchbar mo-source-bulk">
+            <span class="mo-batchbar-count">已选 {{ selectedCount }} 个</span>
+            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-enable" @click="batchSetEnabled(true)">启用</button>
+            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-disable" @click="batchSetEnabled(false)">禁用</button>
+            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-export" @click="exportSelectedSources">导出</button>
+            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-explore-on" @click="batchSetExplore(true)">开发现</button>
+            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-explore-off" @click="batchSetExplore(false)">关发现</button>
             <span v-if="sourceMessage" class="muted" data-testid="source-message">{{ sourceMessage }}</span>
           </div>
           <div v-if="checkReport" class="mo-check-report" data-testid="source-check-report">
@@ -9827,17 +10188,7 @@ onMounted(async () => {
               <li v-if="checkReport.problems.length > 8" class="muted">…另有 {{ checkReport.problems.length - 8 }} 个</li>
             </ul>
           </div>
-          <div class="mo-source-online">
-            <button
-              class="mo-btn"
-              :disabled="onlineCheckBusy || onlineCheckTargets.length === 0"
-              data-testid="source-online-check"
-              @click="runOnlineSourceCheck"
-            >
-              {{ onlineCheckBusy ? '检查中' : '在线检查' }}
-            </button>
-            <span class="muted">{{ onlineCheckScope }}，检查能否打开</span>
-          </div>
+
           <div v-if="onlineCheckReport" class="mo-check-report" data-testid="source-online-report">
             <p>
               在线检查（{{ onlineCheckReport.scope === 'selected' ? '已选' : '本页' }}）
@@ -9856,6 +10207,7 @@ onMounted(async () => {
           <div v-if="filteredSortedSources.length === 0" class="mo-empty small">没有匹配的书源。</div>
           <ul class="mo-sources">
             <li v-for="source in pagedSources" :key="source.id || source.bookSourceUrl" data-testid="source-row">
+              <span class="mo-source-avatar" aria-hidden="true">{{ (source.bookSourceName || source.bookSourceUrl || '?').slice(0, 1) }}</span>
               <input
                 type="checkbox"
                 class="mo-pick"
@@ -9876,11 +10228,27 @@ onMounted(async () => {
               <div class="mo-source-actions">
                 <button class="mo-btn tiny" :disabled="busy" title="导出为 Legado JSON" data-testid="source-export" @click="exportSource(source)">导出</button>
                 <button class="mo-btn tiny" :disabled="busy" title="系统分享或复制 JSON" data-testid="source-share" @click="shareSource(source)">分享</button>
-                <button class="mo-icon-btn" title="编辑" data-testid="source-edit" @click="beginEdit(source)">✎</button>
-                <button class="mo-icon-btn danger" title="删除" data-testid="source-delete" @click="removeSource(source)">✕</button>
+                <button class="mo-icon-btn" title="编辑" aria-label="编辑" data-testid="source-edit" @click="beginEdit(source)">
+                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-edit" /></svg>
+                </button>
+                <button class="mo-icon-btn danger" title="删除" aria-label="删除" data-testid="source-delete" @click="removeSource(source)">
+                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-trash" /></svg>
+                </button>
               </div>
             </li>
           </ul>
+          <div class="mo-source-foot">
+            <label class="mo-switch"><input type="checkbox" :checked="allPageSelected" @change="toggleSelectPage" />本页全选</label>
+            <span class="muted">{{ onlineCheckScope }}，检查能否打开</span>
+            <button
+              class="mo-btn ghost"
+              :disabled="onlineCheckBusy || onlineCheckTargets.length === 0"
+              data-testid="source-online-check"
+              @click="runOnlineSourceCheck"
+            >
+              {{ onlineCheckBusy ? '检查中…' : '在线检查' }}
+            </button>
+          </div>
           <div v-if="sourcePageCount > 1" class="mo-pager">
             <button class="mo-btn" :disabled="sourcePage <= 1" @click="sourcePage -= 1">上一页</button>
             <span class="muted">第 {{ sourcePage }} / {{ sourcePageCount }} 页</span>
@@ -9905,7 +10273,7 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div ref="dictCardRef" class="mo-card" data-testid="dict-card">
+        <div v-if="sourceTab === 'dict'" ref="dictCardRef" class="mo-card" data-testid="dict-card">
           <div class="mo-card-head">
             <h3 class="mo-card-title">字典规则</h3>
             <span class="muted">{{ dictRules.length }} 条 · 启用 {{ dictEnabledCount }}</span>
@@ -10105,11 +10473,28 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section v-if="view === 'rss'" class="mo-pane">
-        <div class="mo-section-head">
-          <h2>订阅</h2>
-          <span class="muted">{{ rssSources.length }} 个源 · {{ rssUnreadCount }} 篇未读</span>
-        </div>
+      <section v-if="view === 'rss'" class="mo-pane mo-rss-pane">
+        <header class="mo-page-head">
+          <div class="mo-page-title">
+            <p class="mo-kicker">订阅</p>
+            <h2>今天读什么</h2>
+            <p class="mo-page-sub">{{ rssSources.length }} 个源 · {{ rssUnreadCount }} 篇未读</p>
+          </div>
+          <div class="mo-page-actions">
+            <button class="mo-btn ghost" :disabled="rssBusy" data-testid="rss-refresh-all" @click="refreshAllRssSources">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
+              {{ rssBusy ? '刷新中…' : '刷新全部' }}
+            </button>
+            <button class="mo-btn ghost" data-testid="rss-group-manage" @click="rssGroupPanel = !rssGroupPanel">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-folder" /></svg>
+              分组
+            </button>
+            <button class="mo-btn primary" data-testid="rss-open-import" @click="rssImportOpen = true">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-plus" /></svg>
+              导入订阅
+            </button>
+          </div>
+        </header>
 
         <div class="mo-rss-groups" data-testid="rss-groups">
           <button :class="{ on: rssGroup === '' }" data-testid="rss-group-all" @click="selectRssGroup('')">全部</button>
@@ -10125,111 +10510,157 @@ onMounted(async () => {
           <button :class="{ on: rssGroup === '未分组' }" data-testid="rss-group-none" @click="selectRssGroup('未分组')">未分组</button>
         </div>
 
-        <div class="mo-card">
-          <h3 class="mo-card-title">导入订阅源</h3>
-          <p class="muted">粘贴「阅读」RssSource / sourceSub JSON，或选择文件；支持 RSS 2.0 / Atom。</p>
-          <textarea ref="rssImportInput" v-model="rssImportText" rows="4" data-testid="rss-import-text" placeholder='[{"sourceUrl":"https://…/rss.xml","sourceName":"…","sourceGroup":"…"}]' />
-          <div class="mo-row">
-            <label class="mo-file" title="选择订阅源 JSON">
-              <input type="file" accept=".json,application/json" data-testid="rss-import-file" @change="onRssImportFile" />
-              <span class="mo-btn">选择文件</span>
-            </label>
-            <button class="mo-btn primary" :disabled="rssBusy || !rssImportText.trim()" data-testid="rss-import" @click="importRssSources">导入</button>
-            <span class="muted">{{ rssMessage }}</span>
+        <div class="mo-toolbar mo-rss-toolbar">
+          <label class="mo-field mo-field-search">
+            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
+            <input v-model="rssQuery" type="search" placeholder="搜索订阅源或文章" data-testid="rss-search" aria-label="搜索订阅源或文章" />
+          </label>
+          <select v-model="rssSourceSort" class="mo-select" data-testid="rss-source-sort" aria-label="订阅源排序">
+            <option value="updated">按更新时间</option>
+            <option value="name">按名称</option>
+            <option value="unread">按未读数</option>
+          </select>
+        </div>
+
+        <div v-if="rssGroupPanel" class="mo-card mo-rss-group-panel" data-testid="rss-group-panel">
+          <p v-if="rssGroupNames.length === 0" class="muted">还没有分组，先编辑订阅源填一个分组名。</p>
+          <div v-for="group in rssGroupNames" :key="group" class="mo-rss-group-row">
+            <strong>{{ group }}</strong>
+            <input v-model="rssGroupDraft[group]" :placeholder="group" maxlength="40" />
+            <button class="mo-btn small" @click="applyRssGroupRename(group)">改名</button>
           </div>
         </div>
 
-        <div class="mo-card">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">订阅源</h3>
-            <button class="mo-btn small" :disabled="rssBusy" data-testid="rss-refresh-all" @click="refreshAllRssSources">
-              {{ rssBusy ? '刷新中…' : '刷新全部' }}
-            </button>
-            <button class="mo-btn small" data-testid="rss-group-manage" @click="rssGroupPanel = !rssGroupPanel">管理分组</button>
-          </div>
-          <div class="mo-row mo-rss-tools">
-            <select v-model="rssSourceSort" data-testid="rss-source-sort" aria-label="订阅源排序">
-              <option value="updated">按更新时间</option>
-              <option value="name">按名称</option>
-              <option value="unread">按未读数</option>
-            </select>
-            <input v-model="rssQuery" type="search" placeholder="搜索订阅源/文章" data-testid="rss-search" />
-          </div>
-          <div v-if="rssGroupPanel" class="mo-rss-group-panel" data-testid="rss-group-panel">
-            <p v-if="rssGroupNames.length === 0" class="muted">还没有分组，先编辑订阅源填一个分组名。</p>
-            <div v-for="group in rssGroupNames" :key="group" class="mo-rss-group-row">
-              <strong>{{ group }}</strong>
-              <input v-model="rssGroupDraft[group]" :placeholder="group" maxlength="40" />
-              <button class="mo-btn small" @click="applyRssGroupRename(group)">改名</button>
+        <div class="mo-rss-layout">
+          <aside class="mo-card mo-rss-side" aria-label="订阅源">
+            <div class="mo-card-head">
+              <h3 class="mo-card-title">订阅源</h3>
+              <span class="muted">{{ rssVisibleSources.length }}</span>
+            </div>
+            <StatePanel
+              v-if="rssSources.length === 0"
+              glyph="订"
+              title="还没有订阅源"
+              message="导入「阅读」订阅源，就能在这里追更。"
+              data-testid="rss-empty"
+            >
+              <button class="mo-btn" data-testid="rss-empty-import" @click="focusRssImport">导入订阅源</button>
+            </StatePanel>
+            <p v-else-if="rssVisibleSources.length === 0" class="muted">这个分组或搜索词下没有订阅源。</p>
+            <ul v-else class="mo-rss-sources">
+              <li
+                v-for="source in rssVisibleSources"
+                :key="source.id"
+                :class="{ on: rssActive && rssActive.id === source.id, off: source.enabled === false }"
+                data-testid="rss-source"
+              >
+                <button class="mo-rss-source-main" @click="openRssSource(source)">
+                  <span class="mo-rss-source-mark" aria-hidden="true">{{ (source.sourceName || '?').slice(0, 1) }}</span>
+                  <span class="mo-rss-source-text">
+                    <span class="mo-rss-source-name">{{ source.sourceName }}</span>
+                    <span class="mo-rss-source-meta">{{ source.sourceGroup || '未分组' }}</span>
+                  </span>
+                  <span v-if="rssSourceUnread(source)" class="mo-unread" data-testid="rss-source-unread">{{ rssSourceUnread(source) }}</span>
+                </button>
+                <div class="mo-rss-source-actions">
+                  <button
+                    class="mo-icon-btn tiny"
+                    :title="source.enabled === false ? '启用' : '停用'"
+                    :aria-label="source.enabled === false ? '启用' : '停用'"
+                    @click="toggleRssEnabled(source)"
+                  >
+                    {{ source.enabled === false ? '○' : '●' }}
+                  </button>
+                  <button class="mo-icon-btn tiny" title="刷新" aria-label="刷新" @click="openRssSource(source)">
+                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
+                  </button>
+                  <button class="mo-icon-btn tiny" title="编辑" aria-label="编辑" @click="beginRssEdit(source)">
+                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-edit" /></svg>
+                  </button>
+                  <button class="mo-icon-btn tiny danger" title="删除" aria-label="删除" @click="removeRssSource(source)">
+                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-trash" /></svg>
+                  </button>
+                </div>
+              </li>
+            </ul>
+          </aside>
+
+          <div class="mo-card mo-rss-main">
+            <template v-if="rssActive">
+              <div class="mo-card-head">
+                <h3 class="mo-card-title">{{ rssFeed?.title || rssActive.sourceName }}</h3>
+                <span class="muted">{{ rssArticles.length }} 篇 · {{ rssUnreadCount }} 未读</span>
+                <button class="mo-btn ghost tiny" @click="openRssSource(rssActive)">
+                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
+                  刷新
+                </button>
+                <button class="mo-btn ghost tiny" data-testid="rss-mark-all-read" @click="markAllRssRead">全部已读</button>
+              </div>
+              <div class="mo-rss-articles-head">
+                <select v-model="rssFilter" class="mo-select small" data-testid="rss-filter" aria-label="文章筛选">
+                  <option value="all">全部</option>
+                  <option value="unread">未读</option>
+                  <option value="favorite">收藏</option>
+                  <option value="read">已读</option>
+                </select>
+                <select v-model="rssSort" class="mo-select small" data-testid="rss-sort" aria-label="文章排序">
+                  <option value="newest">最新在前</option>
+                  <option value="oldest">最早在前</option>
+                  <option value="unread">未读优先</option>
+                </select>
+              </div>
+              <p v-if="rssBusy" class="muted">加载中…</p>
+              <p v-else-if="rssArticles.length === 0" class="muted">没有解析到文章。</p>
+              <p v-else-if="rssVisibleArticles.length === 0" class="muted">这个筛选下没有文章。</p>
+              <ul v-else class="mo-articles">
+                <li v-for="item in rssVisibleArticles" :key="item.id" :class="{ read: item.read }" data-testid="rss-article">
+                  <button
+                    class="mo-star"
+                    :class="{ on: item.favorite }"
+                    :title="item.favorite ? '取消收藏' : '收藏'"
+                    :aria-label="item.favorite ? '取消收藏' : '收藏'"
+                    @click="toggleRssFavorite(item)"
+                  >
+                    {{ item.favorite ? '★' : '☆' }}
+                  </button>
+                  <button class="mo-article-title" @click="openArticle(item)">{{ item.title || '（无标题）' }}</button>
+                  <span class="muted">{{ item.date }}<span v-if="!item.read"> · 未读</span></span>
+                </li>
+              </ul>
+            </template>
+            <div v-else class="mo-rss-placeholder">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-rss" /></svg>
+              <h3>选一个订阅源</h3>
+              <p class="muted">点左边任意订阅源，文章会在这里按时间排开。</p>
             </div>
           </div>
-          <StatePanel
-            v-if="rssSources.length === 0"
-            glyph="订"
-            title="还没有订阅源"
-            message="把「阅读」RssSource JSON 粘贴到上方，或选择文件导入，就能在这里追更。"
-            data-testid="rss-empty"
-          >
-            <button class="mo-btn" data-testid="rss-empty-import" @click="focusRssImport">导入订阅源</button>
-          </StatePanel>
-          <p v-else-if="rssVisibleSources.length === 0" class="muted">这个分组或搜索词下没有订阅源。</p>
-          <ul v-else class="mo-sources">
-            <li v-for="source in rssVisibleSources" :key="source.id" data-testid="rss-source">
-              <button
-                class="mo-icon-btn"
-                :title="source.enabled === false ? '启用' : '停用'"
-                :aria-label="source.enabled === false ? '启用' : '停用'"
-                @click="toggleRssEnabled(source)"
-              >
-                {{ source.enabled === false ? '○' : '●' }}
-              </button>
-              <button class="mo-source-name" @click="openRssSource(source)">{{ source.sourceName }}</button>
-              <span class="muted">{{ source.sourceGroup || '未分组' }}</span>
-              <span v-if="rssSourceUnread(source)" class="mo-unread" data-testid="rss-source-unread">{{ rssSourceUnread(source) }}</span>
-              <button class="mo-icon-btn" title="编辑" @click="beginRssEdit(source)">✎</button>
-              <button class="mo-icon-btn" title="删除" @click="removeRssSource(source)">✕</button>
-            </li>
-          </ul>
         </div>
 
-        <div v-if="rssActive" class="mo-card">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">{{ rssFeed?.title || rssActive.sourceName }}</h3>
-            <span class="muted">{{ rssArticles.length }} 篇 · {{ rssUnreadCount }} 未读</span>
-            <button class="mo-btn" @click="openRssSource(rssActive)">刷新</button>
-            <button class="mo-btn small" data-testid="rss-mark-all-read" @click="markAllRssRead">全部已读</button>
-          </div>
-          <div class="mo-row mo-rss-tools">
-            <select v-model="rssFilter" data-testid="rss-filter" aria-label="文章筛选">
-              <option value="all">全部</option>
-              <option value="unread">未读</option>
-              <option value="favorite">收藏</option>
-              <option value="read">已读</option>
-            </select>
-            <select v-model="rssSort" data-testid="rss-sort" aria-label="文章排序">
-              <option value="newest">最新在前</option>
-              <option value="oldest">最早在前</option>
-              <option value="unread">未读优先</option>
-            </select>
-          </div>
-          <p v-if="rssBusy" class="muted">加载中…</p>
-          <p v-else-if="rssArticles.length === 0" class="muted">没有解析到文章。</p>
-          <p v-else-if="rssVisibleArticles.length === 0" class="muted">这个筛选下没有文章。</p>
-          <ul v-else class="mo-articles">
-            <li v-for="item in rssVisibleArticles" :key="item.id" :class="{ read: item.read }" data-testid="rss-article">
-              <button
-                class="mo-star"
-                :class="{ on: item.favorite }"
-                :title="item.favorite ? '取消收藏' : '收藏'"
-                :aria-label="item.favorite ? '取消收藏' : '收藏'"
-                @click="toggleRssFavorite(item)"
-              >
-                {{ item.favorite ? '★' : '☆' }}
+        <div v-if="rssImportOpen" class="mo-sheet-mask" data-testid="rss-import-mask" @click.self="rssImportOpen = false">
+          <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="导入订阅源">
+            <div class="mo-sheet-head">
+              <h3>导入订阅源</h3>
+              <button class="mo-icon-btn" aria-label="关闭" @click="rssImportOpen = false">
+                <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
               </button>
-              <button class="mo-article-title" @click="openArticle(item)">{{ item.title || '（无标题）' }}</button>
-              <span class="muted">{{ item.date }}<span v-if="!item.read"> · 未读</span></span>
-            </li>
-          </ul>
+            </div>
+            <p class="muted">粘贴「阅读」RssSource / sourceSub JSON，或选择文件；支持 RSS 2.0 / Atom。</p>
+            <textarea
+              ref="rssImportInput"
+              v-model="rssImportText"
+              rows="5"
+              data-testid="rss-import-text"
+              placeholder='[{"sourceUrl":"https://…/rss.xml","sourceName":"…","sourceGroup":"…"}]'
+            />
+            <div class="mo-row">
+              <label class="mo-file" title="选择订阅源 JSON">
+                <input type="file" accept=".json,application/json" data-testid="rss-import-file" @change="onRssImportFile" />
+                <span class="mo-btn">选择文件</span>
+              </label>
+              <button class="mo-btn primary" :disabled="rssBusy || !rssImportText.trim()" data-testid="rss-import" @click="importRssSources">导入</button>
+              <span class="muted">{{ rssMessage }}</span>
+            </div>
+          </div>
         </div>
 
         <transition name="mo-fade">
@@ -10305,21 +10736,36 @@ onMounted(async () => {
       </section>
 
       <section v-if="view === 'profile'" class="mo-pane mo-profile" data-testid="profile-pane">
-        <div class="mo-section-head">
-          <h2>我的</h2>
-          <span class="muted">阅读统计 · 设置入口</span>
-          <button class="mo-btn" :disabled="statsBusy" data-testid="stats-refresh" @click="loadReadingStats">刷新</button>
-        </div>
+        <header class="mo-page-head">
+          <div class="mo-page-title">
+            <p class="mo-kicker">我的</p>
+            <h2>阅读足迹</h2>
+            <p class="mo-page-sub">读了多久、读了哪本，都在这里</p>
+          </div>
+          <div class="mo-page-actions">
+            <button class="mo-btn ghost" :disabled="statsBusy" data-testid="stats-refresh" @click="loadReadingStats">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
+              刷新
+            </button>
+          </div>
+        </header>
 
-        <div class="mo-card mo-stat-summary" data-testid="stats-summary">
-          <div class="mo-stat-big">
-            <span class="muted">今日</span>
-            <strong data-testid="stats-today">{{ formatReadingDuration(todayReadingMs) }}</strong>
-          </div>
-          <div class="mo-stat-big">
-            <span class="muted">累计</span>
-            <strong data-testid="stats-total">{{ formatReadingDuration(stats?.totalMs || 0) }}</strong>
-          </div>
+        <div class="mo-stat-grid mo-stat-summary" data-testid="stats-summary">
+          <article class="mo-stat-tile">
+            <span class="mo-stat-label">今日</span>
+            <strong class="mo-stat-value" data-testid="stats-today">{{ formatReadingDuration(todayReadingMs) }}</strong>
+            <span class="mo-stat-hint">只算今天翻过的页</span>
+          </article>
+          <article class="mo-stat-tile">
+            <span class="mo-stat-label">最近七天</span>
+            <strong class="mo-stat-value">{{ formatReadingDuration(last7TotalMs) }}</strong>
+            <span class="mo-stat-hint">日均可读 {{ formatReadingDuration(Math.round(last7TotalMs / 7)) }}</span>
+          </article>
+          <article class="mo-stat-tile">
+            <span class="mo-stat-label">累计</span>
+            <strong class="mo-stat-value" data-testid="stats-total">{{ formatReadingDuration(stats?.totalMs || 0) }}</strong>
+            <span class="mo-stat-hint">近 30 天 {{ formatReadingDuration(stats?.last30Ms || 0) }}</span>
+          </article>
         </div>
 
         <p v-if="statsBusy && !stats" class="muted" role="status">统计加载中…</p>
@@ -10328,6 +10774,7 @@ onMounted(async () => {
           <button class="mo-btn" data-testid="stats-retry" @click="loadReadingStats">重试</button>
         </div>
         <template v-else-if="stats">
+          <div class="mo-profile-grid">
           <div class="mo-card" data-testid="stats-week">
             <div class="mo-card-head">
               <h3 class="mo-card-title">近 7 天</h3>
@@ -10339,7 +10786,7 @@ onMounted(async () => {
               :aria-label="`近 7 天阅读 ${formatReadingDuration(last7TotalMs)}`"
             >
               <div v-for="day in stats.last7Days" :key="day.date" class="mo-bar-col">
-                <span class="mo-bar-value">{{ day.ms ? formatReadingDuration(day.ms) : '' }}</span>
+                <span class="mo-bar-value">{{ compactDuration(day.ms) }}</span>
                 <div class="mo-bar-track" :title="`${day.date} ${formatReadingDuration(day.ms)}`">
                   <div class="mo-bar" :style="{ height: statsBarHeight(day.ms) }"></div>
                 </div>
@@ -10377,22 +10824,8 @@ onMounted(async () => {
               @click="statsExpanded = !statsExpanded"
             >{{ statsExpanded ? '收起' : '展开' }}</button>
           </div>
+          </div>
         </template>
-
-        <div class="mo-card" data-testid="stats-clear">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">清空统计</h3>
-            <span class="muted">保留进度和书签</span>
-          </div>
-          <div v-if="statsClearOpen" class="mo-row">
-            <span class="muted">只清空阅读时长，进度和书签都会保留。</span>
-            <button class="mo-btn danger" :disabled="statsClearBusy" data-testid="stats-clear-confirm" @click="clearReadingStats">
-              {{ statsClearBusy ? '清空中…' : '确认清空' }}
-            </button>
-            <button class="mo-btn" :disabled="statsClearBusy" @click="statsClearOpen = false">取消</button>
-          </div>
-          <button v-else class="mo-btn danger" data-testid="stats-clear-open" @click="statsClearOpen = true">清空统计</button>
-        </div>
 
         <div class="mo-card" data-testid="backup-card">
           <div class="mo-card-head">
@@ -10786,40 +11219,63 @@ onMounted(async () => {
           <p v-if="autoTaskNotice" class="muted" data-testid="auto-task-notice">{{ autoTaskNotice }}</p>
           <p v-else-if="autoTask.lastMessage" class="muted" data-testid="auto-task-last">上次 {{ autoTask.lastAt }}：{{ autoTask.lastMessage }}</p>
         </div>
+        <div class="mo-card mo-quiet-card" data-testid="stats-clear">
+          <div class="mo-card-head">
+            <h3 class="mo-card-title">清空统计</h3>
+            <span class="muted">只清空阅读时长，进度和书签都保留</span>
+          </div>
+          <div v-if="statsClearOpen" class="mo-row">
+            <span class="muted">确认后会清空全部阅读时长记录。</span>
+            <button class="mo-btn danger" :disabled="statsClearBusy" data-testid="stats-clear-confirm" @click="clearReadingStats">
+              {{ statsClearBusy ? '清空中…' : '确认清空' }}
+            </button>
+            <button class="mo-btn" :disabled="statsClearBusy" @click="statsClearOpen = false">取消</button>
+          </div>
+          <button v-else class="mo-btn ghost danger" data-testid="stats-clear-open" @click="statsClearOpen = true">清空统计</button>
+        </div>
 
       </section>
 
       <section v-if="view === 'storage'" class="mo-pane" data-testid="storage-pane">
-        <div class="mo-section-head">
-          <h2>存储</h2>
-          <span class="muted">文字缓存 · 媒体缓存 · 导出文件</span>
-          <button class="mo-btn" :disabled="storageBusy" data-testid="storage-refresh" @click="loadStorageUsage">刷新</button>
-        </div>
+        <header class="mo-page-head">
+          <div class="mo-page-title">
+            <p class="mo-kicker">存储</p>
+            <h2>空间去哪了</h2>
+            <p class="mo-page-sub">文字缓存 · 媒体缓存 · 导出文件</p>
+          </div>
+          <div class="mo-page-actions">
+            <button class="mo-btn ghost" :disabled="storageBusy" data-testid="storage-refresh" @click="loadStorageUsage">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
+              刷新
+            </button>
+          </div>
+        </header>
         <p v-if="storageBusy && !storageUsage" class="muted">统计中…</p>
         <p v-if="storageMessage" class="muted" data-testid="storage-message">{{ storageMessage }}</p>
         <p v-if="storageQuotaWarning" class="muted" data-testid="quota-warning">{{ storageQuotaWarning }}</p>
 
-        <div class="mo-card" data-testid="storage-overview">
-          <h3 class="mo-card-title">占用</h3>
+        <div class="mo-card mo-storage-card" data-testid="storage-overview">
+          <div class="mo-card-head">
+            <h3 class="mo-card-title">占用总览</h3>
+            <span class="muted">{{ formatBytes(storageUsage?.total?.bytes || 0) }} · {{ storageUsage?.total?.files || 0 }} 个文件</span>
+          </div>
           <div class="mo-storage-grid">
             <div class="mo-storage-item">
-              <span class="muted">总量</span>
-              <strong>{{ formatBytes(storageUsage?.total?.bytes || 0) }}</strong>
-              <span class="muted">{{ storageUsage?.total?.files || 0 }} 个文件</span>
-            </div>
-            <div class="mo-storage-item">
-              <span class="muted">文字缓存</span>
-              <strong>{{ formatBytes(storageUsage?.text?.bytes || 0) }}</strong>
+              <span class="mo-storage-label">文字缓存</span>
+              <strong class="mo-storage-value">{{ formatBytes(storageUsage?.text?.bytes || 0) }}</strong>
+              <span class="mo-storage-bar" aria-hidden="true"><span :style="{ width: `${storagePercent(storageUsage?.text?.bytes)}%` }" /></span>
               <span class="muted">{{ storageUsage?.text?.files || 0 }} 个文件</span>
             </div>
             <div class="mo-storage-item">
-              <span class="muted">媒体缓存</span>
-              <strong>{{ formatBytes(storageUsage?.media?.bytes || 0) }}</strong>
+              <span class="mo-storage-label">媒体缓存</span>
+              <strong class="mo-storage-value">{{ formatBytes(storageUsage?.media?.bytes || 0) }}</strong>
+              <span class="mo-storage-bar" aria-hidden="true"><span :style="{ width: `${storagePercent(storageUsage?.media?.bytes)}%` }" /></span>
               <span class="muted">{{ storageUsage?.media?.entries || 0 }} 章 · {{ storageUsage?.media?.books || 0 }} 本</span>
             </div>
             <div class="mo-storage-item">
-              <span class="muted">导出文件</span>
-              <strong>{{ formatBytes(storageUsage?.exports?.bytes || 0) }}</strong>
+              <span class="mo-storage-label">导出文件</span>
+              <strong class="mo-storage-value">{{ formatBytes(storageUsage?.exports?.bytes || 0) }}</strong>
+              <span class="mo-storage-bar" aria-hidden="true"><span :style="{ width: `${storagePercent(storageUsage?.exports?.bytes)}%` }" /></span>
               <span class="muted">{{ storageUsage?.exports?.files || 0 }} 个文件</span>
             </div>
           </div>
@@ -15652,4 +16108,2039 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-reader-bg { position: absolute; inset: -8px; background-size: cover; background-position: center; opacity: 0.62; pointer-events: none; z-index: 0; transition: opacity 160ms ease; }
 .mo-reader-contrast { position: relative; z-index: 5; margin: 0; padding: 6px 12px; font-size: 12px; color: #8a5a1f; background: rgba(255, 244, 220, 0.94); border-bottom: 1px solid rgba(138, 90, 31, 0.18); }
 .mo-pinyin rt { font-size: 0.52em; color: var(--mo-muted); font-weight: 400; letter-spacing: 0; }
+
+/* ==========================================================================
+   v3 纸书深化 · 全站视觉层
+   暖纸底、宋体标题、墨绿强调、发丝线、克制的层级。
+   ========================================================================== */
+.mo {
+  --mo-paper: #f6f2e8;
+  --mo-paper-2: #fffdf6;
+  --mo-paper-3: #efe8d8;
+  --mo-ink: #23211c;
+  --mo-ink-2: #665f52;
+  --mo-ink-3: #958c7a;
+  --mo-line: #e3dbc9;
+  --mo-line-strong: #d2c7ae;
+  --mo-accent: #35634c;
+  --mo-accent-ink: #2a5040;
+  --mo-accent-soft: #e8efe5;
+  --mo-danger: #a4402f;
+  --mo-serif: 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', serif;
+  --mo-sans: -apple-system, BlinkMacSystemFont, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --mo-mono: 'JetBrains Mono', 'SFMono-Regular', ui-monospace, Menlo, monospace;
+  --mo-radius: 14px;
+  --mo-radius-sm: 9px;
+  --mo-shadow: 0 1px 0 rgba(35, 33, 28, 0.04), 0 10px 28px -22px rgba(35, 33, 28, 0.45);
+  --mo-head-h: 58px;
+  font: 15px/1.7 var(--mo-sans);
+  color: var(--mo-ink);
+  background: var(--mo-paper);
+}
+.mo ::selection {
+  background: #d8e4d5;
+  color: var(--mo-ink);
+}
+.mo .mo-pane {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 26px 28px 64px;
+}
+.mo .muted {
+  color: var(--mo-ink-2);
+  font-size: 12.5px;
+}
+
+/* ---------- 顶栏 ---------- */
+.mo header.mo-head {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--mo-line);
+  background: linear-gradient(180deg, #fbf8f1 0%, #f6f2e8 100%);
+  position: relative;
+  z-index: 6;
+}
+.mo .mo-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+.mo .mo-brand-mark {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--mo-accent);
+  color: #f8f4e7;
+  font: 700 17px/1 var(--mo-serif);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.22), 0 2px 6px -3px rgba(35, 99, 76, 0.6);
+}
+.mo .mo-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.mo .mo-brand-cn {
+  font: 700 17px/1.05 var(--mo-serif);
+  letter-spacing: 0.16em;
+}
+.mo .mo-brand-en {
+  font: 500 8px/1 var(--mo-sans);
+  letter-spacing: 0.22em;
+  color: var(--mo-ink-3);
+  text-transform: uppercase;
+}
+.mo .mo-nav {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mo .mo-body {
+  min-width: 0;
+}
+.mo .mo-body:not(.mo-body-reader) {
+  overflow-x: clip;
+}
+.mo .mo-pane,
+.mo .mo-pane.mo-profile,
+.mo .mo-pane.mo-storage {
+  box-sizing: border-box;
+  width: 100%;
+}
+.mo .mo-nav::-webkit-scrollbar {
+  display: none;
+}
+.mo .mo-nav button {
+  min-height: 36px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  color: var(--mo-ink-2);
+  font-size: 13.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+.mo .mo-nav button:hover {
+  background: rgba(53, 99, 76, 0.08);
+  color: var(--mo-ink);
+}
+.mo .mo-nav button.on {
+  background: var(--mo-accent);
+  color: #f8f4e7;
+  font-weight: 600;
+}
+.mo .mo-nav button.on::after {
+  display: none;
+}
+.mo .mo-head-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.mo .mo-brand {
+  min-width: 0;
+}
+.mo .mo-status {
+  max-width: 240px;
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--mo-ink-3);
+}
+.mo .mo-version {
+  margin: 0;
+  padding: 2px 7px;
+  border: 1px solid var(--mo-line);
+  border-radius: 999px;
+  font: 500 10px/1.4 var(--mo-mono);
+  color: var(--mo-ink-3);
+  letter-spacing: 0.02em;
+}
+.mo .mo-head .mo-icon-btn {
+  width: 34px;
+  height: 34px;
+  border: 1px solid transparent;
+}
+.mo .mo-head .mo-icon-btn:hover {
+  border-color: var(--mo-line);
+  background: var(--mo-paper-2);
+}
+
+/* ---------- 图标 ---------- */
+.mo .mo-i {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -3px;
+}
+.mo .mo-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+.mo .mo-btn .mo-i,
+.mo .mo-tab .mo-i {
+  margin-right: 5px;
+}
+
+/* ---------- 页头 ---------- */
+.mo .mo-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  margin: 2px 0 20px;
+}
+.mo .mo-page-title {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.mo .mo-kicker {
+  margin: 0;
+  font: 600 10.5px/1 var(--mo-sans);
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--mo-accent);
+}
+.mo .mo-page-title h2 {
+  margin: 0;
+  font: 700 30px/1.2 var(--mo-serif);
+  letter-spacing: 0.03em;
+}
+.mo .mo-page-sub {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mo-ink-2);
+}
+.mo .mo-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* ---------- 按钮 / 标签 / 卡片 ---------- */
+.mo .mo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 7px 15px;
+  border: 1px solid var(--mo-line-strong);
+  border-radius: var(--mo-radius-sm);
+  background: var(--mo-paper-2);
+  color: var(--mo-ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.mo .mo-btn:hover:not(:disabled) {
+  border-color: var(--mo-accent);
+  color: var(--mo-accent-ink);
+  background: #fdfbf4;
+}
+.mo .mo-btn.primary {
+  border-color: var(--mo-accent);
+  background: var(--mo-accent);
+  color: #f8f4e7;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08);
+}
+.mo .mo-btn.primary:hover:not(:disabled) {
+  background: var(--mo-accent-ink);
+  border-color: var(--mo-accent-ink);
+  color: #fff;
+}
+.mo .mo-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--mo-ink-2);
+}
+.mo .mo-btn.ghost:hover:not(:disabled) {
+  background: rgba(53, 99, 76, 0.08);
+  border-color: transparent;
+  color: var(--mo-ink);
+}
+.mo .mo-btn.danger {
+  border-color: rgba(164, 64, 47, 0.4);
+  color: var(--mo-danger);
+  background: transparent;
+}
+.mo .mo-btn.danger:hover:not(:disabled) {
+  border-color: var(--mo-danger);
+  background: rgba(164, 64, 47, 0.07);
+  color: var(--mo-danger);
+}
+.mo .mo-btn.ghost.danger {
+  border-color: transparent;
+}
+.mo .mo-btn.tiny {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+.mo .mo-btn.small {
+  min-height: 32px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+}
+.mo .mo-btn-lg {
+  min-height: 44px;
+  padding: 0 24px;
+  font-size: 15px;
+  border-radius: 10px;
+  letter-spacing: 0.02em;
+}
+.mo .mo-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.mo .mo-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--mo-ink-2);
+  transition: background 140ms ease, color 140ms ease;
+}
+.mo .mo-icon-btn:hover {
+  background: rgba(35, 33, 28, 0.06);
+  color: var(--mo-ink);
+}
+.mo .mo-icon-btn.tiny {
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+}
+.mo .mo-tag {
+  padding: 1px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--mo-accent-soft);
+  color: var(--mo-accent-ink);
+  font-size: 11px;
+  line-height: 1.6;
+  letter-spacing: 0.02em;
+}
+.mo .mo-tag.soft {
+  background: transparent;
+  border-color: var(--mo-line);
+  color: var(--mo-ink-2);
+}
+.mo .mo-tag.warn {
+  background: #f7e9d8;
+  color: #8a531f;
+}
+.mo .mo-card {
+  padding: 18px 20px;
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius);
+  background: var(--mo-paper-2);
+  box-shadow: var(--mo-shadow);
+}
+.mo .mo-card + .mo-card {
+  margin-top: 14px;
+}
+.mo .mo-card-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-bottom: 12px;
+}
+.mo .mo-card-title {
+  margin: 0;
+  font: 600 17px/1.35 var(--mo-serif);
+  letter-spacing: 0.02em;
+}
+.mo .mo-card-head .muted {
+  margin-right: auto;
+}
+.mo .mo-section-head {
+  align-items: baseline;
+  gap: 12px;
+  margin: 4px 0 16px;
+}
+.mo .mo-section-head h2 {
+  font: 700 26px/1.2 var(--mo-serif);
+}
+.mo .mo-section-head h3 {
+  font: 600 18px/1.3 var(--mo-serif);
+}
+
+/* ---------- 工具栏 / 输入 ---------- */
+.mo .mo-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+}
+.mo .mo-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--mo-line-strong);
+  border-radius: var(--mo-radius-sm);
+  background: var(--mo-paper-2);
+  color: var(--mo-ink-3);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.mo .mo-field:focus-within {
+  border-color: var(--mo-accent);
+  box-shadow: 0 0 0 3px rgba(53, 99, 76, 0.12);
+}
+.mo .mo-field input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--mo-ink);
+  font: inherit;
+  font-size: 13.5px;
+  padding: 7px 0;
+}
+.mo .mo-field-search {
+  flex: 1 1 220px;
+  max-width: 320px;
+}
+.mo .mo-select,
+.mo .mo-input {
+  min-height: 36px;
+  padding: 6px 30px 6px 11px;
+  border: 1px solid var(--mo-line-strong);
+  border-radius: var(--mo-radius-sm);
+  background-color: var(--mo-paper-2);
+  color: var(--mo-ink);
+  font: inherit;
+  font-size: 13px;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--mo-ink-3) 50%),
+    linear-gradient(135deg, var(--mo-ink-3) 50%, transparent 50%);
+  background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+.mo .mo-input {
+  padding-right: 11px;
+  background-image: none;
+}
+.mo .mo-select.small {
+  min-height: 32px;
+  font-size: 12.5px;
+}
+.mo .mo-select:focus-visible,
+.mo .mo-input:focus-visible,
+.mo .mo-field input:focus-visible {
+  outline: 2px solid var(--mo-accent);
+  outline-offset: 1px;
+}
+.mo .mo-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--mo-ink-2);
+  white-space: nowrap;
+}
+.mo .mo-switch input {
+  accent-color: var(--mo-accent);
+}
+.mo .mo-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+.mo .mo-chips button,
+.mo .mo-chip {
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 1px solid var(--mo-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mo-ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+.mo .mo-chips button:hover {
+  border-color: var(--mo-accent);
+  color: var(--mo-accent-ink);
+}
+.mo .mo-chips button.on {
+  border-color: var(--mo-accent);
+  background: var(--mo-accent);
+  color: #f8f4e7;
+}
+.mo .mo-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  margin: 0 0 16px;
+  border: 1px solid var(--mo-line);
+  border-radius: 999px;
+  background: var(--mo-paper-3);
+}
+.mo .mo-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mo-ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.mo .mo-tabs button.on {
+  background: var(--mo-paper-2);
+  color: var(--mo-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(35, 33, 28, 0.12);
+}
+.mo .mo-tab-count {
+  font: 500 10.5px/1 var(--mo-mono);
+  color: var(--mo-ink-3);
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: rgba(35, 33, 28, 0.06);
+}
+
+/* ---------- 折叠区 ---------- */
+.mo .mo-fold {
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius);
+  background: var(--mo-paper-2);
+  box-shadow: none;
+  overflow: visible;
+}
+.mo .mo-fold + .mo-fold {
+  margin-top: 10px;
+}
+.mo .mo-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--mo-ink);
+  font-size: 13.5px;
+}
+.mo .mo-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.mo .mo-fold > summary:hover {
+  background: rgba(53, 99, 76, 0.05);
+  border-radius: inherit;
+}
+.mo .mo-fold[open] > summary {
+  border-bottom: 1px solid var(--mo-line);
+}
+.mo .mo-fold-title {
+  font: 600 15px/1.4 var(--mo-serif);
+}
+.mo .mo-fold-hint {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mo .mo-fold-chevron {
+  transition: transform 160ms ease;
+  color: var(--mo-ink-3);
+}
+.mo .mo-fold[open] .mo-fold-chevron {
+  transform: rotate(180deg);
+}
+.mo .mo-fold > :not(summary) {
+  margin-left: 18px;
+  margin-right: 18px;
+}
+.mo .mo-fold > :not(summary):first-of-type {
+  margin-top: 12px;
+}
+.mo .mo-fold > :not(summary):last-child {
+  margin-bottom: 16px;
+}
+.mo details.mo-download.mo-fold {
+  margin: 10px 0;
+}
+.mo .mo-intro-box {
+  margin: 14px 0 18px;
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius);
+  background: var(--mo-paper-2);
+}
+.mo .mo-intro-box > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 11px 18px;
+  cursor: pointer;
+  list-style: none;
+  font: 600 15px/1.4 var(--mo-serif);
+}
+.mo .mo-intro-box > summary::-webkit-details-marker {
+  display: none;
+}
+.mo .mo-intro-box .mo-intro {
+  margin: 0 18px 16px;
+  color: var(--mo-ink-2);
+  font-size: 13.5px;
+  line-height: 1.85;
+}
+.mo .mo-more-actions {
+  position: relative;
+}
+.mo .mo-more-actions > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.mo .mo-more-actions > summary::-webkit-details-marker {
+  display: none;
+}
+.mo .mo-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  min-width: 176px;
+  padding: 6px;
+  border: 1px solid var(--mo-line);
+  border-radius: 12px;
+  background: var(--mo-paper-2);
+  box-shadow: 0 18px 40px -24px rgba(35, 33, 28, 0.5), 0 2px 8px -4px rgba(35, 33, 28, 0.2);
+}
+.mo .mo-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mo-ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.mo .mo-more-menu button:hover:not(:disabled) {
+  background: rgba(53, 99, 76, 0.08);
+}
+.mo .mo-more-menu button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---------- 书架 ---------- */
+.mo .mo-continue {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  padding: 16px 20px;
+  margin: 0 0 18px;
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius);
+  background:
+    radial-gradient(120% 160% at 100% 0%, rgba(53, 99, 76, 0.1) 0%, transparent 58%),
+    var(--mo-paper-2);
+  box-shadow: var(--mo-shadow);
+}
+.mo .mo-continue-cover {
+  width: 58px;
+  height: 78px;
+  flex: none;
+  border-radius: 5px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  color: rgba(255, 251, 240, 0.92);
+  font: 700 22px/1 var(--mo-serif);
+  box-shadow: 0 6px 16px -8px rgba(35, 33, 28, 0.5);
+}
+.mo .mo-continue-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mo .mo-continue-body .mo-kicker {
+  font-size: 9.5px;
+  color: var(--mo-ink-3);
+}
+.mo .mo-continue-body h3 {
+  margin: 0;
+  font: 600 19px/1.3 var(--mo-serif);
+}
+.mo .mo-continue-meta {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--mo-ink-2);
+}
+.mo .mo-continue-bar {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--mo-line);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.mo .mo-continue-bar > i,
+.mo .mo-continue-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--mo-accent);
+}
+.mo .mo-continue-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.mo .mo-continue .mo-btn {
+  flex: none;
+}
+.mo .mo-shelf-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px;
+  margin: 0 0 12px;
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius);
+  background: var(--mo-paper-2);
+}
+.mo .mo-viewtoggle {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--mo-line);
+  border-radius: 8px;
+  background: var(--mo-paper-3);
+  margin-left: auto;
+}
+.mo .mo-viewtoggle button {
+  min-height: 30px;
+  min-width: 34px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mo-ink-3);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.mo .mo-viewtoggle button.on {
+  background: var(--mo-paper-2);
+  color: var(--mo-ink);
+  box-shadow: 0 1px 2px rgba(35, 33, 28, 0.14);
+}
+.mo .mo-batchbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin: 0 0 12px;
+  border: 1px dashed var(--mo-line-strong);
+  border-radius: var(--mo-radius-sm);
+  background: rgba(53, 99, 76, 0.05);
+}
+.mo .mo-batchbar-count {
+  font: 600 12.5px/1 var(--mo-sans);
+  color: var(--mo-accent-ink);
+  padding-right: 4px;
+}
+.mo .mo-shelf-groups button {
+  font-size: 12.5px;
+}
+.mo .mo-shelf {
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 26px 20px;
+  margin-top: 4px;
+}
+.mo .mo-cover-card {
+  background: transparent;
+  border: 0;
+  text-align: left;
+  padding: 0;
+}
+.mo .mo-cover {
+  border-radius: 6px;
+  box-shadow: 0 10px 22px -14px rgba(35, 33, 28, 0.55), 0 2px 6px -4px rgba(35, 33, 28, 0.3);
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+.mo .mo-cover-card:hover .mo-cover {
+  transform: translateY(-3px);
+  box-shadow: 0 16px 30px -16px rgba(35, 33, 28, 0.58), 0 4px 10px -6px rgba(35, 33, 28, 0.3);
+}
+.mo .mo-cover-name {
+  font: 600 14px/1.45 var(--mo-sans);
+  margin-top: 9px;
+  color: var(--mo-ink);
+}
+.mo .mo-cover-meta {
+  font-size: 12px;
+  color: var(--mo-ink-3);
+  margin-top: 1px;
+}
+.mo .mo-cover-progress {
+  margin-top: 7px;
+}
+.mo .mo-shelf-toolbox {
+  margin-top: 22px !important;
+}
+.mo .mo-shelf-toolbox .mo-shelf-transfer {
+  border: 0;
+  padding: 0;
+  margin: 6px 0 10px;
+  background: transparent;
+}
+.mo .mo-import-more {
+  border-top: 1px dashed var(--mo-line) !important;
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.mo .mo-shelf-toolbox details {
+  margin: 8px 0;
+}
+.mo .mo-shelf-toolbox > details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--mo-ink-2);
+  padding: 4px 0;
+}
+
+/* ---------- 搜索 ---------- */
+.mo .mo-search-hero {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 10px 10px 16px;
+  margin: 0 0 14px;
+  border: 1px solid var(--mo-line-strong);
+  border-radius: 16px;
+  background: var(--mo-paper-2);
+  box-shadow: var(--mo-shadow);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.mo .mo-search-hero:focus-within {
+  border-color: var(--mo-accent);
+  box-shadow: 0 0 0 3px rgba(53, 99, 76, 0.12), var(--mo-shadow);
+}
+.mo .mo-search-big {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mo .mo-search-big .mo-i {
+  width: 18px;
+  height: 18px;
+  color: var(--mo-ink-3);
+}
+.mo .mo-search-big input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font: 400 17px/1.5 var(--mo-sans);
+  color: var(--mo-ink);
+  padding: 8px 0;
+}
+.mo .mo-search-big input::placeholder {
+  color: var(--mo-ink-3);
+}
+.mo .mo-search-options {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+}
+.mo .mo-search-landing {
+  display: grid;
+  gap: 12px;
+  padding: 28px 24px;
+  border: 1px dashed var(--mo-line-strong);
+  border-radius: var(--mo-radius);
+  background: rgba(255, 253, 246, 0.6);
+  text-align: center;
+  justify-items: center;
+}
+.mo .mo-search-landing h3 {
+  margin: 0;
+  font: 600 17px/1.4 var(--mo-serif);
+}
+.mo .mo-search-landing p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 13px;
+  color: var(--mo-ink-2);
+}
+.mo .mo-search-landing .mo-row {
+  justify-content: center;
+}
+.mo .mo-search-history {
+  margin: 4px 0 18px;
+}
+.mo .mo-results-block {
+  margin-top: 6px;
+}
+.mo .mo-result-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 8px 0 10px;
+}
+.mo .mo-result-head h3 {
+  margin: 0;
+  font: 600 17px/1.4 var(--mo-serif);
+}
+.mo .mo-result-head .muted {
+  margin-left: auto;
+}
+.mo .mo-results {
+  border-top: 1px solid var(--mo-line);
+}
+.mo .mo-result {
+  padding: 12px 6px;
+  border-bottom: 1px solid var(--mo-line);
+  transition: background 120ms ease;
+}
+.mo .mo-result:hover {
+  background: rgba(53, 99, 76, 0.04);
+}
+.mo .mo-results-block .mo-btn.primary {
+  margin-top: 12px;
+}
+.mo .mo-search-pp {
+  font-size: 12px;
+  color: var(--mo-ink-3);
+}
+
+/* ---------- 发现 ---------- */
+.mo .mo-explore-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 18px;
+}
+.mo .mo-explore-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+.mo .mo-explore-section {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: block;
+}
+.mo .mo-source-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 14px;
+}
+.mo .mo-explore-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 26px 0 12px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--mo-line);
+}
+.mo .mo-explore-section:first-of-type .mo-explore-section-head {
+  margin-top: 6px;
+}
+.mo .mo-explore-section-head h3 {
+  margin: 0;
+  font: 600 17px/1.3 var(--mo-serif);
+  letter-spacing: 0.04em;
+}
+.mo .mo-explore-section-head .muted {
+  margin: 0;
+  font-size: 12px;
+}
+.mo .mo-explore-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius);
+  background: var(--mo-paper-2);
+  box-shadow: var(--mo-shadow);
+}
+.mo .mo-explore-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+}
+.mo .mo-explore-head h4 {
+  margin: 0;
+  font: 600 16px/1.35 var(--mo-serif);
+  letter-spacing: 0.02em;
+}
+.mo .mo-explore-head .muted {
+  margin: 3px 0 0;
+  font-size: 12px;
+}
+.mo .mo-explore-count {
+  margin-left: auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--mo-paper-3);
+  color: var(--mo-ink-3);
+  font: 500 11.5px/1.5 var(--mo-sans);
+}
+.mo .mo-explore-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+.mo .mo-explore-chips button {
+  min-height: 30px;
+  padding: 4px 11px;
+  border: 1px solid var(--mo-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mo-ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+.mo .mo-explore-chips button:hover {
+  border-color: var(--mo-accent);
+  color: var(--mo-accent-ink);
+  background: rgba(53, 99, 76, 0.06);
+}
+.mo .mo-explore-chips button.on {
+  border-color: var(--mo-accent);
+  background: var(--mo-accent);
+  color: #f8f4e7;
+}
+.mo .mo-explore-chips .mo-explore-toggle {
+  border-style: dashed;
+  color: var(--mo-ink-3);
+}
+.mo .mo-explore-result {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--mo-line);
+}
+
+/* ---------- 详情 ---------- */
+.mo .mo-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 10px;
+  padding: 4px 10px 4px 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mo-ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.mo .mo-back:hover {
+  background: rgba(35, 33, 28, 0.06);
+  color: var(--mo-ink);
+}
+.mo .mo-hero {
+  gap: 26px;
+  margin: 4px 0 18px;
+  padding: 20px;
+  border: 1px solid var(--mo-line);
+  border-radius: 18px;
+  background:
+    radial-gradient(130% 180% at 100% 0%, rgba(53, 99, 76, 0.09) 0%, transparent 55%),
+    var(--mo-paper-2);
+}
+.mo .mo-hero-cover {
+  width: 132px;
+  height: 178px;
+  border-radius: 7px;
+  box-shadow: 0 18px 34px -22px rgba(35, 33, 28, 0.7), 0 3px 8px -5px rgba(35, 33, 28, 0.35);
+}
+.mo .mo-hero-main {
+  gap: 6px;
+}
+.mo .mo-hero-main h2 {
+  font: 700 30px/1.22 var(--mo-serif);
+  letter-spacing: 0.02em;
+}
+.mo .mo-hero-main p {
+  font-size: 13px;
+  color: var(--mo-ink-2);
+}
+.mo .mo-hero-actions {
+  gap: 8px;
+  margin-top: 14px;
+  align-items: center;
+}
+.mo .mo-hero-actions .muted {
+  margin-left: 4px;
+}
+.mo .mo-download {
+  padding: 0;
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius);
+  background: var(--mo-paper-2);
+  margin: 10px 0;
+}
+.mo .mo-download .mo-download-head {
+  padding: 12px 18px;
+  margin: 0;
+}
+.mo .mo-download .mo-download-summary {
+  padding: 0 18px;
+}
+.mo .mo-download .mo-download-actions {
+  padding: 0 18px;
+}
+.mo .mo-download .mo-download-bar {
+  margin: 0 18px 14px;
+}
+.mo .mo-download-progress {
+  padding: 0 18px 14px;
+}
+.mo .mo-toc-block {
+  margin-top: 18px;
+  padding: 18px 20px;
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius);
+  background: var(--mo-paper-2);
+}
+.mo .mo-toc {
+  max-height: min(56vh, 520px);
+  overflow: auto;
+}
+.mo .mo-toc-item {
+  padding: 8px 10px;
+  border-radius: 7px;
+}
+.mo .mo-toc-item:hover {
+  background: rgba(53, 99, 76, 0.06);
+}
+.mo .mo-toc-item.on {
+  background: var(--mo-accent-soft);
+  color: var(--mo-accent-ink);
+  font-weight: 600;
+}
+
+/* ---------- 书源 ---------- */
+.mo .mo-source-list-card {
+  padding: 0;
+  overflow: hidden;
+}
+.mo .mo-source-list-card .mo-card-head {
+  padding: 16px 20px 10px;
+  margin: 0;
+}
+.mo .mo-source-list-card .mo-toolbar {
+  padding: 0 20px;
+  margin-bottom: 10px;
+}
+.mo .mo-source-list-card .mo-batchbar {
+  margin: 0 20px 10px;
+}
+.mo .mo-filter-more {
+  position: relative;
+}
+.mo .mo-filter-more > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.mo .mo-filter-more > summary::-webkit-details-marker {
+  display: none;
+}
+.mo .mo-filter-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  min-width: 220px;
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--mo-line);
+  border-radius: 12px;
+  background: var(--mo-paper-2);
+  box-shadow: 0 18px 40px -24px rgba(35, 33, 28, 0.5), 0 2px 8px -4px rgba(35, 33, 28, 0.2);
+}
+.mo .mo-source-main,
+.mo .mo-sources {
+  border-top: 1px solid var(--mo-line);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mo .mo-sources li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--mo-line);
+  min-height: 52px;
+  transition: background 120ms ease;
+}
+.mo .mo-sources li:hover {
+  background: rgba(53, 99, 76, 0.035);
+}
+.mo .mo-sources li .mo-url {
+  flex: 1;
+  min-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--mo-ink-3);
+  font-family: var(--mo-mono);
+}
+.mo .mo-source-avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 9px;
+  background: var(--mo-accent-soft);
+  color: var(--mo-accent-ink);
+  font: 600 13px/1 var(--mo-serif);
+}
+.mo .mo-source-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mo-ink);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
+.mo .mo-source-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0.85;
+  transition: opacity 120ms ease;
+}
+.mo .mo-source-actions .mo-icon-btn {
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+}
+.mo .mo-source-actions .mo-icon-btn .mo-i {
+  width: 15px;
+  height: 15px;
+}
+.mo .mo-source-actions .mo-icon-btn {
+  color: var(--mo-ink-2);
+}
+.mo .mo-source-actions .mo-icon-btn:hover {
+  color: var(--mo-ink);
+  background: var(--mo-paper-3);
+}
+.mo .mo-source-actions .mo-icon-btn.danger:hover {
+  color: var(--mo-danger);
+  background: rgba(164, 64, 47, 0.1);
+}
+.mo .mo-sources li:hover .mo-source-actions,
+.mo .mo-sources li:focus-within .mo-source-actions {
+  opacity: 1;
+}
+.mo .mo-source-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  border-top: 1px solid var(--mo-line);
+  background: rgba(53, 99, 76, 0.03);
+}
+.mo .mo-source-foot .mo-btn {
+  margin-left: auto;
+}
+.mo .mo-source-check-report,
+.mo .mo-check-report {
+  margin: 10px 20px;
+  padding: 10px 14px;
+  border: 1px solid var(--mo-line);
+  border-radius: 10px;
+  background: var(--mo-paper-3);
+  font-size: 12.5px;
+}
+.mo .mo-check-report p {
+  margin: 0 0 4px;
+}
+.mo .mo-check-report ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--mo-ink-2);
+}
+.mo .mo-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 14px;
+  border-top: 1px solid var(--mo-line);
+}
+.mo .mo-dict-list {
+  border-top: 1px solid var(--mo-line);
+}
+.mo .mo-dict-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--mo-line);
+}
+
+/* ---------- 订阅 ---------- */
+.mo .mo-rss-pane .mo-page-head {
+  margin-bottom: 14px;
+}
+.mo .mo-rss-groups {
+  margin-bottom: 12px;
+}
+.mo .mo-rss-toolbar {
+  margin-bottom: 14px;
+}
+.mo .mo-rss-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.mo .mo-rss-side {
+  padding: 0;
+  overflow: hidden;
+  position: sticky;
+  top: 12px;
+}
+.mo .mo-rss-side .mo-card-head {
+  padding: 14px 16px 10px;
+  margin: 0;
+}
+.mo .mo-rss-sources {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(62vh, 560px);
+  overflow: auto;
+}
+.mo .mo-rss-sources li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 4px 12px;
+  border-top: 1px solid var(--mo-line);
+}
+.mo .mo-rss-sources li.on {
+  background: var(--mo-accent-soft);
+}
+.mo .mo-rss-sources li.off {
+  opacity: 0.55;
+}
+.mo .mo-rss-source-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  padding: 7px 4px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--mo-ink);
+}
+.mo .mo-rss-source-mark {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--mo-paper-3);
+  color: var(--mo-accent-ink);
+  font: 600 12px/1 var(--mo-serif);
+}
+.mo .mo-rss-sources li.on .mo-rss-source-mark {
+  background: var(--mo-accent);
+  color: #f8f4e7;
+}
+.mo .mo-rss-source-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.mo .mo-rss-source-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mo .mo-rss-source-meta {
+  font-size: 11px;
+  color: var(--mo-ink-3);
+}
+.mo .mo-rss-source-actions {
+  display: flex;
+  gap: 0;
+  opacity: 0.4;
+}
+.mo .mo-rss-sources li:hover .mo-rss-source-actions {
+  opacity: 1;
+}
+.mo .mo-unread {
+  min-width: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--mo-accent);
+  color: #f8f4e7;
+  font: 600 10.5px/1.7 var(--mo-mono);
+  text-align: center;
+}
+.mo .mo-rss-main {
+  min-height: 320px;
+}
+.mo .mo-rss-main .mo-card-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--mo-line);
+}
+.mo .mo-rss-articles-head {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+.mo .mo-rss-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 420px;
+  padding: 40px 24px;
+  text-align: center;
+  color: var(--mo-ink-3);
+}
+.mo .mo-rss-placeholder .mo-i {
+  width: 28px;
+  height: 28px;
+  color: var(--mo-line-strong);
+}
+.mo .mo-rss-source-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.mo .mo-rss-source-actions .mo-icon-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  opacity: 0.7;
+}
+.mo .mo-rss-source-actions .mo-icon-btn:hover {
+  opacity: 1;
+}
+.mo .mo-rss-source-actions .mo-icon-btn .mo-i {
+  width: 14px;
+  height: 14px;
+}
+.mo .mo-rss-placeholder h3 {
+  margin: 4px 0 0;
+  font: 600 16px/1.4 var(--mo-serif);
+  color: var(--mo-ink-2);
+}
+.mo .mo-rss-placeholder p {
+  margin: 0;
+}
+.mo .mo-articles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.mo .mo-articles li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 11px 2px;
+  border-bottom: 1px solid var(--mo-line);
+}
+.mo .mo-articles li.read {
+  opacity: 0.62;
+}
+.mo .mo-article-title {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: 500 14px/1.55 var(--mo-sans);
+  color: var(--mo-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.mo .mo-articles li.read .mo-article-title {
+  color: var(--mo-ink-2);
+}
+.mo .mo-star {
+  border: 0;
+  background: transparent;
+  color: var(--mo-line-strong);
+  font-size: 15px;
+  line-height: 1.5;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.mo .mo-star.on {
+  color: #b4802f;
+}
+.mo .mo-rss-group-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+.mo .mo-rss-group-row input {
+  flex: 1;
+}
+
+/* ---------- 我的 ---------- */
+.mo .mo-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.mo .mo-stat-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 18px;
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius);
+  background: var(--mo-paper-2);
+  box-shadow: var(--mo-shadow);
+}
+.mo .mo-stat-label {
+  font: 600 10.5px/1 var(--mo-sans);
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--mo-ink-3);
+}
+.mo .mo-stat-value {
+  font: 700 26px/1.15 var(--mo-serif);
+  letter-spacing: 0.01em;
+  color: var(--mo-ink);
+}
+.mo .mo-stat-hint {
+  font-size: 11.5px;
+  color: var(--mo-ink-3);
+}
+.mo .mo-profile-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: 14px;
+  align-items: start;
+  margin-bottom: 14px;
+}
+.mo .mo-profile-grid > .mo-card {
+  margin: 0;
+}
+.mo .mo-bars {
+  gap: 6px;
+  padding: 6px 0 0;
+}
+.mo .mo-bars .mo-bar-track {
+  flex: 0 0 96px;
+  width: 100%;
+  max-width: 34px;
+  height: 96px;
+  border-radius: 5px;
+  background: var(--mo-paper-3);
+  overflow: hidden;
+}
+.mo .mo-bar {
+  background: linear-gradient(180deg, #3f7159, #2f5a45);
+  border-radius: 5px;
+}
+.mo .mo-bar-value {
+  font-size: 10.5px;
+  color: var(--mo-ink-3);
+  font-family: var(--mo-mono);
+}
+.mo .mo-bar-label {
+  font-size: 11px;
+  color: var(--mo-ink-3);
+}
+.mo .mo-rank {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  counter-reset: rank;
+}
+.mo .mo-rank-item {
+  padding: 10px 0;
+  border-top: 1px solid var(--mo-line);
+  counter-increment: rank;
+}
+.mo .mo-rank-item:first-child {
+  border-top: 0;
+}
+.mo .mo-rank-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  justify-content: space-between;
+}
+.mo .mo-rank-name {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+.mo .mo-rank-name::before {
+  content: counter(rank, decimal-leading-zero);
+  margin-right: 8px;
+  font: 500 11px/1 var(--mo-mono);
+  color: var(--mo-ink-3);
+}
+.mo .mo-rank-head strong {
+  font-family: var(--mo-mono);
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--mo-accent-ink);
+}
+.mo .mo-rank-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--mo-ink-3);
+  margin-top: 2px;
+  padding-left: 26px;
+}
+.mo .mo-rank-more {
+  display: block;
+  margin: 12px auto 0;
+}
+.mo .mo-quiet-card {
+  margin-top: 18px !important;
+  background: transparent;
+  box-shadow: none;
+  border-style: dashed;
+}
+.mo .mo-about {
+  font-family: var(--mo-mono);
+  font-size: 11px;
+  color: var(--mo-ink-3);
+}
+
+/* ---------- 存储 ---------- */
+.mo .mo-storage-card .mo-storage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.mo .mo-storage-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 14px 16px;
+  border: 1px solid var(--mo-line);
+  border-radius: var(--mo-radius-sm);
+  background: var(--mo-paper);
+}
+.mo .mo-storage-label {
+  font: 600 10.5px/1 var(--mo-sans);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--mo-ink-3);
+}
+.mo .mo-storage-value {
+  font: 600 21px/1.2 var(--mo-serif);
+}
+.mo .mo-storage-bar {
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mo-line);
+  overflow: hidden;
+}
+.mo .mo-storage-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--mo-accent);
+}
+.mo .mo-storage-book {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 0;
+  border-top: 1px solid var(--mo-line);
+}
+.mo .mo-storage-name {
+  flex: 1;
+  min-width: 120px;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 弹层 ---------- */
+.mo .mo-sheet-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(30, 27, 21, 0.42);
+  backdrop-filter: blur(2px);
+}
+.mo .mo-sheet {
+  width: min(560px, 100%);
+  max-height: min(82vh, 760px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px 24px var(--mo-sheet-pad-bottom);
+  border: 1px solid var(--mo-line);
+  border-radius: 18px;
+  background: var(--mo-paper-2);
+  box-shadow: 0 40px 80px -40px rgba(20, 18, 13, 0.7);
+  overflow: auto;
+}
+.mo .mo-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 2px;
+}
+.mo .mo-sheet-head h3,
+.mo .mo-sheet-head strong {
+  font: 600 19px/1.35 var(--mo-serif);
+}
+.mo .mo-sheet textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 11px 13px;
+  border: 1px solid var(--mo-line-strong);
+  border-radius: var(--mo-radius-sm);
+  background: var(--mo-paper);
+  color: var(--mo-ink);
+  font: 13px/1.7 var(--mo-mono);
+  resize: vertical;
+}
+.mo .mo-sheet input[type='text'],
+.mo .mo-sheet input[type='password'],
+.mo .mo-sheet input[type='search'],
+.mo .mo-sheet input:not([type]) {
+  min-height: 36px;
+  padding: 6px 11px;
+  border: 1px solid var(--mo-line-strong);
+  border-radius: var(--mo-radius-sm);
+  background: var(--mo-paper-2);
+  color: var(--mo-ink);
+  font: inherit;
+  font-size: 13.5px;
+}
+.mo .mo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mo .mo-file {
+  position: relative;
+  display: inline-flex;
+}
+.mo .mo-file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* ---------- 空态 ---------- */
+.mo .mo-state {
+  padding: 40px 20px 34px;
+}
+.mo .mo-state-glyph {
+  width: 54px;
+  height: 54px;
+  border: 1px dashed var(--mo-line-strong);
+  font: 22px/1 var(--mo-serif);
+  color: var(--mo-ink-3);
+}
+.mo .mo-state-title {
+  font: 600 17px/1.4 var(--mo-serif);
+}
+.mo .mo-state.error {
+  background: #fdf6ee;
+  border-color: #e7cdb2;
+}
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 900px) {
+  .mo .mo-explore-grid {
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  }
+  .mo .mo-rss-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mo .mo-rss-side {
+    position: static;
+  }
+  .mo .mo-rss-sources {
+    max-height: 260px;
+  }
+  .mo .mo-profile-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mo .mo-bars .mo-bar-track {
+    flex-basis: 72px;
+    height: 72px;
+  }
+}
+@media (max-width: 720px) {
+  .mo .mo-pane {
+    padding: 18px 16px 56px;
+  }
+  .mo header.mo-head {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 14px;
+  }
+  .mo .mo-brand-text {
+    display: none;
+  }
+  .mo .mo-head-side {
+    margin-left: auto;
+  }
+  .mo .mo-head-side .mo-version,
+  .mo .mo-head-side .mo-status {
+    display: none;
+  }
+  .mo .mo-nav {
+    order: 3;
+    flex: 1 1 100%;
+    gap: 2px;
+    overflow: visible;
+    padding: 2px;
+    border: 1px solid var(--mo-line);
+    border-radius: 999px;
+    background: var(--mo-paper-2);
+  }
+  .mo .mo-nav button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 8px 0;
+    font-size: 12.5px;
+    text-align: center;
+    border-radius: 999px;
+  }
+  .mo .mo-page-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .mo .mo-page-title h2 {
+    font-size: 25px;
+  }
+  .mo .mo-page-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .mo .mo-continue {
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 14px;
+  }
+  .mo .mo-continue-cover {
+    width: 50px;
+    height: 68px;
+  }
+  .mo .mo-continue-body {
+    flex: 1 1 calc(100% - 62px);
+  }
+  .mo .mo-continue-body h3 {
+    font-size: 17px;
+  }
+  .mo .mo-continue .mo-btn {
+    flex: 1 1 100%;
+    width: auto;
+    min-height: 44px;
+  }
+  .mo .mo-shelf-bar {
+    gap: 6px;
+  }
+  .mo .mo-field-search {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .mo .mo-shelf {
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 20px 14px;
+  }
+  .mo .mo-stat-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mo .mo-storage-card .mo-storage-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mo .mo-hero {
+    flex-direction: column;
+    gap: 16px;
+    padding: 16px;
+  }
+  .mo .mo-hero-cover {
+    width: 96px;
+    height: 130px;
+  }
+  .mo .mo-hero-actions .mo-btn {
+    flex: 1 1 auto;
+  }
+  .mo .mo-source-list-card .mo-card-head,
+  .mo .mo-source-list-card .mo-toolbar,
+  .mo .mo-source-list-card .mo-batchbar {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .mo .mo-sources li {
+    padding: 10px 14px;
+    flex-wrap: wrap;
+  }
+  .mo .mo-sources li .mo-url {
+    flex: 1 1 100%;
+    order: 5;
+  }
+  .mo .mo-source-foot {
+    padding: 12px 14px;
+  }
+  .mo .mo-sheet-mask {
+    padding: 0;
+    align-items: flex-end;
+  }
+  .mo .mo-sheet {
+    width: 100%;
+    max-height: 90vh;
+    border-radius: 18px 18px 0 0;
+  }
+  .mo .mo-search-hero {
+    padding: 6px 6px 6px 12px;
+  }
+  .mo .mo-search-big input {
+    font-size: 16px;
+  }
+  .mo .mo-explore-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 420px) {
+  .mo .mo-nav button {
+    padding: 7px 8px;
+    font-size: 12.5px;
+  }
+  .mo .mo-continue-meta {
+    display: none;
+  }
+  .mo .mo-shelf-bar {
+    gap: 6px;
+  }
+  .mo .mo-shelf-bar .mo-viewtoggle {
+    margin-left: 0;
+  }
+  .mo .mo-shelf-bar .mo-select-wrap {
+    flex: 0 1 auto;
+  }
+  .mo .mo-shelf-bar .mo-select-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 1 auto;
+  }
+  .mo .mo-shelf-bar .mo-select {
+    width: auto;
+    max-width: 92px;
+  }
+  .mo .mo-shelf-bar .mo-bar-text {
+    padding: 0 8px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mo *,
+  .mo *::before,
+  .mo *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 </style>
