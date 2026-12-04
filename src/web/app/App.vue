@@ -17976,10 +17976,23 @@ html.mo-reading button[aria-label="Open sidebar"] {
   .mo header.mo-head {
     flex-wrap: wrap;
     gap: 8px;
-    padding: 8px 14px;
+    padding: max(8px, env(safe-area-inset-top)) 14px 8px;
   }
-  .mo .mo-brand-text {
+  .mo .mo-brand {
+    gap: 8px;
+  }
+  .mo .mo-brand-en {
     display: none;
+  }
+  .mo .mo-brand-cn {
+    font-size: 16px;
+    letter-spacing: 0.1em;
+  }
+  .mo .mo-brand-mark {
+    width: 32px;
+    height: 32px;
+    font-size: 16px;
+    border-radius: 8px;
   }
   .mo .mo-head-side {
     margin-left: auto;
