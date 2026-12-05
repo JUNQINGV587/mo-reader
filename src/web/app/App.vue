@@ -18054,12 +18054,18 @@ html.mo-reading button[aria-label="Open sidebar"] {
     padding: 18px 16px 56px;
   }
   .mo header.mo-head {
+    position: relative;
     flex-wrap: nowrap;
+    justify-content: center;
     gap: 10px;
-    padding: max(8px, env(safe-area-inset-top)) 14px 8px calc(12px + var(--mo-host-lead, 0px));
+    min-height: 52px;
+    padding: max(8px, env(safe-area-inset-top)) 14px 8px;
   }
-  /* 窄屏把品牌压成一行字，导航沉到底部当标签栏，不再和宿主的侧栏按钮抢左上角。 */
+  /* 窄屏顶栏当标题栏用：品牌居中，右边刷新，左上角那块留给宿主的侧栏按钮。 */
   .mo .mo-brand {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
     display: flex;
     gap: 8px;
     align-items: center;
@@ -18073,9 +18079,9 @@ html.mo-reading button[aria-label="Open sidebar"] {
     display: none;
   }
   .mo .mo-brand-cn {
-    font-size: 17px;
+    font-size: 18px;
     line-height: 1;
-    letter-spacing: 0.1em;
+    letter-spacing: 0.12em;
   }
   .mo .mo-head-side {
     margin-left: auto;
