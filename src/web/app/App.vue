@@ -8678,8 +8678,18 @@ function syncHostInset() {
     root.style.setProperty('--mo-host-inset', '0px')
     return
   }
-  const inset = Math.max(0, Math.round(host.getBoundingClientRect().top))
+  const hostRect = host.getBoundingClientRect()
+  const inset = Math.max(0, Math.round(hostRect.top))
   root.style.setProperty('--mo-host-inset', `${inset}px`)
+  // 窄屏时宿主会在面板左上角浮一个「打开侧栏」按钮，压在品牌区上：
+  // 量出它占掉的多宽，顶栏左侧让出这段，桌面展开侧栏时算出来是 0。
+  const seat = document.querySelector('[data-sidebar-opener]')
+  const seatRect = seat?.getBoundingClientRect()
+  const lead =
+    seatRect && seatRect.width > 0 && seatRect.top - hostRect.top < 64
+      ? Math.max(0, Math.round(seatRect.right - hostRect.left) + 10)
+      : 0
+  root.style.setProperty('--mo-host-lead', `${lead}px`)
   // 阅读页里宿主那个悬浮「打开侧栏」按钮会压在正文开头，
   // 阅读时用 html.mo-reading 把它收起来，退出阅读自动恢复，正文因此可以顶到最上。
   root.classList.toggle('mo-reading', view.value === 'reader')
@@ -16205,7 +16215,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   display: flex;
   align-items: center;
   gap: 18px;
-  padding: 10px 20px;
+  padding: 10px 20px 10px calc(20px + var(--mo-host-lead, 0px));
   border-bottom: 1px solid var(--mo-line);
   background: linear-gradient(180deg, #fbf8f1 0%, #f6f2e8 100%);
   position: relative;
@@ -18031,7 +18041,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   .mo header.mo-head {
     flex-wrap: wrap;
     gap: 8px;
-    padding: max(8px, env(safe-area-inset-top)) 14px 8px;
+    padding: max(8px, env(safe-area-inset-top)) 14px 8px calc(14px + var(--mo-host-lead, 0px));
   }
   .mo .mo-brand {
     gap: 10px;
