@@ -165,15 +165,15 @@ function plainText(input?: string | null): string {
     .trim()
 }
 
-const view = ref<View>('home')
+const view = ref<View>('shelf')
 // 详情页沿用进入前的导航高亮（从书架进就亮书架，从搜索进就亮搜索）
-const navHome = ref('home')
+const navHome = ref('shelf')
 watch(view, (next) => {
   if (next !== 'detail' && next !== 'reader') navHome.value = next
 })
 const PAGE_TITLES: Record<View, string> = {
   home: '今日',
-  shelf: '书架',
+  shelf: '书库',
   search: '搜索',
   explore: '发现',
   sources: '书源',
@@ -374,6 +374,8 @@ const shelfBooks = ref<any[]>([])
 const shelfError = ref('')
 const shelfSort = ref<'recent' | 'name' | 'progress'>('recent')
 const shelfGroup = ref('')
+/** 书库分段：在读 / 未读 / 已读 / 全部。 */
+const shelfState = ref<'all' | 'reading' | 'unread' | 'done'>('all')
 const shelfGroupInput = ref('')
 const shelfQuery = ref('')
 const bookGroups = ref<any[]>([])
@@ -4173,6 +4175,14 @@ const shelfSkin = computed<ShelfSkin>(() => settings.value.shelfSkin)
 const shelfSortedBooks = computed(() => {
   let list = [...shelfBooks.value]
   if (shelfGroup.value) list = list.filter((book) => String(book.group ?? '') === shelfGroup.value)
+  if (shelfState.value !== 'all') {
+    list = list.filter((book) => {
+      const percent = shelfProgress(book)?.percent ?? 0
+      if (shelfState.value === 'reading') return Boolean(book.progress) && percent < 100
+      if (shelfState.value === 'done') return percent >= 100
+      return !book.progress
+    })
+  }
   const query = shelfQuery.value.trim().toLowerCase()
   if (query) {
     list = list.filter((book) =>
@@ -4200,6 +4210,24 @@ const continueBook = computed(() => {
     null
   )
 })
+const shelfStateCounts = computed(() => {
+  let reading = 0
+  let unread = 0
+  let done = 0
+  for (const book of shelfBooks.value) {
+    const percent = shelfProgress(book)?.percent ?? 0
+    if (percent >= 100) done += 1
+    else if (book.progress) reading += 1
+    else unread += 1
+  }
+  return { all: shelfBooks.value.length, reading, unread, done }
+})
+const shelfStateTabs = computed(() => [
+  { key: 'all', label: '全部', count: shelfStateCounts.value.all },
+  { key: 'reading', label: '在读', count: shelfStateCounts.value.reading },
+  { key: 'unread', label: '未读', count: shelfStateCounts.value.unread },
+  { key: 'done', label: '已读', count: shelfStateCounts.value.done },
+])
 const selectedBookCount = computed(() => selectedBookIds.value.size)
 
 function coverStyle(book: any) {
@@ -9216,8 +9244,7 @@ onMounted(async () => {
         </div>
 
         <nav class="mo-nav" aria-label="主要页面">
-          <button :class="{ on: navOn('home') }" data-testid="nav-home" @click="view = 'home'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-clock" /></svg><span class="mo-nav-label">首页</span></button>
-          <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="view = 'shelf'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书架</span></button>
+          <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="view = 'shelf'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书库</span></button>
           <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-compass" /></svg><span class="mo-nav-label">发现</span></button>
           <button :class="{ on: navOn('rss') }" data-testid="nav-rss" @click="view = 'rss'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-rss" /></svg><span class="mo-nav-label">订阅</span></button>
           <button :class="{ on: navOn('profile') }" data-testid="nav-profile" @click="view = 'profile'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-person" /></svg><span class="mo-nav-label">我的</span></button>
@@ -9348,7 +9375,7 @@ onMounted(async () => {
 
         <header class="mo-page-head">
           <div class="mo-page-title">
-            <h2>{{ shelfGroup || '全部藏书' }}</h2>
+            <h2>{{ shelfGroup || '书库' }}</h2>
             <p class="mo-page-sub">
               {{ shelfBooks.length }} 本
               <span v-if="shelfSelecting"> · 已选 {{ selectedBookCount }} 本</span>
@@ -9362,6 +9389,22 @@ onMounted(async () => {
             <button v-else class="mo-btn" @click="exitShelfSelect">退出管理</button>
           </div>
         </header>
+
+        <div class="mo-shelf-states" role="tablist" aria-label="按阅读状态筛选">
+          <button
+            v-for="tab in shelfStateTabs"
+            :key="tab.key"
+            type="button"
+            role="tab"
+            :aria-selected="shelfState === tab.key"
+            :class="{ on: shelfState === tab.key }"
+            :data-testid="`shelf-state-${tab.key}`"
+            @click="shelfState = tab.key as any"
+          >
+            {{ tab.label }}
+            <b>{{ tab.count }}</b>
+          </button>
+        </div>
 
         <div class="mo-shelf-bar">
           <label class="mo-field mo-field-search">
@@ -17515,6 +17558,49 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo .mo-continue .mo-btn {
   flex: none;
 }
+.mo .mo-shelf-states {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 4px;
+  border: 1px solid var(--mo-line);
+  border-radius: 999px;
+  background: var(--mo-paper-2);
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mo .mo-shelf-states::-webkit-scrollbar {
+  display: none;
+}
+.mo .mo-shelf-states button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mo-ink-2);
+  font: inherit;
+  font-size: 13.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mo .mo-shelf-states button b {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mo-ink-3);
+}
+.mo .mo-shelf-states button.on {
+  background: var(--mo-accent);
+  color: #fff;
+}
+.mo .mo-shelf-states button.on b {
+  color: rgba(255, 255, 255, 0.72);
+}
 .mo .mo-shelf-bar {
   display: flex;
   align-items: center;
@@ -17571,7 +17657,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   font-size: 12.5px;
 }
 .mo .mo-shelf {
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
   gap: 26px 20px;
   margin-top: 4px;
 }
