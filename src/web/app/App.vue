@@ -8699,6 +8699,14 @@ function syncHostInset() {
 // 进出阅读页都要重算：阅读时收起宿主悬浮按钮，退出时还回去。
 watch(view, () => syncHostInset(), { flush: 'post' })
 
+// 窄屏导航横向可滚：切页后把当前项滚回可见区，免得点到的标签跑到屏幕外。
+function scrollActiveNav(): void {
+  const active = document.querySelector('.mo-nav button.on') as HTMLElement | null
+  active?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+watch(view, () => nextTick(scrollActiveNav))
+
 // 宿主给插件包发了 immutable 缓存头，页面本身又可能被整页缓存：
 // 回到前台时比对一次线上包的 rev，发现换过就带着新参数整页刷新一次。
 const BUNDLE_REV = (() => {
@@ -8836,13 +8844,13 @@ onMounted(async () => {
         </div>
 
         <nav class="mo-nav" aria-label="主要页面">
-          <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="view = 'shelf'">书架</button>
-          <button :class="{ on: navOn('search') }" data-testid="nav-search" @click="view = 'search'">搜索</button>
-          <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore">发现</button>
-          <button :class="{ on: navOn('sources') }" data-testid="nav-sources" @click="view = 'sources'">书源</button>
-          <button :class="{ on: navOn('rss') }" data-testid="nav-rss" @click="view = 'rss'">订阅</button>
-          <button :class="{ on: navOn('profile') }" data-testid="nav-profile" @click="view = 'profile'">我的</button>
-          <button :class="{ on: navOn('storage') }" data-testid="nav-storage" @click="view = 'storage'">存储</button>
+          <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="view = 'shelf'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书架</span></button>
+          <button :class="{ on: navOn('search') }" data-testid="nav-search" @click="view = 'search'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-search" /></svg><span class="mo-nav-label">搜索</span></button>
+          <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-spark" /></svg><span class="mo-nav-label">发现</span></button>
+          <button :class="{ on: navOn('sources') }" data-testid="nav-sources" @click="view = 'sources'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-list" /></svg><span class="mo-nav-label">书源</span></button>
+          <button :class="{ on: navOn('rss') }" data-testid="nav-rss" @click="view = 'rss'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-rss" /></svg><span class="mo-nav-label">订阅</span></button>
+          <button :class="{ on: navOn('profile') }" data-testid="nav-profile" @click="view = 'profile'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-star" /></svg><span class="mo-nav-label">我的</span></button>
+          <button :class="{ on: navOn('storage') }" data-testid="nav-storage" @click="view = 'storage'"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-folder" /></svg><span class="mo-nav-label">存储</span></button>
         </nav>
 
         <div class="mo-head-side">
@@ -10689,7 +10697,7 @@ onMounted(async () => {
             <div v-else class="mo-rss-placeholder">
               <svg class="mo-i" aria-hidden="true"><use href="#mo-i-rss" /></svg>
               <h3>选一个订阅源</h3>
-              <p class="muted">点左边任意订阅源，文章会在这里按时间排开。</p>
+              <p class="muted">点任意订阅源，文章会按时间排在这里。</p>
             </div>
           </div>
         </div>
@@ -18012,6 +18020,13 @@ html.mo-reading button[aria-label="Open sidebar"] {
   border-color: #e7cdb2;
 }
 
+.mo .mo-nav-i {
+  display: none;
+}
+.mo .mo-nav-label {
+  display: inline;
+}
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 900px) {
   .mo .mo-explore-grid {
@@ -18039,52 +18054,88 @@ html.mo-reading button[aria-label="Open sidebar"] {
     padding: 18px 16px 56px;
   }
   .mo header.mo-head {
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: max(8px, env(safe-area-inset-top)) 14px 8px calc(14px + var(--mo-host-lead, 0px));
-  }
-  .mo .mo-brand {
+    flex-wrap: nowrap;
     gap: 10px;
+    padding: max(8px, env(safe-area-inset-top)) 14px 8px calc(12px + var(--mo-host-lead, 0px));
+  }
+  /* 窄屏把品牌压成一行字，导航沉到底部当标签栏，不再和宿主的侧栏按钮抢左上角。 */
+  .mo .mo-brand {
+    display: flex;
+    gap: 8px;
     align-items: center;
+    min-width: 0;
   }
-  .mo .mo-brand-mark {
-    display: none;
-  }
+  .mo .mo-brand-mark,
   .mo .mo-brand .mo-brand-icon {
-    display: block;
+    display: none;
   }
   .mo .mo-brand-en {
     display: none;
   }
   .mo .mo-brand-cn {
-    font-size: 19px;
+    font-size: 17px;
     line-height: 1;
     letter-spacing: 0.1em;
   }
   .mo .mo-head-side {
     margin-left: auto;
+    flex: none;
   }
   .mo .mo-head-side .mo-version,
   .mo .mo-head-side .mo-status {
     display: none;
   }
   .mo .mo-nav {
-    order: 3;
-    flex: 1 1 100%;
-    gap: 2px;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0;
+    padding: 5px 4px calc(5px + env(safe-area-inset-bottom));
     overflow: visible;
-    padding: 2px;
-    border: 1px solid var(--mo-line);
-    border-radius: 999px;
-    background: var(--mo-paper-2);
+    border: 0;
+    border-top: 1px solid var(--mo-line);
+    border-radius: 0;
+    background: rgba(251, 248, 241, 0.94);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 -10px 24px -18px rgba(35, 33, 28, 0.35);
+    mask-image: none;
+    -webkit-mask-image: none;
   }
   .mo .mo-nav button {
-    flex: 1 1 0;
-    min-width: 0;
-    padding: 8px 0;
-    font-size: 12.5px;
-    text-align: center;
-    border-radius: 999px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 48px;
+    padding: 3px 0 2px;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--mo-ink-2);
+    font-size: 11px;
+    line-height: 1;
+  }
+  .mo .mo-nav button.on {
+    background: transparent;
+    color: var(--mo-accent);
+    font-weight: 700;
+  }
+  .mo .mo-nav-i {
+    display: block;
+    width: 20px;
+    height: 20px;
+  }
+  .mo .mo-pane {
+    padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  }
+  .mo .mo-rss-placeholder {
+    min-height: 220px;
+    padding: 28px 18px;
   }
   .mo .mo-page-head {
     flex-direction: column;
@@ -18136,13 +18187,21 @@ html.mo-reading button[aria-label="Open sidebar"] {
     grid-template-columns: minmax(0, 1fr);
   }
   .mo .mo-hero {
-    flex-direction: column;
-    gap: 16px;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 14px;
     padding: 16px;
   }
   .mo .mo-hero-cover {
-    width: 96px;
-    height: 130px;
+    width: 92px;
+    height: 124px;
+  }
+  .mo .mo-hero-main {
+    min-width: 0;
+  }
+  .mo .mo-hero-main h2 {
+    font-size: 22px;
+    line-height: 1.25;
   }
   .mo .mo-hero-actions .mo-btn {
     flex: 1 1 auto;
