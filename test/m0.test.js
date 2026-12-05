@@ -171,9 +171,9 @@ test('client：bundle 可加载并注册 main 与 sidebar', async () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
   })
   const text = dom.window.document.body.textContent ?? ''
+  assert.match(text, /首页/)
   assert.match(text, /书架/)
-  assert.match(text, /书源/)
-  assert.match(text, /启用 1/)
+  assert.match(text, /书源1 个/)
   await act(async () => root.unmount())
   await dispose()
 })
