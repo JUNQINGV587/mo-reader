@@ -3895,6 +3895,7 @@ onUnmounted(() => {
   clearDialogInert()
   if (panelFocusTimer) clearTimeout(panelFocusTimer)
   document.removeEventListener('visibilitychange', onReaderVisibilityChange)
+  document.removeEventListener('visibilitychange', onBundleVisibility)
   window.speechSynthesis?.removeEventListener?.('voiceschanged', loadSpeechVoices)
   clearSpeechVoiceWait()
   stopSpeech()
@@ -8687,6 +8688,49 @@ function syncHostInset() {
 // 进出阅读页都要重算：阅读时收起宿主悬浮按钮，退出时还回去。
 watch(view, () => syncHostInset(), { flush: 'post' })
 
+// 宿主给插件包发了 immutable 缓存头，页面本身又可能被整页缓存：
+// 回到前台时比对一次线上包的 rev，发现换过就带着新参数整页刷新一次。
+const BUNDLE_REV = (() => {
+  try {
+    const hit = performance
+      .getEntriesByType('resource')
+      .map((entry) => entry.name)
+      .find((name) => name.includes('@local/mo-reader/client.js'))
+    const source = hit ?? [...document.querySelectorAll('link[href], script[src]')]
+      .map((el) => (el as HTMLLinkElement).href || (el as HTMLScriptElement).src || '')
+      .find((name) => name.includes('@local/mo-reader'))
+    return source ? (/[?&]rev=([a-f0-9]+)/.exec(source)?.[1] ?? '') : ''
+  } catch {
+    return ''
+  }
+})()
+let bundleCheckAt = 0
+
+/** 线上包换了 rev 就整页刷新；一分钟最多查一次，两分钟内最多刷一次，避免来回跳。 */
+async function checkBundleFreshness(): Promise<void> {
+  if (!BUNDLE_REV) return
+  const now = Date.now()
+  if (now - bundleCheckAt < 60_000) return
+  bundleCheckAt = now
+  try {
+    const response = await fetch(`${location.pathname}?mo_probe=${now}`, { cache: 'no-store' })
+    if (!response.ok) return
+    const html = await response.text()
+    const next = /@local\/mo-reader\/client\.js[^"']*?rev=([a-f0-9]+)/.exec(html)?.[1]
+    if (!next || next === BUNDLE_REV) return
+    const last = Number(sessionStorage.getItem('mo-reader-refreshed') || 0)
+    if (now - last < 120_000) return
+    sessionStorage.setItem('mo-reader-refreshed', String(now))
+    location.replace(`${location.pathname}?mo_refresh=${now}`)
+  } catch {
+    // 断网或宿主限制 fetch 时静默跳过
+  }
+}
+
+function onBundleVisibility(): void {
+  if (document.visibilityState === 'visible') void checkBundleFreshness()
+}
+
 onMounted(async () => {
   if (typeof window.matchMedia === 'function') {
     systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)')
@@ -8732,6 +8776,8 @@ onMounted(async () => {
   void loadReadingStats()
   syncReadingTimer()
   void loadRssSources()
+  setTimeout(() => void checkBundleFreshness(), 4000)
+  document.addEventListener('visibilitychange', onBundleVisibility)
 })
 </script>
 
