@@ -568,6 +568,7 @@ const bookOverrides = ref<Partial<ReaderSettings>>({})
 const bookOverridden = ref(false)
 /** 视口宽度，随 resize 更新，用于判断双栏是否放得下。 */
 const viewportWidth = ref(typeof window === 'undefined' ? 0 : window.innerWidth)
+const compactChrome = computed(() => viewportWidth.value > 0 && viewportWidth.value <= 720)
 const settingsError = ref('')
 /** 最近一次读取/保存后的基准值，用于算出「只提交改过的字段」。 */
 const settingsBaseline = ref<ReaderSettings>(defaultReaderSettings())
@@ -8816,8 +8817,8 @@ onMounted(async () => {
     <template v-if="view !== 'reader'">
       <header class="mo-head">
         <div class="mo-brand">
-          <span class="mo-brand-mark" aria-hidden="true">墨</span>
-          <svg class="mo-i mo-brand-icon" aria-hidden="true"><use href="#mo-i-book" /></svg>
+          <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
+          <svg v-if="compactChrome" class="mo-i mo-brand-icon" aria-hidden="true"><use href="#mo-i-book" /></svg>
           <span class="mo-brand-text">
             <span class="mo-brand-cn">墨读</span>
             <span class="mo-brand-en">MOREAD READER</span>
@@ -18033,7 +18034,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     padding: max(8px, env(safe-area-inset-top)) 14px 8px;
   }
   .mo .mo-brand {
-    gap: 8px;
+    gap: 10px;
     align-items: center;
   }
   .mo .mo-brand-mark {
