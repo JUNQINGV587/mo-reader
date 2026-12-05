@@ -17979,20 +17979,25 @@ html.mo-reading button[aria-label="Open sidebar"] {
     padding: max(8px, env(safe-area-inset-top)) 14px 8px;
   }
   .mo .mo-brand {
-    gap: 8px;
+    gap: 9px;
+  }
+  .mo .mo-brand::before {
+    content: "";
+    width: 3px;
+    height: 18px;
+    border-radius: 2px;
+    background: var(--mo-accent);
+  }
+  .mo .mo-brand-mark {
+    display: none;
   }
   .mo .mo-brand-en {
     display: none;
   }
   .mo .mo-brand-cn {
-    font-size: 16px;
-    letter-spacing: 0.1em;
-  }
-  .mo .mo-brand-mark {
-    width: 32px;
-    height: 32px;
-    font-size: 16px;
-    border-radius: 8px;
+    font-size: 20px;
+    line-height: 1;
+    letter-spacing: 0.14em;
   }
   .mo .mo-head-side {
     margin-left: auto;
