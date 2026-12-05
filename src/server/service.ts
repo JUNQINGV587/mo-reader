@@ -3129,7 +3129,14 @@ export class ReaderService extends TypertRemoteService {
     for (const [id, value] of this.requireDb().books.entries()) {
       const record = this.requireDb().readRecords.get(id)
       const download = counts.get(id) ?? { downloaded: 0, bytes: 0 }
-      books.push({ ...(value as Record<string, unknown>), progress: record ?? null, download })
+      // 书架只要进度与累计时长：会话明细与小时桶在「我的」统计里单独取，别让每本书都拖着一长串。
+      const progress = record
+        ? (() => {
+            const { sessions: _sessions, hourMs: _hourMs, ...rest } = record as Record<string, unknown>
+            return rest
+          })()
+        : null
+      books.push({ ...(value as Record<string, unknown>), progress, download })
     }
     books.sort((a, b) => {
       const left = String(a.lastReadAt ?? a.updatedAt ?? '')
@@ -3259,11 +3266,26 @@ export class ReaderService extends TypertRemoteService {
     const at = typeof args?.at === 'string' && !Number.isNaN(Date.parse(args.at))
       ? new Date(args.at)
       : new Date()
+    const hour = Number(args?.hour)
+    const sessionStart = Number(args?.sessionStart)
+    const chapterIndex = Number(args?.chapterIndex)
+    const chapterTitle = typeof args?.chapterTitle === 'string' ? args.chapterTitle.slice(0, 200) : ''
     const record: Record<string, unknown> = {
       ...existing,
       id: bookId,
       bookId,
-      ...addReadingTime(existing, daily, at),
+      ...addReadingTime(existing, daily, at, {
+        ...(Number.isInteger(hour) && hour >= 0 && hour <= 23 ? { hour } : {}),
+        ...(Number.isFinite(sessionStart) && sessionStart > 0
+          ? {
+              session: {
+                startMs: sessionStart,
+                ...(Number.isFinite(chapterIndex) ? { chapterIndex } : {}),
+                chapterTitle,
+              },
+            }
+          : {}),
+      }),
     }
     if (db.books.get(bookId)) delete record.deleted
     await db.readRecords.put(bookId, record)
@@ -3277,7 +3299,15 @@ export class ReaderService extends TypertRemoteService {
     for (const [, value] of db.readRecords.entries()) records.push(value)
     const books: AggregatableBook[] = []
     for (const [, value] of db.books.entries()) books.push(value as AggregatableBook)
-    return aggregateReadingStats(records, books)
+    const stats = aggregateReadingStats(records, books)
+    const noteCounts = new Map<string, number>()
+    for (const [, value] of db.notes.entries()) {
+      const record = value as Record<string, unknown>
+      const bookId = String(record.bookId ?? '')
+      if (bookId) noteCounts.set(bookId, (noteCounts.get(bookId) ?? 0) + 1)
+    }
+    for (const book of stats.books) book.noteCount = noteCounts.get(book.bookId) ?? 0
+    return stats
   }
 
   /** 清空阅读统计：只清时长，保留章节进度、书签与「最后阅读」。 */
@@ -3495,8 +3525,28 @@ export class ReaderService extends TypertRemoteService {
     notes.sort((a, b) => {
       const chapter = Number(a.chapterIndex ?? 0) - Number(b.chapterIndex ?? 0)
       if (chapter !== 0) return chapter
+      const paragraphA = a.anchor ? Number((a.anchor as Record<string, unknown>).paragraphIndex ?? 0) : -1
+      const paragraphB = b.anchor ? Number((b.anchor as Record<string, unknown>).paragraphIndex ?? 0) : -1
+      if (paragraphA !== paragraphB) return paragraphA - paragraphB
+      const startA = a.anchor ? Number((a.anchor as Record<string, unknown>).start ?? 0) : 0
+      const startB = b.anchor ? Number((b.anchor as Record<string, unknown>).start ?? 0) : 0
+      if (startA !== startB) return startA - startB
       return Number(a.page ?? 0) - Number(b.page ?? 0)
     })
+    return { notes }
+  }
+
+  /** 跨书笔记库：带书名，按创建时间倒序；「我的」页和备份共用。 */
+  async listAllNotes() {
+    const books = new Map<string, Record<string, unknown>>()
+    for (const [id, value] of this.requireDb().books.entries()) books.set(id, value as Record<string, unknown>)
+    const notes: Array<Record<string, unknown>> = []
+    for (const [, value] of this.requireDb().notes.entries()) {
+      const record = { ...(value as Record<string, unknown>) }
+      record.bookName = String(books.get(String(record.bookId ?? ''))?.name ?? '未知书籍')
+      notes.push(record)
+    }
+    notes.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
     return { notes }
   }
 
@@ -3507,8 +3557,24 @@ export class ReaderService extends TypertRemoteService {
     const type = typeof args?.type === 'string' && args.type ? args.type : 'note'
     const quote = typeof args?.quote === 'string' ? args.quote : ''
     const content = typeof args?.content === 'string' ? args.content : ''
+    // 范围批注（#212）：段落序号 + 段内字符区间；有锚点时按锚点去重，
+    // 同一页不同段落、同一段不同区间都能各自留一条。
+    const anchorArg = args?.anchor as Record<string, unknown> | undefined
+    const anchor =
+      anchorArg && typeof anchorArg === 'object' && Number.isFinite(Number(anchorArg.paragraphIndex))
+        ? {
+            chapterIndex: Math.max(0, Math.trunc(Number(anchorArg.chapterIndex ?? chapterIndex) || 0)),
+            paragraphIndex: Math.max(0, Math.trunc(Number(anchorArg.paragraphIndex) || 0)),
+            start: Math.max(0, Math.trunc(Number(anchorArg.start) || 0)),
+            end: Math.max(0, Math.trunc(Number(anchorArg.end) || 0)),
+          }
+        : null
     const id = createHash('sha1')
-      .update(`${bookId}|${chapterIndex}|${page}|${type}|${quote}`)
+      .update(
+        anchor
+          ? `${bookId}|c${chapterIndex}|p${anchor.paragraphIndex}|${anchor.start}-${anchor.end}|${type}`
+          : `${bookId}|${chapterIndex}|${page}|${type}|${quote}`,
+      )
       .digest('hex')
       .slice(0, 24)
     const existing = this.requireDb().notes.get(id) as Record<string, unknown> | undefined
@@ -3522,8 +3588,21 @@ export class ReaderService extends TypertRemoteService {
       page,
       quote,
       content,
+      ...(anchor ? { anchor } : {}),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
     }
+    await this.requireDb().notes.put(id, record)
+    return { note: record }
+  }
+
+  /** 改一条笔记的正文；划线的 quote 不动。 */
+  async updateNote(args: Args) {
+    const id = stringArg(args, 'id')
+    const existing = this.requireDb().notes.get(id) as Record<string, unknown> | undefined
+    if (!existing) throw new Error('笔记不存在')
+    const content = typeof args?.content === 'string' ? args.content : String(existing.content ?? '')
+    const record = { ...existing, content, updatedAt: new Date().toISOString() }
     await this.requireDb().notes.put(id, record)
     return { note: record }
   }

@@ -7,6 +7,21 @@ import type { ReaderPageAnimation } from '../../core/reader/settings'
 import type { ParagraphAnchor, ScrollChapter, ScrollMetrics, ScrollWindowNotice } from '../../core/reader/scroll-session'
 import ScrollReader from './ScrollReader.vue'
 
+interface ReaderAnnotation {
+  paragraphIndex: number
+  start: number
+  end: number
+  kind: 'note' | 'underline'
+}
+
+interface SelectionRange {
+  text: string
+  chapterIndex: number
+  line: string
+  rect: { x: number; y: number; width: number; height: number }
+  ranges: Array<{ paragraphIndex: number; start: number; end: number }>
+}
+
 type Theme = 'light' | 'sepia' | 'dark'
 type TextAlign = 'left' | 'justify'
 
@@ -51,6 +66,7 @@ const props = withDefaults(
     underlineStyle?: import('../../core/reader/reader-details.js').UnderlineStyleId
     underlineWidth?: number
     underlineOffset?: number
+    annotations?: readonly ReaderAnnotation[]
     accent?: string
     showPinyin?: boolean
     pinyinMap?: Record<string, string>
@@ -172,6 +188,8 @@ const emit = defineEmits<{
   anchor: [anchor: ParagraphAnchor]
   /** 滚动模式发生非程序性滚动：自动滚动据此重置计时。 */
   scrollActivity: []
+  /** 原生拖选得到的段落区间（转发给宿主做划线/笔记）。 */
+  selection: [payload: SelectionRange | null]
 }>()
 
 interface ScrollReaderApi {
@@ -304,6 +322,7 @@ defineExpose({
       :battery-percent="batteryPercent"
       :highlight="highlight"
       :underlines="underlines"
+      :annotations="annotations"
       :letter-spacing="letterSpacing"
       :bold="bold"
       :title-mode="titleMode"
@@ -326,6 +345,7 @@ defineExpose({
       @anchor="emit('anchor', $event)"
       @tap-action="emit('tapAction', $event)"
       @select="emit('select', $event)"
+      @selection="emit('selection', $event)"
       @append-request="emit('appendRequest', $event)"
       @append-retry="emit('appendRetry')"
       @prepend-request="emit('prependRequest', $event)"

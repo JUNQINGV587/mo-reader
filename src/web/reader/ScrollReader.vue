@@ -105,6 +105,8 @@ const props = withDefaults(
     requestScreens?: number
     /** 宿主插入/裁剪窗口后的变化通知；阅读页据此补偿滚动位置（#180）。 */
     windowNotice?: ScrollWindowNotice | null
+    /** 宿主给的段落批注：段落序号 + 段内字符区间，kind 决定底色还是下划线。 */
+    annotations?: readonly ReaderAnnotation[]
   }>(),
   {
     title: '',
@@ -157,8 +159,16 @@ const props = withDefaults(
     prependState: 'idle',
     requestScreens: 2,
     windowNotice: null,
+    annotations: () => [],
   },
 )
+
+interface ReaderAnnotation {
+  paragraphIndex: number
+  start: number
+  end: number
+  kind: 'note' | 'underline'
+}
 
 interface ReaderSelection {
   text: string
@@ -187,7 +197,17 @@ const emit = defineEmits<{
   anchor: [anchor: ParagraphAnchor]
   /** 非程序性滚动（手动滚轮/触摸/键盘或平滑下滚）：宿主据此重置自动滚动计时。 */
   scrollActivity: []
+  /** 原生拖选结束后的选区；同一段/跨段都会拆成若干段落区间。 */
+  selection: [payload: ReaderSelectionRange | null]
 }>()
+
+interface ReaderSelectionRange {
+  text: string
+  chapterIndex: number
+  line: string
+  rect: { x: number; y: number; width: number; height: number }
+  ranges: Array<{ paragraphIndex: number; start: number; end: number }>
+}
 
 const SERIF = "'Noto Serif SC', 'Songti SC', 'Noto Sans SC', serif"
 const ACCENT = '#3d6b53'
@@ -312,6 +332,28 @@ interface ScrollWindowChapter {
  * 章滚动窗里要连续渲染的章。宿主没给窗口时退回只渲染当前章，
  * 让段落模式 / 单章状态保持原样。
  */
+function annotationsToMarks(
+  paragraphs: ScrollParagraph[],
+  annotations: readonly ReaderAnnotation[],
+): Array<{ start: number; end: number; underline: boolean; highlight: boolean }> {
+  const marks: Array<{ start: number; end: number; underline: boolean; highlight: boolean }> = []
+  for (const annotation of annotations) {
+    const paragraph = paragraphs[Number(annotation.paragraphIndex)]
+    if (!paragraph || !paragraph.text) continue
+    const length = paragraph.text.length
+    const start = paragraph.start + Math.max(0, Math.min(length, Math.trunc(Number(annotation.start) || 0)))
+    const end = paragraph.start + Math.max(0, Math.min(length, Math.trunc(Number(annotation.end) || 0)))
+    if (end <= start) continue
+    marks.push({
+      start,
+      end,
+      underline: annotation.kind !== 'note',
+      highlight: annotation.kind === 'note',
+    })
+  }
+  return marks
+}
+
 const windowChapters = computed<ScrollWindowChapter[]>(() => {
   const list: ScrollChapter[] = props.chapters.length
     ? props.chapters
@@ -321,13 +363,22 @@ const windowChapters = computed<ScrollWindowChapter[]>(() => {
   return list.map((chapter, position) => {
     const title = chapter.title || (position === 0 ? props.title : '')
     const isReaderChapter = chapter.index === readerIndex
+    const base = buildScrollParagraphs(chapter.text, {
+      highlight: isReaderChapter ? props.highlight : null,
+      underlines: isReaderChapter ? props.underlines : [],
+    })
+    const marks = isReaderChapter ? annotationsToMarks(base, props.annotations) : []
     return {
       index: chapter.index,
       title,
-      paragraphs: buildScrollParagraphs(chapter.text, {
-        highlight: isReaderChapter ? props.highlight : null,
-        underlines: isReaderChapter ? props.underlines : [],
-      }),
+      paragraphs:
+        marks.length > 0
+          ? buildScrollParagraphs(chapter.text, {
+              highlight: isReaderChapter ? props.highlight : null,
+              underlines: isReaderChapter ? props.underlines : [],
+              marks,
+            })
+          : base,
       titleVisible: showScrollTitle(chapter.text, title, props.titleMode),
     }
   })
@@ -564,7 +615,7 @@ function onScroll() {
     scrollFrame = 0
     // 用户自己滚了：说明锚点恢复这条线已经结束，别再压着回报。
     if (!programmatic) finishAnchorRestore()
-    if (!programmatic) emit('scrollActivity')
+  if (!programmatic) emit('scrollActivity')
     syncViewport(false)
     // 本帧要先补挂段落的话，章节请求下一帧再判，避免内容还没长出来就误判到底。
     if (expandAtViewport()) return
@@ -1249,6 +1300,79 @@ function currentPageLines(): string[] {
     .filter(Boolean)
 }
 
+function offsetWithin(element: HTMLElement, node: Node, offset: number): number | null {
+  const range = document.createRange()
+  range.selectNodeContents(element)
+  try {
+    range.setEnd(node, offset)
+  } catch {
+    return null
+  }
+  return range.toString().length
+}
+
+/** 把浏览器原生选区映射成「段落序号 + 段内字符区间」；跨段时拆成多条。 */
+function currentSelection(): ReaderSelectionRange | null {
+  const content = contentRef.value
+  const selection = window.getSelection()
+  if (!content || !selection || selection.rangeCount === 0 || selection.isCollapsed) return null
+  const range = selection.getRangeAt(0)
+  if (!content.contains(range.commonAncestorContainer)) return null
+  // 拼音注音会把 rt 文本一起选进来，偏移对不上原文，先不参与范围批注。
+  if (props.showPinyin) return null
+  const paragraphs = Array.from(content.querySelectorAll<HTMLElement>('[data-scroll-paragraph]'))
+  const ranges: ReaderSelectionRange['ranges'] = []
+  let chapterIndex = Number(props.currentChapter ?? 0) || 0
+  let line = ''
+  for (const paragraph of paragraphs) {
+    const paragraphRange = document.createRange()
+    paragraphRange.selectNodeContents(paragraph)
+    // 浏览器里这两个常量的方向与字面相反（实测）：START_TO_END 比的是 range.end 与段首，
+    // END_TO_START 比的是 range.start 与段尾，所以「无重叠」判定要反着写。
+    if (range.compareBoundaryPoints(Range.START_TO_END, paragraphRange) <= 0) continue
+    if (range.compareBoundaryPoints(Range.END_TO_START, paragraphRange) >= 0) continue
+    const length = paragraph.dataset.length
+      ? Math.max(0, Number(paragraph.dataset.length) || 0)
+      : (paragraph.textContent ?? '').length
+    const startsAfter = range.compareBoundaryPoints(Range.START_TO_START, paragraphRange) > 0
+    const endsBefore = range.compareBoundaryPoints(Range.END_TO_END, paragraphRange) < 0
+    const start = startsAfter ? offsetWithin(paragraph, range.startContainer, range.startOffset) ?? 0 : 0
+    const end = endsBefore ? offsetWithin(paragraph, range.endContainer, range.endOffset) ?? length : length
+    if (end <= start) continue
+    ranges.push({
+      paragraphIndex: Number(paragraph.dataset.scrollParagraph ?? 0),
+      start: Math.max(0, Math.min(length, start)),
+      end: Math.max(0, Math.min(length, end)),
+    })
+    if (!line) line = paragraph.textContent ?? ''
+    const chapterElement = paragraph.closest('[data-scroll-chapter]')
+    if (chapterElement) chapterIndex = Number(chapterElement.getAttribute('data-scroll-chapter')) || chapterIndex
+  }
+  if (ranges.length === 0) return null
+  const rect = range.getBoundingClientRect()
+  return {
+    text: range.toString().slice(0, 2000),
+    chapterIndex,
+    line: line.slice(0, 2000),
+    rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+    ranges,
+  }
+}
+
+let selectionFrame = 0
+
+function queueSelection(): void {
+  if (selectionFrame) return
+  selectionFrame = window.requestAnimationFrame(() => {
+    selectionFrame = 0
+    emit('selection', currentSelection())
+  })
+}
+
+function onDocumentSelectionChange(): void {
+  queueSelection()
+}
+
 interface PressState {
   pointerId: number
   startX: number
@@ -1368,8 +1492,7 @@ function finishLongPress() {
   cancelLongPressTimer()
   active.longPressed = true
   swallowClick = true
-  const selection = selectionAt(active.x, active.y)
-  if (selection) emit('select', selection)
+  // 长按交给系统做文字选区；划线与笔记从 selection 事件走，查词在选区工具条里。
 }
 
 function suppressNextClick() {
@@ -1582,6 +1705,8 @@ onMounted(() => {
   window.addEventListener('pointermove', onWindowPointerMove)
   window.addEventListener('pointerup', onWindowPointerEnd)
   window.addEventListener('pointercancel', onWindowPointerEnd)
+  document.addEventListener('selectionchange', onDocumentSelectionChange)
+  window.addEventListener('pointerup', queueSelection, true)
   page.value = Math.max(0, Number.isFinite(props.initialPage) ? Math.trunc(props.initialPage) : 0)
   if (wrapperRef.value) {
     observer = new ResizeObserver(handleResize)
@@ -1609,6 +1734,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerEnd)
   window.removeEventListener('pointercancel', onWindowPointerEnd)
+  document.removeEventListener('selectionchange', onDocumentSelectionChange)
+  window.removeEventListener('pointerup', queueSelection, true)
+  if (selectionFrame) window.cancelAnimationFrame(selectionFrame)
+  selectionFrame = 0
   motionQuery?.removeEventListener('change', onMotionChange)
   motionQuery = null
 })
@@ -1745,9 +1874,9 @@ defineExpose({
   overflow-anchor: none;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  -webkit-user-select: none;
-  user-select: none;
-  -webkit-touch-callout: none;
+  /* 长按由系统起选区；划线与笔记按段落字符区间落库（#212）。 */
+  -webkit-user-select: text;
+  user-select: text;
 }
 .mo-scroll-scroller::-webkit-scrollbar {
   width: 0;

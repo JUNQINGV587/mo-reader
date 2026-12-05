@@ -20,7 +20,19 @@ export interface ReadingTime {
   readMs: number
   dailyMs: Record<string, number>
   archiveMs: Record<string, number>
+  /** 一天里各小时的累计时长，键是 0-23 的整点；只覆盖最近一次落盘所在小时。 */
+  hourMs: Record<string, number>
+  /** 最近若干次阅读会话，按开始时间升序；超过上限从最早开始丢。 */
+  sessions: ReadingSession[]
   updatedAt: string
+}
+
+export interface ReadingSession {
+  start: string
+  end: string
+  ms: number
+  chapterIndex: number
+  chapterTitle: string
 }
 
 export interface ReadingBookStats {
@@ -32,6 +44,8 @@ export interface ReadingBookStats {
   chapterTitle: string
   percent: number
   deleted: boolean
+  /** 这本书留下的笔记与划线条数；服务端聚合时补。 */
+  noteCount?: number
 }
 
 export interface ReadingDayStat {
@@ -53,6 +67,17 @@ export interface ReadingStats {
   /** 含今天的 365 天热力数组，按日期升序，缺省 0；只覆盖日桶，归档月份不摊回。 */
   heat: ReadingHeatDay[]
   books: ReadingBookStats[]
+  /** 0-23 点各小时的累计时长，长度固定 24。 */
+  hours: number[]
+  /** 截至今天（今天没读则截至昨天）的连续阅读天数。 */
+  streak: number
+  /** 最近阅读会话，按开始时间倒序，最多 40 条。 */
+  sessions: ReadingSessionView[]
+}
+
+export interface ReadingSessionView extends ReadingSession {
+  bookId: string
+  bookName: string
 }
 
 export interface AggregatableBook {
@@ -108,8 +133,34 @@ export function normalizeReadingTime(record: unknown): ReadingTime {
     readMs: Math.max(readMsField(source.readMs), sumBuckets(dailyMs) + sumBuckets(archiveMs)),
     dailyMs,
     archiveMs,
+    hourMs: sanitizeBuckets(source.hourMs, /^(?:[01]?\d|2[0-3])$/),
+    sessions: sanitizeSessions(source.sessions),
     updatedAt: typeof source.updatedAt === 'string' ? source.updatedAt : '',
   }
+}
+
+const SESSION_LIMIT = 200
+
+function sanitizeSessions(value: unknown): ReadingSession[] {
+  if (!Array.isArray(value)) return []
+  const sessions: ReadingSession[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const raw = item as Record<string, unknown>
+    const ms = positiveMs(raw.ms)
+    if (ms <= 0) continue
+    const start = typeof raw.start === 'string' && !Number.isNaN(Date.parse(raw.start)) ? raw.start : ''
+    const end = typeof raw.end === 'string' && !Number.isNaN(Date.parse(raw.end)) ? raw.end : ''
+    if (!start || !end) continue
+    sessions.push({
+      start,
+      end,
+      ms,
+      chapterIndex: Number.isFinite(Number(raw.chapterIndex)) ? Math.max(0, Math.trunc(Number(raw.chapterIndex))) : 0,
+      chapterTitle: typeof raw.chapterTitle === 'string' ? raw.chapterTitle.slice(0, 200) : '',
+    })
+  }
+  return sessions.slice(-SESSION_LIMIT)
 }
 
 function isExpired(key: string, oldest: string): boolean {
@@ -124,15 +175,55 @@ export function addReadingTime(
   record: unknown,
   daily: Record<string, number>,
   now: Date = new Date(),
+  extra: {
+    /** 这次落盘所在的小时（0-23）；缺省取 now 的小时。 */
+    hour?: number
+    /** 这次落盘所属会话的起点与章节；同一会话的多次落盘会合并成一条。 */
+    session?: {
+      startMs: number
+      chapterIndex?: number
+      chapterTitle?: string
+    }
+  } = {},
 ): ReadingTime {
   const base = normalizeReadingTime(record)
   const dailyMs: Record<string, number> = { ...base.dailyMs }
   const archiveMs: Record<string, number> = { ...base.archiveMs }
+  const hourMs: Record<string, number> = { ...base.hourMs }
+  const sessions: ReadingSession[] = base.sessions.map((session) => ({ ...session }))
   const additions = sanitizeBuckets(daily, DATE_KEY)
   let added = 0
   for (const [key, ms] of Object.entries(additions)) {
     dailyMs[key] = (dailyMs[key] ?? 0) + ms
     added += ms
+  }
+  if (added > 0) {
+    const hour = Number.isFinite(Number(extra.hour)) ? Math.trunc(Number(extra.hour)) : now.getHours()
+    if (hour >= 0 && hour <= 23) {
+      const key = String(hour)
+      hourMs[key] = (hourMs[key] ?? 0) + added
+    }
+    const session = extra.session
+    if (session && Number.isFinite(session.startMs) && session.startMs > 0) {
+      const start = new Date(session.startMs).toISOString()
+      const end = now.toISOString()
+      const last = sessions[sessions.length - 1]
+      if (last && last.start === start) {
+        last.end = end
+        last.ms += added
+      } else {
+        sessions.push({
+          start,
+          end,
+          ms: added,
+          chapterIndex: Number.isFinite(Number(session.chapterIndex))
+            ? Math.max(0, Math.trunc(Number(session.chapterIndex)))
+            : 0,
+          chapterTitle: typeof session.chapterTitle === 'string' ? session.chapterTitle.slice(0, 200) : '',
+        })
+        if (sessions.length > SESSION_LIMIT) sessions.splice(0, sessions.length - SESSION_LIMIT)
+      }
+    }
   }
   const oldestKey = localDateKey(new Date(now.getTime() - (DAILY_RETENTION_DAYS - 1) * DAY_MS))
   for (const key of Object.keys(dailyMs)) {
@@ -145,6 +236,8 @@ export function addReadingTime(
     readMs: Math.max(base.readMs + added, sumBuckets(dailyMs) + sumBuckets(archiveMs)),
     dailyMs,
     archiveMs,
+    hourMs,
+    sessions,
     updatedAt: now.toISOString(),
   }
 }
@@ -199,6 +292,8 @@ export function aggregateReadingStats(
   const heatStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 364, 12, 0, 0)
   const heatStartKey = localDateKey(heatStart)
   const heatMs = new Map<string, number>()
+  const hours = Array.from({ length: 24 }, () => 0)
+  const sessions: ReadingSessionView[] = []
   let totalMs = 0
   let todayMs = 0
   let last30Ms = 0
@@ -219,6 +314,17 @@ export function aggregateReadingStats(
       if (key >= windowStartKey) last30Ms += ms
       if (key >= heatStartKey) heatMs.set(key, (heatMs.get(key) ?? 0) + ms)
     }
+    for (const [key, ms] of Object.entries(time.hourMs)) {
+      const hour = Number(key)
+      if (Number.isInteger(hour) && hour >= 0 && hour < 24) hours[hour] += ms
+    }
+    for (const session of time.sessions) {
+      sessions.push({
+        ...session,
+        bookId,
+        bookName: book?.name || (typeof record.bookName === 'string' && record.bookName) || '已删除',
+      })
+    }
     bookStats.push({
       bookId,
       name: book?.name || (typeof record.bookName === 'string' && record.bookName) || '已删除',
@@ -236,7 +342,25 @@ export function aggregateReadingStats(
     const date = localDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset, 12, 0, 0))
     heat.push({ date, ms: heatMs.get(date) ?? 0 })
   }
-  return { totalMs, todayMs, last30Ms, last7Days: days, heat, books: bookStats }
+  let streak = 0
+  let cursor = heat.length - 1
+  if (heat[cursor]?.ms === 0) cursor -= 1
+  while (cursor >= 0 && (heat[cursor]?.ms ?? 0) > 0) {
+    streak += 1
+    cursor -= 1
+  }
+  sessions.sort((a, b) => b.start.localeCompare(a.start))
+  return {
+    totalMs,
+    todayMs,
+    last30Ms,
+    last7Days: days,
+    heat,
+    books: bookStats,
+    hours,
+    streak,
+    sessions: sessions.slice(0, 40),
+  }
 }
 
 /** 时长文案：卡片和底栏共用，0 分 / 不足 1 分 / N 分 / N 小时 M 分。 */
@@ -264,6 +388,12 @@ export function shouldCountReading(activity: ReadingActivity): boolean {
 export interface ReadingFlushPayload {
   bookId: string
   daily: Record<string, number>
+  /** 这次落盘所在的小时，服务端据此累计时段分布。 */
+  hour?: number
+  /** 当前阅读会话开始的时间戳（毫秒）；同一会话的多次落盘由服务端合并。 */
+  sessionStart?: number
+  chapterIndex?: number
+  chapterTitle?: string
 }
 
 export interface ReadingTimerOptions {
@@ -284,6 +414,8 @@ export class ReadingTimer {
   active = false
   capped = false
   sessionMs = 0
+  chapterIndex = 0
+  chapterTitle = ''
 
   private readonly now: () => number
   private readonly flushFn: ReadingTimerOptions['flush']
@@ -292,6 +424,7 @@ export class ReadingTimer {
   private readonly autoTick: boolean
   private pending: Record<string, number> = {}
   private pendingMs = 0
+  private sessionStartedAt = 0
   private interval: ReturnType<typeof setInterval> | null = null
 
   constructor(options: ReadingTimerOptions) {
@@ -306,6 +439,14 @@ export class ReadingTimer {
     if (bookId === this.bookId) return
     this.flush()
     this.bookId = bookId
+    // 换书就是新会话：起点重新算，避免会话时长跨书。
+    this.sessionStartedAt = this.active ? this.now() : 0
+  }
+
+  /** 宿主在换章时调用；会话记录里带上章名，足迹时间线才有内容。 */
+  setChapter(index: number, title: string): void {
+    this.chapterIndex = Number.isFinite(index) ? Math.max(0, Math.trunc(index)) : 0
+    this.chapterTitle = String(title ?? '').slice(0, 200)
   }
 
   setActive(active: boolean): void {
@@ -318,6 +459,7 @@ export class ReadingTimer {
       return
     }
     this.active = true
+    this.sessionStartedAt = this.now()
     if (this.autoTick) {
       this.stopInterval()
       this.interval = setInterval(() => this.tick(), this.tickMs)
@@ -344,7 +486,15 @@ export class ReadingTimer {
   /** 立即落盘；没有待写时长或没有书时不回调。 */
   flush(): void {
     if (!this.bookId || this.pendingMs <= 0) return
-    const payload: ReadingFlushPayload = { bookId: this.bookId, daily: this.pending }
+    const nowMs = this.now()
+    const payload: ReadingFlushPayload = {
+      bookId: this.bookId,
+      daily: this.pending,
+      hour: new Date(nowMs).getHours(),
+      ...(this.sessionStartedAt > 0 ? { sessionStart: this.sessionStartedAt } : {}),
+      chapterIndex: this.chapterIndex,
+      chapterTitle: this.chapterTitle,
+    }
     this.pending = {}
     this.pendingMs = 0
     try {
@@ -365,6 +515,7 @@ export class ReadingTimer {
   private resetSession(): void {
     this.sessionMs = 0
     this.capped = false
+    this.sessionStartedAt = 0
   }
 
   private stopInterval(): void {

@@ -26,6 +26,8 @@ export interface ScrollParagraph {
 export interface ScrollMarkOptions {
   highlight?: { start: number; end: number } | null
   underlines?: readonly string[]
+  /** 宿主额外给的绝对偏移标记：笔记用底色、划线用下划线，可同时存在多条。 */
+  marks?: readonly { start: number; end: number; underline?: boolean; highlight?: boolean }[]
 }
 
 interface MarkRange {
@@ -78,6 +80,17 @@ function collectMarkRanges(
       })
       from = index + Math.max(1, quote.length)
     }
+  }
+  for (const mark of options.marks ?? []) {
+    const start = Math.max(contentStart, Math.min(contentEnd, Math.trunc(Number(mark.start))))
+    const end = Math.max(contentStart, Math.min(contentEnd, Math.trunc(Number(mark.end))))
+    if (end <= start) continue
+    marks.push({
+      start,
+      end,
+      highlight: mark.highlight === true,
+      underline: mark.underline !== false,
+    })
   }
   return marks.sort((left, right) => left.start - right.start || left.end - right.end)
 }

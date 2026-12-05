@@ -114,7 +114,14 @@ import {
 import { dualColumnAvailability } from '../../core/reader/paginate'
 import { TOC_PAGE_SIZE, parseChapterJump, tocDisplayIndex, tocPageForIndex } from '../../core/reader/toc-page'
 import { AutoScrollController, type AutoScrollPauseReason } from '../../core/reader/auto-scroll'
-import { ReadingTimer, formatReadingDuration, localDateKey, shouldCountReading, type ReadingStats } from '../../core/reader/stats'
+import {
+  ReadingTimer,
+  formatReadingDuration,
+  localDateKey,
+  shouldCountReading,
+  type ReadingFlushPayload,
+  type ReadingStats,
+} from '../../core/reader/stats'
 import { KeepAwake } from '../../core/reader/wake-lock'
 import { enabledDictRules, lookupAll, type DictLookupOutcome } from '../../core/dict/lookup-all'
 import { swapDictOrder } from '../../core/dict/order'
@@ -806,6 +813,23 @@ const bookmarks = ref<any[]>([])
 const notesOpen = ref(false)
 const notes = ref<any[]>([])
 const noteDraft = ref('')
+const markBar = ref<{
+  text: string
+  chapterIndex: number
+  line: string
+  rect: { x: number; y: number; width: number; height: number }
+  ranges: Array<{ paragraphIndex: number; start: number; end: number }>
+} | null>(null)
+const markNote = ref<{ quote: string; anchor: Record<string, unknown> } | null>(null)
+const markNoteText = ref('')
+const markNoteBusy = ref(false)
+const markNotice = ref('')
+const allNotes = ref<any[]>([])
+const allNotesBusy = ref(false)
+const allNotesError = ref('')
+const editingNote = ref<any | null>(null)
+const editingNoteText = ref('')
+const editingNoteBusy = ref(false)
 const underlineOpen = ref(false)
 const underlineLines = ref<string[]>([])
 const selectedUnderlines = ref<string[]>([])
@@ -1124,6 +1148,7 @@ function runAutoScrollTick() {
 function onReaderScrollActivity() {
   // 开始滚正文就把底栏收起来，把正文还回去。
   if (showTouchReaderBar.value) chrome.value = false
+  if (markBar.value) markBar.value = null
   autoScroll.notifyManualScroll()
   refreshAutoScrollState()
 }
@@ -1307,6 +1332,26 @@ const underlineQuotes = computed(() =>
     .map((item) => String(item.quote ?? ''))
     .filter(Boolean),
 )
+/** 当前章的段落批注：新锚点带 ranges，旧数据退回单段区间；没有区间的不参与渲染。 */
+const readerAnnotations = computed(() => {
+  const rows: Array<{ paragraphIndex: number; start: number; end: number; kind: 'note' | 'underline' }> = []
+  for (const item of chapterNotes.value) {
+    const anchor = item.anchor as Record<string, unknown> | undefined
+    if (!anchor) continue
+    const ranges = Array.isArray(anchor.ranges) && anchor.ranges.length > 0
+      ? (anchor.ranges as Array<Record<string, unknown>>)
+      : [anchor]
+    const kind: 'note' | 'underline' = item.type === 'note' ? 'note' : 'underline'
+    for (const range of ranges) {
+      const paragraphIndex = Number(range.paragraphIndex)
+      const start = Number(range.start)
+      const end = Number(range.end)
+      if (!Number.isFinite(paragraphIndex) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue
+      rows.push({ paragraphIndex, start, end, kind })
+    }
+  }
+  return rows
+})
 const activeThemeColors = computed<ThemeColors>(() =>
   resolveThemeColors(settings.value.theme, settings.value.customThemes),
 )
@@ -1982,12 +2027,28 @@ function shelfProgress(book: any) {
   return { percent, text: simulated ? `${text} · 模拟` : text }
 }
 
+/** 书架/详情合并展示：时长来自 read_records.readMs，和进度是同一本书记录。 */
+function bookReadMs(book: any): number {
+  const value = Number(book?.progress?.readMs ?? 0)
+  return Number.isFinite(value) && value > 0 ? value : 0
+}
+
+function bookTimeLabel(book: any): string {
+  const ms = bookReadMs(book)
+  return ms > 0 ? formatReadingDuration(ms) : ''
+}
+
+/** 书架卡上的紧凑写法：把「小时」压成「时」，给同一行的更新标记让位。 */
+function bookTimeShort(book: any): string {
+  return bookTimeLabel(book).replaceAll('小时', '时')
+}
+
 /** 更新标记（#140）：优先显示最新章节名，其次章节总数；两者都没有就不显示。 */
 function shelfUpdateLabel(book: any): string {
   const latest = String(book?.latestChapterTitle ?? '').trim()
-  if (latest) return `更新至 ${latest}`
+  if (latest) return `更新 ${latest}`
   const total = Number(book?.totalChapterNum) || 0
-  if (total > 0) return `更新至 ${total} 章`
+  if (total > 0) return `更新 ${total} 章`
   return ''
 }
 
@@ -3304,6 +3365,10 @@ async function clearAllCachesStorage() {
 // 切到存储页或「我的」时刷新一次，配额或清理改动后也会再刷。
 watch(view, (next) => {
   if (next === 'storage' || next === 'profile') void loadStorageUsage()
+  if (next === 'profile') {
+    void loadReadingStats()
+    void loadAllNotes()
+  }
 })
 // 阅读统计与「我的」页：只在阅读页、标签页可见、窗口聚焦时计时，5 秒落盘，离开或失焦立即落盘。
 const stats = ref<ReadingStats | null>(null)
@@ -3326,6 +3391,53 @@ const last7MaxMs = computed(() => {
 const last7TotalMs = computed(() =>
   (stats.value?.last7Days ?? []).reduce((sum, day) => sum + day.ms, 0),
 )
+
+/** 足迹：365 天热力按周切列（周日开头），前面补空位对齐星期。 */
+const heatWeeks = computed(() => {
+  const days = stats.value?.heat ?? []
+  if (days.length === 0) return [] as Array<Array<{ date: string; ms: number } | null>>
+  const first = new Date(`${days[0].date}T00:00:00`)
+  const lead = Number.isNaN(first.getTime()) ? 0 : first.getDay()
+  const cells: Array<{ date: string; ms: number } | null> = []
+  for (let index = 0; index < lead; index += 1) cells.push(null)
+  for (const day of days) cells.push(day)
+  while (cells.length % 7 !== 0) cells.push(null)
+  const weeks: Array<Array<{ date: string; ms: number } | null>> = []
+  for (let index = 0; index < cells.length; index += 7) weeks.push(cells.slice(index, index + 7))
+  return weeks
+})
+
+const statsHours = computed(() => {
+  const hours = stats.value?.hours ?? []
+  return Array.from({ length: 24 }, (_, index) => Math.max(0, Number(hours[index]) || 0))
+})
+const statsHoursMax = computed(() => Math.max(1, ...statsHours.value))
+const statsSessions = computed(() => (stats.value?.sessions ?? []).slice(0, 8))
+const statsStreak = computed(() => Math.max(0, Number(stats.value?.streak) || 0))
+
+function heatLevel(ms: number): number {
+  if (!ms) return 0
+  if (ms < 10 * 60 * 1000) return 1
+  if (ms < 30 * 60 * 1000) return 2
+  if (ms < 60 * 60 * 1000) return 3
+  return 4
+}
+
+function heatTitle(day: { date: string; ms: number }) {
+  return `${formatStatDate(day.date)} · ${day.ms > 0 ? formatReadingDuration(day.ms) : '没读'}`
+}
+
+function hourBarHeight(ms: number) {
+  return `${Math.round((ms / statsHoursMax.value) * 100)}%`
+}
+
+function sessionRange(session: { start: string; end: string }) {
+  const start = new Date(session.start)
+  const end = new Date(session.end)
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return ''
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${formatStatDate(session.start)} ${pad(start.getHours())}:${pad(start.getMinutes())}–${pad(end.getHours())}:${pad(end.getMinutes())}`
+}
 
 function statsBarHeight(ms: number) {
   const ratio = Math.max(0, Number(ms) || 0) / last7MaxMs.value
@@ -3358,12 +3470,23 @@ async function loadReadingStats() {
 let readingTimer: ReadingTimer | null = null
 let statsFlushChain: Promise<void> = Promise.resolve()
 
-function queueReadingTime(bookId: string, daily: Record<string, number>) {
+function queueReadingTime(payload: ReadingFlushPayload) {
+  const { bookId, daily } = payload
   const todayKey = localDateKey(new Date())
   todayReadingMs.value += Number(daily[todayKey] ?? 0)
   const at = new Date().toISOString()
   statsFlushChain = statsFlushChain
-    .then(() => call('saveReadingTime', { bookId, daily, at }))
+    .then(() =>
+      call('saveReadingTime', {
+        bookId,
+        daily,
+        at,
+        hour: payload.hour,
+        sessionStart: payload.sessionStart,
+        chapterIndex: payload.chapterIndex,
+        chapterTitle: payload.chapterTitle,
+      }),
+    )
     .then(() => undefined)
     .catch(() => undefined)
 }
@@ -3371,7 +3494,7 @@ function queueReadingTime(bookId: string, daily: Record<string, number>) {
 function syncReadingTimer() {
   if (!readingTimer) {
     readingTimer = new ReadingTimer({
-      flush: (payload) => queueReadingTime(payload.bookId, payload.daily),
+      flush: (payload) => queueReadingTime(payload),
     })
   }
   const bookId = String(currentBook.value?.id ?? '')
@@ -3384,6 +3507,10 @@ function syncReadingTimer() {
   })
   readingTimer.setActive(timing)
 }
+
+watch([chapterIndex, () => currentChapter.value?.title], () => {
+  readingTimer?.setChapter(chapterIndex.value, currentChapter.value?.title ?? '')
+})
 
 function flushReadingTimer() {
   readingTimer?.flush()
@@ -4272,6 +4399,117 @@ function closeReaderDict() {
   dictPanelOpen.value = false
   dictPanelToken += 1
   dictPanelBusy.value = false
+}
+
+/** 阅读页拖选结束：把选区浮条摆到选区上方，滚出屏幕就收起来。 */
+function onReaderSelection(payload: any) {
+  if (!payload || !Array.isArray(payload.ranges) || payload.ranges.length === 0) {
+    markBar.value = null
+    return
+  }
+  markBar.value = payload
+  markNotice.value = ''
+  dictPanelOpen.value = false
+}
+
+const markBarStyle = computed(() => {
+  const bar = markBar.value
+  if (!bar) return {}
+  const width = 316
+  const left = Math.max(10, Math.min(window.innerWidth - width - 10, bar.rect.x + bar.rect.width / 2 - width / 2))
+  const top = Math.max(60, bar.rect.y - 54)
+  return { left: `${left}px`, top: `${top}px`, width: `${width}px` }
+})
+
+function dismissMarkBar() {
+  window.getSelection()?.removeAllRanges()
+  markBar.value = null
+  markNotice.value = ''
+}
+
+function markAnchor(payload: NonNullable<typeof markBar.value>) {
+  const ranges = payload.ranges.map((range) => ({
+    paragraphIndex: Math.max(0, Math.trunc(Number(range.paragraphIndex) || 0)),
+    start: Math.max(0, Math.trunc(Number(range.start) || 0)),
+    end: Math.max(0, Math.trunc(Number(range.end) || 0)),
+  }))
+  const first = ranges[0]
+  return {
+    chapterIndex: Math.max(0, Math.trunc(Number(payload.chapterIndex) || 0)),
+    paragraphIndex: first.paragraphIndex,
+    start: first.start,
+    end: first.end,
+    ranges,
+  }
+}
+
+async function saveSelectionMark(type: 'underline' | 'note', content = '') {
+  const payload = markBar.value
+  if (!payload || !currentBook.value?.id) return
+  const quote = String(payload.text || '').trim().slice(0, 500)
+  if (!quote) return
+  try {
+    await call('saveNote', {
+      bookId: currentBook.value.id,
+      chapterIndex: Number(payload.chapterIndex) || 0,
+      chapterTitle: currentChapter.value?.title ?? '',
+      chapterUrl: currentChapter.value?.url ?? '',
+      page: initialPage.value,
+      type,
+      quote,
+      content,
+      anchor: markAnchor(payload),
+    })
+    await loadNotes()
+    markBar.value = null
+    markNote.value = null
+    markNoteText.value = ''
+    window.getSelection()?.removeAllRanges()
+    status.value = type === 'underline' ? '已划线' : '笔记已保存'
+  } catch (error) {
+    setErrorStatus(errorText(error))
+  }
+}
+
+function openMarkNote() {
+  const payload = markBar.value
+  if (!payload) return
+  markNote.value = { quote: String(payload.text || '').trim(), anchor: markAnchor(payload) }
+  markNoteText.value = ''
+  markNoteBusy.value = false
+}
+
+async function saveMarkNote() {
+  if (!markNote.value) return
+  markNoteBusy.value = true
+  try {
+    await saveSelectionMark('note', markNoteText.value.trim())
+  } finally {
+    markNoteBusy.value = false
+  }
+}
+
+function lookupMarked() {
+  const payload = markBar.value
+  if (!payload) return
+  onReaderSelect({
+    text: String(payload.text || '').trim().slice(0, 40),
+    line: payload.line,
+  })
+  markBar.value = null
+  window.getSelection()?.removeAllRanges()
+}
+
+async function copyMarked() {
+  const text = String(markBar.value?.text || '')
+  if (!text) return
+  try {
+    await writeClipboard(text)
+    markNotice.value = '已复制'
+    status.value = '已复制选中文字'
+  } catch (error) {
+    markNotice.value = `复制失败：${errorText(error)}`
+  }
 }
 
 async function copyReaderDict(result: DictResult) {
@@ -6461,6 +6699,7 @@ async function acceptConfirm() {
     } else if (target.kind === 'note') {
       await call('deleteNote', { id: target.note.id })
       await loadNotes()
+      void loadAllNotes()
       status.value = '已删除笔记'
     }
     pendingConfirm.value = null
@@ -6478,6 +6717,64 @@ async function jumpNote(note: any) {
   notesOpen.value = false
   underlineOpen.value = false
   await openChapter(chapter, Number(note.page ?? 0))
+}
+
+async function loadAllNotes() {
+  allNotesBusy.value = true
+  allNotesError.value = ''
+  try {
+    const result = await call('listAllNotes')
+    allNotes.value = Array.isArray(result) ? result : Array.isArray(result?.notes) ? result.notes : []
+  } catch (error) {
+    allNotesError.value = `笔记读取失败：${errorText(error)}`
+  } finally {
+    allNotesBusy.value = false
+  }
+}
+
+/** 从「我的 → 笔记」跳回原文：先按书目打开，再按段落锚点定位。 */
+async function jumpAllNote(note: any) {
+  const book = shelfBooks.value.find((item) => item.id === note.bookId)
+  if (!book) {
+    status.value = '这本书已不在书架'
+    return
+  }
+  await openBook(book)
+  const chapter = chapters.value[Number(note.chapterIndex) || 0]
+  if (!chapter) {
+    status.value = '找不到对应章节'
+    return
+  }
+  const anchor = note.anchor && note.anchor.paragraphIndex !== undefined
+    ? {
+        chapterIndex: Number(note.chapterIndex) || 0,
+        paragraphIndex: Number(note.anchor.paragraphIndex) || 0,
+        charOffset: Number(note.anchor.start) || 0,
+      }
+    : null
+  await openChapter(chapter, Number(note.page ?? 0), { anchor })
+}
+
+function openNoteEditor(note: any) {
+  editingNote.value = note
+  editingNoteText.value = String(note?.content ?? '')
+}
+
+async function saveNoteEdit() {
+  const note = editingNote.value
+  if (!note?.id) return
+  editingNoteBusy.value = true
+  try {
+    await call('updateNote', { id: note.id, content: editingNoteText.value.trim() })
+    editingNote.value = null
+    await loadAllNotes()
+    await loadNotes()
+    status.value = '笔记已更新'
+  } catch (error) {
+    setErrorStatus(errorText(error))
+  } finally {
+    editingNoteBusy.value = false
+  }
 }
 
 function openUnderlines(event?: Event) {
@@ -9089,6 +9386,7 @@ onMounted(async () => {
             </span>
             <span class="mo-cover-status">{{ shelfProgress(book)?.text ?? '未读' }}</span>
             <span class="mo-cover-tags">
+              <span v-if="bookTimeLabel(book)" class="mo-cover-time" data-testid="shelf-time">读了 {{ bookTimeShort(book) }}</span>
               <span v-if="shelfUpdateLabel(book)" class="mo-cover-update" :title="shelfUpdateLabel(book)" data-testid="shelf-update">
                 {{ shelfUpdateLabel(book) }}
               </span>
@@ -9650,6 +9948,10 @@ onMounted(async () => {
               <span v-if="currentBook.wordCount"> · {{ currentBook.wordCount }}</span>
               <span v-if="bookStatus(currentBook)" class="mo-tag soft">{{ bookStatus(currentBook) }}</span>
               <span v-if="isPdfBook" class="mo-tag soft" data-testid="pdf-tag">PDF · 原版</span>
+            </p>
+            <p v-if="progress?.readMs || progress?.updatedAt" class="mo-hero-record" data-testid="detail-readtime">
+              <span v-if="progress?.readMs">累计 {{ formatReadingDuration(progress.readMs) }}</span>
+              <span v-if="progress?.updatedAt">最后阅读 {{ formatStatDate(progress.updatedAt) }}</span>
             </p>
             <div class="mo-hero-actions">
               <button class="mo-btn primary mo-btn-lg" data-testid="read-start" @click="continueReading">
@@ -10840,6 +11142,28 @@ onMounted(async () => {
           <button class="mo-btn" data-testid="stats-retry" @click="loadReadingStats">重试</button>
         </div>
         <template v-else-if="stats">
+          <section class="mo-card mo-heat-card" data-testid="stats-heat">
+            <div class="mo-card-head">
+              <h3 class="mo-card-title">读过的日子</h3>
+              <span class="muted">连续 {{ statsStreak }} 天</span>
+            </div>
+            <div class="mo-heat-scroll">
+              <div class="mo-heat" role="img" :aria-label="`近一年阅读热力，连续 ${statsStreak} 天`">
+                <div v-for="(week, weekIndex) in heatWeeks" :key="weekIndex" class="mo-heat-week">
+                  <span
+                    v-for="(day, dayIndex) in week"
+                    :key="dayIndex"
+                    class="mo-heat-cell"
+                    :class="day ? `l${heatLevel(day.ms)}` : 'blank'"
+                    :title="day ? heatTitle(day) : ''"
+                  ></span>
+                </div>
+              </div>
+            </div>
+            <div class="mo-heat-legend" aria-hidden="true">
+              <span>少</span><i class="l0"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span>多</span>
+            </div>
+          </section>
           <div class="mo-profile-grid">
           <div class="mo-card" data-testid="stats-week">
             <div class="mo-card-head">
@@ -10857,6 +11181,22 @@ onMounted(async () => {
                   <div class="mo-bar" :style="{ height: statsBarHeight(day.ms) }"></div>
                 </div>
                 <span class="mo-bar-label">{{ day.label }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="mo-card" data-testid="stats-hours">
+            <div class="mo-card-head">
+              <h3 class="mo-card-title">一天里什么时候读</h3>
+              <span class="muted">0–23 点</span>
+            </div>
+            <p v-if="statsHoursMax <= 0" class="mo-chart-empty">读一会儿，这里会按时段亮起来。</p>
+            <div v-else class="mo-hours" role="img" aria-label="按小时统计的阅读时长">
+              <div v-for="(ms, hour) in statsHours" :key="hour" class="mo-hour-col">
+                <div class="mo-hour-track" :title="`${hour} 点 ${ms > 0 ? formatReadingDuration(ms) : '没读'}`">
+                  <div class="mo-hour-bar" :style="{ height: hourBarHeight(ms) }"></div>
+                </div>
+                <span class="mo-hour-label">{{ hour % 6 === 0 ? hour : '' }}</span>
               </div>
             </div>
           </div>
@@ -10890,8 +11230,57 @@ onMounted(async () => {
               @click="statsExpanded = !statsExpanded"
             >{{ statsExpanded ? '收起' : '展开' }}</button>
           </div>
+
+          <div class="mo-card mo-wide" data-testid="stats-sessions">
+            <div class="mo-card-head">
+              <h3 class="mo-card-title">最近的阅读</h3>
+              <span class="muted">按开始时间倒序</span>
+            </div>
+            <p v-if="statsSessions.length === 0" class="muted">还没有阅读记录，翻开一本书就有了。</p>
+            <ul v-else class="mo-sessions">
+              <li v-for="(session, index) in statsSessions" :key="`${session.bookId}-${session.start}-${index}`" class="mo-session">
+                <span class="mo-session-dot" aria-hidden="true"></span>
+                <div class="mo-session-main">
+                  <div class="mo-session-head">
+                    <strong>{{ session.bookName || '未知书目' }}</strong>
+                    <span class="muted">{{ formatReadingDuration(session.ms) }}</span>
+                  </div>
+                  <span class="mo-session-meta">{{ sessionRange(session) }}<template v-if="session.chapterTitle"> · {{ session.chapterTitle }}</template></span>
+                </div>
+              </li>
+            </ul>
+          </div>
           </div>
         </template>
+
+        <div class="mo-card" data-testid="notes-library">
+          <div class="mo-card-head">
+            <h3 class="mo-card-title">笔记与划线</h3>
+            <span class="muted">{{ allNotes.length }} 条</span>
+            <button class="mo-btn ghost tiny" :disabled="allNotesBusy" @click="loadAllNotes">
+              {{ allNotesBusy ? '加载中…' : '刷新' }}
+            </button>
+          </div>
+          <p v-if="allNotesError" class="muted" role="alert">{{ allNotesError }}</p>
+          <p v-else-if="!allNotesBusy && allNotes.length === 0" class="muted">
+            还没有笔记。阅读时长按选中文字，就能划线或写笔记。
+          </p>
+          <ul v-else class="mo-notes-library">
+            <li v-for="note in allNotes" :key="note.id" class="mo-note-row">
+              <div class="mo-note-main">
+                <span class="mo-note-tag">{{ note.type === 'underline' ? '划线' : '笔记' }}</span>
+                <p class="mo-note-quote">{{ note.quote || note.content || '（空）' }}</p>
+                <p v-if="note.type === 'note' && note.content" class="mo-note-body">{{ note.content }}</p>
+                <span class="mo-note-meta">{{ note.bookName || '未知书目' }} · {{ note.chapterTitle || `第 ${Number(note.chapterIndex) + 1} 章` }} · {{ formatStatDate(note.updatedAt || note.createdAt) }}</span>
+              </div>
+              <div class="mo-note-actions">
+                <button class="mo-btn tiny" data-testid="note-jump" @click="jumpAllNote(note)">原文</button>
+                <button class="mo-btn tiny" data-testid="note-edit" @click="openNoteEditor(note)">编辑</button>
+                <button class="mo-icon-btn" title="删除" data-testid="note-remove" @click="removeNote(note)">✕</button>
+              </div>
+            </li>
+          </ul>
+        </div>
 
         <div class="mo-card" data-testid="backup-card">
           <div class="mo-card-head">
@@ -11578,15 +11967,33 @@ onMounted(async () => {
             :chapter-percent="chapterPercent"
             :battery-percent="batteryPercent"
             :initial-anchor="readingAnchor"
+            :annotations="readerAnnotations"
             @anchor="onReaderAnchor"
             @tap-action="onTapAction"
             @select="onReaderSelect"
+            @selection="onReaderSelection"
             @append-request="requestScrollAppend"
             @append-retry="retryScrollAppend"
             @prepend-request="requestScrollPrepend"
             @prepend-retry="retryScrollPrepend"
             @scroll-activity="onReaderScrollActivity"
           />
+          <div
+            v-if="markBar && !markNote"
+            class="mo-mark-bar"
+            :style="markBarStyle"
+            data-testid="mark-bar"
+            role="toolbar"
+            aria-label="选中文字操作"
+            @mousedown.prevent
+          >
+            <button class="mo-mark-btn" data-testid="mark-underline" @click="saveSelectionMark('underline')">划线</button>
+            <button class="mo-mark-btn" data-testid="mark-note" @click="openMarkNote">笔记</button>
+            <button class="mo-mark-btn" data-testid="mark-copy" @click="copyMarked">复制</button>
+            <button class="mo-mark-btn" data-testid="mark-lookup" @click="lookupMarked">查词</button>
+            <button class="mo-mark-close" aria-label="取消选择" @click="dismissMarkBar">✕</button>
+            <span v-if="markNotice" class="mo-mark-notice">{{ markNotice }}</span>
+          </div>
           <PdfReader
             v-else-if="readerKind === 'pdf' && pdfOriginalUrl && !pdfError"
             :src="pdfOriginalUrl"
@@ -12768,6 +13175,40 @@ onMounted(async () => {
         </transition>
 
         <transition name="mo-fade">
+          <div v-if="editingNote" class="mo-sheet-mask" data-testid="note-edit-mask" @click.self="editingNote = null">
+            <div class="mo-sheet" role="dialog" aria-modal="true" aria-labelledby="mo-note-edit-title">
+              <div class="mo-sheet-head">
+                <strong id="mo-note-edit-title">编辑笔记</strong>
+                <button class="mo-icon-btn" aria-label="关闭" @click="editingNote = null">✕</button>
+              </div>
+              <blockquote v-if="editingNote.quote" class="mo-mark-blockquote">{{ editingNote.quote }}</blockquote>
+              <textarea v-model="editingNoteText" data-testid="note-edit-text" placeholder="写点什么…"></textarea>
+              <div class="mo-sheet-actions">
+                <button class="mo-btn primary" data-testid="note-edit-save" :disabled="editingNoteBusy" @click="saveNoteEdit">保存</button>
+                <button class="mo-btn" @click="editingNote = null">取消</button>
+              </div>
+            </div>
+          </div>
+        </transition>
+
+        <transition name="mo-fade">
+          <div v-if="markNote" class="mo-sheet-mask" data-testid="mark-note-mask" @click.self="markNote = null">
+            <div class="mo-sheet" role="dialog" aria-modal="true" aria-labelledby="mo-mark-note-title">
+              <div class="mo-sheet-head">
+                <strong id="mo-mark-note-title">写笔记</strong>
+                <button class="mo-icon-btn" aria-label="关闭" @click="markNote = null">✕</button>
+              </div>
+              <blockquote class="mo-mark-blockquote">{{ markNote?.quote }}</blockquote>
+              <textarea v-model="markNoteText" data-testid="mark-note-text" placeholder="这条划线下想记点什么…"></textarea>
+              <div class="mo-sheet-actions">
+                <button class="mo-btn primary" data-testid="mark-note-save" :disabled="markNoteBusy" @click="saveMarkNote">保存</button>
+                <button class="mo-btn" @click="markNote = null">取消</button>
+              </div>
+            </div>
+          </div>
+        </transition>
+
+        <transition name="mo-fade">
           <div v-if="reviewOpen" class="mo-sheet-mask" @click.self="reviewOpen = false">
             <div class="mo-sheet mo-sheet-scroll">
               <div class="mo-sheet-head">
@@ -13537,6 +13978,7 @@ onMounted(async () => {
 }
 .mo-cover-update,
 .mo-cover-download {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -18286,6 +18728,331 @@ html.mo-reading button[aria-label="Open sidebar"] {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ---------- 划线与笔记（#212） ---------- */
+.mo-reader .mo-scroll-content ::selection {
+  background: rgba(61, 107, 83, 0.24);
+}
+.mo-mark-bar {
+  position: fixed;
+  z-index: 140;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 6px 6px 8px;
+  border-radius: 999px;
+  background: rgba(34, 32, 27, 0.95);
+  color: #fff;
+  box-shadow: 0 14px 34px rgba(30, 25, 15, 0.32);
+  backdrop-filter: blur(10px);
+}
+.mo-mark-btn {
+  min-height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #F6F1E6;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.mo-mark-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.mo-mark-close {
+  width: 34px;
+  height: 34px;
+  margin-left: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #CFC7B7;
+  font-size: 12px;
+  cursor: pointer;
+}
+.mo-mark-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.mo-mark-notice {
+  position: absolute;
+  left: 50%;
+  bottom: -30px;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(34, 32, 27, 0.94);
+  color: #F6F1E6;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mo-mark-blockquote {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--mo-accent);
+  border-radius: 0 8px 8px 0;
+  background: var(--mo-accent-soft);
+  color: var(--mo-ink-2);
+  font-size: 13.5px;
+  line-height: 1.7;
+  max-height: 120px;
+  overflow: auto;
+}
+.mo-sheet textarea[data-testid="mark-note-text"] {
+  width: 100%;
+  min-height: 110px;
+  margin-bottom: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--mo-line);
+  border-radius: 10px;
+  background: var(--mo-paper-2);
+  color: var(--mo-ink);
+  font: inherit;
+  resize: vertical;
+}
+.mo-sheet-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* ---------- 阅读足迹（#212） ---------- */
+.mo-heat-card {
+  margin-bottom: 18px;
+}
+.mo-heat-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+.mo-heat-scroll::-webkit-scrollbar {
+  display: none;
+}
+.mo-heat {
+  display: flex;
+  gap: 3px;
+  min-width: max-content;
+}
+.mo-heat-week {
+  display: grid;
+  grid-template-rows: repeat(7, 11px);
+  gap: 3px;
+}
+.mo-heat-cell {
+  width: 11px;
+  height: 11px;
+  border-radius: 2.5px;
+  background: #EEE8DA;
+}
+.mo-heat-cell.blank {
+  background: transparent;
+}
+.mo-heat-cell.l0 { background: #EEE8DA; }
+.mo-heat-cell.l1 { background: #D8E3D2; }
+.mo-heat-cell.l2 { background: #B3C9AB; }
+.mo-heat-cell.l3 { background: #7FA587; }
+.mo-heat-cell.l4 { background: #3D6B53; }
+.mo-heat-legend {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--mo-ink-3);
+}
+.mo-heat-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.mo-heat-legend i.l0 { background: #EEE8DA; }
+.mo-heat-legend i.l1 { background: #D8E3D2; }
+.mo-heat-legend i.l2 { background: #B3C9AB; }
+.mo-heat-legend i.l3 { background: #7FA587; }
+.mo-heat-legend i.l4 { background: #3D6B53; }
+.mo-hours {
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  gap: 3px;
+  align-items: end;
+  padding-top: 4px;
+}
+.mo-hour-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.mo-hour-track {
+  display: flex;
+  align-items: flex-end;
+  height: 92px;
+  border-radius: 3px;
+  background: var(--mo-paper-3);
+  overflow: hidden;
+}
+.mo-hour-bar {
+  width: 100%;
+  min-height: 0;
+  background: linear-gradient(180deg, #5E8B6D, var(--mo-accent));
+  border-radius: 3px;
+}
+.mo-hour-label {
+  font-size: 9px;
+  line-height: 1;
+  min-height: 10px;
+  text-align: center;
+  color: var(--mo-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.mo-wide {
+  grid-column: 1 / -1;
+}
+.mo-sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.mo-session {
+  display: flex;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--mo-line);
+}
+.mo-session:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+.mo-session-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--mo-accent);
+}
+.mo-session-main {
+  min-width: 0;
+  flex: 1;
+}
+.mo-session-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+}
+.mo-session-meta {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--mo-ink-3);
+}
+.mo .mo-cover-tags {
+  justify-content: flex-start;
+}
+.mo-cover-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--mo-accent-ink);
+}
+.mo-cover-time + .mo-cover-update::before {
+  content: "·";
+  margin-right: 5px;
+  color: var(--mo-line-strong);
+}
+.mo-chart-empty {
+  margin: 18px 0 6px;
+  font-size: 12.5px;
+  color: var(--mo-ink-3);
+}
+.mo-hero-record {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--mo-ink-2);
+}
+.mo-hero-record span + span::before {
+  content: "·";
+  margin-right: 14px;
+  color: var(--mo-line-strong);
+}
+
+.mo-notes-library {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.mo-note-row {
+  display: flex;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--mo-line);
+}
+.mo-note-row:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+.mo-note-main {
+  min-width: 0;
+  flex: 1;
+}
+.mo-note-tag {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--mo-accent-soft);
+  color: var(--mo-accent-ink);
+  font-size: 11px;
+}
+.mo-note-quote {
+  margin: 0;
+  color: var(--mo-ink);
+  font-size: 14px;
+  line-height: 1.65;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mo-note-body {
+  margin: 4px 0 0;
+  color: var(--mo-ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mo-note-meta {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--mo-ink-3);
+}
+.mo-note-actions {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 4px;
+}
+.mo-sheet textarea[data-testid="note-edit-text"] {
+  width: 100%;
+  min-height: 120px;
+  margin-bottom: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--mo-line);
+  border-radius: 10px;
+  background: var(--mo-paper-2);
+  color: var(--mo-ink);
+  font: inherit;
+  resize: vertical;
 }
 
 </style>

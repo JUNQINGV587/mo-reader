@@ -290,3 +290,35 @@ test('阅读页、可见、聚焦、有书同时成立才计时', () => {
   assert.equal(shouldCountReading({ ...base, hidden: true }), false)
   assert.equal(shouldCountReading({ ...base, focused: false }), false)
 })
+
+test('addReadingTime 写入小时分布，并按开始时间合并会话', () => {
+  const now = new Date(2026, 0, 15, 10, 30, 0)
+  const startMs = new Date(2026, 0, 15, 10, 0, 0).getTime()
+  let record = addReadingTime(undefined, { '2026-01-15': 60000 }, now, { hour: 10, session: { startMs, chapterIndex: 1, chapterTitle: '第一章' } })
+  record = addReadingTime(record, { '2026-01-15': 30000 }, new Date(now.getTime() + 30000), { hour: 10, session: { startMs, chapterIndex: 1, chapterTitle: '第一章' } })
+  assert.equal(record.hourMs['10'], 90000)
+  assert.equal(record.sessions.length, 1)
+  assert.equal(record.sessions[0].ms, 90000)
+  assert.equal(record.sessions[0].chapterTitle, '第一章')
+})
+
+test('aggregateReadingStats 给出 24 小时、连续天数与最近的会话', () => {
+  const now = new Date(2026, 0, 15, 12, 0, 0)
+  const key = '2026-01-15'
+  const startMs = new Date(2026, 0, 15, 9, 0, 0).getTime()
+  const record = addReadingTime(undefined, { [key]: 5000 }, now, {
+    hour: 9,
+    session: { startMs, chapterIndex: 0, chapterTitle: '序章' },
+  })
+  const yesterday = addReadingTime(undefined, { '2026-01-14': 8000 }, new Date(2026, 0, 14, 20, 0, 0), { hour: 20 })
+  const stats = aggregateReadingStats(
+    [{ bookId: 'b1', ...record }, { bookId: 'b2', ...yesterday }],
+    [{ id: 'b1', name: '测试书' }, { id: 'b2', name: '昨天那本' }],
+    { now },
+  )
+  assert.equal(stats.hours.length, 24)
+  assert.equal(stats.hours[9], 5000)
+  assert.equal(stats.sessions.length, 1)
+  assert.equal(stats.sessions[0].bookName, '测试书')
+  assert.equal(stats.streak, 2)
+})
