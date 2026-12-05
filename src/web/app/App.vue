@@ -8817,6 +8817,7 @@ onMounted(async () => {
       <header class="mo-head">
         <div class="mo-brand">
           <span class="mo-brand-mark" aria-hidden="true">墨</span>
+          <svg class="mo-i mo-brand-icon" aria-hidden="true"><use href="#mo-i-book" /></svg>
           <span class="mo-brand-text">
             <span class="mo-brand-cn">墨读</span>
             <span class="mo-brand-en">MOREAD READER</span>
@@ -16241,6 +16242,13 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-ink-3);
   text-transform: uppercase;
 }
+.mo .mo-brand .mo-brand-icon {
+  display: none;
+  width: 21px;
+  height: 21px;
+  flex: none;
+  color: var(--mo-accent);
+}
 .mo .mo-nav {
   flex: 1 1 auto;
   min-width: 0;
@@ -18025,25 +18033,22 @@ html.mo-reading button[aria-label="Open sidebar"] {
     padding: max(8px, env(safe-area-inset-top)) 14px 8px;
   }
   .mo .mo-brand {
-    gap: 9px;
-  }
-  .mo .mo-brand::before {
-    content: "";
-    width: 3px;
-    height: 18px;
-    border-radius: 2px;
-    background: var(--mo-accent);
+    gap: 8px;
+    align-items: center;
   }
   .mo .mo-brand-mark {
     display: none;
+  }
+  .mo .mo-brand .mo-brand-icon {
+    display: block;
   }
   .mo .mo-brand-en {
     display: none;
   }
   .mo .mo-brand-cn {
-    font-size: 20px;
+    font-size: 19px;
     line-height: 1;
-    letter-spacing: 0.14em;
+    letter-spacing: 0.1em;
   }
   .mo .mo-head-side {
     margin-left: auto;
