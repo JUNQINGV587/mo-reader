@@ -21,9 +21,10 @@ const {
 test('默认阅读设置与规格一致', () => {
   const settings = defaultReaderSettings()
   assert.equal(settings.fontId, '')
-  assert.equal(settings.fontSize, 19)
+  assert.equal(settings.fontMode, 'sans')
+  assert.equal(settings.fontSize, 17)
   assert.equal(settings.letterSpacing, 0)
-  assert.equal(settings.lineSpacing, 1.9)
+  assert.equal(settings.lineSpacing, 1.8)
   assert.equal(settings.paragraphSpacing, 18)
   assert.equal(settings.indent, 0)
   assert.equal(settings.bold, false)

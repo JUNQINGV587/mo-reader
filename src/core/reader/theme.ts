@@ -27,10 +27,10 @@ export const BUILTIN_THEME_NAMES: BuiltinThemeName[] = ['light', 'sepia', 'dark'
 export const BUILTIN_THEMES: Record<BuiltinThemeName, BuiltinTheme> = {
   light: {
     name: '纸白',
-    bg: '#fbf5e9',
-    text: '#2a2620',
-    muted: '#6f6657',
-    line: 'rgba(42,38,32,0.12)',
+    bg: '#fbfbf8',
+    text: '#171717',
+    muted: '#6b6b65',
+    line: 'rgba(23,23,23,0.12)',
   },
   sepia: {
     name: '米黄',

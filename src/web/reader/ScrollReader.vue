@@ -261,7 +261,13 @@ function finishAnchorRestore() {
   emitAnchor(true)
 }
 
-const fontStack = computed(() => (props.fontFamily ? "'" + props.fontFamily.replace(/'/g, '') + "', " + SERIF : SERIF))
+const fontStack = computed(() => {
+  const family = props.fontFamily
+  if (!family) return SERIF
+  // 内置字型传入的是完整字体栈；自定义字体传入的是单个字体名。
+  if (family.includes(',')) return family
+  return "'" + family.replace(/'/g, '') + "', " + SERIF
+})
 /**
  * 章首小字：书名 · 第 N 章（#193 纸书排法）。
  * 书名优先用 props.bookName，没有就只留章序；章序取章在全书里的下标 + 1。

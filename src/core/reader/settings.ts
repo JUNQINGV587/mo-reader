@@ -49,6 +49,11 @@ export type ReaderPageAnimation = 'scroll' | 'paragraph'
 /** 书架皮肤：封面网格 / 简洁列表；只保存在全局层。 */
 export type ShelfSkin = 'grid' | 'list'
 
+/** 内置正文字型：黑体 / 宋体；自定义字体优先于它。 */
+export type ReaderFontMode = 'sans' | 'serif'
+
+export const READER_FONT_MODES: readonly ReaderFontMode[] = ['sans', 'serif']
+
 export interface ReaderPadding {
   left: number
   top: number
@@ -70,6 +75,8 @@ export interface ReaderReplaceRule {
 export interface ReaderSettings {
   fontId: string
   fontFamily: string
+  /** 未选自定义字体时使用的内置字型，默认黑体。 */
+  fontMode: ReaderFontMode
   fontSize: number
   letterSpacing: number
   lineSpacing: number
@@ -164,7 +171,7 @@ export function normalizeThemeColor(value: unknown): string {
 }
 
 export const BOOK_OVERRIDE_FIELDS = [
-  'fontId', 'fontFamily', 'fontSize', 'letterSpacing', 'lineSpacing',
+  'fontId', 'fontFamily', 'fontMode', 'fontSize', 'letterSpacing', 'lineSpacing',
   'paragraphSpacing', 'indent', 'bold', 'titleMode', 'titleSize', 'align',
   'compressPunctuation', 'kinsoku', 'theme', 'padding', 'headerSlots', 'footerSlots',
   'headerMode', 'footerMode', 'titleFontId', 'coverFontId',
@@ -195,7 +202,7 @@ export const READER_SETTING_GROUPS: SettingsGroup[] = [
     key: 'layout',
     label: '排版',
     fields: [
-      'fontId', 'fontFamily', 'titleFontId', 'coverFontId', 'fontSize',
+      'fontId', 'fontFamily', 'fontMode', 'titleFontId', 'coverFontId', 'fontSize',
       'letterSpacing', 'lineSpacing', 'paragraphSpacing', 'indent', 'bold',
       'titleMode', 'titleSize', 'align', 'compressPunctuation', 'kinsoku', 'presetPalette',
     ],
@@ -234,6 +241,7 @@ export function defaultReaderSettings(): ReaderSettings {
   return {
     fontId: '',
     fontFamily: '',
+    fontMode: 'sans',
     fontSize: fallbackPreset.fontSize,
     letterSpacing: 0,
     lineSpacing: fallbackPreset.lineSpacing,
@@ -467,6 +475,7 @@ export function normalizeReaderSettings(
   const settings: ReaderSettings = {
     fontId: stringOr(source.fontId, defaults.fontId, 80),
     fontFamily: stringOr(source.fontFamily, defaults.fontFamily, 200),
+    fontMode: enumOr(source.fontMode, READER_FONT_MODES, defaults.fontMode),
     fontSize: clampInt(source.fontSize, 12, 48, defaults.fontSize),
     letterSpacing: clampStep(source.letterSpacing, 0, 4, 0.5, defaults.letterSpacing),
     lineSpacing: clampStep(source.lineSpacing, 1.2, 2.6, 0.1, defaults.lineSpacing),
@@ -559,6 +568,7 @@ const NUMBER_SETTING_FIELDS = [
 ]
 const ENUM_SETTING_FIELDS: Record<string, readonly string[]> = {
   align: READER_ALIGNS,
+  fontMode: READER_FONT_MODES,
   pageAnimation: READER_PAGE_ANIMATIONS,
   shelfSkin: SHELF_SKINS,
   ttsEngine: TTS_ENGINES,
