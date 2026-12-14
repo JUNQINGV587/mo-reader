@@ -5,3 +5,4 @@
 | 上下文 | 词表 |
 | --- | --- |
 | 阅读核心（reader） | [src/core/reader/GLOSSARY.md](src/core/reader/GLOSSARY.md) |
+| 阅读渲染（render） | [src/web/render/GLOSSARY.md](src/web/render/GLOSSARY.md) |
