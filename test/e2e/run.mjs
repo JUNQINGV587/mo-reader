@@ -271,6 +271,26 @@ async function assertSmokeErrorPage(t, reason) {
   assert((await err.getAttribute('data-render-error')) === reason, `错误页原因应为 ${reason}`);
 }
 
+// ---------- #197 文字场景 helpers ----------
+async function openTextSmoke(t) {
+  await t.page.goto(t.server.url + '/text-smoke.html', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await t.page.waitForFunction('window.__TEXTSMOKE__ && window.__TEXTSMOKE__.ready === true', null, { timeout: 15000 });
+}
+async function textSmokeState(t) { return t.page.evaluate('window.__TEXTSMOKE__.state()'); }
+async function assertTextSmokeErrorPage(t, reason) {
+  const err = t.page.locator('[data-testid="render-error-page"]');
+  assert(await err.count() === 1, '错误页应是唯一可见视图');
+  assert((await err.getAttribute('data-render-error')) === reason, `错误页原因应为 ${reason}`);
+}
+/** 全画布墨迹统计(整缓冲 readPixels,非点采样):真实可见性证据 + 墨迹是否 confined 版心。 */
+async function textInkStats(t) {
+  return t.page.evaluate(() => window.__TEXTSMOKE__.inkStats());
+}
+/** 版心外角像素(始终纸色):主题纸色是否真实落到帧缓冲的硬证据。 */
+function textCornerPx(t, x, y) {
+  return t.page.evaluate(([cx, cy]) => window.__TEXTSMOKE__.samplePixel(cx, cy), [x, y]);
+}
+
 // ---------- 用例 ----------
 // kind: 'normal' 必须通过; 'known-fail' 断言当前如实缺口——失败=缺口仍在(记录),
 //         通过=缺口已被填上(gap-closed,同样让运行失败,提醒复核基线)。
@@ -278,6 +298,15 @@ const CASES = [
   {
     name: 'boot-shelf',
     async run(t) {
+      // 快照前等书架内容就绪:__E2E__.ready 先于列表 DOM 渲染,高负载下 webkit 会偶发快照早于种子书标题(flaky 源,2026-12-15 修)。断言不变,只加等待。
+      await t.page.waitForFunction(
+        () => {
+          const b = document.body.innerText;
+          return b.includes('三体') && b.includes('漫画·测试') && b.includes('墨读');
+        },
+        null,
+        { timeout: 15000 },
+      );
       const snap = await t.snapshot();
       assertIncludes(snap.body, '三体', '书库应显示种子书《三体》');
       assertIncludes(snap.body, '漫画·测试', '书库应显示种子书《漫画·测试》');
@@ -828,6 +857,133 @@ const CASES = [
       assert(dts2.slice(-10).some((d) => d > 0), '动画帧应有正时间差');
       await t.shot('renderer-static-no-redraw');
       t.log(`静态停帧/requestFrame 单帧/动画时间差调度 OK(帧数 ${f1}→${f7})`);
+    },
+  },
+
+  // ---------- #197 文字排版/命中/重排引擎(WebGL2 字形图集路径) ----------
+  // 文字冒烟场景页由 test/e2e/host/text-smoke.html 提供,window.__TEXTSMOKE__ 是其测试 API
+  // (实现见 src/web/render/text-smoke.ts,独立 esbuild 入口,不进产品包)。
+  // 与 #196 同口径:无 WebGL2 引擎(Firefox headless,环境事实)沿用错误页断言,不新增 known-fail。
+  {
+    name: 'text-multilang',
+    async run(t) {
+      await openTextSmoke(t);
+      const st = await textSmokeState(t);
+      if (!st.webgl2) {
+        assert(st.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st.status})`);
+        await assertTextSmokeErrorPage(t, 'webgl2-unavailable');
+        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases === 0, `错误页状态不应留下画布(实际 ${canvases})`);
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      assert(st.missingGlyphs === 0, `简繁/拉丁/数字/标点/emoji/拼音混排应无缺字(实际 ${st.missingGlyphs}: ${st.missingClusters.join(',')})`);
+      assert(st.paragraphCount >= 5, `段数应合理(实际 ${st.paragraphCount})`);
+      assert(st.lineCount >= 6, `行数应合理(实际 ${st.lineCount})`);
+      assert(st.glyphCount > 20, `字形图集应有真实字形数(实际 ${st.glyphCount})`);
+      assert(st.pinyinCount >= 5, `拼音注音数应合理(实际 ${st.pinyinCount})`);
+      assert(st.canvasWidth > 0 && st.canvasHeight > 0, `画布应有尺寸(${st.canvasWidth}×${st.canvasHeight})`);
+      // 画布真实像素:整缓冲 readPixels 统计,非纸色墨迹像素量 + 墨迹必须 confined 版心
+      const ink = await textInkStats(t);
+      assert(ink, `应能读回画布像素(实际 ${JSON.stringify(ink)})`);
+      assert(ink.total >= 5000, `画布应有足量文字墨迹像素(全画布非纸色 ${ink.total})`);
+      assert(ink.inColumn >= 1000, `版心带内应有墨迹(${ink.inColumn})`);
+      assert(ink.outColumn === 0, `版心外不应有墨迹(越界 ${ink.outColumn}: 文字 quad 不应溢出画布/版心)`);
+      await t.shot('text-multilang');
+      t.log(`多语言排版 OK(段 ${st.paragraphCount}/行 ${st.lineCount}/字形 ${st.glyphCount}/拼音 ${st.pinyinCount}/缺字 ${st.missingGlyphs}/墨迹 ${ink.total})`);
+    },
+  },
+  {
+    name: 'text-custom-font',
+    async run(t) {
+      await openTextSmoke(t);
+      const st0 = await textSmokeState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertTextSmokeErrorPage(t, 'webgl2-unavailable');
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      const ok = await t.page.evaluate(() => window.__TEXTSMOKE__.loadCustomFont('E2E CJK Subset', '/fonts/cjk-subset.otf'));
+      assert(ok === true, 'FontFace 加载 /fonts/cjk-subset.otf 应成功');
+      const st = await textSmokeState(t);
+      assert(st.customFontLoaded === true, '自定义字体应注册生效');
+      const check = await t.page.evaluate(() => window.__TEXTSMOKE__.fontsCheck('E2E CJK Subset', '中文排字第一。'));
+      assert(check === true, 'document.fonts.check 应报自定义字体覆盖样张字');
+      assert((st.attribution['E2E CJK Subset'] ?? 0) > 0, `字形归属应有自定义字体计数(实际 ${JSON.stringify(st.attribution)})`);
+      assert(st.missingGlyphs === 0, `子集外字符应回退字体栈,无缺字(实际 ${st.missingGlyphs}: ${st.missingClusters.join(',')})`);
+      const ink = await textInkStats(t);
+      assert(ink && ink.total >= 5000, `自定义字体渲染后应有足量墨迹(全画布非纸色 ${ink ? ink.total : 'null'})`);
+      assert(ink && ink.outColumn === 0, `自定义字体渲染墨迹应 confined 版心(越界 ${ink ? ink.outColumn : 'null'})`);
+      await t.shot('text-custom-font');
+      t.log(`自定义字体 OK(归属 ${JSON.stringify(st.attribution)},缺字 ${st.missingGlyphs})`);
+    },
+  },
+  {
+    name: 'text-theme',
+    async run(t) {
+      await openTextSmoke(t);
+      const st0 = await textSmokeState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertTextSmokeErrorPage(t, 'webgl2-unavailable');
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      const day = await textSmokeState(t);
+      // 主题硬证据:版心外角像素(始终纸色区)必须精确等于主题纸色——纸色对纸色不会假过
+      const cornerDay = await textCornerPx(t, 40, 760);
+      assert(cornerDay && pixelNear(cornerDay, day.theme.paper, 2), `昼主题角像素应等于昼纸色(${JSON.stringify(cornerDay)} vs ${JSON.stringify(day.theme.paper)})`);
+      const inkDay = await textInkStats(t);
+      assert(inkDay && inkDay.total >= 5000, `昼主题应有文字墨迹(${inkDay ? inkDay.total : 'null'})`);
+      await t.shot('text-theme-a');
+      // 主题 B:夜间(深纸浅字)+ 版心几何变更(字号/行距/段距/宽度)
+      await t.page.evaluate(() => {
+        window.__TEXTSMOKE__.setTheme('night');
+        window.__TEXTSMOKE__.applyConfig({ fontSize: 28, lineHeight: 46, paragraphSpacing: 26, width: 460 });
+      });
+      await t.page.waitForTimeout(400);
+      const night = await textSmokeState(t);
+      assert(night.theme.paper[0] < day.theme.paper[0], `夜间纸色应更暗(${JSON.stringify(night.theme.paper)} vs ${JSON.stringify(day.theme.paper)})`);
+      const cornerNight = await textCornerPx(t, 40, 760);
+      assert(cornerNight && pixelNear(cornerNight, night.theme.paper, 2), `夜主题角像素应等于夜纸色(${JSON.stringify(cornerNight)} vs ${JSON.stringify(night.theme.paper)})`);
+      assert(!pixelNear(cornerNight, cornerDay, 6), `昼/夜角像素应不同(${JSON.stringify(cornerDay)} → ${JSON.stringify(cornerNight)})`);
+      const inkNight = await textInkStats(t);
+      assert(inkNight && inkNight.total >= 5000, `夜主题变更后应有文字墨迹(${inkNight ? inkNight.total : 'null'})`);
+      assert(night.layoutWidth === 460, `版心宽应随配置(实际 ${night.layoutWidth})`);
+      assert(night.lineCount !== day.lineCount, `几何变更后行数应变化(${day.lineCount} → ${night.lineCount})`);
+      assert(night.missingGlyphs === 0, `变更后应无缺字(实际 ${night.missingGlyphs})`);
+      await t.shot('text-theme-b');
+      t.log(`主题/几何变更 OK(昼→夜纸色 ${day.theme.paper[0]}→${night.theme.paper[0]},行 ${day.lineCount}→${night.lineCount})`);
+    },
+  },
+  {
+    name: 'text-scroll-perf',
+    async run(t) {
+      await openTextSmoke(t);
+      const st0 = await textSmokeState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertTextSmokeErrorPage(t, 'webgl2-unavailable');
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      await t.page.evaluate(() => window.__TEXTSMOKE__.loadLongText());
+      await t.page.waitForFunction('window.__TEXTSMOKE__.state().layoutHeight > 8000', null, { timeout: 15000 });
+      await t.page.evaluate(() => { window.__TEXTSMOKE__.perf.start(); window.__TEXTSMOKE__.startScroll(); });
+      await t.page.waitForTimeout(6000); // 连续滚动动画 ≥5s(验收判据:采样≥5s)
+      const perf = await t.page.evaluate(() => window.__TEXTSMOKE__.perf.read(1000)); // 前 1s 预热剔除
+      assert(perf.frames >= 60, `采样窗口应有足够帧数(实际 ${perf.frames} 帧/${Math.round(perf.durationMs)}ms)`);
+      assert(perf.p95 <= 33, `p95 帧间隔应 ≤33ms(实际 ${perf.p95.toFixed(1)}ms)`);
+      assert(perf.maxLongtask <= 50, `不应有 >50ms 长任务(长任务 ${perf.longtasks} 个,最大 ${perf.maxLongtask.toFixed(1)}ms)`);
+      await t.page.evaluate(() => window.__TEXTSMOKE__.stopScroll());
+      await t.page.waitForTimeout(700);
+      const f1 = (await textSmokeState(t)).frameCount;
+      await t.page.waitForTimeout(700);
+      const f2 = (await textSmokeState(t)).frameCount;
+      assert(f2 === f1, `滚动停止后应停帧(${f1} → ${f2})`);
+      await t.shot('text-scroll-perf');
+      t.log(`滚动性能 OK(p50 ${perf.p50.toFixed(1)}ms / p95 ${perf.p95.toFixed(1)}ms / max ${perf.max.toFixed(1)}ms,帧 ${perf.frames},长任务 ${perf.longtasks})`);
     },
   },
 ];

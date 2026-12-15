@@ -22,6 +22,7 @@ const MIME = {
   '.wav': 'audio/wav',
   '.webm': 'video/webm',
   '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
 };
 
 // ---------- 媒体生成 ----------
@@ -167,6 +168,10 @@ export async function startServer({ port = 0 } = {}) {
     // #196 共享 WebGL2 渲染器最小验收场景:独立 esbuild 入口产物 + 专用宿主测试页。
     ['/render-smoke.html', join(HERE, 'render-smoke.html')],
     ['/render-smoke.js', join(REPO_ROOT, 'dist/client/render-smoke.js')],
+    // #197 文字排版/命中/重排引擎最小验收场景:独立 esbuild 入口产物 + 专用宿主测试页 + 自定义字体 fixture。
+    ['/text-smoke.html', join(HERE, 'text-smoke.html')],
+    ['/text-smoke.js', join(REPO_ROOT, 'dist/client/text-smoke.js')],
+    ['/fonts/cjk-subset.otf', join(REPO_ROOT, 'test/fixtures/cjk-subset.otf')],
   ];
 
   const server = createServer(async (req, res) => {

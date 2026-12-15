@@ -85,8 +85,10 @@ const textureScene: RenderScene = {
     const tex = cache.ensureTexture(entry)
     if (!tex) return
     // 等比居中:目标区 60% 宽 × 80% 高,1280×800 下恰好 480×640 原尺寸、左上 (400,80)。
-    const nw = entry.source.naturalWidth || 480
-    const nh = entry.source.naturalHeight || 640
+    // source 类型放宽后(图片 | 离屏 canvas)按实际类型取尺寸;本场景只加载图片。
+    const src = entry.source
+    const nw = src instanceof HTMLImageElement ? src.naturalWidth || 480 : src.width || 480
+    const nh = src instanceof HTMLImageElement ? src.naturalHeight || 640 : src.height || 640
     const scale = Math.min((width * 0.6) / nw, (height * 0.8) / nh)
     const qw = nw * scale
     const qh = nh * scale
