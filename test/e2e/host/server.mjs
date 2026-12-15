@@ -164,6 +164,9 @@ export async function startServer({ port = 0 } = {}) {
     ['/host/host-boot.js', join(HERE, 'host-boot.js')],
     ['/host/host-main.mjs', join(HERE, 'host-main.mjs')],
     ['/host/mock-data.mjs', join(HERE, 'mock-data.mjs')],
+    // #196 共享 WebGL2 渲染器最小验收场景:独立 esbuild 入口产物 + 专用宿主测试页。
+    ['/render-smoke.html', join(HERE, 'render-smoke.html')],
+    ['/render-smoke.js', join(REPO_ROOT, 'dist/client/render-smoke.js')],
   ];
 
   const server = createServer(async (req, res) => {

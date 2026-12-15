@@ -251,6 +251,26 @@ async function backToDetail(page) {
   if (await btn.count()) { await btn.click(); await page.waitForTimeout(400); }
 }
 
+// ---------- #196 共享 WebGL2 渲染器验收场景 ----------
+// 冒烟场景页由 test/e2e/host/render-smoke.html 提供,window.__SMOKE__ 是其测试 API
+// (实现见 src/web/render/smoke.ts,独立 esbuild 入口,不进产品包)。
+// ADR-0002 严格支持面:无 WebGL2 或不可恢复错误时出错误页,不留 DOM/Canvas2D 回退。
+// 本容器 headless Firefox 拿不到任何 GL(连 WebGL1 都是 null,环境事实),
+// 各用例先读引擎能力,如实断言「真实渲染」或「错误页」,两种结果都是有效验收。
+const pixelNear = (px, rgb, tol = 3) =>
+  Array.isArray(px) && Math.abs(px[0] - rgb[0]) <= tol && Math.abs(px[1] - rgb[1]) <= tol && Math.abs(px[2] - rgb[2]) <= tol;
+
+async function openSmoke(t) {
+  await t.page.goto(t.server.url + '/render-smoke.html', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await t.page.waitForFunction('window.__SMOKE__ && window.__SMOKE__.ready === true', null, { timeout: 15000 });
+}
+async function smokeState(t) { return t.page.evaluate('window.__SMOKE__.state()'); }
+async function assertSmokeErrorPage(t, reason) {
+  const err = t.page.locator('[data-testid="render-error-page"]');
+  assert(await err.count() === 1, '错误页应是唯一可见视图');
+  assert((await err.getAttribute('data-render-error')) === reason, `错误页原因应为 ${reason}`);
+}
+
 // ---------- 用例 ----------
 // kind: 'normal' 必须通过; 'known-fail' 断言当前如实缺口——失败=缺口仍在(记录),
 //         通过=缺口已被填上(gap-closed,同样让运行失败,提醒复核基线)。
@@ -581,6 +601,235 @@ const CASES = [
       await t.shot('perf-sample');
     },
   },
+  {
+    name: 'renderer-single-canvas',
+    async run(t) {
+      await openSmoke(t);
+      const st = await smokeState(t);
+      if (!st.webgl2) {
+        // 环境事实:headless Firefox 在本容器拿不到 WebGL。按 ADR-0002 严格支持面断言错误页。
+        assert(st.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st.status})`);
+        await assertSmokeErrorPage(t, 'webgl2-unavailable');
+        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases === 0, '错误页状态不应残留画布(无回退渲染面)');
+        t.log('引擎无 WebGL2(环境事实),断言严格支持面错误页 + 无画布:如实');
+        return;
+      }
+      const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+      assert(canvases === 1, `全页应只有一个画布(实际 ${canvases})`);
+      assert(st.contextGeneration === 1, `WebGL2 上下文应只创建一次(generation=${st.contextGeneration})`);
+      assert(st.glLost === false, '上下文不应处于丢失态');
+      assert(st.activeScene === 'shapes', `初始场景应为 shapes(实际 ${st.activeScene})`);
+      // 切换场景不新增画布、不建第二个上下文;上下文对象始终是同一个
+      assert(await t.page.evaluate(() => window.__SMOKE__.contextIsStable()), '场景切换后应仍是同一个 WebGL2 上下文(单上下文)');
+      // DPI/画布尺寸:宿主尺寸变化后,backing 像素随设备像素比走
+      await t.page.evaluate(() => window.__SMOKE__.setHostSize(800, 600));
+      await t.page.waitForTimeout(350);
+      const stR = await smokeState(t);
+      assert(stR.canvasWidth === Math.round(800 * stR.dpr) && stR.canvasHeight === Math.round(600 * stR.dpr),
+        `backing 尺寸应随宿主与 dpr(实际 ${stR.canvasWidth}x${stR.canvasHeight}, dpr=${stR.dpr})`);
+      await t.page.evaluate(() => window.__SMOKE__.setHostSize(1280, 800));
+      await t.page.waitForTimeout(250);
+      const finalCanvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+      assert(finalCanvases === 1, '场景切换/尺寸变化不应新增画布');
+      await t.shot('renderer-single-canvas');
+      t.log(`单画布/单上下文 OK(dpr=${st.dpr}, backing=${st.canvasWidth}x${st.canvasHeight})`);
+    },
+  },
+  {
+    name: 'renderer-scenes-input',
+    async run(t) {
+      await openSmoke(t);
+      const st0 = await smokeState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertSmokeErrorPage(t, 'webgl2-unavailable');
+        t.log('引擎无 WebGL2(环境事实),场景/输入分发不可用,错误页如实断言');
+        return;
+      }
+      // 场景 A:基础图元真实光栅化(readPixels 取精确颜色)
+      const pxShapes = await t.page.evaluate(() => ({
+        red: window.__SMOKE__.samplePixel(320, 400),
+        blue: window.__SMOKE__.samplePixel(900, 240),
+        yellow: window.__SMOKE__.samplePixel(640, 640),
+      }));
+      assert(pixelNear(pxShapes.red, [255, 0, 0]), `左半应为红色矩形(实际 ${JSON.stringify(pxShapes.red)})`);
+      assert(pixelNear(pxShapes.blue, [40, 110, 255]), `圆角矩形应为蓝色(实际 ${JSON.stringify(pxShapes.blue)})`);
+      assert(pixelNear(pxShapes.yellow, [255, 200, 40]), `线应为黄色(实际 ${JSON.stringify(pxShapes.yellow)})`);
+      // 输入分发:点击/移动/滚轮/键盘都到达当前场景,且坐标映射到画布逻辑坐标
+      await t.page.mouse.click(300, 300);
+      await t.page.mouse.move(500, 350);
+      await t.page.mouse.wheel(0, 120);
+      await t.page.keyboard.press('ArrowRight');
+      await t.page.waitForTimeout(250);
+      const inputs = await t.page.evaluate(() => window.__SMOKE__.inputLog());
+      const types = inputs.map((e) => e.type);
+      const pd = inputs.find((e) => e.type === 'pointerdown');
+      assert(pd, `场景应收到 pointerdown(实际 ${types.join(',')})`);
+      assert(Math.abs(pd.x - 300) <= 4 && Math.abs(pd.y - 300) <= 4, `点击坐标映射应为 (300,300)(实际 ${pd.x},${pd.y})`);
+      assert(types.includes('pointermove'), '场景应收到 pointermove');
+      assert(types.includes('wheel'), '场景应收到 wheel');
+      const kd = inputs.find((e) => e.type === 'keydown');
+      assert(kd, `场景应收到 keydown(画布应可聚焦)(实际 ${types.join(',')})`);
+      assert(kd.key === 'ArrowRight', `键盘事件应带键名(实际 ${kd.key})`);
+      // 场景 B:纹理上传与缓存复用
+      await t.page.evaluate(() => window.__SMOKE__.switchScene('texture'));
+      await t.page.waitForFunction('window.__SMOKE__.state().textureStats.uploads >= 1', null, { timeout: 8000 });
+      const stTex = await smokeState(t);
+      assert(stTex.activeScene === 'texture', `应已切换到 texture 场景(实际 ${stTex.activeScene})`);
+      const pxTex = await t.page.evaluate(() => ({
+        green: window.__SMOKE__.samplePixel(640, 770),
+        texel: window.__SMOKE__.samplePixel(410, 400),
+      }));
+      assert(pixelNear(pxTex.green, [60, 190, 90]), `texture 场景底部应为绿色条(实际 ${JSON.stringify(pxTex.green)})`);
+      assert(pixelNear(pxTex.texel, [215, 60, 70], 5), `texture 场景应画出 comic-1.png 真实像素(左缘 texel)(实际 ${JSON.stringify(pxTex.texel)})`);
+      assert(stTex.textureStats.entries === 1, `纹理缓存应有 1 个条目(实际 ${stTex.textureStats.entries})`);
+      // 来回切换:缓存复用不重传;场景被卸载再重挂
+      await t.page.evaluate(() => window.__SMOKE__.switchScene('shapes'));
+      await t.page.waitForFunction('window.__SMOKE__.state().activeScene === "shapes"', null, { timeout: 5000 });
+      await t.page.evaluate(() => window.__SMOKE__.switchScene('texture'));
+      await t.page.waitForTimeout(400);
+      const stTex2 = await smokeState(t);
+      assert(stTex2.textureStats.uploads === stTex.textureStats.uploads,
+        `来回切换不应重传纹理(uploads ${stTex.textureStats.uploads} → ${stTex2.textureStats.uploads})`);
+      assert(stTex2.sceneMounts.texture === 2 && stTex2.sceneUnmounts.texture === 1,
+        `场景切换应卸载再重挂(mounts=${stTex2.sceneMounts.texture}, unmounts=${stTex2.sceneUnmounts.texture})`);
+      await t.page.evaluate(() => window.__SMOKE__.switchScene('shapes'));
+      await t.page.waitForFunction('window.__SMOKE__.state().activeScene === "shapes"', null, { timeout: 5000 });
+      const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+      assert(canvases === 1, '场景切换不应新增画布');
+      await t.shot('renderer-scenes-input');
+      t.log('基础图元/纹理缓存/输入分发/场景生命周期 OK');
+    },
+  },
+  {
+    name: 'renderer-no-webgl2',
+    async run(t) {
+      // 模拟「WebGL2 不可用」:独立页面把 getContext('webgl2') 桩成 null。
+      // 验证 ADR-0002 严格支持面:出错误页、无画布、不排帧、无 DOM/Canvas2D 回退。
+      // 三引擎同一路径(即使在真有 WebGL2 的引擎上,桩也先生效)。
+      const p2 = await t.page.context().newPage();
+      try {
+        await p2.addInitScript(`(() => {
+          const orig = HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+            if (type === 'webgl2') return null;
+            return orig.call(this, type, ...rest);
+          };
+        })();`);
+        await p2.goto(t.server.url + '/render-smoke.html', { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await p2.waitForFunction('window.__SMOKE__ && window.__SMOKE__.ready === true', null, { timeout: 15000 });
+        const st = await p2.evaluate('window.__SMOKE__.state()');
+        assert(st.webgl2 === false && st.status === 'no-webgl2', `应进入 no-webgl2 状态(实际 ${st.status})`);
+        const err = p2.locator('[data-testid="render-error-page"]');
+        assert(await err.count() === 1, '应出错误页');
+        assert((await err.getAttribute('data-render-error')) === 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
+        const body = await p2.evaluate(() => document.body.innerText);
+        assertIncludes(body, 'WebGL2', '错误页应说明 WebGL2 不可用');
+        const counts = await p2.evaluate(() => ({
+          canvas: document.querySelectorAll('canvas').length,
+          frames: window.__SMOKE__.state().frameCount,
+        }));
+        assert(counts.canvas === 0, '错误页状态不应残留画布(无回退渲染面)');
+        assert(counts.frames === 0, '错误页状态不应排帧');
+        await t.shotOn(p2, 'renderer-no-webgl2');
+        t.log('无 WebGL2 模拟:错误页如实、无画布、不排帧、无回退');
+      } finally {
+        await p2.close();
+      }
+    },
+  },
+  {
+    name: 'renderer-context-loss',
+    async run(t) {
+      await openSmoke(t);
+      const st0 = await smokeState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertSmokeErrorPage(t, 'webgl2-unavailable');
+        t.log('引擎无 WebGL2(环境事实),丢失/恢复路径不可发生,错误页如实断言');
+        return;
+      }
+      // 先切到 texture 场景(缓存里有纹理),再做丢失/恢复——验证恢复后纹理重传
+      await t.page.evaluate(() => window.__SMOKE__.switchScene('texture'));
+      await t.page.waitForFunction('window.__SMOKE__.state().textureStats.uploads >= 1', null, { timeout: 8000 });
+      const stTex = await smokeState(t);
+      const upBefore = stTex.textureStats.uploads;
+      const gen0 = stTex.contextGeneration;
+      // 恢复成功:lose → restore,资源重建,回到当前场景
+      assert(await t.page.evaluate(() => window.__SMOKE__.loseContext()), 'WEBGL_lose_context 扩展应可用');
+      await t.page.waitForFunction('window.__SMOKE__.state().status === "context-lost"', null, { timeout: 5000 });
+      assert(await t.page.evaluate(() => window.__SMOKE__.restoreContext()), 'restoreContext 应可调用');
+      await t.page.waitForFunction(
+        `window.__SMOKE__.state().status === "ready" && window.__SMOKE__.state().contextGeneration > ${gen0}`,
+        null, { timeout: 10000 });
+      await t.page.waitForFunction('window.__SMOKE__.state().textureStats.uploads > ' + upBefore, null, { timeout: 8000 });
+      await t.page.waitForTimeout(300); // 等重画帧落地
+      const st1 = await smokeState(t);
+      assert(st1.activeScene === 'texture', `恢复后应回到当前场景(实际 ${st1.activeScene})`);
+      const px1 = await t.page.evaluate(() => ({
+        green: window.__SMOKE__.samplePixel(640, 770),
+        texel: window.__SMOKE__.samplePixel(410, 400),
+      }));
+      assert(pixelNear(px1.green, [60, 190, 90]), `恢复后绿条应重画(实际 ${JSON.stringify(px1.green)})`);
+      assert(pixelNear(px1.texel, [215, 60, 70], 5), `恢复后纹理应重传并画出(实际 ${JSON.stringify(px1.texel)})`);
+      const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+      assert(canvases === 1, '恢复不应新增画布');
+      // 恢复失败:再 lose 且不恢复 → 超时 → 错误页(不回落、不降级)
+      assert(await t.page.evaluate(() => window.__SMOKE__.loseContext()), '第二次丢失也应能注入');
+      await t.page.waitForFunction('window.__SMOKE__.state().status === "unrecoverable"', null, { timeout: 8000 });
+      await assertSmokeErrorPage(t, 'context-lost-unrecoverable');
+      const body = await t.page.evaluate(() => document.body.innerText);
+      assertIncludes(body, '上下文', '错误页应说明上下文丢失');
+      await t.shot('renderer-context-loss-unrecoverable');
+      t.log('上下文丢失→恢复成功(资源重建+纹理重传+回到当前场景)→恢复失败错误页:OK');
+    },
+  },
+  {
+    name: 'renderer-static-no-redraw',
+    async run(t) {
+      await openSmoke(t);
+      const st0 = await smokeState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        assert(st0.frameCount === 0, '无 WebGL2 引擎不应排帧');
+        await assertSmokeErrorPage(t, 'webgl2-unavailable');
+        t.log('引擎无 WebGL2(环境事实),无帧可调度,错误页如实断言');
+        return;
+      }
+      // 静态场景:帧数稳定后 rAF 调度停止(静态画面不要求持续重绘)
+      await t.page.waitForTimeout(600); // 等首帧与 ResizeObserver 沉降
+      const f1 = (await smokeState(t)).frameCount;
+      await t.page.waitForTimeout(700);
+      const st2 = await smokeState(t);
+      assert(st2.frameCount === f1, `静态场景应停止排帧(${f1} → ${st2.frameCount})`);
+      const dts = await t.page.evaluate(() => window.__SMOKE__.dtSamples());
+      assert(dts.length >= 1, '应有帧时间差记录');
+      assert(dts.every((d) => d >= 0 && d <= 250), `帧时间差应合理(实际 ${JSON.stringify(dts.slice(0, 5))})`);
+      // requestFrame → 恰再多画一帧,随后再次自停
+      await t.page.evaluate(() => window.__SMOKE__.requestFrame());
+      await t.page.waitForTimeout(300);
+      const f3 = (await smokeState(t)).frameCount;
+      assert(f3 > f1, `requestFrame 应触发重画(${f1} → ${f3})`);
+      await t.page.waitForTimeout(700);
+      const f4 = (await smokeState(t)).frameCount;
+      assert(f4 === f3, `重画后应再次停止排帧(${f3} → ${f4})`);
+      // 动画窗口(isAnimating):帧连续推进;结束后自停——rAF 时间差调度服务动画
+      await t.page.evaluate(() => window.__SMOKE__.pulse(400));
+      await t.page.waitForTimeout(150);
+      const fMid = (await smokeState(t)).frameCount;
+      assert(fMid > f3 + 2, `动画期间应连续排帧(${f3} → ${fMid})`);
+      await t.page.waitForTimeout(1300); // 动画结束 + 调度自停
+      const f6 = (await smokeState(t)).frameCount;
+      await t.page.waitForTimeout(500);
+      const f7 = (await smokeState(t)).frameCount;
+      assert(f7 === f6, `动画结束后应停止排帧(${f6} → ${f7})`);
+      const dts2 = await t.page.evaluate(() => window.__SMOKE__.dtSamples());
+      assert(dts2.slice(-10).some((d) => d > 0), '动画帧应有正时间差');
+      await t.shot('renderer-static-no-redraw');
+      t.log(`静态停帧/requestFrame 单帧/动画时间差调度 OK(帧数 ${f1}→${f7})`);
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
@@ -610,11 +859,15 @@ async function runBrowser(browserName, server, runDir) {
 
     const t = {
       page,
+      server,
       hasFont: server.hasFont,
       hasVideo: server.hasVideo,
       perf: null,
       shot: async (name) => {
         await page.screenshot({ path: join(runDir, `${name}.png`), fullPage: false });
+      },
+      shotOn: async (pg, name) => {
+        await pg.screenshot({ path: join(runDir, `${name}.png`), fullPage: false });
       },
       snapshot: async () => page.evaluate(SNAPSHOT_READ),
       log: (...a) => console.log(`  [${browserName}]`, ...a),
