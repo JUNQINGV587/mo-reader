@@ -1,4 +1,4 @@
-# 浏览器 E2E 验收(#195:真实浏览器验收缝与旧版基线)
+# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝)
 
 ## 这是什么
 
@@ -40,7 +40,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 书源、订阅源、设置、存储用量、getPinyinMap 注音表、about 信息)见
 `test/e2e/host/mock-data.mjs`;mock 只实现验收面需要的契约,不做真实后端。
 
-## 用例与断言面(15 个)
+## 用例与断言面(20 个)
 
 | 用例 | 断言 |
 | --- | --- |
@@ -59,6 +59,37 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 | reader-pdf-original | **known-fail**:当前构建无本地 PDF 可加载,原版 PDF 路径不启用 |
 | webgl2-render-path | **known-fail**:断言 WebGL2 canvas 存在;#184 后统一 DOM 渲染,如实失败记录旧 DOM 现状 |
 | perf-sample | Performance API 采样帧时间/长任务,随用例落盘 |
+| renderer-single-canvas | #196:全页唯一 canvas、单 WebGL2 上下文(generation=1、切换场景上下文对象同一);宿主改尺寸 backing 随 dpr |
+| renderer-scenes-input | #196:shapes 场景图元 readPixels 精确取色(红/蓝/黄);点击/移动/滚轮/键盘到达场景且坐标映射正确;texture 场景纹理上传、缓存复用不重传、场景卸载重挂计数 |
+| renderer-no-webgl2 | #196:独立页面把 getContext('webgl2') 桩成 null → 错误页(data-render-error=webgl2-unavailable)、无画布、不排帧、无回退 |
+| renderer-context-loss | #196:WEBGL_lose_context 注入丢失 → 恢复 → 资源重建+纹理重传+回到当前场景;再丢失不恢复 → 超时 → 错误页(context-lost-unrecoverable) |
+| renderer-static-no-redraw | #196:静态场景帧数稳定后 rAF 自停;requestFrame 恰重画一帧再自停;pulse 动画期连续排帧、结束后自停;dt 样本合理 |
+
+## 共享 WebGL2 渲染器验收缝(#196)
+
+渲染底座在 `src/web/render/**`(术语见 `src/web/render/GLOSSARY.md`,架构见
+`docs/adr/0002-webgl2-only-rendering.md`):单画布、单 WebGL2 上下文,场景在其中切换;
+基础图元/纹理缓存/rAF 时间差调度(静态不重绘)/输入分发/DPI/上下文丢失恢复/错误页。
+**产品页面与阅读器未迁移**(仍为 DOM 路径),本卡只加底座与最小验收场景。
+
+- 验收场景页:`test/e2e/host/render-smoke.html` 加载 `dist/client/render-smoke.js`
+  (`npm run build:smoke`:esbuild 独立打包 `src/web/render/smoke.ts`,不进产品包;
+  已链入 `npm run build`)。页面暴露 `window.__SMOKE__` 测试 API:
+  `state()/switchScene()/samplePixel()/inputLog()/dtSamples()/setHostSize()/
+  pulse()/requestFrame()/loseContext()/restoreContext()/contextIsStable()`。
+- 三引擎行为(如实):chromium/webkit 真实渲染——图元用 `readPixels` 取精确颜色断言;
+  本容器 headless **firefox 拿不到任何 WebGL**(环境事实,连 WebGL1 都是 null),
+  5 个用例走严格支持面分支:断言 `no-webgl2` 状态 + 错误页 + 无画布 + 不排帧,不隐藏。
+- no-webgl2 验证方式:独立新页面 `addInitScript` 把 `HTMLCanvasElement.prototype.getContext`
+  对 `'webgl2'` 桩成 null(先于页面脚本生效),三引擎同一路径;断言错误页是唯一可见视图、
+  `data-render-error="webgl2-unavailable"`、canvas 数 0、frameCount 0。
+- context-loss 验证方式:`WEBGL_lose_context` 扩展注入丢失(smoke 设
+  `contextLossTimeoutMs:1200`);第一段 lose→restore:断言状态 ready、contextGeneration 递增、
+  纹理 uploads 递增(懒重传)、绿条与纹理 texel 重画、画布数仍 1;第二段 lose 不 restore:
+  断言进入 `unrecoverable` + 错误页 `data-render-error="context-lost-unrecoverable"`。
+  firefox 无 WebGL2,丢失/恢复路径不可发生,断言错误页如实。
+- 纯模块单测:`test/render-core.test.js`(mat3 矩阵/投影、客户坐标映射、FrameScheduler
+  假时钟驱动:合并排帧/静态自停/动画续排/dt 钳制)——node 24 类型剥离直引 .ts,不需浏览器。
 
 ## 基线语义
 
@@ -76,8 +107,10 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 
 1. **无真实 DSH 服务端**:远程方法走内存 mock,验的是「插件在真实浏览器里
    加载构建产物并正确驱动 UI」这条缝,不是服务端实现。
-2. **WebGL2 渲染路径不存在**:#184 之后文本阅读统一为 DOM(ScrollReader/CanvasReader
-   均为 DOM/canvas2D),`webgl2-render-path` 用例按当前现状设计为如实失败。
+2. **产品页 WebGL2 渲染路径未迁移**:#184 之后文本阅读统一为 DOM(ScrollReader/CanvasReader
+   均为 DOM/canvas2D);#196 落地了共享 WebGL2 渲染底座(`src/web/render/**`,经
+   `renderer-*` 用例验收),但产品页面/阅读器尚未迁移到该底座,`webgl2-render-path`
+   用例按当前现状设计为如实失败。
 3. **PDF 原版不可达**:mock 的 `getLocalPdfStatus` 返回 `available=false`,
    PDF 回落文本模式;原版 pdfjs 渲染路径(依赖 `./pdf.worker.mjs`,宿主未服务该
    静态文件)如实记录为缺口。
@@ -104,7 +137,9 @@ e2e 只新增 **devDependencies**,产品运行时依赖零新增;`package.json` 
 | --- | --- | --- | --- | --- |
 | playwright | 1.66.0 | Apache-2.0 | 5.1M | 驱动 Chromium/WebKit/Firefox 真实浏览器跑验收缝(唯一能三引擎一致的官方驱动) |
 | playwright-core | 1.66.0(playwright 的依赖) | Apache-2.0 | 14M | playwright 内部实现,run.mjs 直接 `import { chromium, firefox, webkit } from 'playwright-core'` |
-| esbuild | 0.28.2 | MIT | 12M | `vendor.mjs` 把 react/react-dom/react-dom/client/zod 打成 `window.__MO_VENDOR__`。**此前 esbuild 只是 Vite 7 的传递依赖**(lock 中 Vite 要求 `^0.27.0 \|\| ^0.28.0`),vendor.mjs 直接 import 后按 npm 规范显式声明;取 0.28.2 同时满足 Vite 的 peer 范围,不与 Vite 打架 |
+| esbuild | 0.28.2 | MIT | 12M | `vendor.mjs` 把 react/react-dom/react-dom/client/zod 打成 `window.__MO_VENDOR__`;#196 起另用于 `build:smoke` 打包渲染器验收场景(`src/web/render/smoke.ts` → `dist/client/render-smoke.js`)。**此前 esbuild 只是 Vite 7 的传递依赖**(lock 中 Vite 要求 `^0.27.0 \|\| ^0.28.0`),vendor.mjs 直接 import 后按 npm 规范显式声明;取 0.28.2 同时满足 Vite 的 peer 范围,不与 Vite 打架 |
+
+#196 无新增依赖:渲染底座零第三方(纯 WebGL2 + 平台 API),验收场景复用既有 esbuild。
 
 浏览器二进制(不入库、不随 npm 分发):`/root/.cache/ms-playwright` 共 1.3G
 (chromium-1259、chromium_headless_shell-1259、webkit-2405、firefox-1586、

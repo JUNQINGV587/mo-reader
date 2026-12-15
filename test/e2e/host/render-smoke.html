@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>共享 WebGL2 渲染器 · 最小验收场景</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #0b0e13; }
+    /* #smoke-host 是渲染器的挂载宿主:固定初始尺寸,用例可用 __SMOKE__.setHostSize 改 */
+    #smoke-host { position: relative; width: 1280px; height: 800px; }
+  </style>
+</head>
+<body>
+  <div id="smoke-host"></div>
+  <script src="/render-smoke.js"></script>
+</body>
+</html>

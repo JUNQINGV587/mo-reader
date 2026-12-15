@@ -20,9 +20,10 @@
     "README.md"
   ],
   "scripts": {
-    "build": "npm run build:server && npm run build:client",
+    "build": "npm run build:server && npm run build:client && npm run build:smoke",
     "build:server": "tsc -p tsconfig.server.json",
     "build:client": "vite build --config vite.client.config.ts && node scripts/wrap-client.mjs",
+    "build:smoke": "esbuild src/web/render/smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/render-smoke.js",
     "typecheck": "tsc -p tsconfig.json && vue-tsc --noEmit -p tsconfig.web.json",
     "test": "node --test test/*.test.js",
     "test:e2e": "node test/e2e/run.mjs",
