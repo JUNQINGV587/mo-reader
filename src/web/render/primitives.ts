@@ -37,6 +37,33 @@ function quadVerts(x: number, y: number, w: number, h: number, uv: boolean): Flo
   return out
 }
 
+/** 四边形 + 子矩形 uv 区间(字形图集):顶点序与 quadVerts 一致。 */
+function quadVertsUV(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number,
+): Float32Array {
+  const out = new Float32Array(6 * 4)
+  const put = (i: number, px: number, py: number, u: number, v: number) => {
+    out[i * 4] = px
+    out[i * 4 + 1] = py
+    out[i * 4 + 2] = u
+    out[i * 4 + 3] = v
+  }
+  put(0, x, y, u0, v0)
+  put(1, x + w, y, u1, v0)
+  put(2, x, y + h, u0, v1)
+  put(3, x + w, y + h, u1, v1)
+  put(4, x, y + h, u0, v1)
+  put(5, x + w, y, u1, v0)
+  return out
+}
+
 export class Primitives {
   private gl: WebGL2RenderingContext
   private solidProgram: WebGLProgram
@@ -166,6 +193,30 @@ export class Primitives {
   /** 纹理 quad:单位 quad 铺 uv(v=0 在顶边,与未翻转上传的图像顶行对应)。 */
   texturedQuad(texture: WebGLTexture, x: number, y: number, w: number, h: number, alpha = 1): void {
     this.emitTextured(quadVerts(x, y, w, h, true), texture, alpha)
+  }
+
+  /** 子矩形 uv 的纹理 quad(#197 字形图集):uv 区间 [u0,u1]×[v0,v1],v=0 在图集顶行。 */
+  texturedQuadUV(
+    texture: WebGLTexture,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    u0: number,
+    v0: number,
+    u1: number,
+    v1: number,
+    alpha = 1,
+  ): void {
+    this.emitTextured(quadVertsUV(x, y, w, h, u0, v0, u1, v1), texture, alpha)
+  }
+
+  /**
+   * 批量纹理 quad:verts 为交错 x,y,u,v(每 quad 6 顶点,与 quadVerts 同布局),
+   * 一次 bufferData+drawArrays(#197 文字批量绘制;同一图集纹理一帧一批)。
+   */
+  texturedBatch(texture: WebGLTexture, verts: Float32Array, alpha = 1): void {
+    this.emitTextured(verts, texture, alpha)
   }
 
   /** 裁剪栈:推入逻辑坐标矩形;绘制时取栈内交集为 scissor。 */

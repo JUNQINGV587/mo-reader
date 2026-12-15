@@ -13,6 +13,30 @@ export type { InputTarget } from './input'
 export { showErrorPage, clearErrorPage } from './error-page'
 export { mapClientToLogical } from './coords'
 export type { ClientRectLike, LogicalPoint } from './coords'
+export { FontManager, fontSpec, SYSTEM_FONT_STACK } from './text-fonts'
+export type { FontMetrics } from './text-fonts'
+export {
+  GlyphAtlas,
+  packShelf,
+  glyphKey,
+  buildTextQuads,
+  ATLAS_PAD,
+  ATLAS_WIDTH,
+  ATLAS_MAX_HEIGHT,
+  MISSING_SENTINEL,
+} from './text-atlas'
+export type {
+  AtlasPackInput,
+  AtlasPackCell,
+  AtlasPackResult,
+  GlyphQuadMetrics,
+  TextQuadFontMetrics,
+  TextQuadOptions,
+  AtlasGlyph,
+  AtlasBuildResult,
+} from './text-atlas'
+export { TextScene } from './text-scene'
+export type { TextSceneConfig, TextThemeConfig, TextAlign } from './text-scene'
 export {
   mat3Identity,
   mat3Multiply,

@@ -23,14 +23,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 611,
+        "elapsedMs": 609,
         "frameCount": 19,
-        "avgFrameMs": 31.57,
-        "p50FrameMs": 16.699999999999996,
-        "p95FrameMs": 133.4,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 394
+        "avgFrameMs": 31.58,
+        "p50FrameMs": 16.69999999999999,
+        "p95FrameMs": 150,
+        "longTaskCount": 3,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 314
       }
     },
     {
@@ -38,7 +38,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 4708,
+      "ms": 4698,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 墨 书库 发现 1 个书源 ve2e-mock 书库 发现 订阅 我的 12 月 15 日 · 周二 我的书架 5 本 · 1 本在读 三 接着读 · 第 1 章 三体 1 时 · 已读 0% 继续 今天 0 分 昨天没读 连续 0 天 · 累计 0 分 在读 1 本 三 全部书籍 5 本 三 三体 刘慈欣 读至 第一章 坠落 读了 1 时 更新 第三章 三体问题 漫 漫画·测试 E2E 未读 更新 第一话 有 有声·测试 E2E 未读 更新 第一集 视 视频·测试 E2E 未读 更新 第一段 P PDF·本地 E2E 未读 更新 全文",
@@ -55,14 +55,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 5705,
-        "frameCount": 324,
-        "avgFrameMs": 17.59,
+        "elapsedMs": 5694,
+        "frameCount": 322,
+        "avgFrameMs": 17.65,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.799999999999955,
-        "longTaskCount": 5,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 447
+        "p95FrameMs": 16.700000000000728,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 375
       }
     },
     {
@@ -87,14 +87,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 7218,
-        "frameCount": 415,
-        "avgFrameMs": 17.39,
+        "elapsedMs": 7200,
+        "frameCount": 413,
+        "avgFrameMs": 17.43,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.799999999999955,
-        "longTaskCount": 5,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 447
+        "p95FrameMs": 16.700000000000728,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 375
       }
     },
     {
@@ -102,7 +102,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 1989,
+      "ms": 2044,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
@@ -131,14 +131,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 9578,
-        "frameCount": 554,
-        "avgFrameMs": 17.27,
+        "elapsedMs": 9617,
+        "frameCount": 557,
+        "avgFrameMs": 17.26,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.799999999999727,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 509
+        "p95FrameMs": 16.700000000000728,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 375
       }
     },
     {
@@ -146,7 +146,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 2884,
+      "ms": 2894,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% 划线 笔记 复制 查词 ✕ 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
@@ -175,14 +175,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 13182,
-        "frameCount": 770,
+        "elapsedMs": 13232,
+        "frameCount": 774,
         "avgFrameMs": 17.1,
         "p50FrameMs": 16.699999999999818,
         "p95FrameMs": 16.799999999999272,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 509
+        "longTaskCount": 4,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 375
       }
     },
     {
@@ -190,7 +190,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 3824,
+      "ms": 3858,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
@@ -219,14 +219,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 17728,
-        "frameCount": 996,
-        "avgFrameMs": 17.79,
-        "p50FrameMs": 16.69999999999891,
+        "elapsedMs": 17812,
+        "frameCount": 1000,
+        "avgFrameMs": 17.8,
+        "p50FrameMs": 16.699999999999818,
         "p95FrameMs": 16.799999999999727,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 509
+        "longTaskCount": 4,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 375
       }
     },
     {
@@ -234,7 +234,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 4198,
+      "ms": 4218,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
@@ -263,14 +263,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 22652,
-        "frameCount": 1251,
-        "avgFrameMs": 18.1,
-        "p50FrameMs": 16.69999999999891,
-        "p95FrameMs": 16.799999999999727,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 509
+        "elapsedMs": 22754,
+        "frameCount": 1252,
+        "avgFrameMs": 18.17,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999997,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 375
       }
     },
     {
@@ -278,7 +278,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 3614,
+      "ms": 3632,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 三体 第一章 坠落 宇yǔ宙zhòu很hěn大dà，生shēng活huó更大dà。🚀 黑hēi暗àn森sēn林lín法fǎ则zé第dì一yī条tiáo：生shēng存是shì文wén明míng的de第dì一yī需xū要yào。三sān体tǐ文wén明míng的de舰jiàn队duì正zhèng在zài逼bī近jìn地dì球qiú。 叶yè文wén洁jié望wàng着zhe星xīng空kōng，🌌 轻qīng声shēng说shuō：你nǐ们men不bù会huì懂dǒng得dé我wǒ们men的de。 三体 第二章 红岸 红岸基地dì的de抛物面天线指向太阳。📡 叶yè文wén洁jié按下发射键，向宇yǔ宙zhòu发出了一yī条tiáo信息。黑hēi暗àn森sēn林lín的de法fǎ则zé，从这一yī刻起改变了方向。 三体 第三章 三体问题 三sān体tǐ问题没有解析解。🪐 三sān颗恒星xīng在zài引力的de迷宫里 dancing，文wén明míng在zài混沌中挣扎。地dì球qiú的de人们men第dì一yī次认真抬头看星xīng星xīng。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
@@ -307,14 +307,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 26988,
-        "frameCount": 1481,
-        "avgFrameMs": 18.22,
+        "elapsedMs": 27084,
+        "frameCount": 1480,
+        "avgFrameMs": 18.3,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.799999999999727,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 509
+        "p95FrameMs": 16.800000000000068,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 375
       }
     },
     {
@@ -322,7 +322,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 3956,
+      "ms": 3909,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
@@ -351,14 +351,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 31662,
-        "frameCount": 1730,
-        "avgFrameMs": 18.29,
+        "elapsedMs": 31691,
+        "frameCount": 1725,
+        "avgFrameMs": 18.37,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.799999999999727,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 509
+        "p95FrameMs": 16.800000000000182,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 375
       }
     },
     {
@@ -366,7 +366,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 2740,
+      "ms": 2759,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 在线 画质 全文 系统没有中文音色，暂时不能朗读",
@@ -385,14 +385,14 @@
         ]
       },
       "perf": {
-        "elapsedMs": 35135,
-        "frameCount": 1939,
-        "avgFrameMs": 18.12,
+        "elapsedMs": 35184,
+        "frameCount": 1935,
+        "avgFrameMs": 18.18,
         "p50FrameMs": 16.69999999999891,
         "p95FrameMs": 16.799999999999272,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 509
+        "longTaskCount": 4,
+        "maxLongTaskMs": 153,
+        "longTaskTotalMs": 375
       }
     },
     {
@@ -400,7 +400,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 2591,
+      "ms": 2580,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 ♪ 有声·测试 全文 在线 0:00 / 0:02 定时 不定时 1 分钟 5 分钟 15 分钟 本章结束 倍速 0.5× 0.75× 1× 1.25× 1.5× 1.75× 2×",
@@ -419,11 +419,11 @@
         ]
       },
       "perf": {
-        "elapsedMs": 3622,
-        "frameCount": 216,
+        "elapsedMs": 3596,
+        "frameCount": 215,
         "avgFrameMs": 16.74,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.799999999999727,
+        "p95FrameMs": 16.799999999999955,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
@@ -434,7 +434,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 2761,
+      "ms": 2764,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 视频·测试 全文 在线 0:00 / 0:03 全屏",
@@ -453,11 +453,11 @@
         ]
       },
       "perf": {
-        "elapsedMs": 3761,
+        "elapsedMs": 3751,
         "frameCount": 225,
         "avgFrameMs": 16.67,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.799999999999955,
+        "p95FrameMs": 16.700000000000273,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
@@ -468,7 +468,7 @@
       "kind": "known-fail",
       "status": "known-fail",
       "detail": "当前构建无本地 PDF 文件可加载:mock 的 getLocalPdfStatus 返回 available=false,PDF 原版渲染路径(pdfjs canvas/textLayer)不会启用,如实记录缺口。 | 实测: PDF 原版渲染未启用(如实缺口:getLocalPdfStatus available=false,回落文本模式)",
-      "ms": 1016,
+      "ms": 1017,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 详情 PDF·本地 · 1 章 ve2e-mock 书库 发现 订阅 我的 P PDF·本地 E2E · PDF local://pdf5 · 1 章 已在书架 开始阅读 换源 更多 作品简介 收起 PDF 阅读器验收用：mock 环境没有本地 PDF 文件，原版渲染如实记缺口。 目录 共 1 章 跳 全文",
@@ -485,11 +485,11 @@
         ]
       },
       "perf": {
-        "elapsedMs": 2062,
+        "elapsedMs": 2058,
         "frameCount": 124,
         "avgFrameMs": 16.67,
-        "p50FrameMs": 16.69999999999999,
-        "p95FrameMs": 16.700000000000045,
+        "p50FrameMs": 16.699999999999932,
+        "p95FrameMs": 16.799999999999955,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
@@ -529,11 +529,11 @@
         ]
       },
       "perf": {
-        "elapsedMs": 4300,
-        "frameCount": 258,
+        "elapsedMs": 4270,
+        "frameCount": 256,
         "avgFrameMs": 16.67,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.700000000000728,
+        "p95FrameMs": 16.799999999999727,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
@@ -544,7 +544,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 3855,
+      "ms": 3833,
       "consoleErrors": [],
       "snapshot": {
         "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 66% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
@@ -573,11 +573,11 @@
         ]
       },
       "perf": {
-        "elapsedMs": 8854,
-        "frameCount": 531,
+        "elapsedMs": 8827,
+        "frameCount": 530,
         "avgFrameMs": 16.67,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.700000000000728,
+        "p95FrameMs": 16.799999999999272,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
@@ -588,7 +588,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 853,
+      "ms": 866,
       "consoleErrors": [],
       "snapshot": {
         "body": "",
@@ -602,14 +602,14 @@
         "panes": []
       },
       "perf": {
-        "elapsedMs": 837,
-        "frameCount": 40,
-        "avgFrameMs": 20.83,
+        "elapsedMs": 849,
+        "frameCount": 41,
+        "avgFrameMs": 20.73,
         "p50FrameMs": 16.69999999999999,
-        "p95FrameMs": 50,
+        "p95FrameMs": 33.39999999999998,
         "longTaskCount": 2,
-        "maxLongTaskMs": 89,
-        "longTaskTotalMs": 150
+        "maxLongTaskMs": 94,
+        "longTaskTotalMs": 153
       }
     },
     {
@@ -617,7 +617,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 1145,
+      "ms": 1173,
       "consoleErrors": [],
       "snapshot": {
         "body": "",
@@ -631,14 +631,14 @@
         "panes": []
       },
       "perf": {
-        "elapsedMs": 1109,
-        "frameCount": 59,
-        "avgFrameMs": 18.64,
+        "elapsedMs": 1141,
+        "frameCount": 60,
+        "avgFrameMs": 18.89,
         "p50FrameMs": 16.69999999999999,
-        "p95FrameMs": 33.30000000000001,
+        "p95FrameMs": 33.400000000000034,
         "longTaskCount": 2,
-        "maxLongTaskMs": 78,
-        "longTaskTotalMs": 142
+        "maxLongTaskMs": 75,
+        "longTaskTotalMs": 148
       }
     },
     {
@@ -646,7 +646,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 254,
+      "ms": 243,
       "consoleErrors": [],
       "snapshot": {
         "body": "",
@@ -660,14 +660,14 @@
         "panes": []
       },
       "perf": {
-        "elapsedMs": 1700,
-        "frameCount": 94,
-        "avgFrameMs": 17.91,
+        "elapsedMs": 1741,
+        "frameCount": 96,
+        "avgFrameMs": 18.05,
         "p50FrameMs": 16.69999999999999,
-        "p95FrameMs": 16.799999999999955,
+        "p95FrameMs": 16.800000000000182,
         "longTaskCount": 2,
-        "maxLongTaskMs": 78,
-        "longTaskTotalMs": 142
+        "maxLongTaskMs": 75,
+        "longTaskTotalMs": 148
       }
     },
     {
@@ -675,7 +675,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 2060,
+      "ms": 2030,
       "consoleErrors": [],
       "snapshot": {
         "body": "渲染不可用 WebGL 上下文丢失且未能恢复。",
@@ -689,14 +689,14 @@
         "panes": []
       },
       "perf": {
-        "elapsedMs": 2027,
-        "frameCount": 110,
-        "avgFrameMs": 18.33,
-        "p50FrameMs": 16.699999999999818,
+        "elapsedMs": 1992,
+        "frameCount": 108,
+        "avgFrameMs": 18.36,
+        "p50FrameMs": 16.699999999999932,
         "p95FrameMs": 16.799999999999955,
         "longTaskCount": 3,
-        "maxLongTaskMs": 95,
-        "longTaskTotalMs": 246
+        "maxLongTaskMs": 80,
+        "longTaskTotalMs": 225
       }
     },
     {
@@ -704,7 +704,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 4508,
+      "ms": 4510,
       "consoleErrors": [],
       "snapshot": {
         "body": "",
@@ -718,16 +718,132 @@
         "panes": []
       },
       "perf": {
-        "elapsedMs": 4494,
-        "frameCount": 264,
-        "avgFrameMs": 17.01,
+        "elapsedMs": 4495,
+        "frameCount": 263,
+        "avgFrameMs": 17.11,
         "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.799999999999727,
+        "p95FrameMs": 16.799999999999955,
         "longTaskCount": 1,
         "maxLongTaskMs": 80,
         "longTaskTotalMs": 80
       }
+    },
+    {
+      "name": "text-multilang",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 339,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 304,
+        "frameCount": 11,
+        "avgFrameMs": 26.84,
+        "p50FrameMs": 16.69999999999999,
+        "p95FrameMs": 83.39999999999999,
+        "longTaskCount": 2,
+        "maxLongTaskMs": 91,
+        "longTaskTotalMs": 148
+      }
+    },
+    {
+      "name": "text-custom-font",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 397,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 365,
+        "frameCount": 13,
+        "avgFrameMs": 28.2,
+        "p50FrameMs": 16.69999999999999,
+        "p95FrameMs": 133.3,
+        "longTaskCount": 1,
+        "maxLongTaskMs": 101,
+        "longTaskTotalMs": 101
+      }
+    },
+    {
+      "name": "text-theme",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 886,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 857,
+        "frameCount": 43,
+        "avgFrameMs": 19.77,
+        "p50FrameMs": 16.69999999999999,
+        "p95FrameMs": 16.800000000000068,
+        "longTaskCount": 1,
+        "maxLongTaskMs": 82,
+        "longTaskTotalMs": 82
+      }
+    },
+    {
+      "name": "text-scroll-perf",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 7785,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 7754,
+        "frameCount": 398,
+        "avgFrameMs": 19.47,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 33.399999999999636,
+        "longTaskCount": 1,
+        "maxLongTaskMs": 85,
+        "longTaskTotalMs": 85
+      }
     }
   ],
-  "startedAt": "2026-12-15T01:59:58.973Z"
+  "startedAt": "2026-12-15T03:09:33.624Z"
 }

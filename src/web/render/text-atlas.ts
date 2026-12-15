@@ -1,0 +1,393 @@
+// #197 字形图集:shelf 打包(纯函数,Node 单测可跑)+ Canvas2D 离屏光栅化 → WebGL2 纹理。
+// 可见文字路径只有 WebGL2 纹理 quad(uv 采图集,经共享 TextureCache 上传);
+// Canvas2D 仅离屏测量/光栅化,不进可见渲染路径、不回退、不做 DOM 排版。
+// 图集源是脱离 DOM 的 canvas(非 GL 对象,跨上下文丢失存活);上下文丢失后
+// TextureCache 按代懒重传(源不丢)。
+// 缺字策略:按字体栈光栅化后与 U+FFFF 哨兵逐像素比对(同字号同栈,墨迹盒一致且
+// 像素相同即缺字),计数经 state() 暴露;可见 quad 仍是栈回退的 notdef 盒,不静默空白。
+
+import type { FontManager } from './text-fonts'
+import type { TextLayoutResult } from '../../core/reader/text-layout'
+
+export const ATLAS_PAD = 2
+export const ATLAS_WIDTH = 1024
+export const ATLAS_MAX_HEIGHT = 2048
+/** 缺字哨兵:不在任何正常字体映射里,栈回退时各引擎统一画 notdef 盒。 */
+export const MISSING_SENTINEL = '\uFFFF'
+/** 哨兵光栅画布(足够容纳任意字号的 notdef)。 */
+const SENTINEL_CANVAS = 256
+
+export interface AtlasPackInput {
+  id: string
+  width: number
+  height: number
+}
+
+export interface AtlasPackCell {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface AtlasPackResult {
+  cells: Map<string, AtlasPackCell | null>
+  /** 已用高度(超出 ATLAS_MAX_HEIGHT 即需加宽重打)。 */
+  height: number
+}
+
+/**
+ * shelf 打包:按输入顺序逐行摆放,行满换行;padding 为单元四周留白。
+ * 单件宽于画布 → 该件 cell=null(装不下,调用方按缺字处理)。纯函数,无 DOM。
+ */
+export function packShelf(
+  inputs: readonly AtlasPackInput[],
+  atlasWidth: number,
+  padding: number,
+): AtlasPackResult {
+  const cells = new Map<string, AtlasPackCell | null>()
+  let shelfY = 0
+  let shelfRowH = 0
+  let cursorX = 0
+  let usedH = 0
+  for (const it of inputs) {
+    const w = Math.max(1, Math.ceil(it.width))
+    const h = Math.max(1, Math.ceil(it.height))
+    const rw = w + padding * 2
+    const rh = h + padding * 2
+    if (cursorX > 0 && cursorX + rw > atlasWidth) {
+      shelfY += shelfRowH
+      cursorX = 0
+      shelfRowH = 0
+    }
+    if (rw > atlasWidth) {
+      cells.set(it.id, null)
+      continue
+    }
+    if (shelfRowH === 0) shelfRowH = rh
+    cells.set(it.id, { x: cursorX + padding, y: shelfY + padding, width: w, height: h })
+    cursorX += rw
+    usedH = Math.max(usedH, shelfY + shelfRowH)
+  }
+  return { cells, height: usedH }
+}
+
+/** 图集单元 key:字号 + 字素(v1 字重固定 400)。 */
+export function glyphKey(cluster: string, fontSize: number): string {
+  return `${fontSize}|${cluster}`
+}
+
+export interface GlyphQuadMetrics {
+  dx: number
+  dy: number
+  width: number
+  height: number
+  u0: number
+  v0: number
+  u1: number
+  v1: number
+}
+
+export interface TextQuadFontMetrics {
+  ascent: number
+  descent: number
+}
+
+export interface TextQuadOptions {
+  originX: number
+  originY: number
+  scrollY: number
+  /** 内容坐标可见窗(含余量);窗外行跳过。 */
+  viewTop: number
+  viewBottom: number
+  metricsOf(fontSize: number): TextQuadFontMetrics
+  glyphs: ReadonlyMap<string, GlyphQuadMetrics>
+}
+
+/**
+ * 布局结果 → 可见 quad 顶点(x,y,u,v 交错,每 quad 6 顶点,与 primitives.quadVerts 同布局)。
+ * 纯函数:字形度量与字体度量注入,Node 单测可跑(无 DOM)。
+ * 基线定位:行文字盒顶 textTop,基线 = textTop + (lineHeight - (ascent+descent))/2 + ascent
+ * (行内垂直居中;含拼音带的行 textTop 已下移);字形 dx/dy 为墨迹盒左上相对基线原点的偏移。
+ */
+export function buildTextQuads(result: TextLayoutResult, opts: TextQuadOptions): Float32Array {
+  const out: number[] = []
+  const pushQuad = (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    u0: number,
+    v0: number,
+    u1: number,
+    v1: number,
+  ) => {
+    out.push(
+      x, y, u0, v0,
+      x + w, y, u1, v0,
+      x, y + h, u0, v1,
+      x + w, y + h, u1, v1,
+      x, y + h, u0, v1,
+      x + w, y, u1, v0,
+    )
+  }
+  for (const line of result.lines) {
+    if (line.blank || line.clusters.length === 0) continue
+    if (line.top + line.height < opts.viewTop || line.top > opts.viewBottom) continue
+    const fm = opts.metricsOf(line.fontSize)
+    const baselineY = line.textTop + (line.lineHeight - (fm.ascent + fm.descent)) / 2 + fm.ascent
+    for (const cluster of line.clusters) {
+      if (cluster.text.trim() === '') continue
+      const m = opts.glyphs.get(glyphKey(cluster.text, line.fontSize))
+      if (m) {
+        pushQuad(
+          opts.originX + cluster.x + m.dx,
+          opts.originY + baselineY + m.dy - opts.scrollY,
+          m.width,
+          m.height,
+          m.u0,
+          m.v0,
+          m.u1,
+          m.v1,
+        )
+      }
+      const py = cluster.pinyin
+      if (py) {
+        const pm = opts.glyphs.get(glyphKey(py.text, py.fontSize))
+        if (pm) {
+          const pfm = opts.metricsOf(py.fontSize)
+          const pyBaseline =
+            line.top + (line.pinyinBand - (pfm.ascent + pfm.descent)) / 2 + pfm.ascent
+          pushQuad(
+            opts.originX + py.x + pm.dx,
+            opts.originY + pyBaseline + pm.dy - opts.scrollY,
+            pm.width,
+            pm.height,
+            pm.u0,
+            pm.v0,
+            pm.u1,
+            pm.v1,
+          )
+        }
+      }
+    }
+  }
+  return Float32Array.from(out)
+}
+
+export interface AtlasGlyph extends GlyphQuadMetrics {
+  cluster: string
+  fontSize: number
+  /** 栈实测推进宽度(排版口径;图集墨迹盒可能更窄)。 */
+  advance: number
+  missing: boolean
+  family: string
+}
+
+export interface AtlasBuildResult {
+  key: string
+  canvas: HTMLCanvasElement
+  width: number
+  height: number
+  glyphs: Map<string, AtlasGlyph>
+  glyphCount: number
+  missingGlyphs: number
+  missingClusters: string[]
+  /** 家族归属计数(自定义家族名 / 'stack')。 */
+  attribution: Map<string, number>
+}
+
+interface SentinelRaster {
+  width: number
+  height: number
+  aL: number
+  aA: number
+  data: Uint8ClampedArray
+}
+
+function bytesEqual(a: Uint8ClampedArray, b: Uint8ClampedArray): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+export class GlyphAtlas {
+  private generation = 0
+
+  /**
+   * 构建图集:requests(去重后)→ 逐字测量/缺字判定 → shelf 打包 → 光栅化到离屏 canvas。
+   * 返回的 canvas 即 TextureCache 的源;key 每代唯一(旧条目由调用方逐出)。
+   * textColor 烧进图集(纸色/字色主题切换 = 重建图集)。
+   */
+  build(
+    requests: ReadonlyArray<{ cluster: string; fontSize: number }>,
+    fonts: FontManager,
+    textColor: string,
+  ): AtlasBuildResult {
+    const uniq = new Map<string, { cluster: string; fontSize: number }>()
+    for (const r of requests) {
+      if (r.cluster.trim() === '') continue
+      const k = glyphKey(r.cluster, r.fontSize)
+      if (!uniq.has(k)) uniq.set(k, r)
+    }
+    const items = [...uniq.values()]
+
+    const scratch = document.createElement('canvas')
+    scratch.width = SENTINEL_CANVAS
+    scratch.height = SENTINEL_CANVAS
+    const sctx = scratch.getContext('2d', { willReadFrequently: true })!
+    sctx.textBaseline = 'alphabetic'
+
+    // 哨兵基准:同栈同字号光栅 U+FFFF 的墨迹盒 + 像素(按字号缓存)。
+    const sentinels = new Map<number, SentinelRaster | null>()
+    const sentinelOf = (fontSize: number): SentinelRaster | null => {
+      const cached = sentinels.get(fontSize)
+      if (cached !== undefined) return cached
+      let out: SentinelRaster | null = null
+      try {
+        scratch.width = SENTINEL_CANVAS
+        scratch.height = SENTINEL_CANVAS
+        sctx.clearRect(0, 0, SENTINEL_CANVAS, SENTINEL_CANVAS)
+        sctx.font = fonts.stackSpec(fontSize)
+        const m = sctx.measureText(MISSING_SENTINEL)
+        const aL = m.actualBoundingBoxLeft ?? 0
+        const aA = m.actualBoundingBoxAscent ?? fontSize * 0.88
+        const aD = m.actualBoundingBoxDescent ?? fontSize * 0.12
+        const w = Math.max(1, Math.ceil(aL + (m.actualBoundingBoxRight ?? m.width)))
+        const h = Math.max(1, Math.ceil(aA + aD))
+        if (w <= SENTINEL_CANVAS && h <= SENTINEL_CANVAS) {
+          scratch.width = w
+          scratch.height = h
+          sctx.clearRect(0, 0, w, h)
+          sctx.font = fonts.stackSpec(fontSize)
+          sctx.fillText(MISSING_SENTINEL, aL, aA)
+          out = { width: w, height: h, aL, aA, data: sctx.getImageData(0, 0, w, h).data }
+        }
+      } catch {
+        out = null
+      }
+      sentinels.set(fontSize, out)
+      return out
+    }
+
+    // 1) 逐字:栈 spec 测量 + 墨迹盒 + 缺字判定(与哨兵同尺寸逐像素比对)
+    interface Measured {
+      cluster: string
+      fontSize: number
+      advance: number
+      inkW: number
+      inkH: number
+      aL: number
+      aA: number
+      missing: boolean
+      family: string
+    }
+    const measured: Measured[] = []
+    for (const it of items) {
+      scratch.width = SENTINEL_CANVAS
+      scratch.height = SENTINEL_CANVAS
+      sctx.clearRect(0, 0, SENTINEL_CANVAS, SENTINEL_CANVAS)
+      sctx.font = fonts.stackSpec(it.fontSize)
+      const m = sctx.measureText(it.cluster)
+      const aL = m.actualBoundingBoxLeft ?? 0
+      const aR = m.actualBoundingBoxRight ?? m.width
+      const aA = m.actualBoundingBoxAscent ?? it.fontSize * 0.88
+      const aD = m.actualBoundingBoxDescent ?? it.fontSize * 0.12
+      const inkW = Math.max(1, Math.ceil(aL + aR))
+      const inkH = Math.max(1, Math.ceil(aA + aD))
+      let missing = false
+      const sent = sentinelOf(it.fontSize)
+      if (sent && inkW === sent.width && inkH === sent.height) {
+        try {
+          scratch.width = inkW
+          scratch.height = inkH
+          sctx.clearRect(0, 0, inkW, inkH)
+          sctx.font = fonts.stackSpec(it.fontSize)
+          sctx.fillText(it.cluster, aL, aA)
+          missing = bytesEqual(sctx.getImageData(0, 0, inkW, inkH).data, sent.data)
+        } catch {
+          /* 读取失败按不缺字处理(宁可漏报不误报) */
+        }
+      }
+      measured.push({
+        cluster: it.cluster,
+        fontSize: it.fontSize,
+        advance: m.width,
+        inkW,
+        inkH,
+        aL,
+        aA,
+        missing,
+        family: fonts.attributionOf(it.cluster, it.fontSize),
+      })
+    }
+
+    // 2) 打包(1024 不够 → 2048 重打;仍不够 → 抛错,由渲染层错误页承接)
+    const packInputs = measured.map((m) => ({
+      id: glyphKey(m.cluster, m.fontSize),
+      width: m.inkW,
+      height: m.inkH,
+    }))
+    let atlasW = ATLAS_WIDTH
+    let pack = packShelf(packInputs, atlasW, ATLAS_PAD)
+    if (pack.height > ATLAS_MAX_HEIGHT || [...pack.cells.values()].some((c) => c === null)) {
+      atlasW = ATLAS_WIDTH * 2
+      pack = packShelf(packInputs, atlasW, ATLAS_PAD)
+      if (pack.height > ATLAS_MAX_HEIGHT || [...pack.cells.values()].some((c) => c === null)) {
+        throw new Error('text-atlas: 字形超出图集上限(1024/2048 × 2048)')
+      }
+    }
+
+    // 3) 光栅化到图集 canvas(脱离 DOM)
+    const canvas = document.createElement('canvas')
+    canvas.width = atlasW
+    canvas.height = Math.max(1, pack.height)
+    const actx = canvas.getContext('2d')!
+    actx.textBaseline = 'alphabetic'
+    actx.fillStyle = textColor
+    const glyphs = new Map<string, AtlasGlyph>()
+    const attribution = new Map<string, number>()
+    let missingGlyphs = 0
+    const missingClusters: string[] = []
+    for (const m of measured) {
+      const cell = pack.cells.get(glyphKey(m.cluster, m.fontSize))
+      if (!cell) continue
+      actx.font = fonts.stackSpec(m.fontSize)
+      actx.fillText(m.cluster, cell.x + m.aL, cell.y + m.aA)
+      const key = glyphKey(m.cluster, m.fontSize)
+      glyphs.set(key, {
+        cluster: m.cluster,
+        fontSize: m.fontSize,
+        dx: -m.aL,
+        dy: -m.aA,
+        width: m.inkW,
+        height: m.inkH,
+        u0: cell.x / atlasW,
+        v0: cell.y / canvas.height,
+        u1: (cell.x + m.inkW) / atlasW,
+        v1: (cell.y + m.inkH) / canvas.height,
+        advance: m.advance,
+        missing: m.missing,
+        family: m.family,
+      })
+      if (m.missing) {
+        missingGlyphs++
+        if (missingClusters.length < 20) missingClusters.push(m.cluster)
+      }
+      attribution.set(m.family, (attribution.get(m.family) ?? 0) + 1)
+    }
+
+    this.generation++
+    return {
+      key: `text-atlas-${this.generation}`,
+      canvas,
+      width: atlasW,
+      height: canvas.height,
+      glyphs,
+      glyphCount: glyphs.size,
+      missingGlyphs,
+      missingClusters,
+      attribution,
+    }
+  }
+}

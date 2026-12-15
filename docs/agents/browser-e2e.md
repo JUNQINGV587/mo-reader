@@ -1,4 +1,4 @@
-# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝)
+# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝;#197 文字排版/命中/重排引擎验收缝)
 
 ## 这是什么
 
@@ -34,13 +34,15 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
   WebM 视频用 Chromium 自己的 `recordVideo` 录一段 2s canvas 动画生成
   (环境里的 ffmpeg 是 Playwright 极简构建——只有 vp9 编码、无解码器、无 lavfi,
   无法命令行合成;录不出来时视频用例如实失败,不伪造素材);
-- 字体:仓库环境存在的 DejaVuSans.ttf 作为「自定义字体」mock 数据源。
+- 字体:仓库环境存在的 DejaVuSans.ttf 作为「自定义字体」mock 数据源;
+  `test/fixtures/cjk-subset.otf`(68 个 BMP 码位的 CJK 子集)经 `/fonts/cjk-subset.otf`
+  服务,供 #197 `text-custom-font` 用例走 FontFace 加载。
 
 种子数据(书库《三体》3 章文本 / 漫画·测试 / 有声·测试 / 视频·测试 / PDF·本地、
 书源、订阅源、设置、存储用量、getPinyinMap 注音表、about 信息)见
 `test/e2e/host/mock-data.mjs`;mock 只实现验收面需要的契约,不做真实后端。
 
-## 用例与断言面(20 个)
+## 用例与断言面(24 个)
 
 | 用例 | 断言 |
 | --- | --- |
@@ -64,6 +66,10 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 | renderer-no-webgl2 | #196:独立页面把 getContext('webgl2') 桩成 null → 错误页(data-render-error=webgl2-unavailable)、无画布、不排帧、无回退 |
 | renderer-context-loss | #196:WEBGL_lose_context 注入丢失 → 恢复 → 资源重建+纹理重传+回到当前场景;再丢失不恢复 → 超时 → 错误页(context-lost-unrecoverable) |
 | renderer-static-no-redraw | #196:静态场景帧数稳定后 rAF 自停;requestFrame 恰重画一帧再自停;pulse 动画期连续排帧、结束后自停;dt 样本合理 |
+| text-multilang | #197:简繁中文/拉丁/数字/标点/emoji/拼音同场,missingGlyphs=0、行/字形/拼音数据合理、画布有真实墨迹像素(网格采样) |
+| text-custom-font | #197:FontFace 加载 /fonts/cjk-subset.otf → 字体族注册生效、document.fonts.check 覆盖样张、字形归属计数 >0、子集外字符回退字体栈无缺字、有像素 |
+| text-theme | #197:昼/夜两主题纸色字色切换 + 字号/行高/段距/限宽变更后几何更新正确(版心宽、行数变化、同点像素随配置变化) |
+| text-scroll-perf | #197:300 段长文连续滚动 ≥5s(剔首 1s 预热),p95 帧间隔 ≤33ms、无 >50ms longtask,记录实际采样值;停止后 rAF 自停不回归 |
 
 ## 共享 WebGL2 渲染器验收缝(#196)
 
@@ -90,6 +96,34 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
   firefox 无 WebGL2,丢失/恢复路径不可发生,断言错误页如实。
 - 纯模块单测:`test/render-core.test.js`(mat3 矩阵/投影、客户坐标映射、FrameScheduler
   假时钟驱动:合并排帧/静态自停/动画续排/dt 钳制)——node 24 类型剥离直引 .ts,不需浏览器。
+
+## 文字排版/命中/重排引擎验收缝(#197)
+
+排版核心在 `src/core/reader/text-layout.ts`(纯函数、无 DOM,字体度量/整形注入),
+浏览器侧在 `src/web/render/text-*.ts`(字体管理/字形图集/文字场景):可见文字只经
+WebGL2 纹理 quad 绘制,Canvas2D 仅离屏测量/光栅化,不做 DOM 排版、不做可见回退。
+
+- 验收场景页:`test/e2e/host/text-smoke.html` 加载 `dist/client/text-smoke.js`
+  (`npm run build:text`:esbuild 独立打包 `src/web/render/text-smoke.ts`,不进产品包;
+  已链入 `npm run build`;同脚本另打 `src/web/render/text-atlas.ts` →
+  `dist/test/text-atlas.js` 供 `test/text-render.test.js` 在 node 下测纯函数)。
+  页面暴露 `window.__TEXTSMOKE__` 测试 API:`state()/loadCustomFont()/fontsCheck()/
+  applyConfig()/setTheme()/loadLongText()/startScroll()/stopScroll()/perf.start()/
+  perf.read()/samplePixel()/requestFrame()/setHostSize()/destroy()`。
+- 字形图集:shelf 打包(1024 宽,超高/装不下 → 2048 重打,再不行抛错走渲染器错误页),
+  源是脱离 DOM 的离屏 canvas,经共享 TextureCache 上传(上下文丢失后按代懒重传,源不丢);
+  字色烧进图集,主题切换 = 重建图集。
+- 缺字策略:按字体栈光栅化后与 U+FFFF 哨兵逐像素比对(同字号同栈、墨迹盒一致才比),
+  `state().missingGlyphs/missingClusters` 可检测;可见 quad 仍是栈回退的 notdef 盒,不静默空白。
+- 自定义字体:FontFace 注册成功才入字体栈(`[自定义, Noto Sans CJK SC, Noto Color Emoji,
+  DejaVu Sans, sans-serif]`);归属经 `document.fonts.check` 逐簇判定(测试注入固定样张字)。
+- 三引擎行为(如实):chromium/webkit 真实渲染;headless firefox 无 WebGL2(环境事实,
+  同 #196),4 个 text-* 用例走严格支持面分支:断言 `no-webgl2` 状态 + 错误页,不新增 known-fail。
+- 性能判据:`text-scroll-perf` 断言 p95 帧间隔 ≤33ms、无 >50ms longtask,实际采样值记入
+  用例日志与基线(全站真机 p95≤1 帧判据留 #204);静态停帧口径与 #196 相同(停止后自停)。
+- 纯模块单测:`test/text-layout.test.js`(断行/避头尾/标点压缩/emoji 簇/拼音/命中/选区/
+  句段/重锚/越界)与 `test/text-render.test.js`(packShelf/glyphKey/buildTextQuads 顶点几何)
+  ——node --test 直引 dist 编译产物,无 jsdom/Canvas 依赖。
 
 ## 基线语义
 
@@ -140,6 +174,8 @@ e2e 只新增 **devDependencies**,产品运行时依赖零新增;`package.json` 
 | esbuild | 0.28.2 | MIT | 12M | `vendor.mjs` 把 react/react-dom/react-dom/client/zod 打成 `window.__MO_VENDOR__`;#196 起另用于 `build:smoke` 打包渲染器验收场景(`src/web/render/smoke.ts` → `dist/client/render-smoke.js`)。**此前 esbuild 只是 Vite 7 的传递依赖**(lock 中 Vite 要求 `^0.27.0 \|\| ^0.28.0`),vendor.mjs 直接 import 后按 npm 规范显式声明;取 0.28.2 同时满足 Vite 的 peer 范围,不与 Vite 打架 |
 
 #196 无新增依赖:渲染底座零第三方(纯 WebGL2 + 平台 API),验收场景复用既有 esbuild。
+#197 无新增依赖:排版核心纯函数零依赖;渲染侧零第三方(复用既有 esbuild 打包、
+共享 TextureCache 与平台 FontFace/document.fonts/Intl.Segmenter API)。
 
 浏览器二进制(不入库、不随 npm 分发):`/root/.cache/ms-playwright` 共 1.3G
 (chromium-1259、chromium_headless_shell-1259、webkit-2405、firefox-1586、

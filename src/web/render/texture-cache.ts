@@ -5,8 +5,8 @@
 export interface TextureEntry {
   readonly key: string
   readonly url: string
-  /** 图像源(HTMLImageElement):非 GL 对象,跨上下文丢失存活。 */
-  source: HTMLImageElement | null
+  /** 图像源(图片或离屏 canvas):非 GL 对象,跨上下文丢失存活。 */
+  source: HTMLImageElement | HTMLCanvasElement | null
   texture: WebGLTexture | null
   /** 该纹理上传时的 GL 代;与当前代不一致 → 需重传。 */
   uploadedGeneration: number
@@ -78,6 +78,32 @@ export class TextureCache {
 
   get(key: string): TextureEntry | null {
     return this.entries.get(key) ?? null
+  }
+
+  /**
+   * 同步注册离屏 canvas 源(#197 字形图集):同一 key 重复注册即覆盖;
+   * 已有纹理直接作废(下帧按新源重传),旧 generation 不复用。
+   */
+  putCanvas(key: string, source: HTMLCanvasElement): TextureEntry {
+    const existing = this.entries.get(key)
+    if (existing) {
+      if (existing.source === source) return existing
+      const gl = this.glGetter()
+      if (gl && !gl.isContextLost() && existing.texture) gl.deleteTexture(existing.texture)
+      this.entries.delete(key)
+    }
+    const entry: TextureEntry = { key, url: `canvas://${key}`, source, texture: null, uploadedGeneration: -1, loadError: false }
+    this.entries.set(key, entry)
+    return entry
+  }
+
+  /** 逐出条目(释放纹理与源引用;#197 场景卸载/图集重建时清理旧代)。 */
+  remove(key: string): void {
+    const entry = this.entries.get(key)
+    if (!entry) return
+    const gl = this.glGetter()
+    if (gl && !gl.isContextLost() && entry.texture) gl.deleteTexture(entry.texture)
+    this.entries.delete(key)
   }
 
   /** 取条目的 GL 纹理:每代上下文上传一次;上下文不可用或加载失败返回 null。 */
