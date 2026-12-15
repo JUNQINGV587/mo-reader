@@ -14,3 +14,6 @@ design/
 
 # 探针与临时产物
 .scratch/
+
+# E2E 运行临时产物（vendor bundle、每次运行的截图/快照）；基线入库在 test/e2e/baseline/
+test/e2e/.tmp/
