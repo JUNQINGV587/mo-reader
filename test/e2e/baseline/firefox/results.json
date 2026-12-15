@@ -1,0 +1,588 @@
+{
+  "browser": "firefox",
+  "cases": [
+    {
+      "name": "boot-shelf",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 176,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 墨 书库 ve2e-mock 书库 发现 订阅 我的 12 月 15 日 · 周二 我的书架 5 本 · 1 本在读 三 接着读 · 第 1 章 三体 1 时 · 已读 0% 继续 今天 0 分 昨天没读 连续 0 天 · 累计 0 分 在读 1 本 三 全部书籍 5 本 三 三体 刘慈欣 读至 第一章 坠落 读了 1 时 更新 第三章 三体问题 漫 漫画·测试 E2E 未读 更新 第一话 有 有声·测试 E2E 未读 更新 第一集 视 视频·测试 E2E 未读 更新 第一段 P PDF·本地 E2E 未读 更新 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 754,
+        "frameCount": 35,
+        "avgFrameMs": 21.35,
+        "p50FrameMs": 17.1,
+        "p95FrameMs": 49.379999999999995,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "nav-pages",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 4791,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 墨 书库 发现 1 个书源 ve2e-mock 书库 发现 订阅 我的 12 月 15 日 · 周二 我的书架 5 本 · 1 本在读 三 接着读 · 第 1 章 三体 1 时 · 已读 0% 继续 今天 0 分 昨天没读 连续 0 天 · 累计 0 分 在读 1 本 三 全部书籍 5 本 三 三体 刘慈欣 读至 第一章 坠落 读了 1 时 更新 第三章 三体问题 漫 漫画·测试 E2E 未读 更新 第一话 有 有声·测试 E2E 未读 更新 第一集 视 视频·测试 E2E 未读 更新 第一段 P PDF·本地 E2E 未读 更新 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 5964,
+        "frameCount": 338,
+        "avgFrameMs": 17.59,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.159999999999854,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "detail-toc",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 1139,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 详情 三体 · 3 章 ve2e-mock 书库 发现 订阅 我的 三 三体 刘慈欣 · 连载 https://e2e.source.test · 3 章 连载中已在书架 累计 1 小时 继续阅读 换源 更多 已读 0% 第一章 坠落 作品简介 收起 文化大革命期间，叶文洁向宇宙发出信息，三体文明决定入侵地球。 目录 共 3 章 跳 第一章 坠落 当前 第二章 红岸 第三章 三体问题",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 7488,
+        "frameCount": 430,
+        "avgFrameMs": 17.4,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.1400000000001,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-text",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2043,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 9949,
+        "frameCount": 577,
+        "avgFrameMs": 17.24,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.139999999999418,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-select-copy",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3004,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% 划线 笔记 复制 查词 ✕ 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 13772,
+        "frameCount": 804,
+        "avgFrameMs": 17.12,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.139999999999418,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-settings-typography",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3950,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 18518,
+        "frameCount": 1072,
+        "avgFrameMs": 17.27,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.140000000001237,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-settings-theme",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 4226,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 23525,
+        "frameCount": 1353,
+        "avgFrameMs": 17.38,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.159999999999854,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-pinyin",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3820,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇yǔ宙zhòu很hěn大dà，生shēng活huó更大dà。🚀 黑hēi暗àn森sēn林lín法fǎ则zé第dì一yī条tiáo：生shēng存是shì文wén明míng的de第dì一yī需xū要yào。三sān体tǐ文wén明míng的de舰jiàn队duì正zhèng在zài逼bī近jìn地dì球qiú。 叶yè文wén洁jié望wàng着zhe星xīng空kōng，🌌轻qīng声shēng说shuō：你nǐ们men不bù会huì懂dǒng得dé我wǒ们men的de。 三体 第二章 红岸 红岸基地dì的de抛物面天线指向太阳。📡 叶yè文wén洁jié按下发射键，向宇yǔ宙zhòu发出了一yī条tiáo信息。黑hēi暗àn森sēn林lín的de法fǎ则zé，从这一yī刻起改变了方向。 三体 第三章 三体问题 三sān体tǐ问题没有解析解。🪐 三sān颗恒星xīng在zài引力的de迷宫里dancing，文wén明míng在zài混沌中挣扎。地dì球qiú的de人们men第dì一yī次认真抬头看星xīng星xīng。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 181
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 28119,
+        "frameCount": 1603,
+        "avgFrameMs": 17.54,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.159999999999854,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-custom-font",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 4103,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 33001,
+        "frameCount": 1875,
+        "avgFrameMs": 17.6,
+        "p50FrameMs": 17.07999999999811,
+        "p95FrameMs": 17.18000000000029,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-comic",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2826,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 在线 画质 全文 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 3,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "comic-reader",
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 36609,
+        "frameCount": 2091,
+        "avgFrameMs": 17.5,
+        "p50FrameMs": 17.07999999999811,
+        "p95FrameMs": 17.18000000000029,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-audio",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2670,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 ♪ 有声·测试 全文 在线 0:00 / 0:02 定时 倍速",
+        "counts": {
+          "img": 0,
+          "audio": 1,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "audio-reader",
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 3850,
+        "frameCount": 225,
+        "avgFrameMs": 17.07,
+        "p50FrameMs": 17.059999999999945,
+        "p95FrameMs": 17.160000000000082,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-video",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2819,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 视频·测试 全文 在线 0:00 / 0:03 全屏",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 1,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader",
+          "video-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 4051,
+        "frameCount": 236,
+        "avgFrameMs": 17.12,
+        "p50FrameMs": 17.059999999999945,
+        "p95FrameMs": 17.179999999999836,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-pdf-original",
+      "kind": "known-fail",
+      "status": "known-fail",
+      "detail": "当前构建无本地 PDF 文件可加载:mock 的 getLocalPdfStatus 返回 available=false,PDF 原版渲染路径(pdfjs canvas/textLayer)不会启用,如实记录缺口。 | 实测: PDF 原版渲染未启用(如实缺口:getLocalPdfStatus available=false,回落文本模式)",
+      "ms": 1064,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 详情 PDF·本地 · 1 章 ve2e-mock 书库 发现 订阅 我的 P PDF·本地 E2E · PDF local://pdf5 · 1 章 已在书架 开始阅读 换源 更多 作品简介 收起 PDF 阅读器验收用：mock 环境没有本地 PDF 文件，原版渲染如实记缺口。 目录 共 1 章 跳 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 2264,
+        "frameCount": 131,
+        "avgFrameMs": 17.26,
+        "p50FrameMs": 17.080000000000155,
+        "p95FrameMs": 17.200000000000045,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "webgl2-render-path",
+      "kind": "known-fail",
+      "status": "known-fail",
+      "detail": "#184 之后文本阅读统一为 DOM(ScrollReader),当前构建没有 WebGL2 渲染路径;本用例断言 WebGL2 canvas 存在,如实失败以记录旧 DOM 现状。 | 实测: 当前构建无 WebGL2 渲染(旧 DOM 现状):canvas=0, webgl2=0",
+      "ms": 2044,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 4706,
+        "frameCount": 275,
+        "avgFrameMs": 17.07,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.179999999999836,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "perf-sample",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3971,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 66% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 9450,
+        "frameCount": 560,
+        "avgFrameMs": 16.86,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.160000000000764,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    }
+  ],
+  "startedAt": "2026-12-15T01:16:29.110Z"
+}
