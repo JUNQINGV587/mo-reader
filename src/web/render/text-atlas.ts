@@ -226,7 +226,8 @@ export class GlyphAtlas {
   ): AtlasBuildResult {
     const uniq = new Map<string, { cluster: string; fontSize: number }>()
     for (const r of requests) {
-      if (r.cluster.trim() === '') continue
+      // 纯空白簇(空格/换行)不画墨迹,但必须进图集(零墨迹单元):否则 collect 的
+      // dirty 判定(glyphs.has)永远命中空格 → 每帧整组重建(滚动/静止都重建,长任务根源)。
       const k = glyphKey(r.cluster, r.fontSize)
       if (!uniq.has(k)) uniq.set(k, r)
     }
@@ -284,6 +285,26 @@ export class GlyphAtlas {
     }
     const measured: Measured[] = []
     for (const it of items) {
+      // 纯空白簇:只取 advance(排版占位),不进哨兵比对/不画墨迹(零墨迹单元)。
+      if (it.cluster.trim() === '') {
+        scratch.width = SENTINEL_CANVAS
+        scratch.height = SENTINEL_CANVAS
+        sctx.clearRect(0, 0, SENTINEL_CANVAS, SENTINEL_CANVAS)
+        sctx.font = fonts.stackSpec(it.fontSize)
+        const wm = sctx.measureText(it.cluster)
+        measured.push({
+          cluster: it.cluster,
+          fontSize: it.fontSize,
+          advance: wm.width,
+          inkW: 1,
+          inkH: 1,
+          aL: 0,
+          aA: 0,
+          missing: false,
+          family: fonts.attributionOf(it.cluster, it.fontSize),
+        })
+        continue
+      }
       scratch.width = SENTINEL_CANVAS
       scratch.height = SENTINEL_CANVAS
       sctx.clearRect(0, 0, SENTINEL_CANVAS, SENTINEL_CANVAS)

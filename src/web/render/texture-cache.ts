@@ -21,6 +21,14 @@ export interface TextureCacheStats {
 
 function waitForImageLoad(img: HTMLImageElement): Promise<void> {
   return new Promise((resolve, reject) => {
+    // 同步快路径:图像已完成加载(成功或失败)。decode() 的 reject 是微任务、error 事件是宏任务,
+    // 坏地址的 error 可能先于 catch 派发而被漏听;complete=true 时按 naturalWidth 立即判定,避免悬挂。
+    // complete=false 时 error 尚未派发(单线程,判定与挂监听之间无任务插入),再挂 onload/onerror 兜底。
+    if (img.complete) {
+      if (img.naturalWidth > 0) resolve()
+      else reject(new Error(`图片加载失败: ${img.src}`))
+      return
+    }
     img.onload = () => resolve()
     img.onerror = () => reject(new Error(`图片加载失败: ${img.src}`))
   })

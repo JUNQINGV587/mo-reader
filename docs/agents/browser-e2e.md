@@ -1,4 +1,4 @@
-# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝;#197 文字排版/命中/重排引擎验收缝)
+# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝;#197 文字排版/命中/重排引擎验收缝;#198 控件库验收缝)
 
 ## 这是什么
 
@@ -42,7 +42,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 书源、订阅源、设置、存储用量、getPinyinMap 注音表、about 信息)见
 `test/e2e/host/mock-data.mjs`;mock 只实现验收面需要的契约,不做真实后端。
 
-## 用例与断言面(24 个)
+## 用例与断言面(27 个)
 
 | 用例 | 断言 |
 | --- | --- |
@@ -70,6 +70,9 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 | text-custom-font | #197:FontFace 加载 /fonts/cjk-subset.otf → 字体族注册生效、document.fonts.check 覆盖样张、字形归属计数 >0、子集外字符回退字体栈无缺字、有像素 |
 | text-theme | #197:昼/夜两主题纸色字色切换 + 字号/行高/段距/限宽变更后几何更新正确(版心宽、行数变化、同点像素随配置变化) |
 | text-scroll-perf | #197:300 段长文连续滚动 ≥5s(剔首 1s 预热),p95 帧间隔 ≤33ms、无 >50ms longtask,记录实际采样值;停止后 rAF 自停不回归 |
+| controls-gallery | #198:唯一画布 + 控件墨迹像素;语义集合角色/状态/边界齐全;Tab 焦点 + 焦点环、Enter/Space 激活弹 toast、弹窗开合(modal 语义)、页签切换 selected 同步、toast alert 语义、列表拖动偏移增大 |
+| controls-scroll-perf | #198:滚轮滚动偏移增大;≥5s 指针拖动采样 p95 帧间隔 ≤33ms、无 >50ms longtask;滚动期间布局次数不增长、可见项窗口化受限;停止后停帧不回归 |
+| controls-theme-image | #198:封面/大图 loaded、坏地址 error 占位;纹理缓存 entries≤30(复用不重传);图片非纸色、角像素=主题纸色;light→sepia→dark 无旧主题残留 |
 
 ## 共享 WebGL2 渲染器验收缝(#196)
 
@@ -125,6 +128,33 @@ WebGL2 纹理 quad 绘制,Canvas2D 仅离屏测量/光栅化,不做 DOM 排版�
   句段/重锚/越界)与 `test/text-render.test.js`(packShelf/glyphKey/buildTextQuads 顶点几何)
   ——node --test 直引 dist 编译产物,无 jsdom/Canvas 依赖。
 
+## 控件库验收缝(#198)
+
+控件库在 `src/web/render/ui-*.ts`(纯 canvas 绘制控件,无 DOM/Canvas2D 可见回退):
+按钮/页签/列表/网格/弹窗/提示(toast)/加载/空/错误占位、图标、图片等比 cover 裁切与
+TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 App.vue 的 --mo-* 令牌)、
+虚拟化滚动容器(滚轮惯性/拖动 1:1/橡皮筋/弹簧回位)、画布内键盘焦点模型(Tab 顺序/模态焦点栈)。
+语义树只写 SemanticRegistry(`ui-semantic.ts`)供 #199 与验收消费;#199 的 DOM 语义层/原生输入/IME 不在本卡。
+
+- 验收场景页:`test/e2e/host/controls-smoke.html` 加载 `dist/client/controls-smoke.js`
+  (`npm run build:controls`:esbuild 独立打包 `src/web/render/controls-smoke.ts`,不进产品包;
+  已链入 `npm run build`)。页面暴露 `window.__CONTROLS__` 测试 API:`state()/semantic()/rects()/
+  preloadImages()/samplePixel()/setTheme()/inkStats()/perf.start()/perf.read()`。
+- mock 素材(server.mjs 新增):`cover-large.png`(1200×1600,等比 cover 裁切 + 大图纹理上传)、
+  `broken.png`(非法 PNG 字节 → 解码失败 → 错误占位,不伪造成功)。
+- 三引擎行为(如实):chromium/webkit 真实渲染;headless **firefox 拿不到任何 WebGL**(环境事实,
+  同 #196/#197),3 个 controls-* 用例走严格支持面分支:断言 `no-webgl2` 状态 + 错误页 + 无画布,
+  不新增 known-fail。
+- 用例计数(2026-12-19,#198 收尾后):三引擎各跑同一套 27 用例,均 `pass=25 known-fail=2 fail=0`
+  (known-fail = reader-pdf-original、webgl2-render-path,如实缺口)。controls-scroll-perf 实际采样:
+  chromium p50 22.3 / p95 27.5 / max 30.2ms(258 帧,0 长任务),webkit p50 16.0 / p95 17.0 / max 22.0ms(292 帧,0 长任务)。
+- 渲染底座扩展(同卡增量,均改既有文件):`RenderScene.onInputPrevent`(画布内 Tab 焦点不带出画布)、
+  `RenderInputEvent.keydown.shiftKey`、text-atlas 按「字号|颜色」分组打图集、texture-cache 图片解码路径。
+- 纯模块单测:`test/controls-*.test.js` 7 个文件(焦点模型/命中测试 44px tap/cover 裁切与图片相位/
+  滚动物理/语义注册表/主题令牌/语义窗口化同步回归),node --test 直引 .ts,无 jsdom/Canvas 依赖。
+  其中 controls-window-sync 覆盖 controls-scroll-perf 长任务的两项修复:SemanticRegistry.batch
+  (每帧窗口写入合并为至多一次通知)与增量窗口同步(只移除离开窗口的条目)。
+
 ## 基线语义
 
 - 首次运行(或 `--update`)把每个浏览器每个用例的结果写入
@@ -156,6 +186,9 @@ WebGL2 纹理 quad 绘制,Canvas2D 仅离屏测量/光栅化,不做 DOM 排版�
    (排版设置只有字号/行距/段距/字距/左距/右距/上距滑块,阅读器内容无 max-width);
    `reader-settings-typography` 用「左距」滑块(24→44,断言 `.mo-scroll-content`
    computed padding-left ≥ 40)覆盖最接近的现有控制,不虚构不存在的限宽断言。
+7. **控件库未接入产品 UI**:#198 的控件库落在 `src/web/render/ui-*.ts`,验收经独立画廊页
+   `controls-smoke.html`;产品页面/阅读器仍为 DOM 路径,控件语义树只注册进 SemanticRegistry——
+   #199 的 DOM 语义层与产品接入不在本卡。
 
 ## 新增用例约定
 
@@ -176,6 +209,8 @@ e2e 只新增 **devDependencies**,产品运行时依赖零新增;`package.json` 
 #196 无新增依赖:渲染底座零第三方(纯 WebGL2 + 平台 API),验收场景复用既有 esbuild。
 #197 无新增依赖:排版核心纯函数零依赖;渲染侧零第三方(复用既有 esbuild 打包、
 共享 TextureCache 与平台 FontFace/document.fonts/Intl.Segmenter API)。
+#198 无新增依赖:控件库零第三方(纯 WebGL2 图元/文字 quad/图片纹理 quad + 平台 API),
+复用既有 esbuild(`build:controls` 独立入口,不进产品包)。
 
 浏览器二进制(不入库、不随 npm 分发):`/root/.cache/ms-playwright` 共 1.3G
 (chromium-1259、chromium_headless_shell-1259、webkit-2405、firefox-1586、

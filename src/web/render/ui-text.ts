@@ -1,0 +1,201 @@
+// #198 控件库:画布文字渲染(字形图集按 字号|颜色 分组 + 批量 quad)。
+// 复用 FontManager / GlyphAtlas / TextureCache;图集 canvas 是纹理源,
+// 可见绘制一律走共享渲染层的 texturedBatch/texturedQuadUV,无 Canvas2D 可见路径。
+import type { SceneEnv } from './types'
+import type { FontManager } from './text-fonts'
+import type { TextureCache, TextureEntry } from './texture-cache'
+import { GlyphAtlas, glyphKey, type AtlasGlyph } from './text-atlas'
+
+interface TextGroup {
+  fontSize: number
+  color: string
+  entry: TextureEntry | null
+  glyphs: Map<string, AtlasGlyph>
+  /** 已请求但尚未入图集的簇;非空即 dirty。 */
+  pending: Set<string>
+  /** 历史上请求过的全部簇(主题切换重建用)。 */
+  requested: Set<string>
+}
+
+function groupKey(fontSize: number, color: string): string {
+  return `${fontSize}|${color}`
+}
+
+export class UiTextRenderer {
+  private groups = new Map<string, TextGroup>()
+  private atlas = new GlyphAtlas()
+  private fonts: FontManager
+  private cache: TextureCache
+  /** 本帧批量累积:groupKey → 交错 x,y,u,v 顶点。 */
+  private batch = new Map<string, number[]>()
+  /** 图集构建次数(观测:主题切换/新增文字才会增长,滚动帧不增长)。 */
+  builds = 0
+
+  constructor(fonts: FontManager, cache: TextureCache) {
+    this.fonts = fonts
+    this.cache = cache
+  }
+
+  /** 文本实测宽度(排版口径;用于居中/截断)。 */
+  measure(text: string, fontSize: number): number {
+    let w = 0
+    for (const cluster of this.fonts.shape(text)) w += this.fonts.widthOf(cluster, fontSize)
+    return w
+  }
+
+  /** 基线 y(给定文本框顶边与行高):与 buildTextQuads 同口径。 */
+  baseline(yTop: number, fontSize: number, lineHeight?: number): number {
+    const fm = this.fonts.metrics(fontSize)
+    const lh = lineHeight ?? fontSize * 1.4
+    return yTop + (lh - (fm.ascent + fm.descent)) / 2 + fm.ascent
+  }
+
+  /**
+   * 画一行文本(左上角定位)。alpha<1 立即逐字绘制(toast 淡入淡出);
+   * alpha=1 累积进本帧批量,由 flushQuads 一次提交。返回文本宽度。
+   */
+  drawText(
+    env: SceneEnv,
+    text: string,
+    x: number,
+    yTop: number,
+    fontSize: number,
+    color: string,
+    opts?: { alpha?: number; lineHeight?: number; align?: 'left' | 'center' | 'right'; maxWidth?: number },
+  ): number {
+    const alpha = opts?.alpha ?? 1
+    let pen = x
+    const clusters = this.fonts.shape(text)
+    if (opts?.align && opts.align !== 'left') {
+      const w = this.measure(text, fontSize)
+      if (opts.align === 'center') pen = x - w / 2
+      else pen = x - w
+    }
+    if (opts?.maxWidth && opts.maxWidth > 0) {
+      // 超宽按字符截断加省略号(单行口径)
+      let acc = 0
+      let cut = clusters.length
+      for (let i = 0; i < clusters.length; i++) {
+        acc += this.fonts.widthOf(clusters[i], fontSize)
+        if (acc > opts.maxWidth - this.fonts.widthOf('…', fontSize)) {
+          cut = i
+          break
+        }
+      }
+      if (cut < clusters.length) {
+        const clipped = clusters.slice(0, cut).join('') + '…'
+        // 截断串宽 ≤ maxWidth,已收口;递归时关闭 maxWidth 复查。否则「截断串+省略号」的宽
+        // 再次 > maxWidth-widthOf('…'),截断得到同一串 → 无限自递归(webkit 上表现为打开弹窗挂死)。
+        return this.drawText(env, clipped, x, yTop, fontSize, color, { ...opts, maxWidth: 0 })
+      }
+    }
+    const g = this.ensureGroup(fontSize, color)
+    this.collect(env, g, clusters)
+    const baseline = this.baseline(yTop, fontSize, opts?.lineHeight)
+    const entry = g.entry
+    if (!entry) return this.measure(text, fontSize)
+    const tex = this.cache.ensureTexture(entry)
+    if (!tex) return this.measure(text, fontSize)
+    const verts: number[] = []
+    let cx = pen
+    for (const cluster of clusters) {
+      const m = g.glyphs.get(glyphKey(cluster, fontSize))
+      if (m && !m.missing) {
+        const qx = cx + m.dx
+        const qy = baseline + m.dy
+        if (alpha >= 1) {
+          pushGlyphQuad(verts, qx, qy, m)
+        } else {
+          env.draw.texturedQuadUV(tex, qx, qy, m.width, m.height, m.u0, m.v0, m.u1, m.v1, alpha)
+        }
+      }
+      cx += m ? m.advance : this.fonts.widthOf(cluster, fontSize)
+    }
+    if (verts.length > 0) {
+      const k = groupKey(fontSize, color)
+      let acc = this.batch.get(k)
+      if (!acc) {
+        acc = []
+        this.batch.set(k, acc)
+      }
+      acc.push(...verts)
+    }
+    return this.measure(text, fontSize)
+  }
+
+  /** 提交本帧累积的文字批量(每图集一次 draw call)。 */
+  flushQuads(env: SceneEnv): void {
+    for (const [k, verts] of this.batch) {
+      if (verts.length === 0) continue
+      const g = this.groups.get(k)
+      if (!g?.entry) continue
+      const tex = this.cache.ensureTexture(g.entry)
+      if (!tex) continue
+      env.draw.texturedBatch(tex, Float32Array.from(verts))
+    }
+    this.batch.clear()
+  }
+
+  /**
+   * 主题切换:全部文字颜色随主题变 → 逐出旧图集组与缓存条目,
+   * 下帧按新颜色重建(构建次数 +组数;图片条目不受影响)。
+   */
+  discardAll(env: SceneEnv): void {
+    for (const g of this.groups.values()) {
+      if (g.entry) this.cache.remove(g.entry.key)
+    }
+    this.groups.clear()
+    this.batch.clear()
+  }
+
+  /** 观测:图集组数/字形数/构建次数。 */
+  stats(): { groups: number; glyphs: number; builds: number } {
+    let glyphs = 0
+    for (const g of this.groups.values()) glyphs += g.glyphs.size
+    return { groups: this.groups.size, glyphs, builds: this.builds }
+  }
+
+  private ensureGroup(fontSize: number, color: string): TextGroup {
+    const k = groupKey(fontSize, color)
+    let g = this.groups.get(k)
+    if (!g) {
+      g = { fontSize, color, entry: null, glyphs: new Map(), pending: new Set(), requested: new Set() }
+      this.groups.set(k, g)
+    }
+    return g
+  }
+
+  /**
+   * 请求簇并(按需)重建图集;drawText 内部使用。
+   * 重建必须重打全部已请求簇:新画布只含本次打包的字形,旧字形 UV 对新画布无效,
+   * 所以 g.glyphs 整体替换为本次 build 的结果(与 text-scene 的整组重建同口径)。
+   */
+  private collect(env: SceneEnv, g: TextGroup, clusters: readonly string[]): void {
+    let dirty = false
+    for (const c of clusters) {
+      g.requested.add(c)
+      if (!g.glyphs.has(glyphKey(c, g.fontSize))) dirty = true
+    }
+    if (!dirty) return
+    g.pending.clear()
+    const requests = [...g.requested].map((cluster) => ({ cluster, fontSize: g.fontSize }))
+    const oldKey = g.entry?.key ?? null
+    const build = this.atlas.build(requests, this.fonts, g.color)
+    g.entry = this.cache.putCanvas(build.key, build.canvas)
+    if (oldKey && oldKey !== build.key) this.cache.remove(oldKey)
+    g.glyphs = build.glyphs
+    this.builds++
+    void env
+  }
+}
+
+function pushGlyphQuad(out: number[], x: number, y: number, m: AtlasGlyph): void {
+  out.push(
+    x, y, m.u0, m.v0,
+    x + m.width, y, m.u1, m.v0,
+    x, y + m.height, m.u0, m.v1,
+    x + m.width, y + m.height, m.u1, m.v1,
+    x, y + m.height, m.u0, m.v1,
+    x + m.width, y, m.u1, m.v0,
+  )
+}

@@ -291,6 +291,39 @@ function textCornerPx(t, x, y) {
   return t.page.evaluate(([cx, cy]) => window.__TEXTSMOKE__.samplePixel(cx, cy), [x, y]);
 }
 
+// ---------- #198 控件画廊 helpers ----------
+// 控件画廊由 test/e2e/host/controls-smoke.html 提供,window.__CONTROLS__ 是测试 API
+// (实现见 src/web/render/controls-smoke.ts + ui-controls.ts,独立 esbuild 入口 build:controls)。
+// 可见控件只有 WebGL2 图元/文字 quad/图片纹理 quad;无 WebGL2 时渲染器出支持面错误页,与 #196/#197 同口径。
+async function openControlsSmoke(t) {
+  await t.page.goto(t.server.url + '/controls-smoke.html', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await t.page.waitForFunction('window.__CONTROLS__ && window.__CONTROLS__.ready === true', null, { timeout: 15000 });
+}
+async function controlsState(t) {
+  return t.page.evaluate('window.__CONTROLS__.state()');
+}
+async function assertControlsErrorPage(t, reason) {
+  const err = t.page.locator('[data-testid="render-error-page"]');
+  assert(await err.count() === 1, '错误页应是唯一可见视图');
+  assert((await err.getAttribute('data-render-error')) === reason, `错误页原因应为 ${reason}`);
+}
+/** 预加载画廊全部图片并等待全部到达 loaded/error 相位(像素/缓存断言前调用,确保坏地址不悬挂在 loading)。 */
+async function controlsWaitImages(t) {
+  await t.page.evaluate(() => window.__CONTROLS__.preloadImages());
+  await t.page.waitForFunction(
+    () => {
+      const st = window.__CONTROLS__.state().imageStates;
+      return Object.values(st).every((s) => s.phase === 'loaded' || s.phase === 'error');
+    },
+    null,
+    { timeout: 15000 },
+  );
+}
+/** 任意点像素(角/背景恒为纸色区):主题纸色与图片绘制是否真实落到帧缓冲的硬证据。 */
+function controlsCornerPx(t, x, y) {
+  return t.page.evaluate(([cx, cy]) => window.__CONTROLS__.samplePixel(cx, cy), [x, y]);
+}
+
 // ---------- 用例 ----------
 // kind: 'normal' 必须通过; 'known-fail' 断言当前如实缺口——失败=缺口仍在(记录),
 //         通过=缺口已被填上(gap-closed,同样让运行失败,提醒复核基线)。
@@ -984,6 +1017,263 @@ const CASES = [
       assert(f2 === f1, `滚动停止后应停帧(${f1} → ${f2})`);
       await t.shot('text-scroll-perf');
       t.log(`滚动性能 OK(p50 ${perf.p50.toFixed(1)}ms / p95 ${perf.p95.toFixed(1)}ms / max ${perf.max.toFixed(1)}ms,帧 ${perf.frames},长任务 ${perf.longtasks})`);
+    },
+  },
+  // ---------- #198 共享 WebGL2 控件库:画廊 / 滚动性能 / 主题与图片 ----------
+  // 三用例同口径:无 WebGL2 的引擎(firefox headless 可能)走严格支持面错误页断言,记为通过,不新增 known-fail。
+  {
+    name: 'controls-gallery',
+    async run(t) {
+      await openControlsSmoke(t);
+      const st0 = await controlsState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertControlsErrorPage(t, 'webgl2-unavailable');
+        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases === 0, `错误页状态不应留下画布(实际 ${canvases})`);
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      // 仅一个 canvas + 真实渲染像素(整缓冲墨迹,非纸色)
+      assert(st0.canvasCount === 1, `应仅一个画布(实际 ${st0.canvasCount})`);
+      assert(st0.canvasWidth > 0 && st0.canvasHeight > 0, `画布应有尺寸(${st0.canvasWidth}×${st0.canvasHeight})`);
+      const ink = await t.page.evaluate(() => window.__CONTROLS__.inkStats());
+      assert(ink && ink.total >= 2000, `画布应有足量控件墨迹像素(非纸色 ${ink ? ink.total : 'null'})`);
+      await controlsWaitImages(t);
+      // 语义集合:角色齐全 + name 非空 + 状态/边界合理
+      const sem = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      const roles = new Set(sem.map((n) => n.role));
+      for (const r of ['button', 'tablist', 'tab', 'list', 'listitem', 'grid', 'griditem', 'status', 'image', 'icon']) {
+        assert(roles.has(r), `语义集合应包含角色 ${r}(实际 ${[...roles].join(',')})`);
+      }
+      for (const n of sem) assert(n.name && n.name.trim().length > 0, `语义节点 ${n.id} 名称应非空`);
+      const byId = Object.fromEntries(sem.map((n) => [n.id, n]));
+      assert(byId['btn-disabled'] && byId['btn-disabled'].states && byId['btn-disabled'].states.disabled === true, '禁用按钮应带 disabled 状态');
+      assert(byId['btn-primary'] && byId['btn-primary'].states && byId['btn-primary'].states.disabled !== true, '主按钮不应禁用');
+      assert(byId['tab:tabs:tab-home'] && byId['tab:tabs:tab-home'].states && byId['tab:tabs:tab-home'].states.selected === true, '首页页签应选中');
+      assert(byId['st-loading'] && byId['st-loading'].states && byId['st-loading'].states.busy === true, '加载状态应 busy');
+      assert(byId['st-error'] && byId['st-error'].states && byId['st-error'].states.error === true, '错误状态应 error');
+      for (const n of sem) {
+        if (!n.bounds) continue;
+        assert(n.bounds.x >= 0 && n.bounds.y >= 0 && n.bounds.width > 0 && n.bounds.height > 0, `语义节点 ${n.id} 边界应有效(${JSON.stringify(n.bounds)})`);
+      }
+      await t.shot('controls-gallery-a');
+
+      // 键盘:Tab 聚焦(首个可用=主按钮)+ 焦点环绘制、Enter/Space 激活、再次 Tab
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForTimeout(200);
+      let st = await controlsState(t);
+      assert(st.focusId === 'btn-primary', `首次 Tab 应聚焦主按钮(实际 ${st.focusId})`);
+      assert(st.focusRing && st.focusRing.width > 0 && st.focusRing.height > 0, `焦点环应绘制(${JSON.stringify(st.focusRing)})`);
+      let semK = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      let byK = Object.fromEntries(semK.map((n) => [n.id, n]));
+      assert(byK['btn-primary'].states && byK['btn-primary'].states.focused === true, '聚焦按钮语义应带 focused');
+      let toastBefore = st.toastCount;
+      await t.page.keyboard.press('Enter');
+      await t.page.waitForTimeout(250);
+      st = await controlsState(t);
+      assert(st.toastCount > toastBefore, `Enter 应激活主按钮弹 toast(${toastBefore} → ${st.toastCount})`);
+      toastBefore = st.toastCount;
+      await t.page.keyboard.press(' ');
+      await t.page.waitForTimeout(250);
+      st = await controlsState(t);
+      assert(st.toastCount > toastBefore, `Space 应激活主按钮弹 toast(${toastBefore} → ${st.toastCount})`);
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForTimeout(200);
+      st = await controlsState(t);
+      assert(st.focusId === 'btn-secondary', `再次 Tab 应到次按钮(实际 ${st.focusId})`);
+
+      // 鼠标:打开弹窗 → 语义含 dialog/alert(modal)→ Escape 关闭 → 语义无 dialog
+      const rects = await t.page.evaluate(() => window.__CONTROLS__.rects());
+      const clickRect = (id) => {
+        const r = rects[id];
+        assert(r, `语义矩形应含 ${id}`);
+        return [r.x + r.width / 2, r.y + r.height / 2];
+      };
+      let [cx, cy] = clickRect('btn-dialog');
+      await t.page.mouse.click(cx, cy);
+      await t.page.waitForTimeout(300);
+      st = await controlsState(t);
+      assert(st.dialogOpen === true, '点击弹窗按钮应打开弹窗');
+      let semD = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      let rolesD = new Set(semD.map((n) => n.role));
+      assert(rolesD.has('dialog') && rolesD.has('alert'), `弹窗打开后语义应含 dialog/alert(实际 ${[...rolesD].join(',')})`);
+      const dlg = semD.find((n) => n.role === 'dialog');
+      assert(dlg && dlg.states && dlg.states.modal === true, '弹窗语义应带 modal 状态');
+      assert(dlg && dlg.name && dlg.name.length > 0, '弹窗名称应非空');
+      await t.shot('controls-gallery-dialog');
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForTimeout(300);
+      st = await controlsState(t);
+      assert(st.dialogOpen === false, 'Escape 应关闭弹窗');
+      let semE = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      assert(!semE.some((n) => n.role === 'dialog'), '弹窗关闭后语义应无 dialog');
+
+      // 鼠标:页签切换 → 选中语义同步(新页签 selected、旧页签取消)
+      [cx, cy] = clickRect('tab:tabs:tab-disc');
+      await t.page.mouse.click(cx, cy);
+      await t.page.waitForTimeout(300);
+      st = await controlsState(t);
+      assert(st.selectedTabId === 'tab-disc', `点击页签应切换选中(实际 ${st.selectedTabId})`);
+      let semT = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      let byT = Object.fromEntries(semT.map((n) => [n.id, n]));
+      assert(byT['tab:tabs:tab-disc'].states && byT['tab:tabs:tab-disc'].states.selected === true, '发现页签语义应 selected');
+      assert(byT['tab:tabs:tab-home'].states && byT['tab:tabs:tab-home'].states.selected !== true, '首页页签语义应取消 selected');
+
+      // 鼠标:toast 按钮 → 语义含 alert
+      [cx, cy] = clickRect('btn-toast');
+      await t.page.mouse.click(cx, cy);
+      await t.page.waitForTimeout(250);
+      st = await controlsState(t);
+      assert(st.toastCount >= 1, `点击提示按钮应弹 toast(实际 ${st.toastCount})`);
+      let semToast = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      assert(semToast.some((n) => n.role === 'alert'), 'toast 语义应含 alert');
+
+      // 指针拖动列表 → 偏移增大(覆盖拖动真实输入路径)
+      const listRect = rects['list'];
+      assert(listRect, '语义矩形应含 list');
+      const lx = listRect.x + listRect.width / 2;
+      const ly = listRect.y + listRect.height / 2;
+      const offBefore = (await controlsState(t)).scrollInfo['box:list'].offset;
+      await t.page.mouse.move(lx, ly);
+      await t.page.mouse.down();
+      for (let i = 1; i <= 6; i++) {
+        await t.page.mouse.move(lx, ly - 40 * i);
+        await t.page.waitForTimeout(20);
+      }
+      await t.page.mouse.up();
+      await t.page.waitForTimeout(500);
+      const offAfter = (await controlsState(t)).scrollInfo['box:list'].offset;
+      assert(offAfter > offBefore, `拖动列表应增大偏移(${offBefore} → ${offAfter})`);
+      await t.shot('controls-gallery-b');
+      t.log(`画廊 OK(canvas ${st0.canvasCount}/墨迹 ${ink.total}/语义节点 ${sem.length}/键盘+弹窗+页签+toast+拖动均交互)`);
+    },
+  },
+  {
+    name: 'controls-scroll-perf',
+    async run(t) {
+      await openControlsSmoke(t);
+      const st0 = await controlsState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertControlsErrorPage(t, 'webgl2-unavailable');
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      await controlsWaitImages(t);
+      // 规模:列表/网格各 ≥200 项(窗口化前内容高度足够)
+      const sc0 = (await controlsState(t)).scrollInfo;
+      assert(sc0['box:list'] && sc0['box:list'].contentH >= 200 * 40, `列表内容高度应 ≥200 行(实际 ${sc0['box:list'] ? sc0['box:list'].contentH : 'missing'})`);
+      assert(sc0['box:grid'] && sc0['box:grid'].contentH >= 200 * 40, `网格内容高度应足够(实际 ${sc0['box:grid'] ? sc0['box:grid'].contentH : 'missing'})`);
+      const layoutBefore = (await controlsState(t)).layoutCount;
+      const visBefore = (await controlsState(t)).visibleItemCount;
+      assert(visBefore > 0 && visBefore < 60, `初始可见项应窗口化受限(实际 ${visBefore})`);
+      // 真实输入路径一:滚轮。下行滚动后断言 offset 增加(滚轮路径有效,不靠内部动画伪造)。
+      const listRect = await t.page.evaluate(() => window.__CONTROLS__.rects()['list']);
+      const listCx = listRect.x + listRect.width / 2;
+      const listCy = listRect.y + listRect.height / 2;
+      await t.page.mouse.move(listCx, listCy);
+      const offWheel0 = (await controlsState(t)).scrollInfo['box:list'].offset;
+      for (let i = 0; i < 8; i++) { await t.page.mouse.wheel(0, 120); await t.page.waitForTimeout(40); }
+      await t.page.waitForTimeout(900); // 等惯性停稳,读稳定偏移
+      const offWheel1 = (await controlsState(t)).scrollInfo['box:list'].offset;
+      assert(offWheel1 > offWheel0 + 40, `滚轮应使列表下滚(offset ${offWheel0} → ${offWheel1})`);
+
+      // 真实输入路径二:指针拖动,连续 ≥5s 性能采样(剔首 1s 预热)。拖动全程 mode='drag',
+      // isAnimating 恒真 → 每 rAF 出帧;offset 1:1 跟随指针,无惯性触界 settle,帧间隔连续。
+      // (滚轮惯性在两端/低速会 settle 停帧,故连续采样用拖动;滚轮路径已由上一步单独验证。)
+      await t.page.evaluate(() => window.__CONTROLS__.perf.start());
+      await t.page.mouse.down(); // 在列表中心按下 → startDrag,dragStartOffset=当前偏移
+      await t.page.mouse.move(listCx, listCy - 260, { steps: 10 }); // 先下滚建立中段偏移
+      const dragT0 = Date.now();
+      let dragUp = false;
+      while (Date.now() - dragT0 < 5600) { // 连续拖动 ≥5s,指针在 [cy-400, cy-120] 往返
+        const targetY = dragUp ? listCy - 120 : listCy - 400;
+        await t.page.mouse.move(listCx, targetY, { steps: 12 });
+        dragUp = !dragUp;
+        await t.page.waitForTimeout(60);
+      }
+      await t.page.mouse.up();
+      const perf = await t.page.evaluate(() => window.__CONTROLS__.perf.read(1000)); // 前 1s 预热剔除
+      t.log(`perf: 帧间隔 p50=${perf.p50.toFixed(1)} p95=${perf.p95.toFixed(1)} max=${perf.max.toFixed(1)}ms | 绘制时长 p95=${perf.p95DrawMs.toFixed(1)} max=${perf.maxDrawMs.toFixed(1)}ms | 帧=${perf.frames}/${Math.round(perf.durationMs)}ms 长任务=${perf.longtasks}(max ${perf.maxLongtask.toFixed(1)}ms) starts@${(perf.longtaskStarts || []).join(',')}`);
+      assert(perf.frames >= 60, `采样窗口应有足够帧数(实际 ${perf.frames} 帧/${Math.round(perf.durationMs)}ms)`);
+      assert(perf.p95 <= 33, `p95 帧间隔应 ≤33ms(实际 ${perf.p95.toFixed(1)}ms)`);
+      assert(perf.maxLongtask <= 50, `不应有 >50ms 长任务(长任务 ${perf.longtasks} 个,最大 ${perf.maxLongtask.toFixed(1)}ms)`);
+      // 滚动期间布局次数不增长(窗口化/偏移不触发重排)、可见项数受限
+      const stScroll = await controlsState(t);
+      assert(stScroll.layoutCount === layoutBefore, `滚动期间布局次数不应增长(${layoutBefore} → ${stScroll.layoutCount})`);
+      assert(stScroll.visibleItemCount > 0 && stScroll.visibleItemCount < 60, `滚动中可见项应窗口化受限(实际 ${stScroll.visibleItemCount})`);
+      await t.shot('controls-scroll-perf');
+      // 停帧:惯性 settle 后(无 toast/无 pendingLoads)帧不再增长(静态不重绘)
+      await t.page.waitForTimeout(3000);
+      const f1 = (await controlsState(t)).frameCount;
+      await t.page.waitForTimeout(700);
+      const f2 = (await controlsState(t)).frameCount;
+      assert(f2 === f1, `滚动停止后应停帧(${f1} → ${f2})`);
+      t.log(`滚动性能 OK(p50 ${perf.p50.toFixed(1)} / p95 ${perf.p95.toFixed(1)} / max ${perf.max.toFixed(1)}ms,帧 ${perf.frames},长任务 ${perf.longtasks},布局 ${layoutBefore}→${stScroll.layoutCount},可见 ${visBefore}→${stScroll.visibleItemCount})`);
+    },
+  },
+  {
+    name: 'controls-theme-image',
+    async run(t) {
+      await openControlsSmoke(t);
+      const st0 = await controlsState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertControlsErrorPage(t, 'webgl2-unavailable');
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      await controlsWaitImages(t);
+      const st = await controlsState(t);
+      // 图片相位:封面/大图 loaded,坏地址 error(不崩溃、不伪造成功)
+      const img = st.imageStates;
+      assert(img['img-cover'] && img['img-cover'].phase === 'loaded', `封面图应加载成功(实际 ${img['img-cover'] ? img['img-cover'].phase : 'missing'})`);
+      assert(img['img-large'] && img['img-large'].phase === 'loaded', `大图应加载成功(实际 ${img['img-large'] ? img['img-large'].phase : 'missing'})`);
+      assert(img['img-bad'] && img['img-bad'].phase === 'error', `坏地址应进入错误态(实际 ${img['img-bad'] ? img['img-bad'].phase : 'missing'})`);
+      assert(st.glLost === false, `不应有上下文丢失(实际 glLost=${st.glLost})`);
+      // 纹理缓存复用:240 网格项循环 3 封面 + 3 独立图 → entries 远小于项数(同图不重复上传)
+      assert(st.textureStats.entries <= 30, `纹理缓存条目应远小于图片项数(复用,实际 entries=${st.textureStats.entries})`);
+      assert(st.textureStats.uploads >= 3, `封面/大图应已上传纹理(实际 uploads=${st.textureStats.uploads})`);
+      // 图片像素非纸色(图片/等比裁切/错误占位真实绘制)
+      const rects = await t.page.evaluate(() => window.__CONTROLS__.rects());
+      const paper = st.paper;
+      const centerPx = async (id) => {
+        const r = rects[id];
+        assert(r, `语义矩形应含 ${id}`);
+        return controlsCornerPx(t, r.x + r.width / 2, r.y + r.height / 2);
+      };
+      const covPx = await centerPx('img-cover');
+      assert(!pixelNear(covPx, paper, 12), `封面图中心像素不应是纸色(图片应绘制,${JSON.stringify(covPx)} vs paper ${JSON.stringify(paper)})`);
+      const bigPx = await centerPx('img-large');
+      assert(!pixelNear(bigPx, paper, 12), `大图中心像素不应是纸色(${JSON.stringify(bigPx)})`);
+      const badPx = await centerPx('img-bad');
+      assert(!pixelNear(badPx, paper, 12), `坏地址错误占位应绘制(非纸色,${JSON.stringify(badPx)})`);
+      // 背景角像素 = 纸色(主题底真实落到帧缓冲)
+      const corner0 = await controlsCornerPx(t, 1270, 8);
+      assert(corner0 && pixelNear(corner0, paper, 6), `初始角像素应等于纸色(${JSON.stringify(corner0)} vs ${JSON.stringify(paper)})`);
+      await t.shot('controls-theme-image-light');
+      // 切换主题:sepia → dark,背景像素随主题变化且无残留旧主题
+      await t.page.evaluate(() => window.__CONTROLS__.setTheme('sepia'));
+      await t.page.waitForTimeout(400);
+      const stSepia = await controlsState(t);
+      assert(stSepia.theme === 'sepia', `主题应为 sepia(实际 ${stSepia.theme})`);
+      const cornerSepia = await controlsCornerPx(t, 1270, 8);
+      assert(cornerSepia && pixelNear(cornerSepia, stSepia.paper, 6), `sepia 角像素应等于 sepia 纸色(${JSON.stringify(cornerSepia)} vs ${JSON.stringify(stSepia.paper)})`);
+      assert(!pixelNear(cornerSepia, corner0, 6), `sepia 背景应与 light 不同(无残留)`);
+      assert(stSepia.imageStates['img-cover'].phase === 'loaded', `主题切换后封面图仍应 loaded`);
+      await t.shot('controls-theme-image-sepia');
+      await t.page.evaluate(() => window.__CONTROLS__.setTheme('dark'));
+      await t.page.waitForTimeout(400);
+      const stDark = await controlsState(t);
+      assert(stDark.theme === 'dark', `主题应为 dark(实际 ${stDark.theme})`);
+      const cornerDark = await controlsCornerPx(t, 1270, 8);
+      assert(cornerDark && pixelNear(cornerDark, stDark.paper, 6), `dark 角像素应等于 dark 纸色(${JSON.stringify(cornerDark)} vs ${JSON.stringify(stDark.paper)})`);
+      assert(!pixelNear(cornerDark, corner0, 6) && !pixelNear(cornerDark, cornerSepia, 6), `dark 背景应与 light/sepia 不同(无残留)`);
+      assert(stDark.paper[0] < st.paper[0], `dark 纸色应更暗(${JSON.stringify(stDark.paper)} vs ${JSON.stringify(st.paper)})`);
+      await t.shot('controls-theme-image-dark');
+      t.log(`主题/图片 OK(图片 ${JSON.stringify(Object.fromEntries(Object.entries(img).map(([k, v]) => [k, v.phase])))},缓存 entries=${st.textureStats.entries}/uploads=${st.textureStats.uploads},主题 light→sepia→dark 纸色R ${st.paper[0]}→${stSepia.paper[0]}→${stDark.paper[0]})`);
     },
   },
 ];

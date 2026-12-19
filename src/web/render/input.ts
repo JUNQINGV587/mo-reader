@@ -9,6 +9,8 @@ export interface InputTarget {
   /** 当前逻辑尺寸(CSS px):按事件读取,与 resize 保持同步。 */
   logicalSize(): { width: number; height: number }
   onInput(ev: RenderInputEvent): void
+  /** 场景是否阻止默认行为(可选;仅 keydown 使用,见 RenderScene.onInputPrevent)。 */
+  onInputPrevent?(ev: RenderInputEvent): boolean
 }
 
 /** 挂接监听;返回拆卸函数。 */
@@ -27,6 +29,13 @@ export function attachInput(target: InputTarget): () => void {
     const p = toLogical(e.clientX, e.clientY)
     lastX = p.x
     lastY = p.y
+    // 指针捕获:按下后指针移出画布(如把列表拖出窗口上缘)时 move/up 仍派发到画布;
+    // 否则 pointerup 丢失 → 场景拖动态悬挂 → isAnimating 恒真、永不停帧。
+    try {
+      canvas.setPointerCapture(e.pointerId)
+    } catch {
+      /* pointerId 已失效等:不捕获,行为退回按下即失 */
+    }
     target.onInput({ type: 'pointerdown', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button })
   }
   const onPointerMove = (e: PointerEvent) => {
@@ -36,6 +45,11 @@ export function attachInput(target: InputTarget): () => void {
     target.onInput({ type: 'pointermove', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button })
   }
   const onPointerUp = (e: PointerEvent) => {
+    const p = toLogical(e.clientX, e.clientY)
+    target.onInput({ type: 'pointerup', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button })
+  }
+  const onPointerCancel = (e: PointerEvent) => {
+    // 指针被浏览器取消(原生手势抢占/设备丢失):按 up 收尾,防止拖动态悬挂。
     const p = toLogical(e.clientX, e.clientY)
     target.onInput({ type: 'pointerup', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button })
   }
@@ -70,12 +84,15 @@ export function attachInput(target: InputTarget): () => void {
   }
   const onKeyDown = (e: KeyboardEvent) => {
     // 键盘坐标取最近指针位置(无指针事件时为原点);键名原样分发。
-    target.onInput({ type: 'keydown', key: e.key, x: lastX, y: lastY })
+    const ev: RenderInputEvent = { type: 'keydown', key: e.key, x: lastX, y: lastY, shiftKey: e.shiftKey }
+    if (target.onInputPrevent?.(ev)) e.preventDefault()
+    target.onInput(ev)
   }
 
   canvas.addEventListener('pointerdown', onPointerDown)
   canvas.addEventListener('pointermove', onPointerMove)
   canvas.addEventListener('pointerup', onPointerUp)
+  canvas.addEventListener('pointercancel', onPointerCancel)
   canvas.addEventListener('touchstart', onTouchStart)
   canvas.addEventListener('touchmove', onTouchMove)
   canvas.addEventListener('touchend', onTouchEnd)
@@ -86,6 +103,7 @@ export function attachInput(target: InputTarget): () => void {
     canvas.removeEventListener('pointerdown', onPointerDown)
     canvas.removeEventListener('pointermove', onPointerMove)
     canvas.removeEventListener('pointerup', onPointerUp)
+    canvas.removeEventListener('pointercancel', onPointerCancel)
     canvas.removeEventListener('touchstart', onTouchStart)
     canvas.removeEventListener('touchmove', onTouchMove)
     canvas.removeEventListener('touchend', onTouchEnd)
