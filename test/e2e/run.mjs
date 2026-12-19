@@ -324,6 +324,46 @@ function controlsCornerPx(t, x, y) {
   return t.page.evaluate(([cx, cy]) => window.__CONTROLS__.samplePixel(cx, cy), [x, y]);
 }
 
+// ---------- #199a 方向键几何 oracle ----------
+// 独立于 navigateFocus 实现的测试侧复核:只吃 rects()/semantic() 的语义矩形真值,
+// 按「方向半平面内 primary+|perpendicular| 最小」找最近候选,跳过 disabled。
+// 候选集 = 焦点环(可用按钮 + 页签;弹窗打开时仅弹窗内关闭项)。
+function oracleArrow(rects, sem, fromId, dir) {
+  const from = rects[fromId];
+  if (!from) return null;
+  const fx = from.x + from.width / 2;
+  const fy = from.y + from.height / 2;
+  const dialogOpen = sem.some((n) => n.role === 'dialog');
+  const candidates = sem.filter((n) => {
+    if (!n.bounds || n.id === fromId) return false;
+    if (dialogOpen) return n.id.startsWith('dlg:');
+    if (n.role === 'button') return !(n.states && n.states.disabled === true);
+    return n.role === 'tab';
+  });
+  const horiz = dir === 'left' || dir === 'right';
+  const sign = dir === 'right' || dir === 'down' ? 1 : -1;
+  let best = null;
+  let bestScore = Infinity;
+  for (const n of candidates) {
+    const cx = n.bounds.x + n.bounds.width / 2;
+    const cy = n.bounds.y + n.bounds.height / 2;
+    const primary = horiz ? (cx - fx) * sign : (cy - fy) * sign;
+    if (primary <= 0) continue;
+    const secondary = horiz ? Math.abs(cy - fy) : Math.abs(cx - fx);
+    const score = primary + secondary;
+    if (score < bestScore) {
+      bestScore = score;
+      best = n.id;
+    }
+  }
+  return best;
+}
+
+/** 语义 DOM 层当前状态(容器/节点/canvas aria),null 容器 = 层未创建。 */
+function semanticDomState(t) {
+  return t.page.evaluate(() => window.__CONTROLS__.semanticDom());
+}
+
 // ---------- 用例 ----------
 // kind: 'normal' 必须通过; 'known-fail' 断言当前如实缺口——失败=缺口仍在(记录),
 //         通过=缺口已被填上(gap-closed,同样让运行失败,提醒复核基线)。
@@ -1274,6 +1314,258 @@ const CASES = [
       assert(stDark.paper[0] < st.paper[0], `dark 纸色应更暗(${JSON.stringify(stDark.paper)} vs ${JSON.stringify(st.paper)})`);
       await t.shot('controls-theme-image-dark');
       t.log(`主题/图片 OK(图片 ${JSON.stringify(Object.fromEntries(Object.entries(img).map(([k, v]) => [k, v.phase])))},缓存 entries=${st.textureStats.entries}/uploads=${st.textureStats.uploads},主题 light→sepia→dark 纸色R ${st.paper[0]}→${stSepia.paper[0]}→${stDark.paper[0]})`);
+    },
+  },
+  {
+    // #199a 不可见 DOM 语义层:registry 镜像成真实 DOM,可被无障碍树/role 查询触达。
+    name: 'semantic-dom-layer',
+    async run(t) {
+      await openControlsSmoke(t);
+      const st0 = await controlsState(t);
+      if (!st0.webgl2) {
+        // Firefox 等无 WebGL2 引擎:错误页如实,且不得残留任何语义节点。
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertControlsErrorPage(t, 'webgl2-unavailable');
+        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases === 0, `错误页状态不应留下画布(实际 ${canvases})`);
+        const leftover = await t.page.evaluate(
+          () => document.getElementById('mo-semantic-dom') !== null || document.querySelectorAll('[data-semantic-id]').length > 0,
+        );
+        assert(!leftover, '错误页路径不得残留语义容器或语义节点');
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言且无语义节点残留');
+        return;
+      }
+      await controlsWaitImages(t);
+      // --- 容器不可见性约定(每条都是硬约束) ---
+      const sd = await semanticDomState(t);
+      assert(sd.active === true, 'WebGL2 场景应已创建语义层');
+      assert(sd.container, '语义容器 #mo-semantic-dom 应存在');
+      assert(sd.container.opacity === '0', `语义容器应 opacity:0(实际 ${sd.container.opacity})`);
+      assert(sd.container.pointerEvents === 'none', `语义容器应 pointer-events:none(实际 ${sd.container.pointerEvents})`);
+      assert(sd.container.display !== 'none', '语义容器不得用 display:none');
+      assert(sd.container.visibility !== 'hidden', '语义容器不得用 visibility:hidden');
+      assert(sd.container.ariaHidden === null, '语义容器不得用 aria-hidden');
+      const nodePointer = await t.page.evaluate(() => {
+        const el = document.querySelector('[data-semantic-id]');
+        return el ? getComputedStyle(el).pointerEvents : null;
+      });
+      assert(nodePointer === 'none', `语义节点不得拦截指针(实际 ${nodePointer})`);
+      // --- canvas 侧:role=application + aria-activedescendant 随焦点 ---
+      assert(sd.canvas && sd.canvas.role === 'application', `canvas 应 role=application(实际 ${sd.canvas && sd.canvas.role})`);
+      assert(sd.canvas.activedescendant === null, `初始无焦点不应有 aria-activedescendant(实际 ${sd.canvas.activedescendant})`);
+      // --- registry ↔ DOM 一一对应(无重复、无缺失) ---
+      const sem = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      assert(sd.container.nodeCount === sem.length, `DOM 节点数应等于 registry 节点数(${sd.container.nodeCount} vs ${sem.length})`);
+      const domIds = sd.container.nodes.map((n) => n.id);
+      assert(new Set(domIds).size === domIds.length, 'DOM 节点 id 不应重复');
+      assert(
+        sem.every((n) => domIds.includes(n.id)),
+        `registry 节点应全部落 DOM(缺失 ${sem.filter((n) => !domIds.includes(n.id)).map((n) => n.id).join(',')})`,
+      );
+      // --- 角色映射与 ARIA 状态映射 ---
+      const byDom = Object.fromEntries(sd.container.nodes.map((n) => [n.id, n]));
+      const bySem = Object.fromEntries(sem.map((n) => [n.id, n]));
+      assert(byDom['btn-primary'] && byDom['btn-primary'].role === 'button', 'btn-primary 应映射 role=button');
+      assert(byDom['btn-primary'] && byDom['btn-primary'].name === '主要', `btn-primary 名称应来 registry(实际 ${byDom['btn-primary'] && byDom['btn-primary'].name})`);
+      assert(byDom['btn-disabled'] && byDom['btn-disabled'].disabled === 'true', '禁用按钮应 aria-disabled=true');
+      assert(byDom['btn-primary'] && byDom['btn-primary'].disabled === null, '可用按钮不应落 aria-disabled');
+      assert(byDom['tab:tabs:tab-home'] && byDom['tab:tabs:tab-home'].role === 'tab', '页签应映射 role=tab');
+      assert(byDom['tab:tabs:tab-home'] && byDom['tab:tabs:tab-home'].selected === 'true', '选中页签应 aria-selected=true');
+      assert(byDom['tab:tabs:tab-disc'] && byDom['tab:tabs:tab-disc'].selected === null, '未选中页签不应落 aria-selected');
+      assert(byDom['tabs'] && byDom['tabs'].role === 'tablist', 'tablist 应映射 role=tablist');
+      assert(byDom['list'] && byDom['list'].role === 'list', 'list 应映射 role=list');
+      assert(byDom['listitem:list:0'] && byDom['listitem:list:0'].role === 'listitem', 'listitem 应映射 role=listitem');
+      assert(byDom['grid'] && byDom['grid'].role === 'grid', 'grid 应映射 role=grid');
+      const firstGrid = sem.find((n) => n.role === 'griditem');
+      assert(firstGrid && byDom[firstGrid.id] && byDom[firstGrid.id].role === 'gridcell', 'griditem 应映射 role=gridcell');
+      assert(byDom['st-loading'] && byDom['st-loading'].busy === 'true', 'busy 状态应 aria-busy=true');
+      assert(byDom['st-error'] && byDom['st-error'].invalid === 'true', 'error 状态应 aria-invalid=true');
+      assert(byDom['img-cover'] && byDom['img-cover'].role === 'img', 'image 应映射 role=img');
+      assert(byDom['icon-check'] && byDom['icon-check'].role === 'img', 'icon 应映射 role=img');
+      // --- 几何对齐 semantic rect(约 1px) ---
+      for (const n of sd.container.nodes) {
+        const b = bySem[n.id] && bySem[n.id].bounds;
+        if (!b) continue;
+        assert(
+          Math.abs(n.left - b.x) <= 1 && Math.abs(n.top - b.y) <= 1 && Math.abs(n.width - b.width) <= 1 && Math.abs(n.height - b.height) <= 1,
+          `节点 ${n.id} 几何应对齐语义矩形(${JSON.stringify([n.left, n.top, n.width, n.height])} vs ${JSON.stringify(b)})`,
+        );
+      }
+      // --- 不拦截 canvas 指针事件:语义节点上方 elementFromPoint 仍是 canvas ---
+      const hit = await t.page.evaluate(() => {
+        const el = document.elementFromPoint(84, 146); // btn-primary 中心
+        return el ? el.tagName : null;
+      });
+      assert(hit === 'CANVAS', `btn-primary 中心指针应命中 canvas(实际 ${hit})`);
+      // --- 不改变截图像素:角像素仍为纸色 ---
+      const corner = await controlsCornerPx(t, 1270, 8);
+      assert(corner && pixelNear(corner, st0.paper, 6), `语义层不应改变像素(角 ${JSON.stringify(corner)} vs paper ${JSON.stringify(st0.paper)})`);
+      await t.shot('semantic-dom-layer-initial');
+      // --- 列表窗口化:滚动进出 → DOM 节点随 registry 窗口增删,无陈旧 ---
+      const listRect = await t.page.evaluate(() => window.__CONTROLS__.rects()['list']);
+      await t.page.mouse.move(listRect.x + listRect.width / 2, listRect.y + listRect.height / 2);
+      for (let i = 0; i < 8; i++) {
+        await t.page.mouse.wheel(0, 120);
+        await t.page.waitForTimeout(40);
+      }
+      await t.page.waitForTimeout(900); // 等惯性停稳,窗口同步落定
+      const sdScroll = await semanticDomState(t);
+      const semScroll = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      const domListIds = sdScroll.container.nodes.filter((n) => n.role === 'listitem').map((n) => n.id).sort();
+      const semListIds = semScroll.filter((n) => n.role === 'listitem').map((n) => n.id).sort();
+      assert(
+        JSON.stringify(domListIds) === JSON.stringify(semListIds),
+        `滚动后列表窗口节点应与 registry 一致(DOM ${domListIds.length} vs registry ${semListIds.length})`,
+      );
+      assert(domListIds.length > 0 && domListIds.length < 60, `列表节点应窗口化受限(实际 ${domListIds.length})`);
+      assert(sdScroll.container.nodeCount === semScroll.length, `滚动后 DOM 节点数仍应等于 registry(${sdScroll.container.nodeCount} vs ${semScroll.length})`);
+      // --- 弹窗:开 → dlg 节点 + modal + 焦点入弹窗;关 → 节点清干净 ---
+      await t.page.evaluate(() => window.__CONTROLS__.openDialog());
+      await t.page.waitForTimeout(200);
+      const sdDlg = await semanticDomState(t);
+      assert(sdDlg.container.nodes.some((n) => n.id === 'dlg' && n.role === 'dialog' && n.modal === 'true'), '弹窗应落 role=dialog + aria-modal=true');
+      assert(sdDlg.container.nodes.some((n) => n.id === 'dlg:close' && n.role === 'button'), '弹窗关闭按钮应落 DOM');
+      assert(sdDlg.canvas.activedescendant === 'dlg:close-icon', `打开弹窗焦点应入弹窗(实际 ${sdDlg.canvas.activedescendant})`);
+      await t.page.evaluate(() => window.__CONTROLS__.closeDialog());
+      await t.page.waitForTimeout(200);
+      const sdClosed = await semanticDomState(t);
+      assert(!sdClosed.container.nodes.some((n) => n.id.startsWith('dlg')), '关闭弹窗后 dlg 节点应全部移除');
+      assert(sdClosed.canvas.activedescendant === null, `关闭弹窗无焦点应移除 aria-activedescendant(实际 ${sdClosed.canvas.activedescendant})`);
+      // --- toast:出现 → 过期自动清除,不留陈旧节点 ---
+      await t.page.evaluate(() => window.__CONTROLS__.showToast('语义测试'));
+      await t.page.waitForTimeout(250);
+      const sdToast = await semanticDomState(t);
+      const toastNode = sdToast.container.nodes.find((n) => n.id === 'toast-1');
+      assert(toastNode && toastNode.role === 'alert' && toastNode.name === '语义测试', 'toast 应落 role=alert 节点');
+      assert(toastNode && toastNode.left === null, '无边界节点(toast)不定位');
+      await t.page.waitForTimeout(2400); // TOAST_LIFE 1600 + FADE 250 + 余量
+      const sdGone = await semanticDomState(t);
+      assert(!sdGone.container.nodes.some((n) => n.id.startsWith('toast-')), '过期 toast 节点应被清除');
+      const semGone = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      assert(sdGone.container.nodeCount === semGone.length, `toast 过期后 DOM 节点数仍应等于 registry(${sdGone.container.nodeCount} vs ${semGone.length})`);
+      await t.shot('semantic-dom-layer-final');
+      t.log(`语义 DOM 层 OK(节点 ${sem.length}→滚动后 ${semScroll.length},角色/状态/几何/弹窗/toast 同步均断言通过)`);
+    },
+  },
+  {
+    // #199a 方向键空间导航:rect 中心最近候选、跳过禁用、无候选不动、弹窗内不越界。
+    name: 'semantic-keyboard-arrows',
+    async run(t) {
+      await openControlsSmoke(t);
+      const st0 = await controlsState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertControlsErrorPage(t, 'webgl2-unavailable');
+        const leftover = await t.page.evaluate(
+          () => document.getElementById('mo-semantic-dom') !== null || document.querySelectorAll('[data-semantic-id]').length > 0,
+        );
+        assert(!leftover, '错误页路径不得残留语义容器或语义节点');
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言且无语义节点残留');
+        return;
+      }
+      await controlsWaitImages(t);
+      /** 断言焦点与 DOM/canvas 三处同步(focusId ↔ data-focused ↔ aria-activedescendant)。 */
+      const assertFocusSynced = async (t, expectId, step) => {
+        const st = await controlsState(t);
+        assert(st.focusId === expectId, `${step}:焦点应为 ${expectId}(实际 ${st.focusId})`);
+        const sd = await semanticDomState(t);
+        const focusedNodes = sd.container.nodes.filter((n) => n.focused === 'true');
+        assert(
+          focusedNodes.length === (expectId ? 1 : 0) && (expectId ? focusedNodes[0].id === expectId : true),
+          `${step}:data-focused 应唯一指向 ${expectId}(实际 ${JSON.stringify(focusedNodes.map((n) => n.id))})`,
+        );
+        assert(sd.canvas.activedescendant === expectId, `${step}:aria-activedescendant 应为 ${expectId}(实际 ${sd.canvas.activedescendant})`);
+        return st;
+      };
+      const readGeom = async (t) => {
+        const rects = await t.page.evaluate(() => window.__CONTROLS__.rects());
+        const sem = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+        return { rects, sem };
+      };
+      // --- 初始:Tab 落首个可用按钮 ---
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForTimeout(150);
+      await assertFocusSynced(t, 'btn-primary', '首次 Tab');
+      // --- Space 激活不回归(Enter/Space 既有行为) ---
+      const toastBefore = (await controlsState(t)).toastCount;
+      await t.page.keyboard.press(' ');
+      await t.page.waitForTimeout(250);
+      const toastAfter = (await controlsState(t)).toastCount;
+      assert(toastAfter === toastBefore + 1, `Space 应激活主按钮出 toast(${toastBefore} → ${toastAfter})`);
+      // --- 方向键游走:每步与几何 oracle 精确一致;禁用项永不被聚焦 ---
+      const visited = new Set(['btn-primary']);
+      const walk = ['ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowUp', 'ArrowDown'];
+      let cur = 'btn-primary';
+      for (const key of walk) {
+        const dir = key.slice(5).toLowerCase();
+        const { rects, sem } = await readGeom(t);
+        const expect = oracleArrow(rects, sem, cur, dir);
+        await t.page.keyboard.press(key);
+        await t.page.waitForTimeout(120);
+        const next = expect === null ? cur : expect;
+        await assertFocusSynced(t, next, `${key}(自 ${cur})`);
+        assert(next !== 'btn-disabled', `${key}:禁用按钮不应被聚焦`);
+        visited.add(next);
+        cur = next;
+      }
+      assert(!visited.has('btn-disabled'), '整个游走过程不得聚焦禁用按钮');
+      // --- 边界:最右按钮再向右无候选,保持不动 ---
+      // 先回到 btn-toast(若不在):用 oracle 逐右移直到最右。
+      let guard = 0;
+      while (cur !== 'btn-toast' && guard++ < 12) {
+        const { rects, sem } = await readGeom(t);
+        const expect = oracleArrow(rects, sem, cur, 'right');
+        if (expect === null) break;
+        await t.page.keyboard.press('ArrowRight');
+        await t.page.waitForTimeout(120);
+        cur = expect;
+      }
+      if (cur === 'btn-toast') {
+        await t.page.keyboard.press('ArrowRight');
+        await t.page.waitForTimeout(120);
+        await assertFocusSynced(t, 'btn-toast', 'btn-toast 向右无候选');
+      }
+      // --- 弹窗:Enter 打开 → 焦点入弹窗;四方向游走不越出;Esc 恢复焦点 ---
+      // 回到 btn-dialog:从当前位置用 oracle 向左/向右走到 btn-dialog。
+      guard = 0;
+      while (cur !== 'btn-dialog' && guard++ < 16) {
+        const { rects, sem } = await readGeom(t);
+        const dir = oracleArrow(rects, sem, cur, 'left') === 'btn-dialog' ? 'left' : 'right';
+        const expect = oracleArrow(rects, sem, cur, dir);
+        if (expect === null) break;
+        await t.page.keyboard.press(dir === 'left' ? 'ArrowLeft' : 'ArrowRight');
+        await t.page.waitForTimeout(120);
+        cur = expect;
+      }
+      assert(cur === 'btn-dialog', `游走应能回到 btn-dialog(实际 ${cur})`);
+      await t.page.keyboard.press('Enter');
+      await t.page.waitForTimeout(250);
+      await assertFocusSynced(t, 'dlg:close-icon', 'Enter 打开弹窗');
+      const dlgWalk = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'ArrowDown'];
+      let dcur = 'dlg:close-icon';
+      for (const key of dlgWalk) {
+        const dir = key.slice(5).toLowerCase();
+        const { rects, sem } = await readGeom(t);
+        const expect = oracleArrow(rects, sem, dcur, dir);
+        await t.page.keyboard.press(key);
+        await t.page.waitForTimeout(120);
+        const next = expect === null ? dcur : expect;
+        assert(next === 'dlg:close' || next === 'dlg:close-icon', `${key}:弹窗内焦点不得越出弹窗(落到 ${next})`);
+        await assertFocusSynced(t, next, `弹窗内 ${key}`);
+        dcur = next;
+      }
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForTimeout(250);
+      await assertFocusSynced(t, 'btn-dialog', 'Esc 关闭弹窗恢复焦点');
+      const sdAfterEsc = await semanticDomState(t);
+      assert(!sdAfterEsc.container.nodes.some((n) => n.id.startsWith('dlg')), 'Esc 后弹窗语义节点应清除');
+      // --- Tab 顺序不回归:弹窗关闭后 Tab 仍按既有顺序前进 ---
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForTimeout(150);
+      await assertFocusSynced(t, 'btn-toast', 'Tab 仍按既有顺序(btn-dialog → btn-toast)');
+      await t.shot('semantic-keyboard-arrows');
+      t.log(`方向键导航 OK(游走 ${walk.length} 步与几何 oracle 精确一致,禁用跳过,弹窗 containment,Tab/Space/Esc 无回归)`);
     },
   },
 ];

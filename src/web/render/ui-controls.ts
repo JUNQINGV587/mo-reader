@@ -25,11 +25,12 @@ import {
   createFocusModel,
   focusId,
   moveFocus,
+  navigateFocus,
   popModal,
   pushModal,
   setFocus,
 } from './ui-focus'
-import type { FocusableItem, FocusModel } from './ui-focus'
+import type { ArrowDirection, FocusableItem, FocusModel } from './ui-focus'
 import { SemanticRegistry } from './ui-semantic'
 import type { SemanticRect } from './ui-semantic'
 import {
@@ -778,7 +779,16 @@ export class UiLayer {
 
   onInputPrevent(ev: RenderInputEvent): boolean {
     if (ev.type !== 'keydown') return false
-    return ev.key === 'Tab' || ev.key === ' ' || ev.key === 'Enter' || ev.key === 'Escape'
+    return (
+      ev.key === 'Tab' ||
+      ev.key === ' ' ||
+      ev.key === 'Enter' ||
+      ev.key === 'Escape' ||
+      ev.key === 'ArrowLeft' ||
+      ev.key === 'ArrowRight' ||
+      ev.key === 'ArrowUp' ||
+      ev.key === 'ArrowDown'
+    )
   }
 
   onInput(ev: RenderInputEvent): void {
@@ -955,6 +965,21 @@ export class UiLayer {
       case 'Escape':
         this.closeDialog()
         break
+      case 'ArrowLeft':
+      case 'ArrowRight':
+      case 'ArrowUp':
+      case 'ArrowDown': {
+        // #199a 方向键空间导航:环内按 rect 中心找最近候选;无候选保持不动。
+        // 弹窗打开时环内只有弹窗项 → 不越出弹窗。
+        const dir: ArrowDirection =
+          ev.key === 'ArrowLeft' ? 'left' : ev.key === 'ArrowRight' ? 'right' : ev.key === 'ArrowUp' ? 'up' : 'down'
+        const next = navigateFocus(this.focus, dir, this.focusItems)
+        if (next && setFocus(this.focus, next, this.focusItems)) {
+          this.syncFocusStates()
+          this.requestFrame()
+        }
+        break
+      }
     }
   }
 

@@ -42,7 +42,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 书源、订阅源、设置、存储用量、getPinyinMap 注音表、about 信息)见
 `test/e2e/host/mock-data.mjs`;mock 只实现验收面需要的契约,不做真实后端。
 
-## 用例与断言面(27 个)
+## 用例与断言面(29 个)
 
 | 用例 | 断言 |
 | --- | --- |
@@ -73,6 +73,8 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 | controls-gallery | #198:唯一画布 + 控件墨迹像素;语义集合角色/状态/边界齐全;Tab 焦点 + 焦点环、Enter/Space 激活弹 toast、弹窗开合(modal 语义)、页签切换 selected 同步、toast alert 语义、列表拖动偏移增大 |
 | controls-scroll-perf | #198:滚轮滚动偏移增大;≥5s 指针拖动采样 p95 帧间隔 ≤33ms、无 >50ms longtask;滚动期间布局次数不增长、可见项窗口化受限;停止后停帧不回归 |
 | controls-theme-image | #198:封面/大图 loaded、坏地址 error 占位;纹理缓存 entries≤30(复用不重传);图片非纸色、角像素=主题纸色;light→sepia→dark 无旧主题残留 |
+| semantic-dom-layer | #199a:语义容器 opacity:0/pointer-events:none(非 display/visibility/aria-hidden)、canvas role=application;registry↔DOM 节点一一对应(增/改/删、无重复);角色映射(button/tab/tablist/list/listitem/grid/gridcell/alert/img)与 ARIA 状态(disabled/selected/busy/invalid/modal);节点几何对齐语义矩形 ≤1px;不拦截 canvas 指针(elementFromPoint 仍 canvas)、角像素=纸色(不改截图);列表滚动窗口化 DOM 随 registry 增删;弹窗开/关节点同步 + aria-activedescendant 随焦点;toast 出现/过期清除;无 WebGL2 引擎走错误页且无语义节点残留 |
+| semantic-keyboard-arrows | #199a:Tab 落首个可用按钮;方向键每步与几何 oracle(rect 中心最近候选)精确一致;禁用按钮永不被聚焦;无候选保持不动;Enter 开弹窗焦点入弹窗、四方向游走不越出弹窗、Esc 恢复原焦点且 dlg 节点清除;Space 激活/Tab 顺序无回归;data-focused 与 aria-activedescendant 同焦点同步;无 WebGL2 引擎走错误页且无语义节点残留 |
 
 ## 共享 WebGL2 渲染器验收缝(#196)
 
@@ -139,7 +141,7 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
 - 验收场景页:`test/e2e/host/controls-smoke.html` 加载 `dist/client/controls-smoke.js`
   (`npm run build:controls`:esbuild 独立打包 `src/web/render/controls-smoke.ts`,不进产品包;
   已链入 `npm run build`)。页面暴露 `window.__CONTROLS__` 测试 API:`state()/semantic()/rects()/
-  preloadImages()/samplePixel()/setTheme()/inkStats()/perf.start()/perf.read()`。
+  semanticDom()/preloadImages()/samplePixel()/setTheme()/inkStats()/perf.start()/perf.read()`。
 - mock 素材(server.mjs 新增):`cover-large.png`(1200×1600,等比 cover 裁切 + 大图纹理上传)、
   `broken.png`(非法 PNG 字节 → 解码失败 → 错误占位,不伪造成功)。
 - 三引擎行为(如实):chromium/webkit 真实渲染;headless **firefox 拿不到任何 WebGL**(环境事实,
@@ -154,6 +156,37 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
   滚动物理/语义注册表/主题令牌/语义窗口化同步回归),node --test 直引 .ts,无 jsdom/Canvas 依赖。
   其中 controls-window-sync 覆盖 controls-scroll-perf 长任务的两项修复:SemanticRegistry.batch
   (每帧窗口写入合并为至多一次通知)与增量窗口同步(只移除离开窗口的条目)。
+
+## 语义 DOM 层与方向键验收缝(#199a)
+
+不可见 DOM 语义层在 `src/web/render/semantic-dom.ts`:订阅 `SemanticRegistry.onChange`,
+把 registry 节点逐一镜像成真实 DOM 节点(容器 `#mo-semantic-dom` + 每节点
+`data-semantic-id`/DOM id = SemanticNode.id),读屏与 role/aria 查询可触达 canvas 内控件语义。
+
+- 不可见性硬约束:容器与节点 `opacity:0` + `pointer-events:none`;**绝不**用
+  `display:none`/`visibility:hidden`/`aria-hidden`(会逐出无障碍树);不拦截 canvas 指针事件、
+  不改变截图像素(`semantic-dom-layer` 用 elementFromPoint + 角像素断言)。
+- 同步:增/改/删与 registry 一致(列表/网格窗口化滚动进出、弹窗开关、toast 过期都不留陈旧节点);
+  节点几何 left/top/width/height 与 SemanticRect 一一对齐(约 1px);无边界的节点(toast)不定位。
+- 角色映射:button/tablist/tab/list/listitem/grid 同名,griditem→gridcell,image/icon→img,
+  dialog/alert/status 同名,heading 同名,scrollbox→group。状态映射:disabled→aria-disabled、
+  selected→aria-selected、expanded→aria-expanded、checked→aria-checked、busy→aria-busy、
+  error→aria-invalid、modal→aria-modal;focused 不是 ARIA 状态,落 `data-focused`。
+- canvas 侧:`role="application"` + `aria-label`;聚焦时 `aria-activedescendant` 指向当前焦点
+  节点 id,无焦点移除。生命周期:随场景 mount 创建、unmount 销毁;无 WebGL2 错误页路径下
+  场景从不激活 → 语义层从不创建,天然无残留。
+- 方向键空间导航(`ui-focus.ts navigateFocus` + `ui-controls.ts` keydown):按语义 rect 中心
+  在方向半平面内找 `primary + |perpendicular|` 最小候选,跳过 disabled/不可聚焦项;
+  无候选保持不动;弹窗打开时焦点环只剩弹窗项 → 不越出弹窗。Tab 顺序/焦点环/focused 状态/
+  DOM data-focused/aria-activedescendant 五处同步;Enter/Space/Esc 既有行为不回归。
+- 测试查询口:`window.__CONTROLS__.semanticDom()` 直接读真实 DOM(容器计算样式/节点属性/
+  canvas aria),`null` 容器 = 层未创建;几何 oracle 在 `run.mjs` 测试侧独立复算最近候选。
+- 纯模块单测:`test/controls-arrow-nav.test.js`(方向键导航 9 例 + 语义层同步 4 例,
+  node --test 直引 .ts,无 jsdom/Canvas 依赖)。
+- 用例计数(2026-12-19,#199a 收尾后):三引擎各跑同一套 29 用例,均 `pass=27 known-fail=2 fail=0`
+  (known-fail 仍为 reader-pdf-original、webgl2-render-path);firefox 无 WebGL2 →
+  两个 semantic-* 用例走错误页分支(断言错误页 + 无语义节点残留),chromium/webkit 走完整语义断言。
+- 原生输入框/文本域/下拉/IME/选区/复制粘贴留待下一卡(t199b),本卡不实现。
 
 ## 基线语义
 
@@ -187,8 +220,9 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
    `reader-settings-typography` 用「左距」滑块(24→44,断言 `.mo-scroll-content`
    computed padding-left ≥ 40)覆盖最接近的现有控制,不虚构不存在的限宽断言。
 7. **控件库未接入产品 UI**:#198 的控件库落在 `src/web/render/ui-*.ts`,验收经独立画廊页
-   `controls-smoke.html`;产品页面/阅读器仍为 DOM 路径,控件语义树只注册进 SemanticRegistry——
-   #199 的 DOM 语义层与产品接入不在本卡。
+   `controls-smoke.html`;产品页面/阅读器仍为 DOM 路径。#199a 已落地不可见 DOM 语义层
+   (`semantic-dom.ts`,经画廊页 `semantic-*` 用例验收)与画布内方向键空间导航;产品页面接入、
+   原生输入框/文本域/IME/选区复制(t199b)仍不在本卡。
 
 ## 新增用例约定
 
@@ -211,6 +245,8 @@ e2e 只新增 **devDependencies**,产品运行时依赖零新增;`package.json` 
 共享 TextureCache 与平台 FontFace/document.fonts/Intl.Segmenter API)。
 #198 无新增依赖:控件库零第三方(纯 WebGL2 图元/文字 quad/图片纹理 quad + 平台 API),
 复用既有 esbuild(`build:controls` 独立入口,不进产品包)。
+#199a 无新增依赖:语义 DOM 层零第三方(纯平台 DOM API + 既有 SemanticRegistry),
+方向键导航为 ui-focus.ts 纯函数扩展,复用既有 esbuild 与 Playwright。
 
 浏览器二进制(不入库、不随 npm 分发):`/root/.cache/ms-playwright` 共 1.3G
 (chromium-1259、chromium_headless_shell-1259、webkit-2405、firefox-1586、

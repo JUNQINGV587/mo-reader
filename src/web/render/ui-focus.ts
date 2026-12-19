@@ -100,3 +100,58 @@ export function popModal(model: FocusModel): string | null {
 export function modalDepth(model: FocusModel): number {
   return model.saved.length
 }
+
+/* ---------- #199a 方向键空间导航 ---------- */
+
+export type ArrowDirection = 'left' | 'right' | 'up' | 'down'
+
+const ARROW_AXES: Readonly<Record<ArrowDirection, { axis: 'x' | 'y'; sign: 1 | -1 }>> = {
+  left: { axis: 'x', sign: -1 },
+  right: { axis: 'x', sign: 1 },
+  up: { axis: 'y', sign: -1 },
+  down: { axis: 'y', sign: 1 },
+}
+
+/** rect 中心点(方向候选的几何基准)。 */
+export function rectCenter(rect: SemanticRect): { cx: number; cy: number } {
+  return { cx: rect.x + rect.width / 2, cy: rect.y + rect.height / 2 }
+}
+
+/**
+ * 方向键焦点移动:在当前焦点环内按 rect 中心找该方向的最近候选。
+ * - 跳过禁用与无 rect(不可聚焦)项;
+ * - 候选计分 = 主轴距离 + 垂直距离(主轴优先,垂直作同轴并列的 tiebreak);
+ * - 主轴方向上无候选(含环内只有当前项)返回 null → 调用方保持焦点不动;
+ * - 无焦点时落点 = 环内第一个可聚焦项;
+ * - 只看当前环:弹窗压栈后环内只有弹窗项,天然不越出弹窗。
+ * 返回目标 id(不直接改 model;调用方 setFocus 提交)。
+ */
+export function navigateFocus(
+  model: FocusModel,
+  dir: ArrowDirection,
+  items: ReadonlyMap<string, FocusableItem>,
+): string | null {
+  const { axis, sign } = ARROW_AXES[dir]
+  const usable: Array<{ id: string; cx: number; cy: number }> = []
+  for (const id of model.order) {
+    const it = items.get(id)
+    if (!it || it.disabled === true || !it.rect) continue
+    const c = rectCenter(it.rect)
+    usable.push({ id, cx: c.cx, cy: c.cy })
+  }
+  if (usable.length === 0) return null
+  const cur = focusId(model)
+  if (cur === null) return usable[0].id
+  const from = usable.find((u) => u.id === cur)
+  if (!from) return null
+  let best: { id: string; score: number } | null = null
+  for (const u of usable) {
+    if (u.id === cur) continue
+    const primary = axis === 'x' ? (u.cx - from.cx) * sign : (u.cy - from.cy) * sign
+    if (primary <= 0) continue
+    const secondary = axis === 'x' ? Math.abs(u.cy - from.cy) : Math.abs(u.cx - from.cx)
+    const score = primary + secondary
+    if (!best || score < best.score) best = { id: u.id, score }
+  }
+  return best ? best.id : null
+}

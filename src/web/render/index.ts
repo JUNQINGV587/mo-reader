@@ -11,6 +11,13 @@ export { Primitives } from './primitives'
 export { attachInput } from './input'
 export type { InputTarget } from './input'
 export { showErrorPage, clearErrorPage } from './error-page'
+export {
+  SemanticDomLayer,
+  SEMANTIC_CONTAINER_ID,
+  SEMANTIC_ID_ATTR,
+  FOCUSED_ATTR,
+} from './semantic-dom'
+export type { SemanticDomOptions } from './semantic-dom'
 export { mapClientToLogical } from './coords'
 export type { ClientRectLike, LogicalPoint } from './coords'
 export { FontManager, fontSpec, SYSTEM_FONT_STACK } from './text-fonts'
