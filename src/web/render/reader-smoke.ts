@@ -20,6 +20,8 @@ export interface ReaderOpenOptions {
   settings?: Partial<ReaderSettings>
   /** E2E 用:loadChapter 对存在章节延迟该毫秒数后返回(默认 0);用于观察 loading 暂停原因。 */
   loadDelayMs?: number
+  /** #200b2 九宫格点按动作码(0..13 或 -1);缺省由 ReaderScene 用 DEFAULT_TAP_ZONES。 */
+  tapZones?: number[]
 }
 
 interface ReaderStateView {
@@ -40,6 +42,12 @@ interface ReaderStateView {
   chapterGeometry: Array<{ index: number; title: string; titleTop: number; contentBottom: number }>
   pinyinVisible: boolean
   autoScroll: ReaderScene['autoScrollState'] extends () => infer T ? T : never
+  /** #200b2 当前净化后的九宫格副本。 */
+  tapZones: number[]
+  /** #200b2 最近一次点按动作码;从未点按为 null。 */
+  lastTapAction: number | null
+  /** #200b2 累计点按次数(open 重置)。 */
+  tapActionCount: number
 }
 
 const hostNode = document.getElementById('reader-host')
@@ -49,6 +57,9 @@ const host: HTMLElement = hostNode
 let scene: ReaderScene | null = null
 let renderer: SharedRenderer | null = null
 let openError: string | null = null
+/** #200b2 点按测试缝状态:最近动作码与累计次数;每次 open 重置。 */
+let lastTapAction: number | null = null
+let tapActionCount = 0
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -82,6 +93,9 @@ function emptyState(rs: { webgl2: boolean; status: string } | null): ReaderState
       notice: '',
       pausedReasons: [],
     },
+    tapZones: [],
+    lastTapAction: null,
+    tapActionCount: 0,
   }
 }
 
@@ -94,6 +108,8 @@ async function open(options: ReaderOpenOptions): Promise<void> {
   }
   host.innerHTML = ''
   openError = null
+  lastTapAction = null
+  tapActionCount = 0
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const initialChapter = chapterMap.get(options.startChapter) ?? null
@@ -112,6 +128,15 @@ async function open(options: ReaderOpenOptions): Promise<void> {
     anchor: options.anchor ?? null,
     pinyinMap: options.pinyinMap ?? null,
     settings: options.settings,
+    tapZones: options.tapZones,
+    // #200b2 点按动作分发:1/2 转调整屏翻页;其余(含 -1)只记录。
+    // 闭包引用模块级 scene 变量,用户点按必然发生在 scene 赋值之后。
+    onTapAction: (code: number) => {
+      lastTapAction = code
+      tapActionCount++
+      if (code === 1) scene?.nextScreen()
+      else if (code === 2) scene?.previousScreen()
+    },
   }
   scene = new ReaderScene(sceneOptions)
 
@@ -136,7 +161,7 @@ function state(): ReaderStateView {
   const rs = renderer ? renderer.state() : null
   if (!rs) return emptyState(null)
   if (!rs.webgl2 || !scene) return emptyState(rs)
-  return { ...scene.statePublic(), webgl2: rs.webgl2, status: rs.status }
+  return { ...scene.statePublic(), webgl2: rs.webgl2, status: rs.status, lastTapAction, tapActionCount }
 }
 
 /** 全画布墨迹统计(整缓冲 readPixels,与文字场景同口径):非纸色像素计数。 */
@@ -198,6 +223,24 @@ async function scrollToEnd(): Promise<void> {
 async function scrollToAnchor(anchor: ParagraphAnchor): Promise<void> {
   if (!scene) return
   scene.scrollToAnchor(anchor)
+  await scene.flush()
+}
+
+async function setTapZones(zones: number[]): Promise<void> {
+  if (!scene) return
+  scene.setTapZones(zones)
+  await scene.flush()
+}
+
+async function nextScreen(): Promise<void> {
+  if (!scene) return
+  scene.nextScreen()
+  await scene.flush()
+}
+
+async function previousScreen(): Promise<void> {
+  if (!scene) return
+  scene.previousScreen()
   await scene.flush()
 }
 
@@ -266,6 +309,9 @@ const api = {
   scrollToStart,
   scrollToEnd,
   scrollToAnchor,
+  setTapZones,
+  nextScreen,
+  previousScreen,
   flush,
   startAutoScroll,
   stopAutoScroll,

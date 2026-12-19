@@ -97,7 +97,7 @@ class SharedRendererImpl implements SharedRenderer {
     if (this.host) throw new Error('渲染器已挂载(单画布/单上下文:一个渲染器只 mount 一次)')
     this.host = host
     const canvas = document.createElement('canvas')
-    canvas.style.cssText = 'display:block;width:100%;height:100%;outline:none;'
+    canvas.style.cssText = 'display:block;width:100%;height:100%;outline:none;touch-action:none;'
     canvas.tabIndex = 0 // 键盘可达:点击聚焦后 keydown 落到画布
     host.appendChild(canvas)
     this.canvas = canvas
