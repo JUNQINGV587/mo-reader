@@ -7,6 +7,7 @@ import type { SharedRenderer } from './index'
 import { ReaderScene } from './reader-scene'
 import type { ReaderSceneOptions, ReaderSettings } from './reader-scene'
 import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-session'
+import type { AutoScrollPauseReason } from '../../core/reader/auto-scroll'
 
 export interface ReaderOpenOptions {
   order: number[]
@@ -17,6 +18,8 @@ export interface ReaderOpenOptions {
   maxChars?: number
   pinyinMap?: Record<string, string> | null
   settings?: Partial<ReaderSettings>
+  /** E2E 用:loadChapter 对存在章节延迟该毫秒数后返回(默认 0);用于观察 loading 暂停原因。 */
+  loadDelayMs?: number
 }
 
 interface ReaderStateView {
@@ -36,6 +39,7 @@ interface ReaderStateView {
   paragraphWindow: { start: number; end: number } | null
   chapterGeometry: Array<{ index: number; title: string; titleTop: number; contentBottom: number }>
   pinyinVisible: boolean
+  autoScroll: ReaderScene['autoScrollState'] extends () => infer T ? T : never
 }
 
 const hostNode = document.getElementById('reader-host')
@@ -70,6 +74,14 @@ function emptyState(rs: { webgl2: boolean; status: string } | null): ReaderState
     paragraphWindow: null,
     chapterGeometry: [],
     pinyinVisible: false,
+    autoScroll: {
+      status: 'idle',
+      seconds: 10,
+      label: '',
+      pauseLabel: '',
+      notice: '',
+      pausedReasons: [],
+    },
   }
 }
 
@@ -85,11 +97,16 @@ async function open(options: ReaderOpenOptions): Promise<void> {
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const initialChapter = chapterMap.get(options.startChapter) ?? null
+  const loadDelayMs = Number.isFinite(options.loadDelayMs) ? (options.loadDelayMs as number) : 0
   const sceneOptions: ReaderSceneOptions = {
     order: options.order,
     startChapter: options.startChapter,
     initialChapter,
-    loadChapter: (index: number) => Promise.resolve(chapterMap.get(index) ?? null),
+    loadChapter: async (index: number) => {
+      const ch = chapterMap.get(index) ?? null
+      if (ch && loadDelayMs > 0) await new Promise((r) => setTimeout(r, loadDelayMs))
+      return ch
+    },
     maxChapters: options.maxChapters,
     maxChars: options.maxChars,
     anchor: options.anchor ?? null,
@@ -112,6 +129,7 @@ async function open(options: ReaderOpenOptions): Promise<void> {
   await Promise.race([firstFrame, new Promise((_, reject) => setTimeout(() => reject(new Error('首帧超时')), 15000))])
   await nextFrame()
   await nextFrame()
+  await scene.flush()
 }
 
 function state(): ReaderStateView {
@@ -183,6 +201,50 @@ async function scrollToAnchor(anchor: ParagraphAnchor): Promise<void> {
   await scene.flush()
 }
 
+async function flush(): Promise<void> {
+  if (!scene) return
+  await scene.flush()
+}
+
+// ---------- 自动滚动测试缝(#200b1) ----------
+// 直接转调 ReaderScene 的自动滚动 API;返回 Promise 以便 E2E await。
+
+async function startAutoScroll(seconds?: number): Promise<void> {
+  if (!scene) return
+  scene.startAutoScroll(seconds)
+  await scene.flush()
+}
+
+async function stopAutoScroll(): Promise<void> {
+  if (!scene) return
+  scene.stopAutoScroll()
+  await scene.flush()
+}
+
+async function pauseAutoScroll(): Promise<void> {
+  if (!scene) return
+  scene.pauseAutoScroll()
+  await scene.flush()
+}
+
+async function resumeAutoScroll(): Promise<void> {
+  if (!scene) return
+  scene.resumeAutoScroll()
+  await scene.flush()
+}
+
+async function setAutoScrollSeconds(seconds: number): Promise<void> {
+  if (!scene) return
+  scene.setAutoScrollSeconds(seconds)
+  await scene.flush()
+}
+
+async function setAutoScrollPause(reason: AutoScrollPauseReason, paused: boolean): Promise<void> {
+  if (!scene) return
+  scene.setAutoScrollPause(reason, paused)
+  await scene.flush()
+}
+
 function destroy(): void {
   if (renderer) {
     renderer.destroy()
@@ -204,6 +266,13 @@ const api = {
   scrollToStart,
   scrollToEnd,
   scrollToAnchor,
+  flush,
+  startAutoScroll,
+  stopAutoScroll,
+  pauseAutoScroll,
+  resumeAutoScroll,
+  setAutoScrollSeconds,
+  setAutoScrollPause,
   destroy,
 }
 

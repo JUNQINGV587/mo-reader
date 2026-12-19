@@ -9,6 +9,8 @@
 import { createScrollSession, pickLoadBranches } from '../../core/reader/scroll-session'
 import type { LoadIntent, ParagraphAnchor, ScrollChapter, ScrollSession } from '../../core/reader/scroll-session'
 import { buildScrollParagraphs } from '../../core/reader/scroll-text'
+import { AutoScrollController } from '../../core/reader/auto-scroll'
+import type { AutoScrollPauseReason, AutoScrollStatus } from '../../core/reader/auto-scroll'
 import {
   PARAGRAPH_MARGIN,
   PARAGRAPH_STEP,
@@ -190,6 +192,17 @@ export interface ReaderSceneStateView {
   paragraphWindow: { start: number; end: number } | null
   chapterGeometry: Array<{ index: number; title: string; titleTop: number; contentBottom: number }>
   pinyinVisible: boolean
+  autoScroll: ReaderAutoScrollStateView
+}
+
+/** 自动滚动状态视图(statePublic().autoScroll);pausedReasons 为复制数组。 */
+export interface ReaderAutoScrollStateView {
+  status: AutoScrollStatus
+  seconds: number
+  label: string
+  pauseLabel: string
+  notice: string
+  pausedReasons: AutoScrollPauseReason[]
 }
 
 interface ChapterRuntime {
@@ -254,12 +267,16 @@ export class ReaderScene implements RenderScene {
   private loadIntent: LoadIntent = null
   private pinyinCache: Map<string, string> | null = null
   private pinyinCacheSrc: Record<string, string> | null = null
+  /** #200b1 自动滚动:纯逻辑控制器 + 250ms 轮询定时器(仅 running 时存在)。 */
+  private autoScrollCtl: AutoScrollController
+  private autoScrollTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(options: ReaderSceneOptions) {
     this.options = options
     this.settings = { ...DEFAULT_SETTINGS, ...(options.settings ?? {}) }
     if (options.pinyinMap && !this.settings.pinyinMap) this.settings.pinyinMap = options.pinyinMap
     this.theme = options.theme ?? DEFAULT_THEME
+    this.autoScrollCtl = new AutoScrollController()
   }
 
   // ---------- 生命周期 ----------
@@ -286,6 +303,8 @@ export class ReaderScene implements RenderScene {
   }
 
   unmount(): void {
+    this.stopAutoScrollTimer()
+    if (this.autoScrollCtl.status !== 'idle') this.autoScrollCtl.stop()
     if (this.env && this.entry) this.env.cache.remove(this.entry.key)
     this.entry = null
     this.build = null
@@ -337,6 +356,8 @@ export class ReaderScene implements RenderScene {
 
   onInput(ev: RenderInputEvent): void {
     if (ev.type !== 'wheel') return
+    // 手动滚动只重置自动滚动计时(仅 running 时);自动滚动自身走 moveBy,不经过这里。
+    this.autoScrollCtl.notifyManualScroll()
     this.moveBy(ev.deltaY)
   }
 
@@ -377,6 +398,64 @@ export class ReaderScene implements RenderScene {
     this.maybeExpand()
     this.triggerLoads()
     this.env?.requestFrame()
+  }
+
+  // ---------- 自动滚动(#200b1) ----------
+
+  /** 开始自动滚动;给了有限 seconds 先改间隔。轮询定时器按需启动。 */
+  startAutoScroll(seconds?: number): void {
+    if (seconds !== undefined && Number.isFinite(seconds)) this.autoScrollCtl.setSeconds(seconds)
+    this.autoScrollCtl.start()
+    // start() 清空原因后,按当前 session 的 loading/failed 状态重新同步。
+    this.syncAutoScrollLoadReasons()
+    this.startAutoScrollTimer()
+    this.env?.requestFrame()
+  }
+
+  /** 停止自动滚动并清理定时器;controller.stop 清空状态与提示(回到 idle)。 */
+  stopAutoScroll(): void {
+    this.stopAutoScrollTimer()
+    this.autoScrollCtl.stop()
+    this.env?.requestFrame()
+  }
+
+  /** 用户暂停(原因清空也不自动恢复,需 resume)。 */
+  pauseAutoScroll(): void {
+    this.autoScrollCtl.pause()
+    this.env?.requestFrame()
+  }
+
+  /** 用户继续:清用户暂停;还有自动原因时保持暂停。 */
+  resumeAutoScroll(): void {
+    this.autoScrollCtl.resume()
+    this.ensureAutoScrollTimer()
+    this.env?.requestFrame()
+  }
+
+  /** 改滚动间隔;运行中 controller 会立即按新间隔重新计时。 */
+  setAutoScrollSeconds(seconds: number): void {
+    this.autoScrollCtl.setSeconds(seconds)
+    this.env?.requestFrame()
+  }
+
+  /** 宿主外部暂停原因(chrome/toc/settings/hidden/tts 等)增删;未知原因运行时忽略。 */
+  setAutoScrollPause(reason: AutoScrollPauseReason, paused: boolean): void {
+    if (paused) this.autoScrollCtl.addPauseReason(reason)
+    else this.autoScrollCtl.removePauseReason(reason)
+    this.env?.requestFrame()
+  }
+
+  /** 自动滚动状态快照(供 statePublic/宿主/验收)。 */
+  autoScrollState(): ReaderAutoScrollStateView {
+    const c = this.autoScrollCtl
+    return {
+      status: c.status,
+      seconds: c.seconds,
+      label: c.label,
+      pauseLabel: c.pauseLabel,
+      notice: c.notice,
+      pausedReasons: c.pausedReasons,
+    }
   }
 
   /** 等待本轮触发的章节加载全部落定(链式加载会再触发,循环到静默),再等一帧绘制完成。 */
@@ -427,6 +506,7 @@ export class ReaderScene implements RenderScene {
         }
       }),
       pinyinVisible: this.settings.showPinyin,
+      autoScroll: this.autoScrollState(),
     }
   }
 
@@ -763,6 +843,8 @@ export class ReaderScene implements RenderScene {
   }
 
   private trackLoad(index: number, direction: 'next' | 'prev'): void {
+    // 加载开始立即同步暂停原因(loading)。
+    this.syncAutoScrollLoadReasons()
     const p: Promise<void> = (async () => {
       try {
         const ch = await this.options.loadChapter(index)
@@ -782,7 +864,76 @@ export class ReaderScene implements RenderScene {
     // p 内部已捕获全部异常(不会 reject),then 后即可安全移出 inflight。
     void p.then(() => {
       this.inflight.delete(p)
+      this.syncAutoScrollLoadReasons()
     })
+  }
+
+  // ---------- 内部:自动滚动轮询(#200b1) ----------
+
+  /** 轮询仅在运行期存在:running 启动 250ms 定时器;非 running 清理(书末/暂停/停止)。 */
+  private startAutoScrollTimer(): void {
+    if (this.autoScrollTimer !== null) return
+    this.autoScrollTimer = setInterval(() => {
+      if (this.autoScrollCtl.status === 'idle') {
+        this.stopAutoScrollTimer()
+        return
+      }
+      // 仅 running 时动作;paused 时不滚但定时器保留,原因清空即可即时恢复。
+      if (this.autoScrollCtl.status === 'running') this.autoScrollTickOnce()
+    }, 250)
+  }
+
+  private stopAutoScrollTimer(): void {
+    if (this.autoScrollTimer !== null) {
+      clearInterval(this.autoScrollTimer)
+      this.autoScrollTimer = null
+    }
+  }
+
+  /** 状态入口统一拉起/清理定时器:active 且未建定时器时补建。 */
+  private ensureAutoScrollTimer(): void {
+    if (this.autoScrollCtl.status !== 'idle' && this.autoScrollTimer === null) this.startAutoScrollTimer()
+  }
+
+  private autoScrollTickOnce(): void {
+    if (this.atBookEnd()) {
+      this.autoScrollCtl.end()
+      this.stopAutoScrollTimer()
+      this.env?.requestFrame()
+      return
+    }
+    const t = this.autoScrollCtl.tick()
+    if (t.kind !== 'scroll') return
+    // 自动滚动自身移动:走 moveBy(经 afterScrollChanged 触发扩窗/加载),不通知手动滚动。
+    this.moveBy(this.laidH)
+  }
+
+  /**
+   * 「全书末尾」判定:ready 且 scrollTop 已到钳制底、会话不能再 append、
+   * 窗口末章即阅读顺序末章、且该章段落窗已覆盖全部段落(窗口没装完不算书末)。
+   */
+  private atBookEnd(): boolean {
+    if (!this.ready || !this.session) return false
+    if (this.scrollTop < this.maxScrollTop() - 1) return false
+    const snap = this.session.snapshot()
+    if (snap.canAppend) return false
+    const lastIdx = this.options.order[this.options.order.length - 1]
+    if (lastIdx === undefined || snap.end !== lastIdx) return false
+    const cs = this.chaptersMap.get(snap.end)
+    if (!cs || !cs.layout) return false
+    return cs.window.end >= cs.paragraphs.length
+  }
+
+  /** 加载原因同步:有任一 phase==='loading' 保留 loading;有任一 failed 加 load-failed;否则移除。 */
+  private syncAutoScrollLoadReasons(): void {
+    if (!this.session) return
+    const snap = this.session.snapshot()
+    const loading = snap.phase === 'loading' || snap.prependPhase === 'loading'
+    const failed = snap.phase === 'failed' || snap.prependPhase === 'failed'
+    if (loading) this.autoScrollCtl.addPauseReason('loading')
+    else this.autoScrollCtl.removePauseReason('loading')
+    if (failed) this.autoScrollCtl.addPauseReason('load-failed')
+    else this.autoScrollCtl.removePauseReason('load-failed')
   }
 
   private onChapterInserted(): void {
