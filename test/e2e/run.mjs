@@ -3129,6 +3129,87 @@ const CASES = [
       assert(stAfterB.tapActionCount === 0,
         `点击加载行不得触发九宫格点按动作(实际 ${stAfterB.tapActionCount})`);
       t.log(`prev 流 OK:failed 行 ${JSON.stringify(rowB)} → 真实点击重试成功,anchor ${JSON.stringify(anchorB)} viewportY ${anchorYB} → ${stAfterB.anchorViewportY},tapActionCount=${stAfterB.tapActionCount}`);
+
+      // ---- c) #200b4 fix:非顶部 prev 加载保位。两章各 40 段长文(startChapter=1)、loadDelayMs 1200(loading 可观察)、
+      //      loadFailures{0:1}(首次必失败)。scrollBy(700) 后 scrollBy(-1) 触发 prev 加载:loading 行出现后
+      //      阅读位置必须保持(titleTop 只随 1px 滚动平移、anchorViewportY ≤2px);failed→scrollToStart→点按重试成功后
+      //      锚点三元组与视口位置保持、行消失、tapActionCount 仍 0。
+      const longChapters = [
+        { index: 0, title: '第一章 加载行长章甲', text: mkLong(0).join('\n') },
+        { index: 1, title: '第二章 加载行长章乙', text: mkLong(1).join('\n') },
+      ];
+      await readerOpen(t, {
+        order: [0, 1], startChapter: 1, chapters: longChapters, settings,
+        loadDelayMs: 1200, loadFailures: { 0: 1 },
+      });
+      const stC0 = await readerState(t);
+      assert(stC0.ready === true, `非顶部 prev 流打开后应 ready(实际 ${stC0.ready})`);
+      assert(Array.isArray(stC0.loadRows) && stC0.loadRows.length === 0,
+        `idle 应无加载行(实际 ${JSON.stringify(stC0.loadRows)})`);
+      await t.page.evaluate(() => { void window.__READER__.scrollBy(700); });
+      const stBeforeC = await readerState(t);
+      assert(stBeforeC.scrollTop > 0, `触发 prev 加载前应处于非顶部(实际 scrollTop=${stBeforeC.scrollTop})`);
+      assert(!stBeforeC.loadRows.some((r) => r.kind === 'prev'),
+        `scrollBy(-1) 前不应有 prev 加载行(实际 ${JSON.stringify(stBeforeC.loadRows)})`);
+      const titleBeforeC = stBeforeC.chapterGeometry[0].titleTop;
+      await t.page.evaluate(() => { void window.__READER__.scrollBy(-1); });
+      await t.page.waitForFunction(
+        () => window.__READER__.state().loadRows.some((r) => r.kind === 'prev' && r.status === 'loading' && r.text === '正在加载上一章…'),
+        null, { timeout: 5000 },
+      );
+      const stLoadC = await readerState(t);
+      const rowLoadC = stLoadC.loadRows.find((r) => r.kind === 'prev' && r.status === 'loading');
+      assert(rowLoadC, `触发后应出现 prev loading 行(实际 ${JSON.stringify(stLoadC.loadRows)})`);
+      // #200b4 fix 验收:加载行带出现不得把阅读位置顶走——titleTop 只允许 scrollBy(-1) 的 1px 滚动(±3px)、
+      // anchorViewportY 变化 ≤2px。加载行带加在窗口顶、blockTops 整体平移,修复按锚点几何差精确补偿。
+      const expectedTitleTopC = titleBeforeC + 1;
+      assert(Math.abs(stLoadC.chapterGeometry[0].titleTop - expectedTitleTopC) <= 3,
+        `prev 加载行出现后 titleTop 应只平移 1px 滚动量(期望 ${expectedTitleTopC},实际 ${stLoadC.chapterGeometry[0].titleTop})`);
+      assert(stLoadC.anchorViewportY !== null && stBeforeC.anchorViewportY !== null
+        && Math.abs(stLoadC.anchorViewportY - stBeforeC.anchorViewportY) <= 2,
+        `prev 加载行出现后 anchorViewportY 应保持(前 ${stBeforeC.anchorViewportY},后 ${stLoadC.anchorViewportY})`);
+      await t.page.waitForFunction(
+        () => window.__READER__.state().loadRows.some((r) => r.kind === 'prev' && r.status === 'failed'),
+        null, { timeout: 8000 },
+      );
+      const stFailC = await readerState(t);
+      assert(stFailC.loadRows.some((r) => r.kind === 'prev' && r.status === 'failed'),
+        `loadFailures{0:1} 首次后应进入 failed(实际 ${JSON.stringify(stFailC.loadRows)})`);
+      assert(stFailC.anchorViewportY !== null && stLoadC.anchorViewportY !== null
+        && Math.abs(stFailC.anchorViewportY - stLoadC.anchorViewportY) <= 2,
+        `loading→failed 状态切换不得顶走阅读位置(loading 时 ${stLoadC.anchorViewportY},failed 后 ${stFailC.anchorViewportY})`);
+      // failed 行带此时在视口上方屏外(补偿后 scrollTop>0):scrollToStart 使其回到视口顶部,再点按重试试图 prepend。
+      await t.page.evaluate(() => { void window.__READER__.scrollToStart(); });
+      const stTopC = await readerState(t);
+      const rowTopC = stTopC.loadRows.find((r) => r.kind === 'prev' && r.status === 'failed');
+      assert(rowTopC && rowTopC.y >= 0 && rowTopC.y + rowTopC.height <= stTopC.viewportHeight,
+        `scrollToStart 后 prev failed 行应在视口顶部可见(实际 ${JSON.stringify(rowTopC)})`);
+      const anchorC2 = stTopC.anchor;
+      const anchorYC2 = stTopC.anchorViewportY;
+      await t.page.mouse.click(box.x + rowTopC.x + rowTopC.width / 2, box.y + rowTopC.y + rowTopC.height / 2);
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__READER__.state();
+          return s.chapterIndexes.includes(0) && s.loadRows.length === 0;
+        },
+        null, { timeout: 8000 },
+      );
+      const stAfterC = await readerState(t);
+      assert(JSON.stringify(stAfterC.chapterIndexes) === '[0,1]',
+        `重试成功后窗口应为 [0,1](实际 ${JSON.stringify(stAfterC.chapterIndexes)})`);
+      assert(stAfterC.loadRows.length === 0,
+        `重试成功后行应消失(实际 ${JSON.stringify(stAfterC.loadRows)})`);
+      assert(stAfterC.anchor && anchorC2
+        && stAfterC.anchor.chapterIndex === anchorC2.chapterIndex
+        && stAfterC.anchor.paragraphIndex === anchorC2.paragraphIndex
+        && stAfterC.anchor.charOffset === anchorC2.charOffset,
+        `重试成功后锚点三元组应不变(记录 ${JSON.stringify(anchorC2)},实际 ${JSON.stringify(stAfterC.anchor)})`);
+      assert(stAfterC.anchorViewportY !== null && anchorYC2 !== null
+        && Math.abs(stAfterC.anchorViewportY - anchorYC2) <= 2,
+        `点按重试前后 anchorViewportY 差应 ≤2px(前 ${anchorYC2},后 ${stAfterC.anchorViewportY})`);
+      assert(stAfterC.tapActionCount === 0,
+        `点击加载行不得触发九宫格点按动作(实际 ${stAfterC.tapActionCount})`);
+      t.log(`非顶部 prev 流 OK:loading 行出现后 anchorViewportY ${stBeforeC.anchorViewportY} → ${stLoadC.anchorViewportY}、titleTop ${titleBeforeC} → ${stLoadC.chapterGeometry[0].titleTop};failed 行 → 点按重试成功,anchor ${JSON.stringify(stAfterC.anchor)} viewportY ${anchorYC2} → ${stAfterC.anchorViewportY}`);
     },
   },
 ];

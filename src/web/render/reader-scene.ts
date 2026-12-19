@@ -1374,18 +1374,28 @@ export class ReaderScene implements RenderScene {
 
   /**
    * #200b4 行状态/文本变化后刷新:全量重排(relayoutAll 内部会再同步行)。
-   * 阅读位置以当前 scrollTop 为准——加载行只加在窗口两端、不插在章节之间:
-   * prev 行出现相当于内容向上延伸,滚动位置不做补偿(行必须留在视口内才能点按重试;
-   * 内容与 scrollTop 的相对关系在重试成功 prepend 后由 onChapterInserted 的锚点补偿
-   * 精确复原到点击前位置);next 行出现只向下撑 contentHeight,本就无需补偿。
-   * 签名未变(idle 或状态未变)时不重排。
+   * prev 行带出现/消失或状态切换会让所有章节块整体平移(出现 = 窗口内容向上延伸),
+   * 所以 scrollTop>0 时重排前先记录视口锚点与其 content y,relayoutAll 后用
+   * restoreAfterRelayout 按几何差精确补偿,保阅读位置(≤2px)不被加载行出现顶走;
+   * next 行同走记录-重排-恢复流程(补偿通常为 0,但不得因分支产生其它偏移)。
+   * scrollTop===0 保留「prev 行出现在顶部、视口内可见可点按重试」的特例(补偿会把
+   * 行顶出视口);内容与 scrollTop 的相对关系在重试成功 prepend 后由 onChapterInserted
+   * 的锚点补偿精确复原到点击前位置。签名未变(idle 或状态未变)时不重排。
    */
   private refreshLoadRows(): void {
     const sigBefore = this.loadRowSignature()
+    // #200b4 fix:scrollTop>0 时重排前记录锚点与 content y,relayoutAll 后按几何差
+    // 精确回位(≤2px);scrollTop===0 保留 prev 行顶部可见特例,只做钳制。
+    const anchorBefore = this.scrollTop > 0 ? this.deriveViewportAnchor() : null
+    const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
     this.syncLoadRowLayouts()
     if (this.loadRowSignature() === sigBefore) return
     this.relayoutAll()
-    this.scrollTop = clampOffsetLocal(this.scrollTop, this.maxScrollTop())
+    if (anchorBefore) {
+      this.restoreAfterRelayout(anchorBefore, yBefore)
+    } else {
+      this.scrollTop = clampOffsetLocal(this.scrollTop, this.maxScrollTop())
+    }
     this.notifyReadingProgress()
     this.env?.requestFrame()
   }
