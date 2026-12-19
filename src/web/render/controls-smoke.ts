@@ -8,6 +8,7 @@ import { createRenderer } from './index'
 import { FontManager } from './text-fonts'
 import { SemanticDomLayer } from './semantic-dom'
 import { UiLayer } from './ui-controls'
+import { NativeInputLayer, type NativeFieldEventRecord, type NativeFieldSpec } from './native-input'
 import type {
   UiButtonSpec,
   UiGridSpec,
@@ -97,6 +98,49 @@ const GRID_ROW_H = 140
 function galleryImageUrls(): string[] {
   return [...COVERS, LARGE, BROKEN]
 }
+
+// ---------- #199b 原生输入演示(默认关闭;开启才创建真实 DOM 字段) ----------
+// 画廊底部空区(y≈688–788)三个字段:书名输入 / 备注输入 / 主题选择。
+// 字段不进 SemanticRegistry;关闭演示或场景销毁时全部移除。
+const NATIVE_DEMO_FIELDS: NativeFieldSpec[] = [
+  {
+    id: 'field-input',
+    name: '书名输入',
+    kind: 'input',
+    x: 24,
+    y: 700,
+    width: 360,
+    height: 44,
+    value: '',
+    placeholder: '输入书名',
+  },
+  {
+    id: 'field-textarea',
+    name: '备注输入',
+    kind: 'textarea',
+    x: 400,
+    y: 688,
+    width: 360,
+    height: 88,
+    value: '',
+    placeholder: '输入备注(可多行)',
+  },
+  {
+    id: 'field-select',
+    name: '主题选择',
+    kind: 'select',
+    x: 780,
+    y: 700,
+    width: 220,
+    height: 44,
+    value: 'light',
+    options: [
+      { value: 'light', label: '浅色' },
+      { value: 'sepia', label: '纸张' },
+      { value: 'dark', label: '深色' },
+    ],
+  },
+]
 
 function setupGallery(layer: UiLayer): void {
   layer.setTitle('控件画廊')
@@ -210,6 +254,17 @@ const scene = new ControlsScene(layer)
 setupGallery(layer)
 renderer.setScene(scene)
 renderer.mount(host)
+
+// ---------- #199b 原生输入叠层状态 ----------
+// 默认关闭(保旧基线):setNativeDemo(true) 且场景已挂载(WebGL2 路径)才创建;
+// 无 WebGL2 错误页/场景未挂载/已销毁时开启为 no-op。事件日志由叠层自持。
+let nativeLayer: NativeInputLayer | null = null
+
+function nativeSceneMounted(): boolean {
+  // ControlsScene.mount 只在 WebGL2 路径被渲染器调用(语义层随之创建);
+  // 错误页路径与 unmount 后 hasSemantic() 均为 false。
+  return scene.hasSemantic()
+}
 
 // ---------- 性能采样(longtask + 渲染帧间隔) ----------
 let perfT0 = 0
@@ -356,8 +411,77 @@ const controlsApi = {
   rects() {
     return layer.rects()
   },
+  /**
+   * #199b 原生输入演示开关(默认关闭)。enabled=true 且场景已挂载时创建 3 个真实
+   * input/textarea/select 字段;无 WebGL2/场景未挂载/已销毁时 no-op。关闭或销毁移除全部元素。
+   */
+  setNativeDemo(enabled: boolean): void {
+    if (enabled) {
+      if (!nativeSceneMounted() || nativeLayer) return
+      nativeLayer = new NativeInputLayer({
+        container: host,
+        tokens: layer.themeTokens,
+      })
+      nativeLayer.setFields(NATIVE_DEMO_FIELDS)
+    } else {
+      nativeLayer?.destroy()
+      nativeLayer = null
+    }
+  },
+  /**
+   * #199b 原生字段查询:直接读真实 DOM(tag/id/aria-label/几何/可见性/值/选区/
+   * activeElement/composing)。几何为宿主坐标系 CSS px。未开启演示返回空集。
+   */
+  nativeFields(): { activeFieldId: string | null; fields: Array<Record<string, unknown>> } {
+    const wrap = document.querySelector('[data-native-input-layer]')
+    const fields: Array<Record<string, unknown>> = []
+    if (wrap) {
+      const hostRect = host.getBoundingClientRect()
+      for (const el of [...wrap.querySelectorAll('[data-native-field]')]) {
+        const e = el as HTMLElement
+        const r = e.getBoundingClientRect()
+        const cs = getComputedStyle(e)
+        const fieldId = e.getAttribute('data-native-field') ?? ''
+        const textField = e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement
+        fields.push({
+          fieldId,
+          tag: e.tagName.toLowerCase(),
+          domId: e.id,
+          ariaLabel: e.getAttribute('aria-label'),
+          rect: {
+            x: r.x - hostRect.x,
+            y: r.y - hostRect.y,
+            width: r.width,
+            height: r.height,
+          },
+          visible:
+            cs.display !== 'none' &&
+            cs.visibility !== 'hidden' &&
+            Number.parseFloat(cs.opacity || '1') > 0 &&
+            r.width > 0 &&
+            r.height > 0,
+          value: (e as HTMLInputElement).value ?? null,
+          selectionStart: textField ? (e as HTMLInputElement).selectionStart : null,
+          selectionEnd: textField ? (e as HTMLTextAreaElement).selectionEnd : null,
+          composing: fieldId ? (nativeLayer?.isComposing(fieldId) ?? false) : false,
+          focused: document.activeElement === e,
+        })
+      }
+    }
+    return { activeFieldId: nativeLayer?.activeFieldId() ?? null, fields }
+  },
+  /** #199b 原生事件日志(输入/变更/焦点/选区/IME/剪贴板)。未开启演示返回空表。 */
+  nativeEvents(): NativeFieldEventRecord[] {
+    return nativeLayer?.events() ?? []
+  },
+  /** #199b 可编程聚焦原生字段;返回是否成功聚焦。 */
+  nativeFocus(id: string): boolean {
+    return nativeLayer?.focusField(id) ?? false
+  },
   setTheme(name: UiThemeName): void {
     layer.setTheme(name)
+    // #199b:原生字段样式随主题刷新(令牌驱动,不硬编码主题色)。
+    nativeLayer?.setTokens(layer.themeTokens)
   },
   openDialog(): void {
     layer.openDialog({
@@ -423,6 +547,9 @@ const controlsApi = {
     renderer.requestFrame()
   },
   destroy(): void {
+    // #199b:先拆原生输入叠层(移除全部真实字段与监听器),再销毁渲染器。
+    nativeLayer?.destroy()
+    nativeLayer = null
     renderer.destroy()
   },
 }

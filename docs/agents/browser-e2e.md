@@ -1,4 +1,4 @@
-# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝;#197 文字排版/命中/重排引擎验收缝;#198 控件库验收缝)
+# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝;#197 文字排版/命中/重排引擎验收缝;#198 控件库验收缝;#199b 原生输入叠层验收缝)
 
 ## 这是什么
 
@@ -10,7 +10,7 @@
 npm run test:e2e                # 三个浏览器全跑(需先 npm run build)
 node test/e2e/run.mjs --browsers=chromium          # 只跑一个引擎
 node test/e2e/run.mjs --only=reader-select-copy    # 只跑指定用例
-node test/e2e/run.mjs --update                     # 用本次运行结果覆盖基线
+node test/e2e/run.mjs --update                     # 增量追加基线(旧条目/旧截图不覆盖)
 PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏览器不在默认缓存位置时
 ```
 
@@ -42,7 +42,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 书源、订阅源、设置、存储用量、getPinyinMap 注音表、about 信息)见
 `test/e2e/host/mock-data.mjs`;mock 只实现验收面需要的契约,不做真实后端。
 
-## 用例与断言面(29 个)
+## 用例与断言面(31 个)
 
 | 用例 | 断言 |
 | --- | --- |
@@ -75,6 +75,8 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 | controls-theme-image | #198:封面/大图 loaded、坏地址 error 占位;纹理缓存 entries≤30(复用不重传);图片非纸色、角像素=主题纸色;light→sepia→dark 无旧主题残留 |
 | semantic-dom-layer | #199a:语义容器 opacity:0/pointer-events:none(非 display/visibility/aria-hidden)、canvas role=application;registry↔DOM 节点一一对应(增/改/删、无重复);角色映射(button/tab/tablist/list/listitem/grid/gridcell/alert/img)与 ARIA 状态(disabled/selected/busy/invalid/modal);节点几何对齐语义矩形 ≤1px;不拦截 canvas 指针(elementFromPoint 仍 canvas)、角像素=纸色(不改截图);列表滚动窗口化 DOM 随 registry 增删;弹窗开/关节点同步 + aria-activedescendant 随焦点;toast 出现/过期清除;无 WebGL2 引擎走错误页且无语义节点残留 |
 | semantic-keyboard-arrows | #199a:Tab 落首个可用按钮;方向键每步与几何 oracle(rect 中心最近候选)精确一致;禁用按钮永不被聚焦;无候选保持不动;Enter 开弹窗焦点入弹窗、四方向游走不越出弹窗、Esc 恢复原焦点且 dlg 节点清除;Space 激活/Tab 顺序无回归;data-focused 与 aria-activedescendant 同焦点同步;无 WebGL2 引擎走错误页且无语义节点残留 |
+| native-input-layer | #199b:controls-smoke 默认 0 原生字段;开启后真实 input/textarea/select 叠层——字段数/几何(±1.5px)/data-native-field/aria-label/宿主容器内且语义容器外/不进语义集合;真实键入中文+选区(focus/input 事件、selectionStart/End);textarea 换行与 select 事件(setSelectionRange);selectOption 改值 + change 事件 + 三选项标签;Tab 焦点序;nativeFocus 可编程聚焦 + blur/focus 事件;关闭→0 字段 + 叠层移除;重开恢复默认值;无 WebGL2 引擎走错误页分支且无原生字段 |
+| native-ime-clipboard | #199b:chromium 走 CDP IME 真实组合(imeSetComposition→compositionstart/update 带 data、composing=true;insertText 提交→compositionend、最终值);webkit 走 keyboard.insertText 真实输入 + 合成 CompositionEvent 序列(start/update/end 事件 data/composing 断言);copy 事件携带选区文本、paste 事件携带 clipboardData 文本且不 preventDefault;真实剪贴板往返(chromium grantPermissions + Ctrl+C/Ctrl+V,不可用时如实记录不判失败);无 WebGL2 引擎走错误页分支 |
 
 ## 共享 WebGL2 渲染器验收缝(#196)
 
@@ -186,13 +188,56 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
 - 用例计数(2026-12-19,#199a 收尾后):三引擎各跑同一套 29 用例,均 `pass=27 known-fail=2 fail=0`
   (known-fail 仍为 reader-pdf-original、webgl2-render-path);firefox 无 WebGL2 →
   两个 semantic-* 用例走错误页分支(断言错误页 + 无语义节点残留),chromium/webkit 走完整语义断言。
-- 原生输入框/文本域/下拉/IME/选区/复制粘贴留待下一卡(t199b),本卡不实现。
+- 原生输入框/文本域/下拉/IME/选区/复制粘贴留待下一卡(t199b),本卡不实现(见下节)。
+
+## 原生输入叠层与 IME 验收缝(#199b)
+
+原生输入叠层在 `src/web/render/native-input.ts`(`NativeInputLayer`):真实
+`<input>/<textarea>/<select>` 元素 absolute 叠在画布上,只承担原生输入/IME/选区/剪贴板,
+正文仍全部由 WebGL2 绘制。字段几何 = 宿主坐标系 CSS px;样式全部来自 UiTokens
+(纸色/墨色/描边/圆角/字号/44px 触控基准),不硬编码主题色;任何事件都不 preventDefault
+(浏览器原生 IME 候选窗、光标、选区、粘贴默认行为全部保留);字段不进 SemanticRegistry
+(避免语义层复制 ghost 节点)。
+
+- 包装元素 `[data-native-input-layer]`(pointer-events:none),每字段
+  `data-native-field=<id>`、稳定 DOM id(`nativeFieldDomId` 消毒 + `mo-native-` 前缀)、
+  `aria-label` = 字段 name;字段 pointer-events:auto。
+- 事件记录(`NativeFieldEventRecord`):fieldId/type/value/selectionStart/selectionEnd/
+  composing/data(copy/cut 为选区文本,paste 为 clipboardData text/plain);类型覆盖
+  input/change/focus/blur/select/compositionstart/update/end/copy/cut/paste;
+  环形日志(缺省 200 条)。
+- 组合输入保护(`shouldAdoptExternalValue`):composing 期间绝不外部覆盖;聚焦期间不覆盖
+  (保光标/选区);值相同不写。compositionend 后提交最终值。
+- 验收场景:复用 `controls-smoke.html`(`window.__CONTROLS__` 新增
+  `setNativeDemo(enabled)/nativeFields()/nativeEvents()/nativeFocus(id)`;
+  默认关闭 = 0 原生字段,产品面零影响;开启 = 3 个演示字段:input「书名输入」/
+  textarea「备注输入」/select「主题选择」light/sepia/dark)。
+- IME 验证(如实按引擎能力):chromium 走 CDP `Input.imeSetComposition`/`Input.insertText`
+  真实组合( compositionstart/update data、composing、insertText 替换组合文本);
+  webkit 走 `keyboard.insertText`(需真实 click 聚焦)+ 同 evaluate 内合成
+  CompositionEvent 序列断言事件 data/composing;两引擎都断言事件序列与最终值,不伪造。
+- 剪贴板验证:合成 ClipboardEvent(带 DataTransfer)断言 copy/paste 事件 data 与
+  `defaultPrevented=false`;chromium 真实往返经 `context.grantPermissions`
+  (clipboard-read/write)+ Ctrl+C/Ctrl+V + `navigator.clipboard.readText()`,
+  环境不允许时如实记录不判失败(webkit 剪贴板权限 headless 下不稳定)。
+- 三引擎行为(如实):chromium/webkit 真实叠层;headless **firefox 无 WebGL2**(环境事实,
+  同 #196–#199a),两个 native-* 用例走错误页分支:断言错误页 + 0 原生字段 + 叠层不存在。
+- 纯模块单测:`test/native-input.test.js`(DOM id 消毒/触控基准高度/选区规整/
+  外部值采纳策略/选项键/字段差分/令牌样式,node --test + resolve hook 直引 .ts,
+  无 jsdom/Canvas 依赖)。
+- 用例计数(2026-12-19,#199b 收尾后):三引擎各跑同一套 31 用例,均 `pass=29 known-fail=2 fail=0`
+  (known-fail 仍为 reader-pdf-original、webgl2-render-path);旧 27 用例结果与截图零变化。
 
 ## 基线语义
 
 - 首次运行(或 `--update`)把每个浏览器每个用例的结果写入
   `test/e2e/baseline/<browser>/`:`results.json`(状态、耗时、控制台错误、
   语义快照 `body` 文本、元素计数、面板清单、Performance 采样)+ `screenshots/*.png`。
+- **#199b 起 `--update` 为增量追加**:基线里已存在的用例条目原样保留(不用本次
+  耗时/快照覆盖),只追加基线里不存在的新条目;`screenshots/` 只复制基线里不存在的
+  新截图,旧截图不删除、不覆盖。因此全量 `--update` 可重复执行,旧用例的结果条目与
+  截图零变化。重建基线(含 known-fail 缺口被填上、要刷新旧条目时)手动删
+  `test/e2e/baseline/<browser>/` 后再跑 `--update`;不新增依赖/开关。
 - 之后运行做对比:用例状态必须一致;pass 用例的语义快照(body 文本)必须逐字一致;
   Performance 数值只记录不比对(帧时间受机器负载影响,不做门禁)。
 - 截图与语义快照一起看:语义快照抓「内容/结构漂移」,截图供人眼对照。
@@ -221,8 +266,9 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
    computed padding-left ≥ 40)覆盖最接近的现有控制,不虚构不存在的限宽断言。
 7. **控件库未接入产品 UI**:#198 的控件库落在 `src/web/render/ui-*.ts`,验收经独立画廊页
    `controls-smoke.html`;产品页面/阅读器仍为 DOM 路径。#199a 已落地不可见 DOM 语义层
-   (`semantic-dom.ts`,经画廊页 `semantic-*` 用例验收)与画布内方向键空间导航;产品页面接入、
-   原生输入框/文本域/IME/选区复制(t199b)仍不在本卡。
+   (`semantic-dom.ts`,经画廊页 `semantic-*` 用例验收)与画布内方向键空间导航;
+   #199b 已落地原生输入叠层(`native-input.ts`,经 `native-*` 用例验收,默认关闭);
+   产品页面接入仍不在这些卡。
 
 ## 新增用例约定
 
@@ -247,6 +293,9 @@ e2e 只新增 **devDependencies**,产品运行时依赖零新增;`package.json` 
 复用既有 esbuild(`build:controls` 独立入口,不进产品包)。
 #199a 无新增依赖:语义 DOM 层零第三方(纯平台 DOM API + 既有 SemanticRegistry),
 方向键导航为 ui-focus.ts 纯函数扩展,复用既有 esbuild 与 Playwright。
+#199b 无新增依赖:原生输入叠层零第三方(真实 input/textarea/select + 平台 CompositionEvent/
+ClipboardEvent/Selection API),复用既有 esbuild(controls-smoke 入口)、Playwright
+(CDP IME/剪贴板权限)与 UiTokens 令牌。
 
 浏览器二进制(不入库、不随 npm 分发):`/root/.cache/ms-playwright` 共 1.3G
 (chromium-1259、chromium_headless_shell-1259、webkit-2405、firefox-1586、
