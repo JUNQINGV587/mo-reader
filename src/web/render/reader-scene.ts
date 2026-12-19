@@ -182,6 +182,16 @@ export interface ReaderSceneOptions {
   tapZones?: number[]
   /** #200b2 点按动作分发:tap 命中九宫格后回调动作码(未配置动作的格为 -1,同样回调)。 */
   onTapAction?: (code: number) => void
+  /** #200b3 阅读进度回调:锚点变化后按三元组去重回调,供宿主防抖保存进度/刷新进度条/书签与朗读定位。 */
+  onReadingProgress?: (progress: ReaderReadingProgress) => void
+}
+
+/** #200b3 阅读进度回调载荷:视口锚点所在章/段/字符位 + 章标题 + 章内绝对偏移与章正文长度。 */
+export interface ReaderReadingProgress {
+  anchor: ParagraphAnchor
+  chapterTitle: string
+  chapterOffset: number | null
+  chapterLength: number | null
 }
 
 /** statePublic() 的返回形状;reader-smoke 在此基础上补 webgl2/status 两个渲染器字段。 */
@@ -301,6 +311,10 @@ export class ReaderScene implements RenderScene {
   } | null = null
   /** #200b2 惯性状态:非 null = 惯性推进中(isAnimating 为真)。 */
   private inertia: ScrollState | null = null
+  /** #200b3 进度去重键(chapterIndex:paragraphIndex:charOffset);null = 尚未发过;unmount 清空。 */
+  private lastProgressKey: string | null = null
+  /** #200b3 章节切换 epoch:openChapter 入口取新号、unmount 作废;加载结果返回时号不符即陈旧丢弃。 */
+  private chapterEpoch = 0
 
   constructor(options: ReaderSceneOptions) {
     this.options = options
@@ -332,6 +346,7 @@ export class ReaderScene implements RenderScene {
     this.scrollTop = clampOffsetLocal(this.scrollTop, this.maxScrollTop())
     this.syncAnchorProtection()
     this.ready = true
+    this.notifyReadingProgress(true)
   }
 
   unmount(): void {
@@ -348,6 +363,8 @@ export class ReaderScene implements RenderScene {
     this.loadIntent = null
     this.inertia = null
     this.pointerState = null
+    this.lastProgressKey = null
+    this.chapterEpoch++
     this.env = null
     this.ready = false
   }
@@ -564,6 +581,7 @@ export class ReaderScene implements RenderScene {
     this.relayoutAll()
     this.restoreAfterRelayout(anchorBefore, yBefore)
     this.syncAnchorProtection()
+    this.notifyReadingProgress()
     this.env?.requestFrame()
   }
 
@@ -595,7 +613,75 @@ export class ReaderScene implements RenderScene {
     this.syncAnchorProtection()
     this.maybeExpand()
     this.triggerLoads()
+    this.notifyReadingProgress()
     this.env?.requestFrame()
+  }
+
+  /**
+   * #200b3 章节切换:按阅读顺序打开目标章(新窗口、回章首或给定锚点)。
+   * 入口校验通过后取新 epoch;并发调用只有最新一次可落地;目标章加载失败/返回空时
+   * 保持旧 chapter/window/scrollTop 原样并返回 false。旧会话在飞加载按会话引用+epoch
+   * 陈旧忽略,不会污染新会话;切换成功后自动滚动回 idle,强制重发一次进度。
+   */
+  async openChapter(index: number, target?: ParagraphAnchor | null): Promise<boolean> {
+    const parsed = Number(index)
+    if (!Number.isFinite(parsed)) return false
+    const idx = Math.trunc(parsed)
+    if (!this.options.order.includes(idx)) return false
+    const epoch = ++this.chapterEpoch
+    let ch: ScrollChapter | null
+    try {
+      ch = await this.options.loadChapter(idx)
+    } catch {
+      ch = null
+    }
+    // 加载失败:未发起切换的破坏性清理,旧状态原样保留。
+    if (!ch) return false
+    // 并发/卸载保护:已有更新的 openChapter 或 unmount 发生过,本次不落地。
+    if (epoch !== this.chapterEpoch) return false
+    // 停止自动滚动并清交互状态;旧会话在飞加载保留跟踪,其完成被 trackLoad 的陈旧检查忽略。
+    this.stopAutoScrollTimer()
+    if (this.autoScrollCtl.status !== 'idle') this.autoScrollCtl.stop()
+    this.inertia = null
+    this.pointerState = null
+    this.pendingClampRestore = null
+    this.loadIntent = null
+    this.scrollTop = 0
+    this.session = createScrollSession({
+      order: this.options.order,
+      startChapter: idx,
+      chapter: ch,
+      screensBeforeRequest: this.options.screensBeforeRequest ?? 2,
+      maxChapters: this.options.maxChapters,
+      maxChars: this.options.maxChars,
+    })
+    this.chaptersMap.clear()
+    this.blockTops.clear()
+    this.orderCache = []
+    this.syncOrder()
+    this.initChapter(ch)
+    this.relayoutAll()
+    this.scrollTop = 0
+    if (target) {
+      const ci = Number(target.chapterIndex)
+      const pi = Number(target.paragraphIndex)
+      const co = Number(target.charOffset)
+      if (Number.isFinite(ci) && Math.trunc(ci) === idx && Number.isFinite(pi) && Number.isFinite(co)) {
+        this.scrollToAnchorSync({ chapterIndex: Math.trunc(ci), paragraphIndex: Math.trunc(pi), charOffset: Math.trunc(co) })
+      }
+    }
+    this.scrollTop = clampOffsetLocal(this.scrollTop, this.maxScrollTop())
+    this.syncAnchorProtection()
+    this.notifyReadingProgress(true)
+    this.env?.requestFrame()
+    return true
+  }
+
+  /** #200b3 同步取当前视口锚点(副本);未就绪或无布局时返回 null。 */
+  currentAnchor(): ParagraphAnchor | null {
+    if (!this.ready || !this.session) return null
+    const anchor = this.deriveViewportAnchor()
+    return anchor ? { ...anchor } : null
   }
 
   // ---------- 自动滚动(#200b1) ----------
@@ -706,6 +792,32 @@ export class ReaderScene implements RenderScene {
       pinyinVisible: this.settings.showPinyin,
       autoScroll: this.autoScrollState(),
       tapZones: [...this.tapZonesValue],
+    }
+  }
+
+  /**
+   * #200b3 阅读进度通知:ready 且有 session 才发;按锚点三元组去重(force 忽略去重强制发)。
+   * 载荷 anchor 为副本,标题/偏移/长度取当前 session 与布局;宿主回调异常吞掉,
+   * 不打断滚动/加载/绘制主流程。
+   */
+  private notifyReadingProgress(force = false): void {
+    if (!this.ready || !this.session) return
+    const anchor = this.deriveViewportAnchor()
+    if (!anchor) return
+    const key = `${anchor.chapterIndex}:${anchor.paragraphIndex}:${anchor.charOffset}`
+    if (!force && key === this.lastProgressKey) return
+    this.lastProgressKey = key
+    const cb = this.options.onReadingProgress
+    if (!cb) return
+    try {
+      cb({
+        anchor: { ...anchor },
+        chapterTitle: this.chaptersMap.get(anchor.chapterIndex)?.chapter.title ?? '',
+        chapterOffset: this.session.chapterOffsetOf(anchor),
+        chapterLength: this.session.chapterLengthOf(anchor.chapterIndex),
+      })
+    } catch {
+      // 宿主回调异常吞掉:进度通知不得中断滚动/加载/绘制。
     }
   }
 
@@ -889,6 +1001,7 @@ export class ReaderScene implements RenderScene {
     this.syncOrder()
     this.relayoutAll()
     this.restoreAfterRelayout(anchorBefore, yBefore)
+    this.notifyReadingProgress()
     this.env?.requestFrame()
   }
 
@@ -900,6 +1013,7 @@ export class ReaderScene implements RenderScene {
     this.relayoutAll()
     this.restoreAfterRelayout(anchorBefore, yBefore)
     this.syncAnchorProtection()
+    this.notifyReadingProgress()
     env.requestFrame()
   }
 
@@ -945,6 +1059,7 @@ export class ReaderScene implements RenderScene {
     this.syncAnchorProtection()
     const started = this.triggerLoads()
     if (!started) this.pendingClampRestore = null
+    this.notifyReadingProgress()
     this.env?.requestFrame()
   }
 
@@ -1044,9 +1159,15 @@ export class ReaderScene implements RenderScene {
   private trackLoad(index: number, direction: 'next' | 'prev'): void {
     // 加载开始立即同步暂停原因(loading)。
     this.syncAutoScrollLoadReasons()
+    // #200b3 并发保护:捕获发送时的 session 与 epoch;结果返回时若已切章(openChapter)
+    // 或已卸载(unmount),直接忽略,不对当前会话 append/prepend/fail,也不触发章节插入。
+    const sessionAtStart = this.session
+    const epochAtStart = this.chapterEpoch
+    const stale = () => this.session !== sessionAtStart || this.chapterEpoch !== epochAtStart
     const p: Promise<void> = (async () => {
       try {
         const ch = await this.options.loadChapter(index)
+        if (stale()) return
         if (direction === 'next') {
           if (ch && this.session && this.session.appendChapter(ch)) this.onChapterInserted()
           else this.session?.failNext()
@@ -1055,6 +1176,7 @@ export class ReaderScene implements RenderScene {
           else this.session?.failPrevious()
         }
       } catch {
+        if (stale()) return
         if (direction === 'next') this.session?.failNext()
         else this.session?.failPrevious()
       }
@@ -1162,6 +1284,7 @@ export class ReaderScene implements RenderScene {
     this.syncAnchorProtection()
     this.maybeExpand()
     this.triggerLoads()
+    this.notifyReadingProgress()
     this.env?.requestFrame()
   }
 }

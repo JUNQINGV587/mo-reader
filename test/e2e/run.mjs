@@ -2758,6 +2758,176 @@ const CASES = [
       t.log(`输入验收通过:九宫格点按(含 sanitize/-1)、拖动+惯性、键盘 Arrow/Page/空格/Home/End 全部符合预期`);
     },
   },
+
+  // ---------- #200b3 阅读进度回调、章节切换与重载恢复 ----------
+  // 覆盖:打开/滚动/重载恢复的进度回调(去重与载荷)、长章锚点扩窗恢复、九宫格 3/4 切章、
+  // 程序化 openChapter 与失败保持;无截图(不调 t.shot)。
+  {
+    name: 'reader-scene-progress',
+    async run(t) {
+      await openReaderSmoke(t);
+      // 3 章:ch0/ch2 各 60 段,ch1 150 段(>120 段初始窗,验证长章扩窗与锚点恢复)。
+      const titles = ['第一章 进度之上', '第二章 切换之间', '第三章 重载之下'];
+      const mkParas = (ci, n) => {
+        const paras = [];
+        for (let pi = 0; pi < n; pi++) {
+          paras.push(`第${ci + 1}章第${pi + 1}段:进度用例标记 P${ci}-${pi},山川河岳草木鸟兽,marker ${ci}-${pi} 1234567890 alpha beta gamma。`);
+        }
+        return paras;
+      };
+      const chapters = [
+        { index: 0, title: titles[0], text: mkParas(0, 60).join('\n') },
+        { index: 1, title: titles[1], text: mkParas(1, 150).join('\n') },
+        { index: 2, title: titles[2], text: mkParas(2, 60).join('\n') },
+      ];
+      // 右上(zone2)→码 3 下一章;右中(zone5)→码 4 上一章;其余不配置。
+      const tapZones = [-1, -1, 3, -1, 0, 4, -1, -1, -1];
+      const options = {
+        order: [0, 1, 2], startChapter: 0, chapters, maxChapters: 3, tapZones,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      };
+      await readerOpen(t, options);
+      const st0 = await readerState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+        const canvasCount = await t.page.evaluate(() => document.querySelectorAll('#reader-host canvas').length);
+        assert(canvasCount === 0, `无 WebGL2 时宿主不应有 canvas(实际 ${canvasCount})`);
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      const box = await t.page.evaluate(() => {
+        const r = document.querySelector('#reader-host canvas').getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      });
+      assert(box.w > 0 && box.h > 0, `画布应有尺寸(实际 ${box.w}x${box.h})`);
+
+      // 1) 初始进度:打开后必须已有进度回调;锚点在章 0 段首,与 state.anchor 三值一致,标题为章 0。
+      assert(st0.lastProgress !== null && st0.progressCount >= 1,
+        `打开后应有阅读进度回调(实际 lastProgress=${JSON.stringify(st0.lastProgress)},progressCount=${st0.progressCount})`);
+      const lp0 = st0.lastProgress;
+      assert(lp0.anchor.chapterIndex === 0, `初始进度锚点应在章 0(实际 ${lp0.anchor.chapterIndex})`);
+      assert(lp0.chapterTitle === titles[0], `初始进度标题应为第一章(实际 ${lp0.chapterTitle})`);
+      assert(st0.anchor !== null
+        && lp0.anchor.chapterIndex === st0.anchor.chapterIndex
+        && lp0.anchor.paragraphIndex === st0.anchor.paragraphIndex
+        && lp0.anchor.charOffset === st0.anchor.charOffset,
+        `lastProgress.anchor 应与 state.anchor 一致(实际 ${JSON.stringify(lp0.anchor)} vs ${JSON.stringify(st0.anchor)})`);
+
+      // 2) 滚动进度:scrollBy 1.5 屏 + flush → 计数增加;锚点与新 state 一致;偏移/长度合法。
+      const H = st0.viewportHeight;
+      assert(H > 0, `视口高度应为正(实际 ${H})`);
+      await t.page.evaluate((dy) => window.__READER__.scrollBy(dy), H * 1.5);
+      await t.page.evaluate(() => window.__READER__.flush());
+      const st1 = await readerState(t);
+      assert(st1.progressCount > st0.progressCount, `滚动后进度回调计数应增加(${st0.progressCount} → ${st1.progressCount})`);
+      assert(st1.lastProgress !== null && st1.anchor !== null
+        && st1.lastProgress.anchor.chapterIndex === st1.anchor.chapterIndex
+        && st1.lastProgress.anchor.paragraphIndex === st1.anchor.paragraphIndex
+        && st1.lastProgress.anchor.charOffset === st1.anchor.charOffset,
+        `滚动后 lastProgress.anchor 应与新 state.anchor 一致(实际 ${JSON.stringify(st1.lastProgress && st1.lastProgress.anchor)} vs ${JSON.stringify(st1.anchor)})`);
+      const off1 = st1.lastProgress.chapterOffset;
+      assert(typeof off1 === 'number' && off1 >= 0, `chapterOffset 应为非负数字(实际 ${off1})`);
+      const len1 = st1.lastProgress.chapterLength;
+      assert(typeof len1 === 'number' && len1 > 0, `chapterLength 应为正数字(实际 ${len1})`);
+
+      // 3) 加载后续章 + 锚点恢复:scrollToEnd 直到章 1 进窗;先锚第 10 段,再锚第 130 段(长章扩窗);
+      //    以 saved 锚点在新实例 startChapter=1 重开:三值精确一致、锚点在视口顶、标题为章 1。
+      let loadGuard = 0;
+      while (loadGuard++ < 8) {
+        await t.page.evaluate(() => window.__READER__.scrollToEnd());
+        await t.page.evaluate(() => window.__READER__.flush());
+        const s = await readerState(t);
+        if (s.chapterIndexes.includes(1)) break;
+      }
+      let stL = await readerState(t);
+      assert(stL.chapterIndexes.includes(1), `scrollToEnd 链式加载后窗口应含章 1(实际 ${JSON.stringify(stL.chapterIndexes)})`);
+      await t.page.evaluate(() => window.__READER__.scrollToAnchor({ chapterIndex: 1, paragraphIndex: 10, charOffset: 0 }));
+      await t.page.evaluate(() => window.__READER__.flush());
+      stL = await readerState(t);
+      assert(stL.anchor !== null && stL.anchor.chapterIndex === 1, `scrollToAnchor 后锚点应在章 1(实际 ${JSON.stringify(stL.anchor)})`);
+      await t.page.evaluate(() => window.__READER__.scrollToAnchor({ chapterIndex: 1, paragraphIndex: 130, charOffset: 0 }));
+      await t.page.evaluate(() => window.__READER__.flush());
+      stL = await readerState(t);
+      assert(stL.anchor !== null && stL.anchor.chapterIndex === 1 && stL.anchor.paragraphIndex === 130,
+        `长章锚点应扩窗定位到章 1 第 130 段(实际 ${JSON.stringify(stL.anchor)})`);
+      const saved = stL.lastProgress !== null ? stL.lastProgress.anchor : null;
+      assert(saved !== null && saved.chapterIndex === 1 && saved.paragraphIndex === 130,
+        `进度回调应记录章 1 第 130 段锚点(实际 ${JSON.stringify(stL.lastProgress && stL.lastProgress.anchor)})`);
+      assert(stL.lastProgress.chapterTitle === titles[1], `章 1 进度标题应为第二章(实际 ${stL.lastProgress.chapterTitle})`);
+      await readerOpen(t, { ...options, startChapter: 1, anchor: saved });
+      const stR = await readerState(t);
+      assert(stR.anchor !== null && stR.anchor.chapterIndex === 1
+        && stR.anchor.paragraphIndex === saved.paragraphIndex
+        && stR.anchor.charOffset === saved.charOffset,
+        `重载恢复锚点应精确相等(期望 ${JSON.stringify(saved)},实际 ${JSON.stringify(stR.anchor)})`);
+      assert(stR.anchorViewportY !== null && Math.abs(stR.anchorViewportY) <= 1.5,
+        `恢复后锚点应在视口顶部(实际 anchorViewportY=${stR.anchorViewportY})`);
+      assert(stR.lastProgress !== null && stR.lastProgress.chapterTitle === titles[1],
+        `重载后进度标题应为第二章(实际 ${stR.lastProgress && stR.lastProgress.chapterTitle})`);
+
+      // 4) 点按九宫格切章:回到初始打开(章 0);点右上(zone2→码 3)切章 1,点右中(zone5→码 4)回章 0。
+      await readerOpen(t, options);
+      const box2 = await t.page.evaluate(() => {
+        const r = document.querySelector('#reader-host canvas').getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      });
+      const zoneAt2 = (fx, fy) => ({ x: box2.x + box2.w * fx, y: box2.y + box2.h * fy });
+      let p = zoneAt2(0.9, 0.1);
+      await t.page.mouse.click(p.x, p.y);
+      await t.page.waitForFunction(() => {
+        const s = window.__READER__.state();
+        return s.lastTapAction === 3 && s.start === 1 && s.anchor !== null && s.anchor.chapterIndex === 1;
+      }, null, { timeout: 5000 });
+      let stT = await readerState(t);
+      assert(stT.lastTapAction === 3, `右上点按应记录码 3(实际 ${stT.lastTapAction})`);
+      assert(stT.end === 1, `切章后窗口应只含章 1(实际 start=${stT.start},end=${stT.end})`);
+      assert(Math.abs(stT.scrollTop) <= 1, `切章后应回章首(实际 scrollTop=${stT.scrollTop})`);
+      assert(stT.lastProgress !== null && stT.lastProgress.anchor.chapterIndex === 1,
+        `切章后进度应更新为章 1(实际 ${JSON.stringify(stT.lastProgress && stT.lastProgress.anchor)})`);
+      p = zoneAt2(0.9, 0.5);
+      await t.page.mouse.click(p.x, p.y);
+      await t.page.waitForFunction(() => {
+        const s = window.__READER__.state();
+        return s.lastTapAction === 4 && s.start === 0 && s.anchor !== null && s.anchor.chapterIndex === 0;
+      }, null, { timeout: 5000 });
+      stT = await readerState(t);
+      assert(stT.lastTapAction === 4, `左中点按应记录码 4(实际 ${stT.lastTapAction})`);
+      assert(stT.end === 0 && Math.abs(stT.scrollTop) <= 1, `返回章 0 后窗口/位置应复位(实际 end=${stT.end},scrollTop=${stT.scrollTop})`);
+      assert(stT.lastProgress !== null && stT.lastProgress.anchor.chapterIndex === 0 && stT.lastProgress.chapterTitle === titles[0],
+        `返回后进度应回章 0(实际 ${JSON.stringify(stT.lastProgress)})`);
+
+      // 5) 程序化 API + 失败不破坏状态:openChapter(2) 成功;openChapter(99) 返回 false 且状态不变;
+      //    重开只给章 0/2 内容 → openChapter(1) 返回 false 且状态不变。
+      const okOpen = await t.page.evaluate(() => window.__READER__.openChapter(2));
+      assert(okOpen === true, `openChapter(2) 应成功(实际 ${okOpen})`);
+      await t.page.evaluate(() => window.__READER__.flush());
+      const stP = await readerState(t);
+      assert(stP.anchor !== null && stP.anchor.chapterIndex === 2 && stP.start === 2 && stP.end === 2,
+        `openChapter(2) 后应在章 2(实际 anchor=${JSON.stringify(stP.anchor)},start=${stP.start},end=${stP.end})`);
+      assert(Math.abs(stP.scrollTop) <= 1, `openChapter(2) 后应回章首(实际 scrollTop=${stP.scrollTop})`);
+      const coreOf = (s) => JSON.stringify({
+        chapterIndexes: s.chapterIndexes, start: s.start, end: s.end, anchor: s.anchor,
+        paragraphWindow: s.paragraphWindow, scrollTop: s.scrollTop,
+      });
+      const beforeFail = coreOf(stP);
+      const fail99 = await t.page.evaluate(() => window.__READER__.openChapter(99));
+      await t.page.evaluate(() => window.__READER__.flush());
+      const stF = await readerState(t);
+      assert(fail99 === false, `openChapter(99) 应返回 false(实际 ${fail99})`);
+      assert(coreOf(stF) === beforeFail, `失败切换不应改变状态(前 ${beforeFail} 后 ${coreOf(stF)})`);
+      await readerOpen(t, { ...options, chapters: [chapters[0], chapters[2]] });
+      const stM = await readerState(t);
+      const beforeMiss = coreOf(stM);
+      const failMiss = await t.page.evaluate(() => window.__READER__.openChapter(1));
+      await t.page.evaluate(() => window.__READER__.flush());
+      const stM2 = await readerState(t);
+      assert(failMiss === false, `缺失内容章切换应返回 false(实际 ${failMiss})`);
+      assert(coreOf(stM2) === beforeMiss, `缺失内容章失败切换不应改变状态(前 ${beforeMiss} 后 ${coreOf(stM2)})`);
+
+      t.log('进度验收通过:打开/滚动/重载恢复进度回调、长章扩窗锚点恢复、九宫格 3/4 切章、程序化 openChapter 与失败保持全部符合预期');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

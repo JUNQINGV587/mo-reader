@@ -5,7 +5,7 @@
 import { createRenderer } from './index'
 import type { SharedRenderer } from './index'
 import { ReaderScene } from './reader-scene'
-import type { ReaderSceneOptions, ReaderSettings } from './reader-scene'
+import type { ReaderSceneOptions, ReaderReadingProgress, ReaderSettings } from './reader-scene'
 import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-session'
 import type { AutoScrollPauseReason } from '../../core/reader/auto-scroll'
 
@@ -48,6 +48,10 @@ interface ReaderStateView {
   lastTapAction: number | null
   /** #200b2 累计点按次数(open 重置)。 */
   tapActionCount: number
+  /** #200b3 最近一次阅读进度回调载荷;从未回调为 null。 */
+  lastProgress: ReaderReadingProgress | null
+  /** #200b3 累计阅读进度回调次数(open 重置)。 */
+  progressCount: number
 }
 
 const hostNode = document.getElementById('reader-host')
@@ -60,6 +64,9 @@ let openError: string | null = null
 /** #200b2 点按测试缝状态:最近动作码与累计次数;每次 open 重置。 */
 let lastTapAction: number | null = null
 let tapActionCount = 0
+/** #200b3 阅读进度测试缝状态:最近载荷与累计次数;每次 open 重置(去重在 ReaderScene 内)。 */
+let lastProgress: ReaderReadingProgress | null = null
+let progressCount = 0
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -96,6 +103,8 @@ function emptyState(rs: { webgl2: boolean; status: string } | null): ReaderState
     tapZones: [],
     lastTapAction: null,
     tapActionCount: 0,
+    lastProgress: null,
+    progressCount: 0,
   }
 }
 
@@ -110,6 +119,8 @@ async function open(options: ReaderOpenOptions): Promise<void> {
   openError = null
   lastTapAction = null
   tapActionCount = 0
+  lastProgress = null
+  progressCount = 0
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const initialChapter = chapterMap.get(options.startChapter) ?? null
@@ -129,13 +140,28 @@ async function open(options: ReaderOpenOptions): Promise<void> {
     pinyinMap: options.pinyinMap ?? null,
     settings: options.settings,
     tapZones: options.tapZones,
-    // #200b2 点按动作分发:1/2 转调整屏翻页;其余(含 -1)只记录。
+    // #200b2 点按动作分发:1/2 转调整屏翻页;3/4 按阅读顺序切上/下一章(无则只记录);其余(含 -1)只记录。
     // 闭包引用模块级 scene 变量,用户点按必然发生在 scene 赋值之后。
     onTapAction: (code: number) => {
       lastTapAction = code
       tapActionCount++
       if (code === 1) scene?.nextScreen()
       else if (code === 2) scene?.previousScreen()
+      else if (code === 3 || code === 4) {
+        // #200b3:按当前锚点所在章在 order 里的位置取上/下一章;无下一/上一章时不动。
+        const s = scene
+        if (!s) return
+        const anchor = s.currentAnchor()
+        const cur = anchor ? anchor.chapterIndex : options.startChapter
+        const pos = options.order.indexOf(cur)
+        const target = code === 3 ? options.order[pos + 1] : options.order[pos - 1]
+        if (target !== undefined) void s.openChapter(target).then(() => s.flush())
+      }
+    },
+    // #200b3 阅读进度回调:记录最近载荷与累计次数(去重由 ReaderScene 完成)。
+    onReadingProgress: (progress: ReaderReadingProgress) => {
+      lastProgress = progress
+      progressCount++
     },
   }
   scene = new ReaderScene(sceneOptions)
@@ -161,7 +187,7 @@ function state(): ReaderStateView {
   const rs = renderer ? renderer.state() : null
   if (!rs) return emptyState(null)
   if (!rs.webgl2 || !scene) return emptyState(rs)
-  return { ...scene.statePublic(), webgl2: rs.webgl2, status: rs.status, lastTapAction, tapActionCount }
+  return { ...scene.statePublic(), webgl2: rs.webgl2, status: rs.status, lastTapAction, tapActionCount, lastProgress, progressCount }
 }
 
 /** 全画布墨迹统计(整缓冲 readPixels,与文字场景同口径):非纸色像素计数。 */
@@ -249,6 +275,22 @@ async function flush(): Promise<void> {
   await scene.flush()
 }
 
+// ---------- #200b3 章节切换与进度测试缝 ----------
+
+/** 按阅读顺序打开目标章;失败(章不存在/加载失败/被更新调用取代)返回 false。 */
+async function openChapter(index: number, anchor?: ParagraphAnchor | null): Promise<boolean> {
+  const s = scene
+  if (!s) return false
+  const ok = await s.openChapter(index, anchor ?? null)
+  await s.flush()
+  return ok
+}
+
+/** 同步取当前视口锚点(副本);无场景返回 null。 */
+function currentAnchor(): ParagraphAnchor | null {
+  return scene ? scene.currentAnchor() : null
+}
+
 // ---------- 自动滚动测试缝(#200b1) ----------
 // 直接转调 ReaderScene 的自动滚动 API;返回 Promise 以便 E2E await。
 
@@ -319,6 +361,8 @@ const api = {
   resumeAutoScroll,
   setAutoScrollSeconds,
   setAutoScrollPause,
+  openChapter,
+  currentAnchor,
   destroy,
 }
 
