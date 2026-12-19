@@ -206,12 +206,17 @@ interface PanelPress {
  * - rev:每次本地修改 +1;保存完成时若 rev 已前进,保留本地值并再排一次保存,
  *   服务端结果只更新 baseline/bookOverridden,不覆盖更新的本地修改;
  * - saveGeneration:还原/重置/切换作用域/关闭时作废已排队但未跑的保存;
+ *   作废路径(switch/close/reload/reset/restore/open)一律复位 saving,
+ *   在飞保存的完成/失败回调按 epoch+generation 作废后静默丢弃,
+ *   不改新作用域状态、不重弹旧作用域错误(#t201b1-fix saving 竞态);
  * - 保存失败:保留乐观 UI,error + failedPatch 进状态;重试重发 failedPatch;
  *   还原 load 当前作用域,丢弃本地未保存修改并清错。
  */
 export class ReaderSettingsPanel {
-  /** 本帧控件/状态语义 rect(绘制时填充;命中/语义共用)。 */
+  /** 本帧控件/状态语义 rect(绘制时填充并过滤到可见裁剪区;命中/语义/焦点共用)。 */
   readonly rects = new Map<string, SemanticRect>()
+  /** #t201b1-fix:已绘制控件的内容空间行范围(可见过滤前;Tab 焦点滚动定位用)。 */
+  private readonly rowBounds = new Map<string, { y0: number; y1: number }>()
 
   private readonly deps: ReaderSettingsPanelDeps
   private readonly store: ReaderSettingsStore
@@ -280,6 +285,9 @@ export class ReaderSettingsPanel {
     this.scrollTop = 0
     this.error = null
     this.failedPatch = null
+    // #t201b1-fix: open 只在关闭态可达(resetRuntime 已复位 saving);显式复位,
+    // 保证「任何作废路径后 state.saving 反映当前真实保存」。
+    this.saving = false
     this.focusId = this.firstFocusable()
     this.enqueueLoad()
     this.deps.onStateChange()
@@ -311,6 +319,7 @@ export class ReaderSettingsPanel {
     this.scrollTop = 0
     this.maxScroll = 0
     this.rects.clear()
+    this.rowBounds.clear()
     this.dialogRect = null
   }
 
@@ -395,7 +404,9 @@ export class ReaderSettingsPanel {
     this.deps.onStateChange()
     try {
       const result = await this.store.save(this.scope, patch)
-      if (epoch !== this.epoch) return
+      // #t201b1-fix saving 竞态:epoch/saveGeneration 作废后静默丢弃完成回调——
+      // 不改新作用域状态、不重弹旧作用域错误;作废路径已复位 saving,此处不留残余。
+      if (epoch !== this.epoch || gen !== this.saveGeneration) return
       this.baseline = result.settings
       this.bookOverridden = result.bookOverridden
       if (this.rev === capturedRev) {
@@ -410,7 +421,7 @@ export class ReaderSettingsPanel {
       this.failedPatch = null
       this.saving = false
     } catch (e) {
-      if (epoch !== this.epoch) return
+      if (epoch !== this.epoch || gen !== this.saveGeneration) return
       this.saving = false
       this.error = errorMessage(e)
       this.failedPatch = patch
@@ -432,7 +443,8 @@ export class ReaderSettingsPanel {
       if (epoch !== this.epoch || gen !== this.saveGeneration) return
       try {
         const result = await this.store.save(this.scope, patch)
-        if (epoch !== this.epoch) return
+        // #t201b1-fix saving 竞态:重试在飞期间被作废同样静默丢弃。
+        if (epoch !== this.epoch || gen !== this.saveGeneration) return
         this.baseline = result.settings
         this.bookOverridden = result.bookOverridden
         if (this.rev === capturedRev) {
@@ -445,7 +457,7 @@ export class ReaderSettingsPanel {
         this.failedPatch = null
         this.saving = false
       } catch (e) {
-        if (epoch !== this.epoch) return
+        if (epoch !== this.epoch || gen !== this.saveGeneration) return
         this.saving = false
         this.error = errorMessage(e)
       } finally {
@@ -458,6 +470,7 @@ export class ReaderSettingsPanel {
   private reloadScope(): void {
     this.saveGeneration++
     this.saveQueued = false
+    this.saving = false // #t201b1-fix: 作废在飞/排队保存后, saving 复位。
     this.error = null
     this.failedPatch = null
     this.enqueueLoad()
@@ -467,6 +480,7 @@ export class ReaderSettingsPanel {
   private resetLayout(): void {
     this.saveGeneration++
     this.saveQueued = false
+    this.saving = false // #t201b1-fix: 作废在飞/排队保存后, saving 复位。
     this.loading = true
     const epoch = this.epoch
     this.deps.onStateChange()
@@ -478,6 +492,7 @@ export class ReaderSettingsPanel {
     if (!this.bookId || this.scope !== 'book') return
     this.saveGeneration++
     this.saveQueued = false
+    this.saving = false // #t201b1-fix: 作废在飞/排队保存后, saving 复位。
     this.loading = true
     const epoch = this.epoch
     this.deps.onStateChange()
@@ -513,6 +528,9 @@ export class ReaderSettingsPanel {
     this.epoch++
     this.saveGeneration++
     this.saveQueued = false
+    // #t201b1-fix saving 竞态:切换作用域即作废旧作用域在飞保存——必须同时复位
+    // saving,否则旧保存完成回调按 epoch 丢弃后 saving 永久卡 true。
+    this.saving = false
     this.error = null
     this.failedPatch = null
     this.scrollTop = 0
@@ -618,10 +636,12 @@ export class ReaderSettingsPanel {
     }
   }
 
-  /** 首帧尚未绘制(rects 为空)时按静态顺序给初始焦点;之后以实际注册为准。 */
+  /** #t201b1-fix: 可聚焦全集 = 已绘制控件(rowBounds)去掉禁用项——含已滚出可见区的
+   *  控件(Tab 会先把它滚回可见区再聚焦);retry/reload 仅错误条绘制时存在。
+   *  首帧尚未绘制(rowBounds 为空)时回落静态顺序。 */
   private focusableIds(): string[] {
-    const present = (id: string): boolean => (this.rects.size === 0 ? true : this.rects.has(id))
-    return FOCUS_ORDER.filter((id) => present(id) && !this.isDisabled(id))
+    if (this.rowBounds.size === 0) return FOCUS_ORDER.filter((id) => !this.isDisabled(id))
+    return FOCUS_ORDER.filter((id) => this.rowBounds.has(id) && !this.isDisabled(id))
   }
 
   private firstFocusable(): string | null {
@@ -634,8 +654,24 @@ export class ReaderSettingsPanel {
     if (list.length === 0) return
     const idx = this.focusId !== null ? list.indexOf(this.focusId) : -1
     const next = dir > 0 ? (idx + 1) % list.length : idx <= 0 ? list.length - 1 : idx - 1
-    this.focusId = list[next]
+    const id = list[next]
+    // #t201b1-fix: 下一焦点控件不在可见区时先滚动使其完整进入可见窗口,
+    // 下一帧 draw 按新 scrollTop 过滤语义——Tab 后恒恰有一个 focused 节点。
+    this.scrollIntoView(id)
+    this.focusId = id
     this.deps.onStateChange()
+  }
+
+  /** 把控件的内容空间行范围滚进可见窗口 [scrollTop, scrollTop+panelH](#t201b1-fix)。 */
+  private scrollIntoView(id: string): void {
+    const b = this.rowBounds.get(id)
+    const dlg = this.dialogRect
+    if (!b || !dlg || this.maxScroll <= 0) return
+    let st = this.scrollTop
+    if (b.y0 < st) st = b.y0
+    else if (b.y1 > st + dlg.height) st = b.y1 - dlg.height
+    st = this.clampScroll(st)
+    if (st !== this.scrollTop) this.scrollTop = st
   }
 
   activateFocused(): void {
@@ -730,6 +766,7 @@ export class ReaderSettingsPanel {
   /** 每帧:scrim → 圆角面板 → 内容列(裁剪);同时填充 rects 供命中/语义。 */
   draw(env: SceneEnv, tokens: UiTokens, text: UiTextRenderer | null): void {
     this.rects.clear()
+    this.rowBounds.clear()
     this.dialogRect = null
     if (!this.openFlag) return
     const t = tokens
@@ -779,6 +816,9 @@ export class ReaderSettingsPanel {
       const closeX = cx + cw - BTN
       const closeY = top + (HEADER_H - BTN) / 2
       const closeRect = { x: closeX, y: closeY, width: BTN, height: BTN }
+      // #t201b1-fix:关闭按钮几何注册进 rects——语义/命中/焦点与绘制共用同一份
+      // 裁剪后几何(此前未注册,nodes 的 bounds 恒 undefined)。
+      this.rects.set('settings-close', closeRect)
       this.drawRectBg(env, 'settings-close', closeRect, t)
       const icx = closeX + BTN / 2
       const icy = closeY + BTN / 2
@@ -891,6 +931,31 @@ export class ReaderSettingsPanel {
     }
 
     env.draw.popClip()
+
+    // #t201b1-fix 滚动可见性与命中:先记录全部已绘制控件的内容空间行范围
+    // (供 Tab 焦点滚动),再把 rects 过滤为「完整落在 dialogRect 内」——滚出
+    // 可见裁剪区的控件(负坐标或超出)不再参与命中/语义/焦点注册,焦点、绘制、
+    // 语义 rect、命中四处因此共用同一份裁剪后几何(都来自 this.rects)。
+    for (const [id, rect] of this.rects) {
+      const y0 = rect.y - py + this.scrollTop
+      this.rowBounds.set(id, { y0, y1: y0 + rect.height })
+    }
+    const dlg = this.dialogRect
+    for (const id of Array.from(this.rects.keys())) {
+      const rect = this.rects.get(id)
+      if (!rect || !this.rectInsideDialog(rect, dlg)) this.rects.delete(id)
+    }
+  }
+
+  /** #t201b1-fix: rect 完整落在 dialogRect 内(含边界)才算可见。 */
+  private rectInsideDialog(rect: SemanticRect, dlg: SemanticRect | null): boolean {
+    if (!dlg) return false
+    return (
+      rect.x >= dlg.x &&
+      rect.y >= dlg.y &&
+      rect.x + rect.width <= dlg.x + dlg.width &&
+      rect.y + rect.height <= dlg.y + dlg.height
+    )
   }
 
   /** 一行步进控件:减号 | 状态值 | 加号。返回下一行内容 y。 */
@@ -963,6 +1028,11 @@ export class ReaderSettingsPanel {
     if (!this.openFlag || !this.dialogRect) return nodes
     const r = (id: string): SemanticRect | undefined => this.rects.get(id)
     const st = (id: string): { focused: boolean } => ({ focused: this.focusId === id })
+    // #t201b1-fix: rect 不在可见裁剪区内的控件/状态行(draw 已过滤掉)不注册——
+    // 不出现负坐标或超出 dialogRect 的语义节点。
+    const add = (node: SemanticNode): void => {
+      if (node.bounds !== undefined) nodes.push(node)
+    }
     nodes.push({
       id: 'settings-dialog',
       role: 'dialog',
@@ -970,16 +1040,16 @@ export class ReaderSettingsPanel {
       bounds: this.dialogRect,
       states: { modal: true },
     })
-    nodes.push({ id: 'settings-title', role: 'heading', name: '阅读设置', bounds: r('settings-title') })
-    nodes.push({ id: 'settings-close', role: 'button', name: '关闭', bounds: r('settings-close'), states: st('settings-close') })
-    nodes.push({
+    add({ id: 'settings-title', role: 'heading', name: '阅读设置', bounds: r('settings-title') })
+    add({ id: 'settings-close', role: 'button', name: '关闭', bounds: r('settings-close'), states: st('settings-close') })
+    add({
       id: 'settings-scope-global',
       role: 'tab',
       name: '全局',
       bounds: r('settings-scope-global'),
       states: { ...st('settings-scope-global'), selected: this.scope === 'global' },
     })
-    nodes.push({
+    add({
       id: 'settings-scope-book',
       role: 'tab',
       name: '本书',
@@ -987,18 +1057,18 @@ export class ReaderSettingsPanel {
       states: { ...st('settings-scope-book'), selected: this.scope === 'book', disabled: !this.bookId },
     })
     if (this.scope === 'book') {
-      nodes.push({
+      add({
         id: 'settings-book-status',
         role: 'status',
         name: this.bookOverridden ? '本书已自定义' : '本书跟随全局设置',
         bounds: r('settings-book-status'),
       })
       if (this.bookOverridden) {
-        nodes.push({ id: 'settings-restore-global', role: 'button', name: '恢复全局', bounds: r('settings-restore-global'), states: st('settings-restore-global') })
+        add({ id: 'settings-restore-global', role: 'button', name: '恢复全局', bounds: r('settings-restore-global'), states: st('settings-restore-global') })
       }
     }
     for (const preset of READER_PRESETS) {
-      nodes.push({
+      add({
         id: `settings-preset-${preset.key}`,
         role: 'button',
         name: preset.name,
@@ -1006,63 +1076,63 @@ export class ReaderSettingsPanel {
         states: st(`settings-preset-${preset.key}`),
       })
     }
-    nodes.push({ id: 'settings-font-size-value', role: 'status', name: `字号 ${this.settings.fontSize}`, bounds: r('settings-font-size-value') })
-    nodes.push({
+    add({ id: 'settings-font-size-value', role: 'status', name: `字号 ${this.settings.fontSize}`, bounds: r('settings-font-size-value') })
+    add({
       id: 'settings-font-size-minus',
       role: 'button',
       name: '字号减小',
       bounds: r('settings-font-size-minus'),
       states: { ...st('settings-font-size-minus'), disabled: this.isDisabled('settings-font-size-minus') },
     })
-    nodes.push({
+    add({
       id: 'settings-font-size-plus',
       role: 'button',
       name: '字号增大',
       bounds: r('settings-font-size-plus'),
       states: { ...st('settings-font-size-plus'), disabled: this.isDisabled('settings-font-size-plus') },
     })
-    nodes.push({ id: 'settings-line-spacing-value', role: 'status', name: `行距 ${this.settings.lineSpacing.toFixed(1)}`, bounds: r('settings-line-spacing-value') })
-    nodes.push({
+    add({ id: 'settings-line-spacing-value', role: 'status', name: `行距 ${this.settings.lineSpacing.toFixed(1)}`, bounds: r('settings-line-spacing-value') })
+    add({
       id: 'settings-line-spacing-minus',
       role: 'button',
       name: '行距减小',
       bounds: r('settings-line-spacing-minus'),
       states: { ...st('settings-line-spacing-minus'), disabled: this.isDisabled('settings-line-spacing-minus') },
     })
-    nodes.push({
+    add({
       id: 'settings-line-spacing-plus',
       role: 'button',
       name: '行距增大',
       bounds: r('settings-line-spacing-plus'),
       states: { ...st('settings-line-spacing-plus'), disabled: this.isDisabled('settings-line-spacing-plus') },
     })
-    nodes.push({ id: 'settings-paragraph-spacing-value', role: 'status', name: `段间距 ${this.settings.paragraphSpacing}`, bounds: r('settings-paragraph-spacing-value') })
-    nodes.push({
+    add({ id: 'settings-paragraph-spacing-value', role: 'status', name: `段间距 ${this.settings.paragraphSpacing}`, bounds: r('settings-paragraph-spacing-value') })
+    add({
       id: 'settings-paragraph-spacing-minus',
       role: 'button',
       name: '段间距减小',
       bounds: r('settings-paragraph-spacing-minus'),
       states: { ...st('settings-paragraph-spacing-minus'), disabled: this.isDisabled('settings-paragraph-spacing-minus') },
     })
-    nodes.push({
+    add({
       id: 'settings-paragraph-spacing-plus',
       role: 'button',
       name: '段间距增大',
       bounds: r('settings-paragraph-spacing-plus'),
       states: { ...st('settings-paragraph-spacing-plus'), disabled: this.isDisabled('settings-paragraph-spacing-plus') },
     })
-    nodes.push({
+    add({
       id: 'settings-indent-toggle',
       role: 'button',
       name: '首行缩进',
       bounds: r('settings-indent-toggle'),
       states: { ...st('settings-indent-toggle'), checked: this.settings.indent > 0 },
     })
-    nodes.push({ id: 'settings-reset-layout', role: 'button', name: '恢复本节默认', bounds: r('settings-reset-layout'), states: st('settings-reset-layout') })
+    add({ id: 'settings-reset-layout', role: 'button', name: '恢复本节默认', bounds: r('settings-reset-layout'), states: st('settings-reset-layout') })
     if (this.error !== null) {
-      nodes.push({ id: 'settings-error', role: 'alert', name: this.error, bounds: r('settings-error'), states: { error: true } })
-      nodes.push({ id: 'settings-retry', role: 'button', name: '重试', bounds: r('settings-retry'), states: st('settings-retry') })
-      nodes.push({ id: 'settings-reload', role: 'button', name: '还原', bounds: r('settings-reload'), states: st('settings-reload') })
+      add({ id: 'settings-error', role: 'alert', name: this.error, bounds: r('settings-error'), states: { error: true } })
+      add({ id: 'settings-retry', role: 'button', name: '重试', bounds: r('settings-retry'), states: st('settings-retry') })
+      add({ id: 'settings-reload', role: 'button', name: '还原', bounds: r('settings-reload'), states: st('settings-reload') })
     }
     return nodes
   }

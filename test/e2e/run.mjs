@@ -3781,6 +3781,83 @@ const CASES = [
       const focusedNodes = ns.filter((n) => n.focused === 'true');
       assert(focusedNodes.length === 1 && focusedNodes[0].id.startsWith('settings-'), `应恰有一个聚焦的 settings-* 节点(实际 ${JSON.stringify(focusedNodes.map((n) => n.id))})`);
       t.log('设置面板布局/语义断言 OK(仅 settings-*、矩形在面板与画布内、≥44、聚焦唯一)');
+      // #t201b1-fix 小视口滚动:900×500 下 book 作用域是唯一可滚作用域(contentH 524 > panelH 476,
+      // maxScroll=48;global contentH 472 不可滚)。滚出裁剪区的控件不得出现在语义表/参与命中;
+      // dialogRect 下方仍属画布的遮罩点必须按遮罩关闭,绝不能被半隐藏的控件(如 settings-reset-layout
+      // 屏矩形 [484,528])截获触发。
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false;
+      });
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(900, 500));
+      // 等语义重建:滚出可见区的尾部控件从语义表消失。
+      await t.page.waitForFunction(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const ids = sd && sd.container ? sd.container.nodes.map((n) => n.id) : [];
+        return !ids.includes('settings-reset-layout');
+      }, null, { timeout: 10000, polling: 250 });
+      const nsSm = await nodes();
+      const dlgSm = nsSm.find((n) => n.id === 'settings-dialog');
+      assert(dlgSm, 'settings-dialog 应存在');
+      for (const n of nsSm) {
+        if (n.id === 'settings-dialog') continue;
+        if (n.left === null || n.top === null || n.width === null || n.height === null) continue;
+        assert(n.left >= dlgSm.left && n.top >= dlgSm.top && n.left + n.width <= dlgSm.left + dlgSm.width && n.top + n.height <= dlgSm.top + dlgSm.height, `${n.id} 矩形应落在面板内(900×500 book,滚动前)`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= 900 && n.top + n.height <= 500, `${n.id} 矩形应在画布内且非负(900×500)`);
+        assert(n.height >= 44, `${n.id} 高度应 ≥44(实际 ${n.height})`);
+      }
+      t.log('#t201b1-fix 小视口 900×500 book 作用域:滚动前尾部控件 settings-reset-layout 不在语义表、可见节点均在面板/画布内且 ≥44 OK');
+      // 面板中心滚轮向下:scrollTop 0 → 48(maxScroll),尾部控件出现、顶部关闭按钮消失。
+      await t.page.mouse.move(450, 250);
+      await t.page.mouse.wheel(0, 200);
+      await t.page.waitForFunction(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const ids = sd && sd.container ? sd.container.nodes.map((n) => n.id) : [];
+        return ids.includes('settings-reset-layout') && !ids.includes('settings-close');
+      }, null, { timeout: 10000, polling: 250 });
+      const nsSm2 = await nodes();
+      const dlgSm2 = nsSm2.find((n) => n.id === 'settings-dialog');
+      assert(dlgSm2 && nsSm2.some((n) => n.id === 'settings-reset-layout') && !nsSm2.some((n) => n.id === 'settings-close'), '向下滚动后 settings-reset-layout 应出现、settings-close 应滚出可见区消失');
+      for (const n of nsSm2) {
+        if (n.id === 'settings-dialog') continue;
+        if (n.left === null || n.top === null || n.width === null || n.height === null) continue;
+        assert(n.top >= dlgSm2.top && n.top + n.height <= dlgSm2.top + dlgSm2.height, `${n.id} 滚动后矩形应落在面板内(实际 top=${n.top},面板 [${dlgSm2.top},${dlgSm2.top + dlgSm2.height}])`);
+        assert(n.height >= 44, `${n.id} 滚动后高度应 ≥44(实际 ${n.height})`);
+      }
+      t.log('#t201b1-fix 滚轮滚动:settings-reset-layout 出现且落回面板内、settings-close 从语义表过滤、可见节点仍 ≥44 OK');
+      // 滚轮回顶:头部回来,尾部控件再次离开语义表。
+      await t.page.mouse.wheel(0, -200);
+      await t.page.waitForFunction(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const ids = sd && sd.container ? sd.container.nodes.map((n) => n.id) : [];
+        return ids.includes('settings-close') && !ids.includes('settings-reset-layout');
+      }, null, { timeout: 10000, polling: 250 });
+      // dialogRect 下方仍属画布的遮罩点:必须按遮罩关闭(buggy 实现会被半裁剪的 reset 屏矩形截获)。
+      const fsBeforeMask = (await st()).settings.fontSize;
+      await t.page.mouse.click(450, 494);
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await shellWaitNode(t, 'settings-dialog', false);
+      assert((await st()).settings.fontSize === fsBeforeMask, `遮罩点击不应触发隐藏控件:fontSize 应保持 ${fsBeforeMask}`);
+      t.log('#t201b1-fix dialogRect 下方遮罩点(仍在画布内)点击 → 按遮罩关闭、隐藏控件未被截获、设置值未变 OK');
+      // 恢复宿主尺寸并重开面板(chrome 可见性容错),切回全局作用域,继续原有流程。
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      if ((await shellState(t)).chromeVisible !== true) {
+        await t.page.mouse.click(640, 400);
+        await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      }
+      await shellWaitNode(t, 'shell-settings');
+      await shellClickNode(t, 'shell-settings');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return !!s && s.open === true && s.loading === false;
+      });
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false && s.fontSize === 17;
+      });
+      t.log('#t201b1-fix 恢复 1280×800 重开面板、切回全局(fontSize 17),原有流程继续 OK');
       // 全局作用域:字号 +1 → 18,正文重排(contentHeight 变化),值节点同步。
       const ch0 = (await st()).reader.contentHeight;
       await shellClickNode(t, 'settings-font-size-plus');
@@ -3843,6 +3920,46 @@ const CASES = [
       await shellWaitNode(t, 'settings-restore-global', false);
       await waitNodeName('settings-book-status', '本书跟随全局设置');
       t.log('本书作用域:覆盖/恢复全局 OK');
+      // #t201b1-fix 恢复本节默认:book 作用域制造字号覆盖(23),切全局记下全局值(24);
+      // 切回 book 点 settings-reset-layout → 本书恢复跟随全局、覆盖清除、恢复全局按钮消失、
+      // 状态行回「本书跟随全局设置」;再切全局确认全局值未被重置/污染。fake 契约:
+      // resetSettingsGroup 带 bookId 只删本书覆盖,全局层完全不变(reader-shell-smoke 已对齐 service.ts:4005)。
+      await shellClickNode(t, 'settings-font-size-minus');
+      await waitFontSize(23);
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.bookOverridden === true && s.loading === false && s.saving === false;
+      });
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      await waitFontSize(24); // 记录全局字号(覆盖保存不影响全局)
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false;
+      });
+      await waitFontSize(23);
+      assert((await st()).settings.bookOverridden === true, '重置前本书覆盖应为 true');
+      await shellWaitNode(t, 'settings-restore-global');
+      await shellClickNode(t, 'settings-reset-layout');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.fontSize === 24 && s.bookOverridden === false && s.loading === false && s.saving === false;
+      });
+      await shellWaitNode(t, 'settings-restore-global', false);
+      await waitNodeName('settings-book-status', '本书跟随全局设置');
+      t.log('#t201b1-fix 恢复本节默认:book 覆盖(23)→reset-layout→跟随全局(24)、覆盖清除、恢复全局按钮/状态行复位 OK');
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      await waitFontSize(24); // 全局未被 book 重置污染
+      await waitSettled();
+      t.log('#t201b1-fix 重置后切回全局:全局字号仍 24(未被重置/污染)、保存落定 OK');
       // 保存失败:注入下一次 saveSettings 失败 → 错误条 + 重试/还原;本地乐观值保留。
       await shellClickNode(t, 'settings-scope-global');
       await waitSettings(() => {
@@ -3927,6 +4044,41 @@ const CASES = [
       });
       await waitFontSize(23);
       t.log('重开:全局 25 / 本书 23 持久化 OK');
+      // #t201b1-fix saving 竞态:setSettingsDelayNext('saveSettings',1200) 后点字号加,
+      // saving===true 期间立即切 book——旧作用域在飞保存的完成回调必须被静默丢弃:
+      // saving 不得永久 true、error 不得被污染、book 显示自身覆盖值(非在飞全局保存值);
+      // 延迟保存落盘后切回全局应见新值 26。
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      await waitFontSize(25);
+      await t.page.evaluate(() => window.__SHELL__.setSettingsDelayNext('saveSettings', 1200));
+      await shellClickNode(t, 'settings-font-size-plus');
+      await waitSettings(() => window.__SHELL__.state().settings.saving === true);
+      await shellClickNode(t, 'settings-scope-book');
+      // book load 排在延迟保存链之后(ioTail 串行,~1250ms),等待上限 15s。
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false && s.saving === false;
+      }, undefined, 15000);
+      const sRace = (await st()).settings;
+      assert(sRace.error === null, `切作用域后 error 应为 null(实际 ${JSON.stringify(sRace.error)})`);
+      assert(sRace.saving === false, '切作用域后 saving 不得永久为 true(旧保存回调应被丢弃)');
+      assert(sRace.fontSize === 23, `book 作用域应显示自身覆盖值 23,而非在飞全局保存值(实际 ${sRace.fontSize})`);
+      assert(sRace.bookOverridden === true, 'book 覆盖仍应为 true');
+      t.log('#t201b1-fix saving 竞态:保存在飞时切作用域,saving 不卡死、error 不污染、book 显示值正确 OK');
+      // 等延迟的全局保存落盘(25→26),再切回全局校验保存确实成功。
+      await t.page.waitForTimeout(1500);
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      await waitFontSize(26);
+      await waitSettled();
+      t.log('#t201b1-fix 在飞全局保存最终落盘:切回全局见 26 OK');
       // 键盘:Tab 循环恰一个聚焦且都在面板内;Shift+Tab 反向。
       await t.page.locator('canvas').focus();
       for (let i = 0; i < 5; i++) {
@@ -4041,6 +4193,19 @@ async function runBrowser(browserName, server, runDir) {
 // ---------- 基线对比 ----------
 function deepEqual(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
 
+// #t201b1-fix 确定性日期基线:语义快照里的动态日期「X 月 Y 日 · 周Z」(boot-shelf/nav-pages
+// 的书棚日期)掩成固定占位 <DATE>,其余正文不变。只在基线比较/写入层使用;用例断言与
+// 本次运行的原始 snapshot 仍是真实文本。旧 41 条基线 JSON 不改,比较时双方归一。
+function normalizeSnapshotBody(body) {
+  return String(body).replace(/\d+ 月 \d+ 日 · 周./g, '<DATE>');
+}
+function normalizeCaseBody(c) {
+  if (c && c.snapshot && typeof c.snapshot.body === 'string') {
+    return { ...c, snapshot: { ...c.snapshot, body: normalizeSnapshotBody(c.snapshot.body) } };
+  }
+  return c;
+}
+
 // #199b:--update 增量追加写基线。基线里已存在的用例条目原样保留(本次耗时/快照不
 // 覆盖旧条目),只把基线里不存在的新用例条目追加到 cases 末尾;screenshots/ 只复制
 // 基线里不存在的新截图文件,已存在的旧截图不删除、不覆盖。因此全量 --update 命令可
@@ -4057,7 +4222,8 @@ async function writeBaseline(browserName, result, runDir) {
     try { base = JSON.parse(await readFile(resultsPath, 'utf8')); } catch { base = null; }
     if (base && Array.isArray(base.cases)) {
       const have = new Set(base.cases.map((c) => c.name));
-      const added = result.cases.filter((c) => !have.has(c.name));
+      // #t201b1-fix:新追加条目保存归一后的 body(日期掩码),后续跨日比较稳定。
+      const added = result.cases.filter((c) => !have.has(c.name)).map(normalizeCaseBody);
       out = { ...base, cases: [...base.cases, ...added] };
     }
   }
@@ -4092,6 +4258,8 @@ async function compareBaseline(browserName, result) {
     if (!b) { diffs.push(`${c.name}: 基线中没有此用例`); continue; }
     if (b.status !== c.status) diffs.push(`${c.name}: 状态 ${b.status} → ${c.status}${c.detail ? ' | ' + c.detail : ''}`);
     else if (c.status === 'pass' && b.snapshot && c.snapshot && !deepEqual(b.snapshot.body, c.snapshot.body)) {
+      // #t201b1-fix:比较前先对双方 body 归一(日期掩码),跨日不再漂移。
+      if (deepEqual(normalizeSnapshotBody(b.snapshot.body), normalizeSnapshotBody(c.snapshot.body))) continue;
       // 漂移要可诊断:给出第一处分叉的上下文(前后 60 字),不然只说「漂移」没法查
       const a = String(b.snapshot.body), z = String(c.snapshot.body);
       let i = 0;

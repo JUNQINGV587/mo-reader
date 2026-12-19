@@ -66,6 +66,8 @@ let openError: string | null = null
 const FAKE_GLOBAL_KEY = 'mo-e2e-fake-settings-global'
 const fakeBookKey = (bookId: string): string => `mo-e2e-fake-settings-book-${bookId}`
 let failNextMethod: string | null = null
+/** #t201b1-fix: setSettingsDelayNext 注入的「下一次调用延迟」;命中一次即清除。 */
+let delayNext: { method: string; ms: number } | null = null
 
 function isPlain(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -90,6 +92,13 @@ function fakeWrite(key: string, value: unknown): void {
 
 function fakeSettingsCall(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
   return new Promise((resolve, reject) => {
+    // #t201b1-fix: 延迟注入只作用一次(自动清除);与 setSettingsFailNext 可叠加,
+    // 失败优先——延迟结束后仍按 failNextMethod 走 reject。
+    let delayMs = 16
+    if (delayNext !== null && delayNext.method === method) {
+      delayMs += Math.max(0, delayNext.ms)
+      delayNext = null
+    }
     setTimeout(() => {
       if (failNextMethod === method) {
         failNextMethod = null
@@ -101,7 +110,7 @@ function fakeSettingsCall(method: string, args: Record<string, unknown> = {}): P
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)))
       }
-    }, 16)
+    }, delayMs)
   })
 }
 
@@ -149,14 +158,30 @@ function fakeDispatch(method: string, args: Record<string, unknown>): unknown {
     const group = typeof args.group === 'string' ? args.group : ''
     const groupDef = settingsGroup(group as SettingsGroupKey)
     if (!groupDef) throw new Error(`未知设置分组: ${group}`)
-    const next = { ...normalizeReaderSettings(fakeRead(FAKE_GLOBAL_KEY)), ...defaultGroupSettings(group as SettingsGroupKey) }
-    fakeWrite(FAKE_GLOBAL_KEY, next)
-    if (bookId === null) return { settings: next }
+    const global = normalizeReaderSettings(fakeRead(FAKE_GLOBAL_KEY))
+    // #t201b1-fix: 对齐 src/server/service.ts resetSettingsGroup 的真实契约——
+    // 无 bookId:把全局该 group 恢复默认并写回;
+    // 带 bookId:只从本书覆盖里删该 group 字段,全局层完全不变,
+    // 返回 merge(全局, 剩余本书覆盖)。旧实现误把全局也重置,属假存储偏差。
+    if (bookId === null) {
+      const next = normalizeReaderSettings({ ...global, ...defaultGroupSettings(group as SettingsGroupKey) })
+      fakeWrite(FAKE_GLOBAL_KEY, next)
+      return { settings: next }
+    }
     const overrides = normalizeBookOverrides(fakeRead(fakeBookKey(bookId)))
     for (const field of groupDef.fields) delete (overrides as Record<string, unknown>)[field]
+    if (Object.keys(overrides).length === 0) {
+      try {
+        window.localStorage.removeItem(fakeBookKey(bookId))
+      } catch {
+        // 忽略
+      }
+      return { settings: mergeReaderSettings(global, overrides), bookOverridden: false, bookOverrides: overrides }
+    }
+    fakeWrite(fakeBookKey(bookId), overrides)
     return {
-      settings: mergeReaderSettings(next, overrides),
-      bookOverridden: Object.keys(overrides).length > 0,
+      settings: mergeReaderSettings(global, overrides),
+      bookOverridden: true,
       bookOverrides: overrides,
     }
   }
@@ -355,6 +380,12 @@ function setSettingsFailNext(method: string | null): void {
   failNextMethod = method
 }
 
+/** #t201b1-fix: E2E 注入:让下一次指定设置方法延迟 ms 返回(只一次,自动清除;传 null 清除)。
+ *  用于 saving 竞态验证:延迟在飞期间切作用域,断言旧保存不污染新作用域状态。 */
+function setSettingsDelayNext(method: string | null, ms: number): void {
+  delayNext = method === null ? null : { method, ms: Number.isFinite(ms) ? Number(ms) : 0 }
+}
+
 async function flush(): Promise<void> {
   await shell?.flush()
 }
@@ -396,6 +427,7 @@ const api = {
   setNightActive,
   setUiTheme,
   setSettingsFailNext,
+  setSettingsDelayNext,
   flush,
   openMore,
   closeMore,
