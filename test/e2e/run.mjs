@@ -2925,7 +2925,66 @@ const CASES = [
       assert(failMiss === false, `缺失内容章切换应返回 false(实际 ${failMiss})`);
       assert(coreOf(stM2) === beforeMiss, `缺失内容章失败切换不应改变状态(前 ${beforeMiss} 后 ${coreOf(stM2)})`);
 
-      t.log('进度验收通过:打开/滚动/重载恢复进度回调、长章扩窗锚点恢复、九宫格 3/4 切章、程序化 openChapter 与失败保持全部符合预期');
+      // 6) #200b3 返工回归 openChapter-fail-inflight:失败的章节切换不得作废旧会话在飞加载。
+      //    布置:order [0,1,2,3]、chapters 提供 0/1/3(缺章 2)、maxChapters 4、loadDelayMs 400、startChapter 0。
+      //    先启动自动滚动(60s,计时器在本用例内不会真滚):pausedReasons 仅在控制器 active 时
+      //    有效(addPauseReason 对 !active 是 no-op);这也正是卡片要求验证的状态——自动滚动能
+      //    启动、且不会因 loading 滞留暂停。
+      //    scrollToEnd 发起章 1 在飞加载后立即 openChapter(2)(缺章→false);旧在飞加载必须照常把
+      //    章 1 追加进窗口、phase 不得滞留 loading;随后 scrollToEnd+flush 仍能发起新加载
+      //    (缺章 2 → 进入 failed 态 load-failed),且仍是旧会话(anchor 章不为 2)。
+      await readerOpen(t, {
+        order: [0, 1, 2, 3], startChapter: 0, maxChapters: 4, loadDelayMs: 400,
+        chapters: [
+          { index: 0, title: '甲章', text: mkParas(0, 40) },
+          { index: 1, title: '乙章', text: mkParas(1, 40) },
+          { index: 3, title: '丙章', text: mkParas(3, 40) },
+        ],
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      });
+      const inflight = await t.page.evaluate(async () => {
+        const R = window.__READER__;
+        const brief = () => {
+          const s = R.state();
+          return {
+            chapterIndexes: s.chapterIndexes, start: s.start, end: s.end, anchor: s.anchor,
+            pausedReasons: (s.autoScroll && s.autoScroll.pausedReasons) || [],
+          };
+        };
+        await R.startAutoScroll(60);
+        // 发起章 1 在飞加载(不等它完成),立即 openChapter(2)(缺章→false)。
+        void R.scrollToEnd();
+        const failOpen = await R.openChapter(2);
+        // 等旧加载落定:轮询章 1 进窗,上限 3s(loadDelayMs 仅 400,openChapter 内部 flush 已等过一轮)。
+        const t0 = Date.now();
+        while (Date.now() - t0 < 3000 && !R.state().chapterIndexes.includes(1)) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        await R.flush();
+        const afterFail = brief();
+        // 后续滚动仍能发起新加载:缺章 2 → 进入 failed 态(load-failed),不得永久滞留 loading。
+        await R.scrollToEnd();
+        await R.flush();
+        const afterRetry = brief();
+        await R.stopAutoScroll();
+        return { failOpen, afterFail, afterRetry };
+      });
+      assert(inflight.failOpen === false,
+        `openChapter-fail-inflight:缺章 openChapter(2) 应返回 false(实际 ${inflight.failOpen})`);
+      assert(inflight.afterFail.chapterIndexes.includes(1),
+        `openChapter-fail-inflight:失败切换不得作废旧会话在飞加载,窗口应仍含章 1(实际 ${JSON.stringify(inflight.afterFail)})`);
+      assert(inflight.afterFail.start === 0 && inflight.afterFail.end === 1,
+        `openChapter-fail-inflight:在飞加载落定后窗口应为章 0/1(实际 start=${inflight.afterFail.start},end=${inflight.afterFail.end})`);
+      assert(inflight.afterFail.anchor !== null && inflight.afterFail.anchor.chapterIndex !== 2,
+        `openChapter-fail-inflight:失败切换后应仍是旧会话(anchor 章不为 2)(实际 ${JSON.stringify(inflight.afterFail.anchor)})`);
+      assert(!inflight.afterFail.pausedReasons.includes('loading'),
+        `openChapter-fail-inflight:phase 不得滞留 loading(实际 pausedReasons=${JSON.stringify(inflight.afterFail.pausedReasons)})`);
+      assert(inflight.afterRetry.chapterIndexes.includes(1) && !inflight.afterRetry.pausedReasons.includes('loading'),
+        `openChapter-fail-inflight:后续滚动仍应能推进加载,不得滞留 loading(实际 ${JSON.stringify(inflight.afterRetry)})`);
+      assert(inflight.afterRetry.pausedReasons.includes('load-failed'),
+        `openChapter-fail-inflight:新加载应已发起并因缺章 2 进入失败态 load-failed(实际 pausedReasons=${JSON.stringify(inflight.afterRetry.pausedReasons)})`);
+
+      t.log('进度验收通过:打开/滚动/重载恢复进度回调、长章扩窗锚点恢复、九宫格 3/4 切章、程序化 openChapter 与失败保持、失败切换不作废旧会话在飞加载(openChapter-fail-inflight)全部符合预期');
     },
   },
 ];

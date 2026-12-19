@@ -313,8 +313,10 @@ export class ReaderScene implements RenderScene {
   private inertia: ScrollState | null = null
   /** #200b3 进度去重键(chapterIndex:paragraphIndex:charOffset);null = 尚未发过;unmount 清空。 */
   private lastProgressKey: string | null = null
-  /** #200b3 章节切换 epoch:openChapter 入口取新号、unmount 作废;加载结果返回时号不符即陈旧丢弃。 */
+  /** #200b3 章节切换 epoch:仅在 openChapter 成功替换 session 与 unmount 时自增;加载结果返回时号不符即陈旧丢弃。 */
   private chapterEpoch = 0
+  /** #200b3 并发 openChapter 去重号:每次 openChapter 入口自增、unmount 作废;await 返回后号非最新即不落地。 */
+  private openChapterSeq = 0
 
   constructor(options: ReaderSceneOptions) {
     this.options = options
@@ -365,6 +367,7 @@ export class ReaderScene implements RenderScene {
     this.pointerState = null
     this.lastProgressKey = null
     this.chapterEpoch++
+    this.openChapterSeq++
     this.env = null
     this.ready = false
   }
@@ -619,16 +622,19 @@ export class ReaderScene implements RenderScene {
 
   /**
    * #200b3 章节切换:按阅读顺序打开目标章(新窗口、回章首或给定锚点)。
-   * 入口校验通过后取新 epoch;并发调用只有最新一次可落地;目标章加载失败/返回空时
-   * 保持旧 chapter/window/scrollTop 原样并返回 false。旧会话在飞加载按会话引用+epoch
-   * 陈旧忽略,不会污染新会话;切换成功后自动滚动回 idle,强制重发一次进度。
+   * 入口校验通过后取并发去重号;并发调用只有最新一次可落地;目标章加载失败/返回空时
+   * 保持旧 chapter/window/scrollTop 原样并返回 false。失败切换不动 chapterEpoch:
+   * 旧会话在飞加载照常应用(phase 复位),不被一次失败作废。切换成功后旧会话在飞加载
+   * 按会话引用+epoch 陈旧忽略,不会污染新会话;成功后自动滚动回 idle,强制重发一次进度。
    */
   async openChapter(index: number, target?: ParagraphAnchor | null): Promise<boolean> {
     const parsed = Number(index)
     if (!Number.isFinite(parsed)) return false
     const idx = Math.trunc(parsed)
     if (!this.options.order.includes(idx)) return false
-    const epoch = ++this.chapterEpoch
+    // #200b3 返工:入口只取并发去重号,不动 chapterEpoch——失败的切换不得作废
+    // 旧会话在飞 trackLoad 的返回结果(否则其被陈旧丢弃、phase 永久卡 loading)。
+    const seq = ++this.openChapterSeq
     let ch: ScrollChapter | null
     try {
       ch = await this.options.loadChapter(idx)
@@ -638,7 +644,7 @@ export class ReaderScene implements RenderScene {
     // 加载失败:未发起切换的破坏性清理,旧状态原样保留。
     if (!ch) return false
     // 并发/卸载保护:已有更新的 openChapter 或 unmount 发生过,本次不落地。
-    if (epoch !== this.chapterEpoch) return false
+    if (seq !== this.openChapterSeq) return false
     // 停止自动滚动并清交互状态;旧会话在飞加载保留跟踪,其完成被 trackLoad 的陈旧检查忽略。
     this.stopAutoScrollTimer()
     if (this.autoScrollCtl.status !== 'idle') this.autoScrollCtl.stop()
@@ -647,6 +653,8 @@ export class ReaderScene implements RenderScene {
     this.pendingClampRestore = null
     this.loadIntent = null
     this.scrollTop = 0
+    // 成功替换 session 时才作废旧会话在飞加载(epoch 自增 + session 引用更换双保险)。
+    this.chapterEpoch++
     this.session = createScrollSession({
       order: this.options.order,
       startChapter: idx,
@@ -1159,8 +1167,9 @@ export class ReaderScene implements RenderScene {
   private trackLoad(index: number, direction: 'next' | 'prev'): void {
     // 加载开始立即同步暂停原因(loading)。
     this.syncAutoScrollLoadReasons()
-    // #200b3 并发保护:捕获发送时的 session 与 epoch;结果返回时若已切章(openChapter)
+    // #200b3 并发保护:捕获发送时的 session 与 epoch;结果返回时若已成功切章(openChapter)
     // 或已卸载(unmount),直接忽略,不对当前会话 append/prepend/fail,也不触发章节插入。
+    // 失败的 openChapter 不动 session/epoch,其返回结果照常应用(phase 复位)。
     const sessionAtStart = this.session
     const epochAtStart = this.chapterEpoch
     const stale = () => this.session !== sessionAtStart || this.chapterEpoch !== epochAtStart
