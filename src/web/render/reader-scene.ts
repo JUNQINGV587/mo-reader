@@ -21,6 +21,10 @@ import {
 } from '../../core/reader/scroll-batch'
 import { layoutText } from '../../core/reader/text-layout'
 import type { TextLayoutResult } from '../../core/reader/text-layout'
+import { DEFAULT_TAP_ZONES, sanitizeTapZones, tapZoneIndex } from '../../core/reader/reader-config'
+import { smallScrollStep } from '../../core/reader/scroll-progress'
+import { SCROLL, clampVelocity, dragVelocity, stepInertia } from './ui-scroll'
+import type { ScrollState } from './ui-scroll'
 import { buildTextQuads, GlyphAtlas } from './text-atlas'
 import type { AtlasBuildResult } from './text-atlas'
 import { FontManager } from './text-fonts'
@@ -174,6 +178,10 @@ export interface ReaderSceneOptions {
   pinyinMap?: Record<string, string> | null
   settings?: Partial<ReaderSettings>
   theme?: { paper: RGBA; text: RGBA }
+  /** #200b2 九宫格点按动作码(0..13 或 -1);缺省 DEFAULT_TAP_ZONES,构造时 sanitizeTapZones 净化。 */
+  tapZones?: number[]
+  /** #200b2 点按动作分发:tap 命中九宫格后回调动作码(未配置动作的格为 -1,同样回调)。 */
+  onTapAction?: (code: number) => void
 }
 
 /** statePublic() 的返回形状;reader-smoke 在此基础上补 webgl2/status 两个渲染器字段。 */
@@ -193,6 +201,8 @@ export interface ReaderSceneStateView {
   chapterGeometry: Array<{ index: number; title: string; titleTop: number; contentBottom: number }>
   pinyinVisible: boolean
   autoScroll: ReaderAutoScrollStateView
+  /** #200b2 当前净化后的九宫格副本(与传入数组无引用共享)。 */
+  tapZones: number[]
 }
 
 /** 自动滚动状态视图(statePublic().autoScroll);pausedReasons 为复制数组。 */
@@ -224,6 +234,13 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   pinyinFontSizeRatio: 0.42,
 }
 const DEFAULT_THEME = { paper: [247, 241, 227, 255] as RGBA, text: [42, 36, 30, 255] as RGBA }
+
+/** #200b2 点按/拖动判定阈值(px):水平或垂直位移超过即取消点按;垂直超过才开始拖动。 */
+const DRAG_THRESHOLD_PX = 8
+/** #200b2 拖动速度采样窗(ms):只保留最近该时间内的 {t, y} 样本。 */
+const SAMPLE_WINDOW_MS = 120
+/** #200b2 需要 preventDefault 的键盘滚动键(含空格;Shift+空格=上翻,仍在集合内)。 */
+const KEYBOARD_SCROLL_KEYS = new Set(['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', ' ', 'Home', 'End'])
 
 function cssColor(c: RGBA): string {
   return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${c[3] / 255})`
@@ -270,6 +287,20 @@ export class ReaderScene implements RenderScene {
   /** #200b1 自动滚动:纯逻辑控制器 + 250ms 轮询定时器(仅 running 时存在)。 */
   private autoScrollCtl: AutoScrollController
   private autoScrollTimer: ReturnType<typeof setInterval> | null = null
+  /** #200b2 净化后的九宫格副本;setTapZones 整体替换,不改旧数组。 */
+  private tapZonesValue: number[]
+  /** #200b2 触摸/指针拖动状态:null = 无活跃指针。 */
+  private pointerState: {
+    pointerId: number
+    startX: number
+    startY: number
+    startScrollTop: number
+    dragging: boolean
+    moved: boolean
+    samples: Array<{ t: number; y: number }>
+  } | null = null
+  /** #200b2 惯性状态:非 null = 惯性推进中(isAnimating 为真)。 */
+  private inertia: ScrollState | null = null
 
   constructor(options: ReaderSceneOptions) {
     this.options = options
@@ -277,6 +308,7 @@ export class ReaderScene implements RenderScene {
     if (options.pinyinMap && !this.settings.pinyinMap) this.settings.pinyinMap = options.pinyinMap
     this.theme = options.theme ?? DEFAULT_THEME
     this.autoScrollCtl = new AutoScrollController()
+    this.tapZonesValue = sanitizeTapZones(options.tapZones ?? DEFAULT_TAP_ZONES).zones
   }
 
   // ---------- 生命周期 ----------
@@ -314,12 +346,14 @@ export class ReaderScene implements RenderScene {
     this.inflight.clear()
     this.session = null
     this.loadIntent = null
+    this.inertia = null
+    this.pointerState = null
     this.env = null
     this.ready = false
   }
 
   isAnimating(): boolean {
-    return this.inflight.size > 0
+    return this.inflight.size > 0 || this.inertia !== null
   }
 
   /** 夹具用:场景是否已完成初始化(挂载并排好首版)。 */
@@ -327,10 +361,11 @@ export class ReaderScene implements RenderScene {
     return this.ready
   }
 
-  draw(env: SceneEnv, _dtMs: number): void {
+  draw(env: SceneEnv, dtMs: number): void {
     if (env.width !== this.laidW || env.height !== this.laidH) {
       this.handleHostResize(env)
     }
+    this.stepInertiaFrame(dtMs)
     env.draw.rect(0, 0, env.width, env.height, this.theme.paper)
     if (!this.ready || !this.entry || !this.build) return
     const tex = env.cache.ensureTexture(this.entry)
@@ -355,10 +390,169 @@ export class ReaderScene implements RenderScene {
   }
 
   onInput(ev: RenderInputEvent): void {
-    if (ev.type !== 'wheel') return
-    // 手动滚动只重置自动滚动计时(仅 running 时);自动滚动自身走 moveBy,不经过这里。
+    switch (ev.type) {
+      case 'wheel':
+        // 手动滚动只重置自动滚动计时(仅 running 时);自动滚动自身走 moveBy,不经过这里。
+        // #200b2:滚轮输入开始即清惯性(与键盘滚动同语义)。
+        this.inertia = null
+        this.autoScrollCtl.notifyManualScroll()
+        this.moveBy(ev.deltaY)
+        return
+      case 'pointerdown':
+        this.onPointerDown(ev)
+        return
+      case 'pointermove':
+        this.onPointerMove(ev)
+        return
+      case 'pointerup':
+        this.onPointerUp(ev)
+        return
+      case 'keydown':
+        this.onKeyDown(ev)
+        return
+      default:
+        // touch* 不处理:pointer 事件已覆盖触摸拖动/点按,避免同一手指双触发。
+        return
+    }
+  }
+
+  /** #200b2 键盘滚动键(含空格)需要 preventDefault;input.ts 只对 keydown 调此钩子。 */
+  onInputPrevent(ev: RenderInputEvent): boolean {
+    if (ev.type !== 'keydown') return false
+    return KEYBOARD_SCROLL_KEYS.has(ev.key)
+  }
+
+  /** #200b2 触摸/指针按下:只记录状态与清惯性;不通知自动滚动、不触发任何动作。 */
+  private onPointerDown(ev: { x: number; y: number; pointerId: number; button: number }): void {
+    if (ev.button !== 0) return
+    if (this.pointerState) return // 已有活跃指针时忽略第二指
+    this.inertia = null
+    this.pointerState = {
+      pointerId: ev.pointerId,
+      startX: ev.x,
+      startY: ev.y,
+      startScrollTop: this.scrollTop,
+      dragging: false,
+      moved: false,
+      samples: [{ t: performance.now(), y: ev.y }],
+    }
+  }
+
+  /** #200b2 拖动阈值与采样窗(px/ms):位移超阈值才取消点按/进入拖动。 */
+  private onPointerMove(ev: { x: number; y: number; pointerId: number }): void {
+    const st = this.pointerState
+    if (!st || ev.pointerId !== st.pointerId) return
+    const now = performance.now()
+    st.samples.push({ t: now, y: ev.y })
+    while (st.samples.length > 1 && now - st.samples[0].t > SAMPLE_WINDOW_MS) st.samples.shift()
+    const dx = ev.x - st.startX
+    const dy = ev.y - st.startY
+    if (!st.dragging) {
+      if (Math.abs(dx) > DRAG_THRESHOLD_PX || Math.abs(dy) > DRAG_THRESHOLD_PX) st.moved = true
+      if (Math.abs(dy) <= DRAG_THRESHOLD_PX) return // 未过垂直阈值:不开始拖动
+      st.dragging = true
+    }
+    // 拖动:内容跟手(手指上移 → y 减小 → scrollTop 增大),钳制在 [0, maxScrollTop()]。
+    const next = clampOffsetLocal(st.startScrollTop + (st.startY - ev.y), this.maxScrollTop())
+    if (next !== this.scrollTop) {
+      const delta = next - this.scrollTop
+      this.loadIntent = delta > 0 ? 'next' : 'prev'
+      this.scrollTop = next
+      this.afterScrollChanged()
+      this.autoScrollCtl.notifyManualScroll()
+    }
+  }
+
+  /** #200b2 抬起:拖动过→按样本估速进入惯性(绝不触发动作);位移≤8px→九宫格点按;否则只清状态。 */
+  private onPointerUp(ev: { x: number; y: number; pointerId: number }): void {
+    const st = this.pointerState
+    if (!st || ev.pointerId !== st.pointerId) return
+    this.pointerState = null
+    if (st.dragging) {
+      // 手指上拖 → dragVelocity 为负 → 惯性速度取反为正(向下滚)。
+      const velocity = clampVelocity(-dragVelocity(st.samples))
+      const max = this.maxScrollTop()
+      if (Math.abs(velocity) >= SCROLL.MIN_FLING && max > 0) {
+        this.inertia = { offset: this.scrollTop, velocity }
+      }
+      this.env?.requestFrame()
+      return
+    }
+    if (st.moved) return // 位移>8px(如纯水平划动):只清状态,不触发点按
+    if (this.laidW > 0 && this.laidH > 0) {
+      const index = tapZoneIndex(ev.x / this.laidW, ev.y / this.laidH)
+      const code = this.tapZonesValue[index] ?? -1
+      this.options.onTapAction?.(code)
+    }
+  }
+
+  /** #200b2 键盘:Arrow 1/10 屏、Page/空格整屏、Home/End;先通知自动滚动并清惯性再滚。 */
+  private onKeyDown(ev: { key: string; shiftKey?: boolean }): void {
+    switch (ev.key) {
+      case 'ArrowDown':
+        this.autoScrollCtl.notifyManualScroll()
+        this.inertia = null
+        this.moveBy(smallScrollStep(this.laidH))
+        return
+      case 'ArrowUp':
+        this.autoScrollCtl.notifyManualScroll()
+        this.inertia = null
+        this.moveBy(-smallScrollStep(this.laidH))
+        return
+      case 'PageDown':
+      case ' ':
+        if (ev.key === ' ' && ev.shiftKey) this.previousScreen()
+        else this.nextScreen()
+        return
+      case 'PageUp':
+        this.previousScreen()
+        return
+      case 'Home':
+        this.autoScrollCtl.notifyManualScroll()
+        this.inertia = null
+        this.scrollToStart()
+        return
+      case 'End':
+        this.autoScrollCtl.notifyManualScroll()
+        this.inertia = null
+        this.scrollToEnd()
+        return
+      default:
+        return
+    }
+  }
+
+  /** 惯性推进一帧(draw 内调用):按 dtMs 走 ui-scroll 物理,settled 后清状态。 */
+  private stepInertiaFrame(dtMs: number): void {
+    if (!this.inertia) return
+    const result = stepInertia(this.inertia, this.maxScrollTop(), dtMs)
+    this.inertia = result.settled ? null : result.state
+    const next = clampOffsetLocal(result.state.offset, this.maxScrollTop())
+    if (next !== this.scrollTop) {
+      const delta = next - this.scrollTop
+      if (delta !== 0) this.loadIntent = delta > 0 ? 'next' : 'prev'
+      this.scrollTop = next
+      this.afterScrollChanged() // 自带 requestFrame;惯性期间由 isAnimating 维持帧循环
+    }
+  }
+
+  /** #200b2 整屏下翻(手动滚动语义:通知自动滚动+清惯性);夹具与点按动作码 1 共用。 */
+  nextScreen(): void {
     this.autoScrollCtl.notifyManualScroll()
-    this.moveBy(ev.deltaY)
+    this.inertia = null
+    this.moveBy(this.laidH)
+  }
+
+  /** #200b2 整屏上翻(手动滚动语义:通知自动滚动+清惯性);夹具与点按动作码 2 共用。 */
+  previousScreen(): void {
+    this.autoScrollCtl.notifyManualScroll()
+    this.inertia = null
+    this.moveBy(-this.laidH)
+  }
+
+  /** #200b2 更新九宫格:sanitize 后整体替换副本(不改旧数组引用);未就绪/无 session 时同样安全。 */
+  setTapZones(zones: number[]): void {
+    this.tapZonesValue = sanitizeTapZones(zones).zones
   }
 
   // ---------- 对外动作(夹具调用;resolve 由夹具负责等加载与绘制) ----------
@@ -374,22 +568,26 @@ export class ReaderScene implements RenderScene {
   }
 
   scrollBy(deltaY: number): void {
+    this.inertia = null
     this.moveBy(deltaY)
   }
 
   scrollToStart(): void {
+    this.inertia = null
     this.loadIntent = 'prev'
     this.scrollTop = 0
     this.afterScrollChanged()
   }
 
   scrollToEnd(): void {
+    this.inertia = null
     this.loadIntent = 'next'
     this.scrollTop = this.maxScrollTop()
     this.afterScrollChanged()
   }
 
   scrollToAnchor(anchor: ParagraphAnchor): void {
+    this.inertia = null
     const before = this.scrollTop
     this.scrollToAnchorSync(anchor)
     // 锚点跳转也有方向:按实际滚动增量定意图,triggerLoads 只触发该侧。
@@ -507,6 +705,7 @@ export class ReaderScene implements RenderScene {
       }),
       pinyinVisible: this.settings.showPinyin,
       autoScroll: this.autoScrollState(),
+      tapZones: [...this.tapZonesValue],
     }
   }
 

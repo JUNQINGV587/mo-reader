@@ -2548,6 +2548,216 @@ const CASES = [
   t.log(`自动滚动验收通过:增量≈一屏、hidden/用户暂停恢复、滚轮重置计时、loading/load-failed 暂停、书末停止(最终 status=${state.autoScroll.status})`);
     },
   },
+
+  // ---------- #200b2 阅读手势与键盘输入 ----------
+  // 覆盖:九宫格点按(含 sanitize 与 -1)、拖动+惯性、键盘滚动;全部真实输入事件,无截图。
+  {
+    name: 'reader-scene-input',
+    async run(t) {
+      await openReaderSmoke(t);
+      // 3 章 × 60 段(每章 >3 屏):整屏翻页/End 不触钳底,章链可被观察。
+      const titles = ['第一章 输入之上', '第二章 拖动之间', '第三章 惯性之下'];
+      const chapters = titles.map((title, ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 60; pi++) {
+          paras.push(`第${ci + 1}章第${pi + 1}段:输入用例标记 I${ci}P${pi},触摸拖动与键盘滚动共用同一滚动位置,山川河岳草木鸟兽,marker ${ci}-${pi} 1234567890 alpha beta gamma。`);
+        }
+        return { index: ci, title, text: paras.join('\n') };
+      });
+      const tapZones = [1, 1, 3, 2, 0, 4, 1, 2, -1];
+      const options = {
+        order: [0, 1, 2], startChapter: 0, chapters, maxChapters: 3, tapZones,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      };
+      await readerOpen(t, options);
+      const st0 = await readerState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+        const canvasCount = await t.page.evaluate(() => document.querySelectorAll('#reader-host canvas').length);
+        assert(canvasCount === 0, `无 WebGL2 时宿主不应有 canvas(实际 ${canvasCount})`);
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      const box = await t.page.evaluate(() => {
+        const r = document.querySelector('#reader-host canvas').getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      });
+      assert(box.w > 0 && box.h > 0, `画布应有尺寸(实际 ${box.w}x${box.h})`);
+      const zoneAt = (fx, fy) => ({ x: box.x + box.w * fx, y: box.y + box.h * fy });
+
+      // 1) 初始 tapZones 与传入一致(9 项全为合法码);尚无点按。
+      assert(st0.tapZones.length === 9 && JSON.stringify(st0.tapZones) === JSON.stringify(tapZones),
+        `初始 tapZones 应与传入一致(期望 ${JSON.stringify(tapZones)},实际 ${JSON.stringify(st0.tapZones)})`);
+      assert(st0.lastTapAction === null && st0.tapActionCount === 0,
+        `初始 lastTapAction/tapActionCount 应为 null/0(实际 ${st0.lastTapAction}/${st0.tapActionCount})`);
+      const topStart = st0.scrollTop;
+
+      // 2) 中心点按(zone4 → 码 0):只记录,不滚动。
+      let p = zoneAt(0.5, 0.5);
+      await t.page.mouse.click(p.x, p.y);
+      await t.page.waitForTimeout(80);
+      let st = await readerState(t);
+      assert(st.lastTapAction === 0 && st.tapActionCount === 1,
+        `中心点按应记录码 0(实际 ${st.lastTapAction}/${st.tapActionCount})`);
+      assert(Math.abs(st.scrollTop - topStart) <= 2, `码 0 不应滚动(${topStart} → ${st.scrollTop})`);
+
+      // 3) 左上(zone0 → 码 1 → nextScreen):scrollTop 增≈一屏;左中(zone3 → 码 2 → previousScreen):回原值。
+      p = zoneAt(0.1, 0.1);
+      await t.page.mouse.click(p.x, p.y);
+      await t.page.waitForFunction((prev) => window.__READER__.state().scrollTop > prev + 100, topStart, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.lastTapAction === 1, `左上点按应记录码 1(实际 ${st.lastTapAction})`);
+      assert(Math.abs(st.scrollTop - (topStart + st.viewportHeight)) <= 2,
+        `码 1 后 scrollTop 应增≈一屏(${topStart}+${st.viewportHeight} vs ${st.scrollTop})`);
+      p = zoneAt(0.1, 0.5);
+      await t.page.mouse.click(p.x, p.y);
+      await t.page.waitForFunction((prev) => Math.abs(window.__READER__.state().scrollTop - prev) <= 2, topStart, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.lastTapAction === 2, `左中点按应记录码 2(实际 ${st.lastTapAction})`);
+      assert(Math.abs(st.scrollTop - topStart) <= 2, `码 2 后 scrollTop 应回原值(期望 ${topStart},实际 ${st.scrollTop})`);
+
+      // 4) 右上(zone2 → 码 3)、右中(zone5 → 码 4):只记录动作码,不滚动。
+      const midTop = st.scrollTop;
+      p = zoneAt(0.9, 0.1);
+      await t.page.mouse.click(p.x, p.y);
+      await t.page.waitForTimeout(80);
+      st = await readerState(t);
+      assert(st.lastTapAction === 3 && Math.abs(st.scrollTop - midTop) <= 2,
+        `右上点按应记录码 3 且不滚动(实际 ${st.lastTapAction},scrollTop ${midTop} → ${st.scrollTop})`);
+      p = zoneAt(0.9, 0.5);
+      await t.page.mouse.click(p.x, p.y);
+      await t.page.waitForTimeout(80);
+      st = await readerState(t);
+      assert(st.lastTapAction === 4 && Math.abs(st.scrollTop - midTop) <= 2,
+        `右中点按应记录码 4 且不滚动(实际 ${st.lastTapAction},scrollTop ${midTop} → ${st.scrollTop})`);
+
+      // 5) sanitize:隐藏码 12/越界码 99 → -1;点按 -1 同样记录;随后恢复自定义九宫格。
+      await t.page.evaluate(() => window.__READER__.setTapZones([12, 99, 0, -1, 0, 0, 0, 0, 0]));
+      st = await readerState(t);
+      assert(JSON.stringify(st.tapZones) === JSON.stringify([-1, -1, 0, -1, 0, 0, 0, 0, 0]),
+        `sanitize 后 tapZones 应把隐藏/越界码落为 -1(实际 ${JSON.stringify(st.tapZones)})`);
+      const countBefore = st.tapActionCount;
+      p = zoneAt(0.1, 0.1);
+      await t.page.mouse.click(p.x, p.y);
+      await t.page.waitForTimeout(80);
+      st = await readerState(t);
+      assert(st.lastTapAction === -1 && st.tapActionCount === countBefore + 1,
+        `sanitize 后左上点按应记录 -1 且计数 +1(实际 ${st.lastTapAction}/${st.tapActionCount})`);
+      assert(Math.abs(st.scrollTop - midTop) <= 2, `码 -1 不应滚动(${midTop} → ${st.scrollTop})`);
+      await t.page.evaluate((z) => window.__READER__.setTapZones(z), tapZones);
+      st = await readerState(t);
+      assert(JSON.stringify(st.tapZones) === JSON.stringify(tapZones),
+        `setTapZones 应可恢复(实际 ${JSON.stringify(st.tapZones)})`);
+
+      // 6) 拖动 + 惯性:真实鼠标从画布中心按下,分 8 步上移约 140px 后释放。
+      const dragBefore = await readerState(t);
+      const dragCountBefore = dragBefore.tapActionCount;
+      const startX = box.x + box.w * 0.5;
+      const startY = box.y + box.h * 0.5;
+      await t.page.mouse.move(startX, startY);
+      await t.page.mouse.down();
+      const totalDrag = 140;
+      const steps = 8;
+      for (let i = 1; i <= steps; i++) {
+        await t.page.mouse.move(startX, startY - (totalDrag * i) / steps);
+        await t.page.waitForTimeout(16);
+      }
+      const duringDrag = await readerState(t);
+      assert(duringDrag.scrollTop >= dragBefore.scrollTop + 80,
+        `拖动中 scrollTop 应已增大(≥+80)(${dragBefore.scrollTop} → ${duringDrag.scrollTop})`);
+      await t.page.mouse.up();
+      const atRelease = await readerState(t);
+      await t.page.waitForTimeout(300);
+      const afterRelease = await readerState(t);
+      assert(afterRelease.scrollTop > atRelease.scrollTop,
+        `释放后惯性应继续滚动(${atRelease.scrollTop} → ${afterRelease.scrollTop})`);
+      const countAfterDrag = (await readerState(t)).tapActionCount;
+      assert(countAfterDrag === dragCountBefore,
+        `拖动/惯性不应触发点按动作(${dragCountBefore} → ${countAfterDrag})`);
+      // 惯性停稳:轮询至连续两次(100ms 间隔)读数相同(上限 3s),再等 200ms 确认变化 <1px。
+      let lastTop = -1;
+      let stableReads = 0;
+      const settleT0 = Date.now();
+      while (Date.now() - settleT0 < 3000) {
+        await t.page.waitForTimeout(100);
+        const cur = (await readerState(t)).scrollTop;
+        if (cur === lastTop) {
+          stableReads++;
+          if (stableReads >= 2) break;
+        } else {
+          stableReads = 0;
+          lastTop = cur;
+        }
+      }
+      const settledTop = (await readerState(t)).scrollTop;
+      await t.page.waitForTimeout(200);
+      const finalTop = (await readerState(t)).scrollTop;
+      assert(Math.abs(finalTop - settledTop) < 1, `惯性停稳后应不再变化(Δ=${finalTop - settledTop})`);
+
+      // 7) 预载全部章:反复 scrollToEnd+flush(距底≤2 屏才加载下一章,刚 append 的章要下一次
+      //    scrollToEnd 才会触发链式加载);直到某轮 scrollToEnd 后 maxScrollTop 不再增长,
+      //    即已到全书真末尾、无更多章可载;再回顶,保证键盘序列不被钳制。
+      let preloadMax = -1;
+      for (let i = 0; i < 8; i++) {
+        await t.page.evaluate(() => window.__READER__.scrollToEnd());
+        await t.page.evaluate(() => window.__READER__.flush());
+        const m = (await readerState(t)).maxScrollTop;
+        if (m === preloadMax) break;
+        preloadMax = m;
+      }
+      await t.page.evaluate(() => window.__READER__.scrollToStart());
+      await t.page.evaluate(() => window.__READER__.flush());
+      await t.page.locator('canvas').focus();
+      const kb = await readerState(t);
+      assert(kb.scrollTop === 0, `键盘序列前应回到顶部(实际 ${kb.scrollTop})`);
+      const H = kb.viewportHeight;
+      const small = Math.round(H * 0.1);
+
+      // ArrowDown/ArrowUp:1/10 屏。
+      await t.page.keyboard.press('ArrowDown');
+      await t.page.waitForTimeout(80);
+      st = await readerState(t);
+      assert(Math.abs(st.scrollTop - small) <= 2, `ArrowDown 应滚≈1/10 屏(期望 ${small}±2,实际 ${st.scrollTop})`);
+      await t.page.keyboard.press('ArrowUp');
+      await t.page.waitForTimeout(80);
+      st = await readerState(t);
+      assert(Math.abs(st.scrollTop) <= 2, `ArrowUp 应回原位(期望 ≈0,实际 ${st.scrollTop})`);
+
+      // PageDown/PageUp:整屏。
+      await t.page.keyboard.press('PageDown');
+      await t.page.waitForTimeout(80);
+      st = await readerState(t);
+      assert(Math.abs(st.scrollTop - H) <= 2, `PageDown 应滚≈一屏(期望 ${H}±2,实际 ${st.scrollTop})`);
+      await t.page.keyboard.press('PageUp');
+      await t.page.waitForTimeout(80);
+      st = await readerState(t);
+      assert(Math.abs(st.scrollTop) <= 2, `PageUp 应回原位(期望 ≈0,实际 ${st.scrollTop})`);
+
+      // 空格下翻 / Shift+空格上翻。
+      await t.page.keyboard.press('Space');
+      await t.page.waitForTimeout(80);
+      st = await readerState(t);
+      assert(Math.abs(st.scrollTop - H) <= 2, `空格应滚≈一屏(期望 ${H}±2,实际 ${st.scrollTop})`);
+      await t.page.keyboard.press('Shift+Space');
+      await t.page.waitForTimeout(80);
+      st = await readerState(t);
+      assert(Math.abs(st.scrollTop) <= 2, `Shift+空格应回原位(期望 ≈0,实际 ${st.scrollTop})`);
+
+      // End → 书末;Home → 卷首(全部章已预载,maxScrollTop 稳定)。
+      await t.page.keyboard.press('End');
+      await t.page.waitForTimeout(120);
+      st = await readerState(t);
+      assert(Math.abs(st.scrollTop - st.maxScrollTop) <= 1,
+        `End 应到书末(scrollTop ${st.scrollTop} vs maxScrollTop ${st.maxScrollTop})`);
+      await t.page.keyboard.press('Home');
+      await t.page.waitForTimeout(120);
+      st = await readerState(t);
+      assert(st.scrollTop === 0, `Home 应回到卷首(实际 ${st.scrollTop})`);
+
+      t.log(`输入验收通过:九宫格点按(含 sanitize/-1)、拖动+惯性、键盘 Arrow/Page/空格/Home/End 全部符合预期`);
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
