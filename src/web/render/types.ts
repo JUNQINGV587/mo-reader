@@ -25,7 +25,7 @@ export type RenderInputEvent =
   | { type: 'pointerdown' | 'pointermove' | 'pointerup'; x: number; y: number; pointerId: number; button: number }
   | { type: 'touchstart' | 'touchmove' | 'touchend'; x: number; y: number; touchCount: number }
   | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number }
-  | { type: 'keydown'; key: string; x: number; y: number }
+  | { type: 'keydown'; key: string; x: number; y: number; shiftKey?: boolean }
 
 /** 场景环境:每帧重建(width/height/dpr/draw 随帧与上下文代更新);cache 与 requestFrame 是稳定引用。 */
 export interface SceneEnv {
@@ -56,6 +56,11 @@ export interface RenderScene {
   isAnimating?(): boolean
   /** 输入分发:指针/触摸/滚轮/键盘(已映射为逻辑坐标)。 */
   onInput?(ev: RenderInputEvent): void
+  /**
+   * 是否阻止该输入的默认行为(如画布内 Tab 焦点移动不应把焦点带出画布)。
+   * 缺省不阻止;返回 true 时 input 层对同一事件 preventDefault。
+   */
+  onInputPrevent?(ev: RenderInputEvent): boolean
 }
 
 /** 渲染器对外状态快照(测试与观测用)。 */

@@ -143,6 +143,9 @@ export async function startServer({ port = 0 } = {}) {
     'comic-1.png': makePng(480, 640, [210, 60, 60]),
     'comic-2.png': makePng(480, 640, [60, 120, 210]),
     'comic-3.png': makePng(480, 640, [70, 170, 90]),
+    // #198 大图(等比 cover 裁切/纹理上传)+ 坏地址(非法 PNG 字节 → 解码失败 → 错误占位)。
+    'cover-large.png': makePng(1200, 1600, [30, 80, 150]),
+    'broken.png': Buffer.from('this-is-not-a-valid-png-payload-#198'),
     'tone.wav': makeWav(),
   };
   const clip = await recordClip();
@@ -171,6 +174,9 @@ export async function startServer({ port = 0 } = {}) {
     // #197 文字排版/命中/重排引擎最小验收场景:独立 esbuild 入口产物 + 专用宿主测试页 + 自定义字体 fixture。
     ['/text-smoke.html', join(HERE, 'text-smoke.html')],
     ['/text-smoke.js', join(REPO_ROOT, 'dist/client/text-smoke.js')],
+    // #198 控件画廊最小验收场景:独立 esbuild 入口产物 + 专用宿主测试页。
+    ['/controls-smoke.html', join(HERE, 'controls-smoke.html')],
+    ['/controls-smoke.js', join(REPO_ROOT, 'dist/client/controls-smoke.js')],
     ['/fonts/cjk-subset.otf', join(REPO_ROOT, 'test/fixtures/cjk-subset.otf')],
   ];
 

@@ -143,6 +143,7 @@ class SharedRendererImpl implements SharedRenderer {
         this.activeScene?.onInput?.(ev)
         this.requestFrame() // 有输入 → 重画一帧(之后若无动画/请求仍自停)
       },
+      onInputPrevent: (ev) => this.activeScene?.onInputPrevent?.(ev) ?? false,
     })
     this.syncSize()
     // 挂载前排队的场景在此生效:保证首帧就画真实内容。
