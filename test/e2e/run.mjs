@@ -436,6 +436,81 @@ async function assertReaderSmokeErrorPage(t, reason) {
   assert((await err.getAttribute('data-render-error')) === reason, `错误页原因应为 ${reason}`);
 }
 
+// ---------- #201a 阅读器壳层(ReaderShell)辅助 ----------
+// 壳层由 test/e2e/host/reader-shell-smoke.html 提供;window.__SHELL__ 是测试 API
+// (实现见 src/web/render/reader-shell-smoke.ts + reader-shell.ts,esbuild 独立入口 build:shell)。
+// 断言只走 __SHELL__.state()/semanticDom()/events():语义节点与回调日志是唯一证据源。
+async function openShellSmoke(t) {
+  await t.page.goto(t.server.url + '/reader-shell-smoke.html', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await t.page.waitForFunction('window.__SHELL__ && typeof window.__SHELL__.open === "function"', null, { timeout: 15000 });
+}
+async function shellOpen(t, options) {
+  await t.page.evaluate((o) => window.__SHELL__.open(o), options);
+}
+async function shellState(t) {
+  return t.page.evaluate(() => window.__SHELL__.state());
+}
+async function shellSemantic(t) {
+  return t.page.evaluate(() => window.__SHELL__.semanticDom());
+}
+async function shellEvents(t) {
+  return t.page.evaluate(() => window.__SHELL__.events());
+}
+/** 等语义节点出现/消失(语义随帧同步,点按后要等下一帧落 DOM)。 */
+async function shellWaitNode(t, id, present = true) {
+  await t.page.waitForFunction(
+    ({ id, present }) => {
+      const sd = window.__SHELL__.semanticDom();
+      const nodes = sd && sd.container ? sd.container.nodes : [];
+      return present === nodes.some((n) => n.id === id);
+    },
+    { id, present },
+    { timeout: 10000 },
+  );
+}
+/** 语义节点的视口中心坐标(画布盒偏移 + 节点 left/top/width/height)。 */
+async function shellNodeCenter(t, id) {
+  const pt = await t.page.evaluate((id) => {
+    const sd = window.__SHELL__.semanticDom();
+    if (!sd || !sd.container) return null;
+    const n = sd.container.nodes.find((x) => x.id === id);
+    if (!n || n.left === null || n.top === null) return null;
+    const canvas = document.querySelector('canvas');
+    const box = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0 };
+    return { x: box.left + n.left + n.width / 2, y: box.top + n.top + n.height / 2 };
+  }, id);
+  assert(pt !== null, `语义节点 ${id} 应有 rect`);
+  return pt;
+}
+/** 真实鼠标点击语义节点中心(语义层 pointer-events:none,事件落到画布)。 */
+async function shellClickNode(t, id) {
+  const pt = await shellNodeCenter(t, id);
+  await t.page.mouse.click(pt.x, pt.y);
+  await t.page.waitForTimeout(150);
+}
+/** 壳层无 WebGL2 时的既有 guard(reader 用例同口径):错误页如实断言后通过。 */
+async function shellNoWebgl2Guard(t) {
+  const st = await shellState(t);
+  assert(st.status === 'no-webgl2', `无 WebGL2 时 status 应为 no-webgl2(实际 ${st.status})`);
+  await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+  const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+  assert(canvases === 0, `无 WebGL2 时不应有 canvas(实际 ${canvases})`);
+  t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+  return true;
+}
+/** 两章夹具数据(标题用阿拉伯数字,顶栏章名才能归一成「第 1 章」)。 */
+function shellChapters() {
+  const mk = (seed) => {
+    const paras = [];
+    for (let i = 0; i < 40; i++) paras.push(`第${seed}-${i + 1}段:山水火风雷,草木鸟兽虫鱼。「壳层」——!?;:()《》、。`);
+    return paras.join('\n');
+  };
+  return [
+    { index: 0, title: '第 1 章 起', text: mk(1) },
+    { index: 1, title: '第 2 章 承', text: mk(2) },
+  ];
+}
+
 // ---------- 用例 ----------
 // kind: 'normal' 必须通过; 'known-fail' 断言当前如实缺口——失败=缺口仍在(记录),
 //         通过=缺口已被填上(gap-closed,同样让运行失败,提醒复核基线)。
@@ -3275,6 +3350,271 @@ const CASES = [
       const f2 = (await readerState(t)).frameCount;
       assert(f2 === f1, `采样结束后 frameCount 应不再增长(${f1} → ${f2})`);
       t.log(`停帧断言 OK(frameCount ${f1} 在 700ms 内不变)`);
+    },
+  },
+  // ---------- #201a 阅读器壳层(bars / rail / more) ----------
+  {
+    name: 'reader-shell-bars',
+    async run(t) {
+      await openShellSmoke(t);
+      await shellOpen(t, {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 37,
+        pointerCoarse: true,
+        moreState: { bookmarked: false, speechBlocked: true, canSwitchSource: true },
+      });
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      // 初始:bars 模式、壳层隐藏、面板关闭、标题 = 书名 · 第 1 章。
+      let st = await shellState(t);
+      assert(st.chromeMode === 'bars', `pointerCoarse 应为 bars 模式(实际 ${st.chromeMode})`);
+      assert(st.chromeVisible === false, `初始壳层应隐藏(实际 ${st.chromeVisible})`);
+      assert(st.moreOpen === false, `初始面板应关闭(实际 ${st.moreOpen})`);
+      assert(st.title === '墨读测试 · 第 1 章', `title 应为 墨读测试 · 第 1 章(实际 ${st.title})`);
+      // 语义容器:透明、不拦截指针、不被逐出无障碍树;canvas role=application。
+      const sd0 = await shellSemantic(t);
+      assert(sd0.active === true, '语义层应激活');
+      const c0 = sd0.container;
+      assert(c0.opacity === '0', `语义容器 opacity 应为 0(实际 ${c0.opacity})`);
+      assert(c0.pointerEvents === 'none', `语义容器 pointer-events 应为 none(实际 ${c0.pointerEvents})`);
+      assert(c0.display !== 'none', '语义容器 display 不应为 none');
+      assert(c0.visibility !== 'hidden', '语义容器 visibility 不应为 hidden');
+      assert(c0.ariaHidden === null, `语义容器不应设 aria-hidden(实际 ${c0.ariaHidden})`);
+      assert(sd0.canvas && sd0.canvas.role === 'application', 'canvas role 应为 application');
+      // 隐藏栏时:壳层节点一律不注册。
+      const ids0 = new Set(c0.nodes.map((n) => n.id));
+      for (const id of ['shell-back', 'shell-search', 'shell-more', 'shell-toc', 'shell-settings', 'shell-progress']) {
+        assert(!ids0.has(id), `壳层隐藏时 ${id} 不应存在`);
+      }
+      // 真实鼠标点画布中心(640,400):九宫格中心动作 0 → 壳层出现。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-back');
+      st = await shellState(t);
+      const byId = Object.fromEntries((await shellSemantic(t)).container.nodes.map((n) => [n.id, n]));
+      const expectNames = { 'shell-back': '返回', 'shell-search': '搜索', 'shell-more': '更多', 'shell-toc': '目录', 'shell-settings': '设置' };
+      for (const [id, name] of Object.entries(expectNames)) {
+        const n = byId[id];
+        assert(n && n.role === 'button', `${id} 应为 button(实际 ${n && n.role})`);
+        assert(n.name === name, `${id} name 应为 ${name}(实际 ${n && n.name})`);
+        assert(n.width >= 44 && n.height >= 44, `${id} 命中区应 ≥44px(实际 ${n.width}×${n.height})`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= st.hostWidth && n.top + n.height <= st.hostHeight, `${id} rect 应在画布内`);
+      }
+      const prog = byId['shell-progress'];
+      assert(prog && prog.role === 'status', `shell-progress 应为 status(实际 ${prog && prog.role})`);
+      assert(prog.name === '全书 37%', `进度名应为 全书 37%(实际 ${prog && prog.name})`);
+      const titleNode = byId['shell-title'];
+      assert(titleNode && titleNode.role === 'heading', `shell-title 应为 heading(实际 ${titleNode && titleNode.role})`);
+      assert(titleNode.name === '墨读测试 · 第 1 章', `shell-title name 应为当前标题(实际 ${titleNode && titleNode.name})`);
+      await t.shot('reader-shell-bars');
+      t.log('bars 壳层出现:5 按钮 + 进度 + 标题语义齐备,截图已存');
+      // 依次真实点击 settings/search/back/toc/more;events 顺序核对。
+      for (const id of ['shell-settings', 'shell-search', 'shell-back', 'shell-toc']) {
+        await shellClickNode(t, id);
+      }
+      let ev = await shellEvents(t);
+      const types = ev.map((e) => e.type);
+      assert(JSON.stringify(types) === JSON.stringify(['settings', 'search', 'back', 'toc']), `events 应依次为 settings,search,back,toc(实际 ${JSON.stringify(types)})`);
+      // 点 more → 面板打开:dialog/更多/aria-modal;条目含下一章(可用)与开始朗读(禁用)。
+      await shellClickNode(t, 'shell-more');
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === true', null, { timeout: 5000 });
+      const moreNodes = (await shellSemantic(t)).container.nodes;
+      const panel = moreNodes.find((n) => n.id === 'shell-more-panel');
+      assert(panel && panel.role === 'dialog', `面板应为 dialog(实际 ${panel && panel.role})`);
+      assert(panel.name === '更多', `面板名应为 更多(实际 ${panel && panel.name})`);
+      assert(panel.modal === 'true', `面板应有 aria-modal="true"(实际 ${panel && panel.modal})`);
+      const entries = moreNodes.filter((n) => n.id.startsWith('shell-more-') && n.id !== 'shell-more-panel');
+      const nextCh = entries.find((n) => n.id === 'shell-more-next-chapter');
+      assert(nextCh && nextCh.name === '下一章' && nextCh.disabled !== 'true', '下一章条目应存在且可用');
+      const speech = entries.find((n) => n.id === 'shell-more-speech');
+      assert(speech && speech.name === '开始朗读' && speech.disabled === 'true', '朗读条目应为 开始朗读 且禁用(speechBlocked)');
+      // 真实点击下一章 → 面板关闭 + more-action 事件。
+      await shellClickNode(t, 'shell-more-next-chapter');
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === false', null, { timeout: 5000 });
+      ev = await shellEvents(t);
+      const last = ev[ev.length - 1];
+      assert(last && last.type === 'more-action' && last.action === 'next-chapter', `末尾事件应为 more-action next-chapter(实际 ${JSON.stringify(last)})`);
+      // 再开面板 → Escape 关闭。
+      await shellClickNode(t, 'shell-more');
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === true', null, { timeout: 5000 });
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === false', null, { timeout: 5000 });
+      // 键盘:聚焦 canvas → Tab 落第一个按钮(back)→ Enter 触发对应回调。
+      await t.page.locator('canvas').focus();
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForFunction(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const nodes = sd && sd.container ? sd.container.nodes : [];
+        return nodes.some((n) => n.id.startsWith('shell-') && n.focused === 'true');
+      }, null, { timeout: 5000 });
+      const focusedNode = (await shellSemantic(t)).container.nodes.find((n) => n.focused === 'true');
+      assert(focusedNode && focusedNode.id === 'shell-back', `Tab 首焦点应为 shell-back(实际 ${focusedNode && focusedNode.id})`);
+      const evCount = (await shellEvents(t)).length;
+      await t.page.keyboard.press('Enter');
+      await t.page.waitForFunction((n) => window.__SHELL__.events().length === n + 1, evCount, { timeout: 5000 });
+      ev = await shellEvents(t);
+      assert(ev[ev.length - 1].type === 'back', `Enter 应触发焦点按钮 back(实际 ${JSON.stringify(ev[ev.length - 1])})`);
+      // 再点中心收起 bars → 壳层节点消失。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === false', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-back', false);
+      t.log('bars 壳层验收 OK:点按出现/收起、5 按钮回调、面板开合、Escape、Tab+Enter、语义齐备');
+    },
+  },
+  {
+    name: 'reader-shell-rail',
+    async run(t) {
+      await openShellSmoke(t);
+      await shellOpen(t, {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 37,
+        pointerCoarse: false,
+      });
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      // 宽视口精确指针 → rail 恒显。
+      let st = await shellState(t);
+      assert(st.chromeMode === 'rail', `1280×800 精确指针应为 rail 模式(实际 ${st.chromeMode})`);
+      assert(st.chromeVisible === true, `rail 壳层应恒显(实际 ${st.chromeVisible})`);
+      await shellWaitNode(t, 'shell-night');
+      const byId = Object.fromEntries((await shellSemantic(t)).container.nodes.map((n) => [n.id, n]));
+      const railExpect = {
+        'shell-back': ['button', '返回'],
+        'shell-toc': ['button', '目录'],
+        'shell-search': ['button', '搜索'],
+        'shell-settings': ['button', '设置'],
+        'shell-night': ['button', '夜间'],
+        'shell-fullscreen': ['button', '全屏'],
+        'shell-more': ['button', '更多'],
+        'shell-progress': ['status', '全书 37%'],
+        'shell-title': ['heading', '墨读测试 · 第 1 章'],
+      };
+      for (const [id, [role, name]] of Object.entries(railExpect)) {
+        const n = byId[id];
+        assert(n, `rail 应有语义节点 ${id}`);
+        assert(n.role === role, `${id} role 应为 ${role}(实际 ${n.role})`);
+        assert(n.name === name, `${id} name 应为 ${name}(实际 ${n.name})`);
+      }
+      await t.shot('reader-shell-rail');
+      t.log('rail 壳层恒显:7 按钮 + 进度 + 标题语义齐备,截图已存');
+      // 依次点击 settings/night/fullscreen/back/toc/search;night 只上报不改状态。
+      for (const id of ['shell-settings', 'shell-night', 'shell-fullscreen', 'shell-back', 'shell-toc', 'shell-search']) {
+        await shellClickNode(t, id);
+      }
+      const types = (await shellEvents(t)).map((e) => e.type);
+      assert(JSON.stringify(types) === JSON.stringify(['settings', 'night', 'fullscreen', 'back', 'toc', 'search']), `rail events 顺序不符(实际 ${JSON.stringify(types)})`);
+      st = await shellState(t);
+      assert(st.nightActive === false, '点夜间不应改内部 nightActive(由宿主 setNightActive)');
+      // 宿主置夜间 → 状态与 aria-selected 同步。
+      await t.page.evaluate(() => window.__SHELL__.setNightActive(true));
+      await t.page.waitForFunction(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shell-night') : null;
+        return n && n.selected === 'true';
+      }, null, { timeout: 5000 });
+      st = await shellState(t);
+      assert(st.nightActive === true, `setNightActive(true) 后应为 true(实际 ${st.nightActive})`);
+      // 切窄前验证:中心点按不影响 rail(动作 0 被吞)。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForTimeout(200);
+      st = await shellState(t);
+      assert(st.chromeMode === 'rail' && st.chromeVisible === true, `中心点按后 rail 应仍可见(实际 ${st.chromeMode}/${st.chromeVisible})`);
+      // more 面板:rail 下可开可关(Escape)。
+      await shellClickNode(t, 'shell-more');
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === true', null, { timeout: 5000 });
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === false', null, { timeout: 5000 });
+      // 切窄到 900 → bars 模式,壳层隐藏、节点消失;点中心再出现。
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(900, 800));
+      await t.page.waitForFunction(() => {
+        const st = window.__SHELL__.state();
+        return st.chromeMode === 'bars' && st.chromeVisible === false;
+      }, null, { timeout: 8000 });
+      await shellWaitNode(t, 'shell-back', false);
+      await t.page.mouse.click(450, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-back');
+      t.log('rail 壳层验收 OK:恒显、6 按钮回调、夜间状态、面板开合、900 切 bars 后点按重现');
+    },
+  },
+  {
+    name: 'reader-shell-more',
+    async run(t) {
+      await openShellSmoke(t);
+      await shellOpen(t, {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        moreState: { bookmarked: true, speechStatus: 'speaking', speechBlocked: false, canSwitchSource: true, chapterIndex: 1, chapterCount: 2 },
+      });
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      // bars 显示 → 打开 more 面板。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-more');
+      await shellClickNode(t, 'shell-more');
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === true', null, { timeout: 5000 });
+      await t.shot('reader-shell-more');
+      // 面板条目:顺序/文案与 morePanelEntries 一致;朗读 active、下一章禁用(末章)。
+      let nodes = (await shellSemantic(t)).container.nodes;
+      const entries = nodes.filter((n) => n.id.startsWith('shell-more-') && n.id !== 'shell-more-panel');
+      const labels = entries.map((n) => n.name);
+      assert(JSON.stringify(labels) === JSON.stringify(['取消书签', '书签列表', '笔记', '段评', '编辑本章', '暂停朗读', '停止朗读', '换源', '上一章', '下一章']), `条目顺序/文案不符(实际 ${JSON.stringify(labels)})`);
+      const speech = entries.find((n) => n.id === 'shell-more-speech');
+      assert(speech && speech.selected === 'true', `朗读中条目应 aria-selected="true"(实际 ${speech && speech.selected})`);
+      const nextCh = entries.find((n) => n.id === 'shell-more-next-chapter');
+      assert(nextCh && nextCh.disabled === 'true', `末章下一章应 aria-disabled="true"(实际 ${nextCh && nextCh.disabled})`);
+      // 真实点击禁用的下一章 → 面板保持、无事件。
+      const evBefore = (await shellEvents(t)).length;
+      await shellClickNode(t, 'shell-more-next-chapter');
+      await t.page.waitForTimeout(200);
+      const stDisabled = await shellState(t);
+      assert(stDisabled.moreOpen === true, '点禁用条目后面板应保持打开');
+      const evAfterDisabled = await shellEvents(t);
+      assert(evAfterDisabled.length === evBefore, `点禁用条目不应产生事件(${evBefore} → ${evAfterDisabled.length})`);
+      // 点书签 → more-action + 面板关闭。
+      await shellClickNode(t, 'shell-more-bookmark');
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === false', null, { timeout: 5000 });
+      const ev = await shellEvents(t);
+      const last = ev[ev.length - 1];
+      assert(last && last.type === 'more-action' && last.action === 'bookmark', `末尾事件应为 more-action bookmark(实际 ${JSON.stringify(last)})`);
+      // 重开面板 → setMoreState 改变条目但不自动关面板。
+      await shellClickNode(t, 'shell-more');
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === true', null, { timeout: 5000 });
+      await t.page.evaluate(() => window.__SHELL__.setMoreState({ bookmarked: false, speechStatus: 'idle', speechBlocked: true, canSwitchSource: false }));
+      await t.page.waitForFunction(() => {
+        const st = window.__SHELL__.state();
+        return st.moreOpen === true && st.moreEntries.some((e) => e.action === 'bookmark' && e.label === '加书签');
+      }, null, { timeout: 5000 });
+      const stAfter = await shellState(t);
+      const labels2 = stAfter.moreEntries.map((e) => e.label);
+      assert(!labels2.includes('停止朗读'), `idle 后不应有 停止朗读(实际 ${JSON.stringify(labels2)})`);
+      assert(!labels2.includes('换源'), `canSwitchSource=false 后不应有 换源(实际 ${JSON.stringify(labels2)})`);
+      const speech2 = stAfter.moreEntries.find((e) => e.action === 'speech');
+      assert(speech2 && speech2.disabled === true, `speechBlocked 后朗读应禁用(实际 ${JSON.stringify(speech2)})`);
+      const bookmark2 = stAfter.moreEntries.find((e) => e.action === 'bookmark');
+      assert(bookmark2 && bookmark2.label === '加书签', `bookmarked=false 后应为 加书签(实际 ${JSON.stringify(bookmark2)})`);
+      assert(stAfter.moreOpen === true, 'setMoreState 不应自动关闭面板');
+      // 点面板外(画布左侧 100,400)→ 面板关闭。
+      await t.page.mouse.click(100, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().moreOpen === false', null, { timeout: 5000 });
+      t.log('more 面板验收 OK:10 条目顺序、active/disabled 语义、禁用点击无效、setMoreState 生效不关面板、面板外点击关闭');
     },
   },
 ];

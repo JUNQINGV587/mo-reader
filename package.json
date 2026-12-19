@@ -20,13 +20,14 @@
     "README.md"
   ],
   "scripts": {
-    "build": "npm run build:server && npm run build:client && npm run build:smoke && npm run build:text && npm run build:controls && npm run build:reader",
+    "build": "npm run build:server && npm run build:client && npm run build:smoke && npm run build:text && npm run build:controls && npm run build:reader && npm run build:shell",
     "build:server": "tsc -p tsconfig.server.json",
     "build:client": "vite build --config vite.client.config.ts && node scripts/wrap-client.mjs",
     "build:smoke": "esbuild src/web/render/smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/render-smoke.js",
     "build:text": "esbuild src/web/render/text-smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/text-smoke.js && esbuild src/web/render/text-atlas.ts --bundle --format=esm --target=es2022 --outfile=dist/test/text-atlas.js && esbuild src/web/render/ui-controls.ts --bundle --format=esm --target=es2022 --outfile=dist/test/ui-controls.js",
     "build:controls": "esbuild src/web/render/controls-smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/controls-smoke.js",
     "build:reader": "esbuild src/web/render/reader-smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/reader-smoke.js && esbuild src/web/render/reader-scene.ts --bundle --format=esm --target=es2022 --outfile=dist/test/reader-scene.js",
+    "build:shell": "esbuild src/web/render/reader-shell-smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/reader-shell-smoke.js",
     "typecheck": "tsc -p tsconfig.json && vue-tsc --noEmit -p tsconfig.web.json",
     "test": "node --test test/*.test.js",
     "test:e2e": "node test/e2e/run.mjs",
