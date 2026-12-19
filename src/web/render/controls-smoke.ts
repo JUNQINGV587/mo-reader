@@ -6,6 +6,7 @@
 
 import { createRenderer } from './index'
 import { FontManager } from './text-fonts'
+import { SemanticDomLayer } from './semantic-dom'
 import { UiLayer } from './ui-controls'
 import type {
   UiButtonSpec,
@@ -27,6 +28,8 @@ class ControlsScene implements RenderScene {
   readonly id = 'controls-smoke'
   readonly frameRecorder: Array<{ t: number; d: number }> = []
   private readonly layer: UiLayer
+  /** #199a 不可见 DOM 语义层:随场景 mount 创建/unmount 销毁;无 WebGL2 错误页路径不创建。 */
+  private semantic: SemanticDomLayer | null = null
 
   constructor(layer: UiLayer) {
     this.layer = layer
@@ -34,6 +37,19 @@ class ControlsScene implements RenderScene {
 
   mount(env: SceneEnv): void {
     this.layer.mount(env)
+    if (!this.semantic) {
+      this.semantic = new SemanticDomLayer(this.layer.registry, { container: host, canvasLabel: '控件画廊' })
+    }
+  }
+
+  unmount(): void {
+    this.semantic?.destroy()
+    this.semantic = null
+  }
+
+  /** 语义层是否已创建(测试查询:无 WebGL2 错误页应为 false)。 */
+  hasSemantic(): boolean {
+    return this.semantic !== null
   }
 
   draw(env: SceneEnv, dtMs: number): void {
@@ -287,6 +303,55 @@ const controlsApi = {
   /** 当前活动语义集合(id/role/name/states/bounds/parent),验收逐条检查。 */
   semantic() {
     return layer.semanticAll()
+  },
+  /** #199a 语义 DOM 层查询口:直接读真实 DOM(容器/节点/aria/canvas),null = 层未创建。 */
+  semanticDom() {
+    const cont = document.getElementById('mo-semantic-dom')
+    const canvas = document.querySelector('canvas')
+    const readNodes = (): unknown[] => {
+      if (!cont) return []
+      return [...cont.querySelectorAll('[data-semantic-id]')].map((el) => {
+        const e = el as HTMLElement
+        const px = (v: string): number | null => (v === '' ? null : Number.parseFloat(v))
+        return {
+          id: e.id,
+          role: e.getAttribute('role'),
+          name: e.getAttribute('aria-label'),
+          disabled: e.getAttribute('aria-disabled'),
+          selected: e.getAttribute('aria-selected'),
+          expanded: e.getAttribute('aria-expanded'),
+          checked: e.getAttribute('aria-checked'),
+          busy: e.getAttribute('aria-busy'),
+          invalid: e.getAttribute('aria-invalid'),
+          modal: e.getAttribute('aria-modal'),
+          focused: e.getAttribute('data-focused'),
+          left: px(e.style.left),
+          top: px(e.style.top),
+          width: px(e.style.width),
+          height: px(e.style.height),
+        }
+      })
+    }
+    return {
+      active: scene.hasSemantic(),
+      container: cont
+        ? {
+            opacity: getComputedStyle(cont).opacity,
+            pointerEvents: getComputedStyle(cont).pointerEvents,
+            display: getComputedStyle(cont).display,
+            visibility: getComputedStyle(cont).visibility,
+            ariaHidden: cont.getAttribute('aria-hidden'),
+            nodeCount: cont.querySelectorAll('[data-semantic-id]').length,
+            nodes: readNodes(),
+          }
+        : null,
+      canvas: canvas
+        ? {
+            role: canvas.getAttribute('role'),
+            activedescendant: canvas.getAttribute('aria-activedescendant'),
+          }
+        : null,
+    }
   },
   rects() {
     return layer.rects()
