@@ -1162,6 +1162,35 @@
         "maxLongTaskMs": 125,
         "longTaskTotalMs": 125
       }
+    },
+    {
+      "name": "reader-scene-progress",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 1688,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 1671,
+        "frameCount": 56,
+        "avgFrameMs": 29.46,
+        "p50FrameMs": 16.700000000000045,
+        "p95FrameMs": 116.60000000000002,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 102,
+        "longTaskTotalMs": 379
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"
