@@ -3694,6 +3694,258 @@ const CASES = [
       t.log('more 面板验收 OK:10 条目顺序、active/disabled 语义、禁用点击无效、setMoreState 生效不关面板、面板外点击关闭');
     },
   },
+  {
+    name: 'reader-settings-layout',
+    async run(t) {
+      await openShellSmoke(t);
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: { bookId: 'book-1', initialScope: 'global' },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const waitFontSize = (v) => waitSettings((v) => window.__SHELL__.state().settings.fontSize === v, v);
+      const waitNodeName = (id, name) =>
+        waitSettings(
+          ({ id, name }) => {
+            const sd = window.__SHELL__.semanticDom();
+            const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === id) : null;
+            return !!n && n.name === name;
+          },
+          { id, name },
+        );
+      // bars 显示 → 打开设置面板。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await shellClickNode(t, 'shell-settings');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return !!s && s.open === true && s.loading === false;
+      });
+      await t.shot('reader-settings-layout');
+      // 语义:面板打开时注册表只有 settings-*,旧壳层节点全部移除。
+      let ns = await nodes();
+      assert(!ns.some((n) => n.id.startsWith('shell-')), `设置面板打开时不应再有 shell-* 节点(实际 ${JSON.stringify(ns.filter((n) => n.id.startsWith('shell-')).map((n) => n.id))})`);
+      const byId = Object.fromEntries(ns.map((n) => [n.id, n]));
+      const dlg = byId['settings-dialog'];
+      assert(dlg && dlg.role === 'dialog' && dlg.name === '阅读设置' && dlg.modal === 'true', `settings-dialog 语义不符(实际 ${JSON.stringify(dlg)})`);
+      assert(byId['settings-title'] && byId['settings-title'].role === 'heading' && byId['settings-title'].name === '阅读设置', 'settings-title 语义不符');
+      assert(byId['settings-close'] && byId['settings-close'].role === 'button' && byId['settings-close'].name === '关闭', 'settings-close 语义不符');
+      assert(byId['settings-scope-global'] && byId['settings-scope-global'].role === 'tab' && byId['settings-scope-global'].name === '全局' && byId['settings-scope-global'].selected === 'true', 'settings-scope-global 语义不符');
+      assert(byId['settings-scope-book'] && byId['settings-scope-book'].role === 'tab' && byId['settings-scope-book'].name === '本书' && byId['settings-scope-book'].selected !== 'true', 'settings-scope-book 语义不符');
+      const presetIds = ['paper', 'wechat', 'p1', 'p2', 'p3', 'p4', 'p5'];
+      const presetNames = ['纸书', '微信读书', '预设 1', '预设 2', '预设 3', '预设 4', '预设 5'];
+      presetIds.forEach((key, i) => {
+        const n = byId[`settings-preset-${key}`];
+        assert(n && n.role === 'button' && n.name === presetNames[i], `settings-preset-${key} 语义不符(实际 ${JSON.stringify(n)})`);
+      });
+      for (const [id, role, name, h] of [
+        ['settings-font-size-value', 'status', '字号 17', 44],
+        ['settings-font-size-minus', 'button', '字号减小', 44],
+        ['settings-font-size-plus', 'button', '字号增大', 44],
+        ['settings-line-spacing-value', 'status', '行距 1.8', 44],
+        ['settings-paragraph-spacing-value', 'status', '段间距 18', 44],
+        ['settings-indent-toggle', 'button', '首行缩进', 44],
+        ['settings-reset-layout', 'button', '恢复本节默认', 44],
+      ]) {
+        const n = byId[id];
+        assert(n && n.role === role && n.name === name, `${id} 语义不符(实际 ${JSON.stringify(n)})`);
+        assert(n.height >= h, `${id} 高度应 ≥${h}(实际 ${n.height})`);
+      }
+      // 全部 settings-* 矩形:在面板内、在画布内、高度 ≥44;聚焦节点恰一个且为 settings-*。
+      const hostW = (await shellState(t)).hostWidth;
+      const hostH = (await shellState(t)).hostHeight;
+      for (const n of ns) {
+        if (n.left === null || n.top === null || n.width === null || n.height === null) continue;
+        assert(n.left >= dlg.left && n.top >= dlg.top && n.left + n.width <= dlg.left + dlg.width && n.top + n.height <= dlg.top + dlg.height, `${n.id} 矩形应落在面板内`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= hostW && n.top + n.height <= hostH, `${n.id} 矩形应在画布内`);
+        assert(n.height >= 44, `${n.id} 高度应 ≥44(实际 ${n.height})`);
+      }
+      const focusedNodes = ns.filter((n) => n.focused === 'true');
+      assert(focusedNodes.length === 1 && focusedNodes[0].id.startsWith('settings-'), `应恰有一个聚焦的 settings-* 节点(实际 ${JSON.stringify(focusedNodes.map((n) => n.id))})`);
+      t.log('设置面板布局/语义断言 OK(仅 settings-*、矩形在面板与画布内、≥44、聚焦唯一)');
+      // 全局作用域:字号 +1 → 18,正文重排(contentHeight 变化),值节点同步。
+      const ch0 = (await st()).reader.contentHeight;
+      await shellClickNode(t, 'settings-font-size-plus');
+      await waitFontSize(18);
+      await waitSettled();
+      assert((await st()).reader.contentHeight !== ch0, '字号变化后正文 contentHeight 应重排变化');
+      await waitNodeName('settings-font-size-value', '字号 18');
+      // 预设「微信读书」:24/1.8/6 + 缩进 2(checked),正文再次重排。
+      const ch1 = (await st()).reader.contentHeight;
+      await shellClickNode(t, 'settings-preset-wechat');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.fontSize === 24 && s.lineSpacing === 1.8 && s.paragraphSpacing === 6 && s.indent === 2;
+      });
+      await waitSettled();
+      assert((await st()).reader.contentHeight !== ch1, '应用预设后正文 contentHeight 应重排变化');
+      await waitSettings(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'settings-indent-toggle') : null;
+        return !!n && n.checked === 'true';
+      });
+      t.log('全局:字号步进/预设应用 → 正文重排、语义同步 OK');
+      // 切到本书:初始跟随全局(无覆盖),无「恢复全局」。
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false && s.bookOverridden === false;
+      });
+      assert((await shellEvents(t)).some((e) => e.type === 'scope-change' && e.scope === 'book'), 'scope 切换应记录 scope-change 事件');
+      await waitNodeName('settings-book-status', '本书跟随全局设置');
+      await shellWaitNode(t, 'settings-restore-global', false);
+      // 本书作用域改字号 22:产生覆盖(bookOverridden),状态行变「本书已自定义」,出现「恢复全局」。
+      await shellClickNode(t, 'settings-font-size-minus');
+      await shellClickNode(t, 'settings-font-size-minus');
+      await waitFontSize(22);
+      await waitSettled();
+      assert((await st()).settings.bookOverridden === true, '本书改字号后应 bookOverridden=true');
+      await waitNodeName('settings-book-status', '本书已自定义');
+      await shellWaitNode(t, 'settings-restore-global');
+      // 回全局:全局值不受本书覆盖影响(仍 24);再回本书:22。
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      await waitFontSize(24);
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false;
+      });
+      await waitFontSize(22);
+      // 「恢复全局」:清本书覆盖 → 跟随全局 24,覆盖按钮消失,状态行回「本书跟随全局设置」。
+      await shellClickNode(t, 'settings-restore-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.bookOverridden === false && s.loading === false;
+      });
+      await waitFontSize(24);
+      await shellWaitNode(t, 'settings-restore-global', false);
+      await waitNodeName('settings-book-status', '本书跟随全局设置');
+      t.log('本书作用域:覆盖/恢复全局 OK');
+      // 保存失败:注入下一次 saveSettings 失败 → 错误条 + 重试/还原;本地乐观值保留。
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      await t.page.evaluate(() => window.__SHELL__.setSettingsFailNext('saveSettings'));
+      await shellClickNode(t, 'settings-font-size-plus');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.error !== null && s.saving === false;
+      });
+      await waitFontSize(25);
+      let nsErr = await nodes();
+      const errNode = nsErr.find((n) => n.id === 'settings-error');
+      const retryNode = nsErr.find((n) => n.id === 'settings-retry');
+      const reloadNode = nsErr.find((n) => n.id === 'settings-reload');
+      assert(errNode && errNode.role === 'alert' && errNode.name.includes('设置保存失败'), `settings-error 语义不符(实际 ${JSON.stringify(errNode)})`);
+      assert(retryNode && retryNode.role === 'button' && retryNode.name === '重试', 'settings-retry 语义不符');
+      assert(reloadNode && reloadNode.role === 'button' && reloadNode.name === '还原', 'settings-reload 语义不符');
+      // 「还原」:丢弃本地未保存修改,重载服务端真值(24),错误清除。
+      await shellClickNode(t, 'settings-reload');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.error === null && s.loading === false && s.saving === false;
+      });
+      await waitFontSize(24);
+      await shellWaitNode(t, 'settings-error', false);
+      await shellWaitNode(t, 'settings-retry', false);
+      await shellWaitNode(t, 'settings-reload', false);
+      // 本书作用域再改一次:24 → 23(卡面写「加一次」,但此刻本书为 24,加一次会到 25;按断言值 23 用减号一次)。
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false;
+      });
+      await waitFontSize(24);
+      await shellClickNode(t, 'settings-font-size-minus');
+      await waitFontSize(23);
+      await waitSettled();
+      // 回全局 +1:24 → 25(保存成功)。
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      await waitFontSize(24);
+      await shellClickNode(t, 'settings-font-size-plus');
+      await waitFontSize(25);
+      await waitSettled();
+      // Escape 关闭:焦点恢复 shell-settings,背景恢复接收滚轮(正文可滚动)。
+      await t.page.locator('canvas').focus();
+      await t.page.keyboard.press('Escape');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await shellWaitNode(t, 'settings-dialog', false);
+      await shellWaitNode(t, 'shell-settings');
+      await waitSettings(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shell-settings') : null;
+        return !!n && n.focused === 'true';
+      });
+      await t.page.mouse.move(640, 400);
+      const scrollBefore = (await st()).reader.scrollTop;
+      await t.page.mouse.wheel(0, 200);
+      await waitSettings((v) => window.__SHELL__.state().reader.scrollTop !== v, scrollBefore, 8000);
+      t.log('Escape 关闭 → 焦点恢复 shell-settings、背景滚轮恢复 OK');
+      // 重开(整页壳层重建,localStorage 假存储仍在):全局 25 / 本书 23 各自持久。
+      await shellOpen(t, opts);
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await shellClickNode(t, 'shell-settings');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return !!s && s.open === true && s.loading === false;
+      });
+      await waitFontSize(25);
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false;
+      });
+      await waitFontSize(23);
+      t.log('重开:全局 25 / 本书 23 持久化 OK');
+      // 键盘:Tab 循环恰一个聚焦且都在面板内;Shift+Tab 反向。
+      await t.page.locator('canvas').focus();
+      for (let i = 0; i < 5; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(120);
+        const nsTab = await nodes();
+        const foc = nsTab.filter((n) => n.focused === 'true');
+        assert(foc.length === 1 && foc[0].id.startsWith('settings-'), `Tab 后应恰有一个聚焦的 settings-* 节点(实际 ${JSON.stringify(foc.map((n) => n.id))})`);
+      }
+      await t.page.keyboard.press('Shift+Tab');
+      await t.page.waitForTimeout(120);
+      const nsTab2 = await nodes();
+      const foc2 = nsTab2.filter((n) => n.focused === 'true');
+      assert(foc2.length === 1 && foc2[0].id.startsWith('settings-'), `Shift+Tab 后应恰有一个聚焦的 settings-* 节点(实际 ${JSON.stringify(foc2.map((n) => n.id))})`);
+      await t.page.keyboard.press('Escape');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      t.log('reader-settings-layout 验收 OK:布局/语义/作用域/持久化/失败重试/键盘/焦点恢复');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
