@@ -56,6 +56,8 @@ interface ReaderStateView {
   progressCount: number
   /** #200b4 加载中/失败加载行(无行为空数组)。 */
   loadRows: ReaderLoadRowView[]
+  /** #200b5 renderer 累计绘制帧数(无 renderer/无 WebGL2 为 0);停帧断言用。 */
+  frameCount: number
 }
 
 const hostNode = document.getElementById('reader-host')
@@ -110,6 +112,7 @@ function emptyState(rs: { webgl2: boolean; status: string } | null): ReaderState
     lastProgress: null,
     progressCount: 0,
     loadRows: [],
+    frameCount: 0,
   }
 }
 
@@ -205,7 +208,7 @@ function state(): ReaderStateView {
   const rs = renderer ? renderer.state() : null
   if (!rs) return emptyState(null)
   if (!rs.webgl2 || !scene) return emptyState(rs)
-  return { ...scene.statePublic(), webgl2: rs.webgl2, status: rs.status, lastTapAction, tapActionCount, lastProgress, progressCount }
+  return { ...scene.statePublic(), webgl2: rs.webgl2, status: rs.status, frameCount: rs.frameCount, lastTapAction, tapActionCount, lastProgress, progressCount }
 }
 
 /**
@@ -373,6 +376,84 @@ async function setAutoScrollPause(reason: AutoScrollPauseReason, paused: boolean
   await scene.flush()
 }
 
+// ---------- #200b5 性能采样测试缝(rAF 帧间隔 + longtask,供 reader-scene-perf 验收) ----------
+// 采样完全由本文件承担(不依赖场景内部记录器):perfStart() 开始 rAF 帧时间戳循环与
+// longtask 观察(口径同 #197 text-smoke.ts);perfRead(warmupMs) 剔除 warmup 之前的帧与
+// longtask 后计算分位数,并停止采样循环(停帧断言不得被残留 rAF 干扰)。重复调用安全。
+
+let perfT0 = 0
+let perfRunning = false
+let perfRafId = 0
+const perfFrameTimes: number[] = []
+const perfLongtasks: Array<{ startTime: number; duration: number }> = []
+let perfObserver: PerformanceObserver | null = null
+
+function perfStart(): void {
+  if (perfRunning) return // 幂等:采样进行中重复调用不重启
+  perfRunning = true
+  perfT0 = performance.now()
+  perfFrameTimes.length = 0
+  perfLongtasks.length = 0
+  if (!perfObserver && typeof PerformanceObserver !== 'undefined') {
+    try {
+      perfObserver = new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          perfLongtasks.push({ startTime: e.startTime, duration: e.duration })
+        }
+        if (perfLongtasks.length > 500) perfLongtasks.splice(0, perfLongtasks.length - 500)
+      })
+      perfObserver.observe({ entryTypes: ['longtask'] })
+    } catch {
+      perfObserver = null // 引擎不支持 longtask:采样退化为仅帧间隔
+    }
+  }
+  const tick = (): void => {
+    if (!perfRunning) return
+    // 口径同 #197 text-smoke.ts frameRecorder:记录帧回调执行时刻的墙钟时间。
+    // rAF 入参时间戳在无头引擎按 vsync 网格量化,轻微超时的帧会被放大成整倍帧间隔。
+    perfFrameTimes.push(performance.now())
+    perfRafId = requestAnimationFrame(tick)
+  }
+  perfRafId = requestAnimationFrame(tick)
+}
+
+function perfRead(warmupMs: number): {
+  frames: number
+  durationMs: number
+  p50: number
+  p95: number
+  max: number
+  longtasks: number
+  maxLongtask: number
+} {
+  // 先停采样循环:perfRead 是采样的终态,之后的 frameCount 断言不受残留 rAF 影响。
+  perfRunning = false
+  if (perfRafId) {
+    cancelAnimationFrame(perfRafId)
+    perfRafId = 0
+  }
+  const from = perfT0 + warmupMs
+  const now = performance.now()
+  const intervals: number[] = []
+  for (let i = 1; i < perfFrameTimes.length; i++) {
+    if (perfFrameTimes[i] < from || perfFrameTimes[i - 1] < perfT0) continue
+    intervals.push(perfFrameTimes[i] - perfFrameTimes[i - 1])
+  }
+  intervals.sort((a, b) => a - b)
+  const q = (p: number): number =>
+    intervals.length === 0 ? 0 : intervals[Math.min(intervals.length - 1, Math.floor(p * intervals.length))]
+  const lt = perfLongtasks.filter((e) => e.startTime >= from && e.startTime <= now)
+  return {
+    frames: intervals.length,
+    durationMs: now - from,
+    p50: q(0.5),
+    p95: q(0.95),
+    max: intervals.length === 0 ? 0 : intervals[intervals.length - 1],
+    longtasks: lt.length,
+    maxLongtask: lt.reduce((m, e) => Math.max(m, e.duration), 0),
+  }
+}
+
 function destroy(): void {
   if (renderer) {
     renderer.destroy()
@@ -407,6 +488,8 @@ const api = {
   openChapter,
   currentAnchor,
   destroy,
+  perfStart,
+  perfRead,
 }
 
 ;(window as unknown as { __READER__: typeof api }).__READER__ = api

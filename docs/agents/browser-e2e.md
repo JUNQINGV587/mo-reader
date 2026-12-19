@@ -1,4 +1,4 @@
-# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝;#197 文字排版/命中/重排引擎验收缝;#198 控件库验收缝;#199b 原生输入叠层验收缝)
+# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝;#197 文字排版/命中/重排引擎验收缝;#198 控件库验收缝;#199b 原生输入叠层验收缝;#200b5 阅读主场景性能验收缝)
 
 ## 这是什么
 
@@ -42,7 +42,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 书源、订阅源、设置、存储用量、getPinyinMap 注音表、about 信息)见
 `test/e2e/host/mock-data.mjs`;mock 只实现验收面需要的契约,不做真实后端。
 
-## 用例与断言面(31 个)
+## 用例与断言面(32 个)
 
 | 用例 | 断言 |
 | --- | --- |
@@ -77,6 +77,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 | semantic-keyboard-arrows | #199a:Tab 落首个可用按钮;方向键每步与几何 oracle(rect 中心最近候选)精确一致;禁用按钮永不被聚焦;无候选保持不动;Enter 开弹窗焦点入弹窗、四方向游走不越出弹窗、Esc 恢复原焦点且 dlg 节点清除;Space 激活/Tab 顺序无回归;data-focused 与 aria-activedescendant 同焦点同步;无 WebGL2 引擎走错误页且无语义节点残留 |
 | native-input-layer | #199b:controls-smoke 默认 0 原生字段;开启后真实 input/textarea/select 叠层——字段数/几何(±1.5px)/data-native-field/aria-label/宿主容器内且语义容器外/不进语义集合;真实键入中文+选区(focus/input 事件、selectionStart/End);textarea 换行与 select 事件(setSelectionRange);selectOption 改值 + change 事件 + 三选项标签;Tab 焦点序;nativeFocus 可编程聚焦 + blur/focus 事件;关闭→0 字段 + 叠层移除;重开恢复默认值;无 WebGL2 引擎走错误页分支且无原生字段 |
 | native-ime-clipboard | #199b:chromium 走 CDP IME 真实组合(imeSetComposition→compositionstart/update 带 data、composing=true;insertText 提交→compositionend、最终值);webkit 走 keyboard.insertText 真实输入 + 合成 CompositionEvent 序列(start/update/end 事件 data/composing 断言);copy 事件携带选区文本、paste 事件携带 clipboardData 文本且不 preventDefault;真实剪贴板往返(chromium grantPermissions + Ctrl+C/Ctrl+V,不可用时如实记录不判失败);无 WebGL2 引擎走错误页分支 |
+| reader-scene-perf | #200b5:单章 320 段长文(布局高度 >8000px 不触底)ready 后 perfStart 采样,页面内 rAF 循环每帧 scrollBy(4) 连续 ≥6s(剔首 1s 预热);断言帧数 ≥60、p95 帧间隔 ≤33ms、无 >50ms longtask、scrollTop 前进;采样与滚动结束后 frameCount 700ms 内不再增长;实际采样值记入用例日志与基线;无 WebGL2 引擎走既有 reader 错误页 guard 如实通过;无截图 |
 
 ## 共享 WebGL2 渲染器验收缝(#196)
 
@@ -227,6 +228,23 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
   无 jsdom/Canvas 依赖)。
 - 用例计数(2026-12-19,#199b 收尾后):三引擎各跑同一套 31 用例,均 `pass=29 known-fail=2 fail=0`
   (known-fail 仍为 reader-pdf-original、webgl2-render-path);旧 27 用例结果与截图零变化。
+
+## 阅读主场景性能验收缝(#200b5)
+
+阅读主场景(ReaderScene,`src/web/render/reader-scene.ts`,#200a–b4 已落地)的性能 E2E
+是用例 `reader-scene-perf`:单章 320 段长文(order 单章、startChapter、无加载延迟,
+布局高度 >8000px 保证连续滚动不触底),ready 后开始采样。
+
+- 采样方法:`src/web/render/reader-smoke.ts` 测试缝 `perfStart()` 起 rAF 帧时间戳循环 +
+  PerformanceObserver longtask(带 startTime,口径同 #197 `text-smoke.ts`);页面内 rAF
+  循环每帧 `scrollBy(4)` 持续 ≥6s 确保 scrollTop 前进;`perfRead(1000)` 剔除前 1s 预热
+  帧与 longtask 并停止采样循环(重复调用安全)。
+- 判据:采样帧数 ≥60、p95 帧间隔 ≤33ms、无 >50ms longtask、scrollTop 前进;实际采样值
+  记入用例日志与基线(全站真机 p95≤1 帧判据仍留 #204 的既有口径,本用例不设门禁)。
+- 停帧断言:采样与滚动结束后 `state().frameCount`(renderer 帧计数,无 renderer/无
+  WebGL2 为 0,既有字段口径不变)在 700ms 内不再增长(静态不重绘,口径同 #196/#197/#198)。
+- 三引擎行为(如实):chromium/webkit 真实采样;headless firefox 无 WebGL2(环境事实,
+  同 #196–#199),走既有 reader 错误页 guard 如实通过,不新增 known-fail;本用例无截图。
 
 ## 基线语义
 

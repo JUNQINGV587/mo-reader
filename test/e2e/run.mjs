@@ -3212,6 +3212,71 @@ const CASES = [
       t.log(`非顶部 prev 流 OK:loading 行出现后 anchorViewportY ${stBeforeC.anchorViewportY} → ${stLoadC.anchorViewportY}、titleTop ${titleBeforeC} → ${stLoadC.chapterGeometry[0].titleTop};failed 行 → 点按重试成功,anchor ${JSON.stringify(stAfterC.anchor)} viewportY ${anchorYC2} → ${stAfterC.anchorViewportY}`);
     },
   },
+  // ---------- #200b5 阅读主场景性能采样(reader-scene-perf,无截图) ----------
+  // 单章长文连续滚动 ≥6s(剔首 1s 预热):p95 帧间隔 ≤33ms、无 >50ms longtask、帧数足够、
+  // scrollTop 前进;采样与滚动结束后 frameCount 不再增长(静态停帧,口径同 #196/#197/#198)。
+  // 全站真机 p95≤1 帧判据仍留 #204,本用例只记实际采样值。
+  {
+    name: 'reader-scene-perf',
+    async run(t) {
+      await openReaderSmoke(t);
+      // 单章 320 段(≥300 段,布局高度 >8000px 保证连续滚动不触底),长文生成口径同 reader-scene-core。
+      const paras = [];
+      for (let i = 0; i < 320; i++) {
+        const n = i + 1;
+        paras.push(`性能采样第${n}段:中文国学,山水火风雷,草木鸟兽虫鱼。the quick brown fox ${n} jumps over the lazy dog 0123456789。「标点」——!?;:()《》、。✨🌏 本段刻意写长以支撑章节布局高度,连续滚动采样时不得触底。`);
+      }
+      const options = {
+        order: [0], startChapter: 0,
+        chapters: [{ index: 0, title: '第一章 性能采样长章', text: paras.join('\n') }],
+        anchor: { chapterIndex: 0, paragraphIndex: 0, charOffset: 0 },
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14 },
+      };
+      await readerOpen(t, options);
+      const st0 = await readerState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      assert(st0.ready === true, 'open 完成后台景应 ready');
+      assert(st0.contentHeight > 8000, `长章布局高度应 >8000px(实际 ${st0.contentHeight})`);
+      const scroll0 = st0.scrollTop;
+      // perfStart 开始帧采样;页面内 rAF 循环每帧 scrollBy(4),持续 8s(判据 ≥6s),确保 scrollTop 前进。
+      // 采样窗口内不做任何外部轮询(同 #197/#198 口径:启动后固定等待),避免 CDP 往返干扰帧间隔。
+      await t.page.evaluate(() => {
+        window.__READER__.perfStart();
+        const t0 = performance.now();
+        const loop = () => {
+          if (performance.now() - t0 < 8000) {
+            void window.__READER__.scrollBy(4);
+            requestAnimationFrame(loop);
+          }
+        };
+        requestAnimationFrame(loop);
+      });
+      await t.page.waitForTimeout(8600); // 8s 滚动循环 + 余量;采样循环已在页面内按时自行结束
+      // perfRead(1000) 剔除前 1s 预热并停止采样循环;同一 evaluate 里取滚动终点。
+      const { perf, scrollEnd } = await t.page.evaluate(() => ({
+        perf: window.__READER__.perfRead(1000),
+        scrollEnd: window.__READER__.state().scrollTop,
+      }));
+      // 先记录实测值再断言:失败时日志也留有证据。
+      t.log(`滚动采样实测(p50 ${perf.p50.toFixed(1)} / p95 ${perf.p95.toFixed(1)} / max ${perf.max.toFixed(1)}ms,帧 ${perf.frames}/${Math.round(perf.durationMs)}ms,长任务 ${perf.longtasks}(max ${perf.maxLongtask.toFixed(1)}ms),scrollTop ${scroll0} → ${scrollEnd})`);
+      assert(scrollEnd > scroll0, `采样期间 scrollTop 应前进(${scroll0} → ${scrollEnd})`);
+      assert(perf.frames >= 60, `采样窗口应有足够帧数(实际 ${perf.frames} 帧/${Math.round(perf.durationMs)}ms)`);
+      assert(perf.p95 <= 33, `p95 帧间隔应 ≤33ms(实际 ${perf.p95.toFixed(1)}ms)`);
+      assert(perf.maxLongtask <= 50, `不应有 >50ms 长任务(长任务 ${perf.longtasks} 个,最大 ${perf.maxLongtask.toFixed(1)}ms)`);
+      // 采样与滚动均已停止:等最后一次滚动 flush 落定,frameCount 700ms 内不得再增长(静态停帧)。
+      await t.page.waitForTimeout(300);
+      const f1 = (await readerState(t)).frameCount;
+      await t.page.waitForTimeout(700);
+      const f2 = (await readerState(t)).frameCount;
+      assert(f2 === f1, `采样结束后 frameCount 应不再增长(${f1} → ${f2})`);
+      t.log(`停帧断言 OK(frameCount ${f1} 在 700ms 内不变)`);
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
