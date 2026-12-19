@@ -4306,6 +4306,183 @@ const CASES = [
       t.log('#201b2 本书/全局作用域主题隔离与持久化 OK:主题选择生效且重开保留');
     },
   },
+  {
+    name: 'reader-settings-theme-custom-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      // #201b2-fix:向 fake 全局存储预置自定义主题(海盐 #e8f1f5/#123456);
+      // 同时清掉前例遗留的本书覆盖与作用域 key,保证全局/本书隔离断言从干净状态开始。
+      await t.page.evaluate(() => {
+        window.localStorage.setItem(
+          'mo-e2e-fake-settings-global',
+          JSON.stringify({
+            theme: 'light',
+            customThemes: [
+              { id: 'theme-e2ecustom', name: '海盐', bg: '#e8f1f5', text: '#123456', muted: '#5b6b73', line: 'rgba(0,0,0,0.12)', createdAt: '2026-01-01T00:00:00.000Z' },
+            ],
+          }),
+        );
+        window.localStorage.removeItem('mo-e2e-fake-settings-book-book-1');
+        window.localStorage.removeItem('mo-reader-settings-scope');
+      });
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: { bookId: 'book-1', initialScope: 'global' },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      const readFakeGlobal = () =>
+        t.page.evaluate(() => JSON.parse(window.localStorage.getItem('mo-e2e-fake-settings-global') || 'null'));
+      // 持久化判据:fake 全局 theme 真的写成目标值(fake store 处理 saveSettings 时同步写盘),
+      // 比等 saving=false 更确定——后者在保存尚未起飞时也为 true。
+      const waitFakeGlobalTheme = (theme, timeout = 15000) =>
+        t.page.waitForFunction(
+          (theme) => {
+            try {
+              const g = JSON.parse(window.localStorage.getItem('mo-e2e-fake-settings-global') || 'null');
+              return !!g && g.theme === theme;
+            } catch {
+              return false;
+            }
+          },
+          theme,
+          { timeout },
+        );
+      // 显示 chrome → 打开设置面板。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      // 自定义主题按钮语义:role button、name 海盐、初始未选中、矩形落在面板可视区内。
+      let ns = await nodes();
+      const byId = Object.fromEntries(ns.map((n) => [n.id, n]));
+      const dlg = byId['settings-dialog'];
+      assert(dlg, 'settings-dialog 应存在');
+      const customNode = byId['settings-theme-custom-0'];
+      assert(customNode && customNode.role === 'button' && customNode.name === '海盐', `settings-theme-custom-0 语义不符(实际 ${JSON.stringify(customNode)})`);
+      assert(customNode.height >= 44, `settings-theme-custom-0 高度应 ≥44(实际 ${customNode.height})`);
+      assert(customNode.left >= dlg.left && customNode.top >= dlg.top && customNode.left + customNode.width <= dlg.left + dlg.width && customNode.top + customNode.height <= dlg.top + dlg.height, 'settings-theme-custom-0 矩形应落在面板内');
+      assert(customNode.selected !== 'true', '初始不应选中自定义主题');
+      t.log('#201b2-fix 自定义主题按钮语义(海盐/未选中/面板内)OK');
+      // 点击自定义主题:保存管线真实落盘(fake 全局 theme=theme-e2ecustom 且海盐保留);
+      // 面板视图与场景色来自 #e8f1f5/#123456。
+      await shellClickNode(t, 'settings-theme-custom-0');
+      await waitFakeGlobalTheme('theme-e2ecustom');
+      await waitSettled();
+      const rawG = await readFakeGlobal();
+      assert(rawG && rawG.theme === 'theme-e2ecustom', `fake 全局 theme 应为 theme-e2ecustom(实际 ${JSON.stringify(rawG && rawG.theme)})`);
+      assert(Array.isArray(rawG.customThemes) && rawG.customThemes.length === 1 && rawG.customThemes[0].id === 'theme-e2ecustom' && rawG.customThemes[0].name === '海盐', `fake 全局 customThemes 应保留海盐(实际 ${JSON.stringify(rawG && rawG.customThemes)})`);
+      const stC = await st();
+      assert(stC.settings.theme === 'theme-e2ecustom' && stC.settings.saving === false && stC.settings.error === null, `点击后视图应为自定义主题且保存落定(实际 ${JSON.stringify(stC.settings)})`);
+      assert(stC.reader.theme.paper.join(',') === '232,241,245,255' && stC.reader.theme.text.join(',') === '18,52,86,255', `场景主题色应来自海盐 #e8f1f5/#123456(实际 ${JSON.stringify(stC.reader.theme)})`);
+      ns = await nodes();
+      const byIdC = Object.fromEntries(ns.map((n) => [n.id, n]));
+      assert(byIdC['settings-theme-custom-0'].selected === 'true', '点击后 settings-theme-custom-0 应 selected');
+      assert(byIdC['settings-theme-light'].selected !== 'true', '自定义主题选中后 light 不应 selected');
+      await t.shot('reader-settings-theme-custom-gpu');
+      // 失败注入 → 重试:自定义主题保存失败 → 重试重发同一份增强 patch(failedPatch 不被剥)成功。
+      await shellClickNode(t, 'settings-theme-dark');
+      await waitSettings(() => window.__SHELL__.state().settings.theme === 'dark');
+      await waitFakeGlobalTheme('dark');
+      await waitSettled();
+      await t.page.evaluate(() => window.__SHELL__.setSettingsFailNext('saveSettings'));
+      await shellClickNode(t, 'settings-theme-custom-0');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.error !== null && s.saving === false && s.theme === 'theme-e2ecustom';
+      });
+      await shellWaitNode(t, 'settings-retry');
+      await shellClickNode(t, 'settings-retry');
+      await waitFakeGlobalTheme('theme-e2ecustom');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.error === null && s.saving === false && s.theme === 'theme-e2ecustom';
+      });
+      const rawR = await readFakeGlobal();
+      assert(rawR && rawR.theme === 'theme-e2ecustom', `重试成功后 fake 全局 theme 仍应为 theme-e2ecustom(实际 ${JSON.stringify(rawR && rawR.theme)})`);
+      t.log('#201b2-fix 自定义主题保存失败→重试重发增强 patch 成功 OK');
+      // 关闭重开:全局 theme 仍 theme-e2ecustom 且选中。
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await openPanel();
+      await waitSettings(() => window.__SHELL__.state().settings.theme === 'theme-e2ecustom');
+      await waitSettled();
+      ns = await nodes();
+      assert(ns.some((n) => n.id === 'settings-theme-custom-0' && n.selected === 'true'), '重开后自定义主题应仍选中');
+      const stRe = await st();
+      assert(stRe.reader.theme.paper.join(',') === '232,241,245,255', `重开后主题应仍为海盐(实际 ${JSON.stringify(stRe.reader.theme)})`);
+      t.log('#201b2-fix 自定义主题关闭重开持久 OK');
+      // 全局/本书作用域隔离:本书→米黄→bookOverridden 且本书覆盖写 sepia;
+      // 切回全局仍海盐;再回本书仍 sepia;切回全局。
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false;
+      });
+      await shellClickNode(t, 'settings-theme-sepia');
+      await waitSettings(() => window.__SHELL__.state().settings.theme === 'sepia');
+      await t.page.waitForFunction(
+        () => {
+          try {
+            const b = JSON.parse(window.localStorage.getItem('mo-e2e-fake-settings-book-book-1') || 'null');
+            return !!b && b.theme === 'sepia';
+          } catch {
+            return false;
+          }
+        },
+        null,
+        { timeout: 15000 },
+      );
+      await waitSettled();
+      const sBook = (await st()).settings;
+      assert(sBook.bookOverridden === true, 'book 作用域选主题后应 bookOverridden=true');
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      await waitSettings(() => window.__SHELL__.state().settings.theme === 'theme-e2ecustom');
+      const stG = await st();
+      assert(stG.reader.theme.paper.join(',') === '232,241,245,255', `切回全局主题应仍为海盐(实际 ${JSON.stringify(stG.reader.theme)})`);
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false;
+      });
+      await waitSettings(() => window.__SHELL__.state().settings.theme === 'sepia');
+      const stB = await st();
+      assert(stB.reader.theme.paper.join(',') === '241,229,201,255', `book 作用域主题应为米黄(实际 ${JSON.stringify(stB.reader.theme)})`);
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      t.log('#201b2-fix 自定义主题全局/本书作用域隔离 OK');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

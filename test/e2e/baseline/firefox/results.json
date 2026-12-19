@@ -1394,6 +1394,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "reader-settings-theme-custom-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 268,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 249,
+        "frameCount": 12,
+        "avgFrameMs": 20.64,
+        "p50FrameMs": 17.120000000000005,
+        "p95FrameMs": 50.32000000000002,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:58:59.747Z"

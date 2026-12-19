@@ -449,6 +449,15 @@ export class ReaderSettingsPanel {
     if (!this.baseline) return
     const patch = diffReaderSettings(this.baseline, this.settings)
     if (Object.keys(patch).length === 0) return
+    // #201b2-fix:diffReaderSettings 只保留变化字段——customThemes 未变时被丢出补丁,
+    // 而 store.save 的 normalizeReaderSettingsPatch 未传 knownThemeIds,自定义主题 id
+    // 认不出来被剥掉,saveSettings 发 {settings:{}} 后回落 light(永不持久化)。
+    // patch.theme 是自定义主题 id 时,随补丁附带完整 customThemes 列表,使归一化能从
+    // source.customThemes 识别该 id(真实服务端同样以该列表作 knownThemeIds 校验);
+    // 失败路径 failedPatch/retrySave 复用这份增强补丁,重试不会被再次剥掉。
+    if (typeof patch.theme === 'string' && this.settings.customThemes.some((theme) => theme.id === patch.theme)) {
+      patch.customThemes = this.settings.customThemes
+    }
     const capturedRev = this.rev
     this.saving = true
     this.deps.onStateChange()
