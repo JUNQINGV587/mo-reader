@@ -678,6 +678,44 @@ export class ReaderSettingsPanel {
     if (this.focusId !== null && this.rects.has(this.focusId)) this.activateId(this.focusId)
   }
 
+  /** #t201b1-fix2 焦点不变量:draw() 裁剪后 focusId 不在 rects(null/被裁剪/节点已删)时,
+   *  重定位到当前可见(rects 内)且未禁用的 settings-* 控件:原焦点有行范围时取内容位置
+   *  最近者(rowBounds 中点距离,同距按 FOCUS_ORDER 取靠前),否则(节点已删,如错误清除后
+   *  的 retry/reload)取首个可见可聚焦控件。一个可见可聚焦控件都没有时不伪造焦点(置 null,
+   *  已为 null 则不动)。重定位经 onStateChange 触发一帧同步焦点环;focus 已有效即直接返回,
+   *  不会反复触发形成死循环。 */
+  private ensureFocusInView(): void {
+    if (!this.openFlag) return
+    if (this.focusId !== null && this.rects.has(this.focusId)) return
+    const candidates = FOCUS_ORDER.filter((id) => this.rects.has(id) && !this.isDisabled(id))
+    if (candidates.length === 0) {
+      // 无可见可聚焦控件:不伪造焦点;仅当焦点悬空时清一次(已为 null 不重复触发)。
+      if (this.focusId !== null) {
+        this.focusId = null
+        this.deps.onStateChange()
+      }
+      return
+    }
+    let next = candidates[0]
+    const old = this.focusId !== null ? this.rowBounds.get(this.focusId) : undefined
+    if (old) {
+      const oldMid = (old.y0 + old.y1) / 2
+      let bestDist = Infinity
+      for (const id of candidates) {
+        const b = this.rowBounds.get(id)
+        if (!b) continue
+        const dist = Math.abs((b.y0 + b.y1) / 2 - oldMid)
+        if (dist < bestDist) {
+          bestDist = dist
+          next = id
+        }
+      }
+    }
+    if (next === this.focusId) return
+    this.focusId = next
+    this.deps.onStateChange()
+  }
+
   // ---------- 输入(全部由壳层在面板打开时转发) ----------
 
   /** 键盘:Escape 关 / Tab 循环 / Enter、Space 激活;一律消费。返回 true=已消费。 */
@@ -945,6 +983,12 @@ export class ReaderSettingsPanel {
       const rect = this.rects.get(id)
       if (!rect || !this.rectInsideDialog(rect, dlg)) this.rects.delete(id)
     }
+    // #t201b1-fix2 焦点不变量:rects 裁剪完成后校验 focusId 是否仍在 rects——
+    // 滚轮/拖拽/宿主 resize 把焦点控件滚出裁剪区,或错误条清除删除 retry/reload
+    // 节点,都会让 focusId 悬空,语义树 focused=[] 且 Enter/Space 失效。这里重定位
+    // 到当前可见可聚焦控件;本帧随后的壳层 syncSemantics 与 rects 共用同一 focusId,
+    // 语义树与重绘因此保持一致。
+    this.ensureFocusInView()
   }
 
   /** #t201b1-fix: rect 完整落在 dialogRect 内(含边界)才算可见。 */

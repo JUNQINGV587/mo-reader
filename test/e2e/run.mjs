@@ -3730,6 +3730,18 @@ const CASES = [
           },
           { id, name },
         );
+      // #t201b1-fix2 焦点不变量断言:语义表恰有一个 focused 节点、为 settings-*、
+      // 且其矩形完整落在 settings-dialog 矩形内(重定位后允许是任一可见可聚焦控件)。
+      const assertFocusedOne = async (label) => {
+        const nsF = await nodes();
+        const dlgF = nsF.find((n) => n.id === 'settings-dialog');
+        assert(dlgF, `${label}: settings-dialog 应存在`);
+        const focF = nsF.filter((n) => n.focused === 'true');
+        assert(focF.length === 1 && focF[0].id.startsWith('settings-'), `${label}: 应恰有一个聚焦的 settings-* 节点(实际 ${JSON.stringify(focF.map((n) => n.id))})`);
+        const f = focF[0];
+        assert(f.left !== null && f.top !== null && f.width !== null && f.height !== null, `${label}: 聚焦节点应有矩形(实际 ${JSON.stringify(f)})`);
+        assert(f.left >= dlgF.left && f.top >= dlgF.top && f.left + f.width <= dlgF.left + dlgF.width && f.top + f.height <= dlgF.top + dlgF.height, `${label}: 聚焦节点矩形应落在 settings-dialog 内(实际 ${JSON.stringify({ id: f.id, rect: [f.left, f.top, f.left + f.width, f.top + f.height], dialog: [dlgF.left, dlgF.top, dlgF.left + dlgF.width, dlgF.top + dlgF.height] })})`);
+      };
       // bars 显示 → 打开设置面板。
       await t.page.mouse.click(640, 400);
       await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
@@ -3808,6 +3820,8 @@ const CASES = [
         assert(n.height >= 44, `${n.id} 高度应 ≥44(实际 ${n.height})`);
       }
       t.log('#t201b1-fix 小视口 900×500 book 作用域:滚动前尾部控件 settings-reset-layout 不在语义表、可见节点均在面板/画布内且 ≥44 OK');
+      // #t201b1-fix2 焦点不变量:宿主 resize 到 900×500(面板重排)后 focused 恰一个且在面板内。
+      await assertFocusedOne('宿主缩放到 900×500 后');
       // 面板中心滚轮向下:scrollTop 0 → 48(maxScroll),尾部控件出现、顶部关闭按钮消失。
       await t.page.mouse.move(450, 250);
       await t.page.mouse.wheel(0, 200);
@@ -3826,6 +3840,9 @@ const CASES = [
         assert(n.height >= 44, `${n.id} 滚动后高度应 ≥44(实际 ${n.height})`);
       }
       t.log('#t201b1-fix 滚轮滚动:settings-reset-layout 出现且落回面板内、settings-close 从语义表过滤、可见节点仍 ≥44 OK');
+      // #t201b1-fix2 焦点不变量:settings-close 滚出可见区后焦点被重定位到可见可聚焦控件——
+      // focused 恰一个且在面板内(修复前 focusId 指向已裁剪节点,focused=[])。
+      await assertFocusedOne('滚轮使 settings-close 滚出可见区后');
       // 滚轮回顶:头部回来,尾部控件再次离开语义表。
       await t.page.mouse.wheel(0, -200);
       await t.page.waitForFunction(() => {
@@ -3833,6 +3850,8 @@ const CASES = [
         const ids = sd && sd.container ? sd.container.nodes.map((n) => n.id) : [];
         return ids.includes('settings-close') && !ids.includes('settings-reset-layout');
       }, null, { timeout: 10000, polling: 250 });
+      // #t201b1-fix2 焦点不变量:滚轮回顶后 focused 恰一个且可见(在面板内)。
+      await assertFocusedOne('滚轮回顶后');
       // dialogRect 下方仍属画布的遮罩点:必须按遮罩关闭(buggy 实现会被半裁剪的 reset 屏矩形截获)。
       const fsBeforeMask = (await st()).settings.fontSize;
       await t.page.mouse.click(450, 494);
@@ -3852,6 +3871,9 @@ const CASES = [
         const s = window.__SHELL__.state().settings;
         return !!s && s.open === true && s.loading === false;
       });
+      // #t201b1-fix2 焦点不变量:恢复 1280×800 重开面板后 focused 恰一个且在面板内。
+      await shellWaitNode(t, 'settings-dialog');
+      await assertFocusedOne('恢复 1280×800 重开面板后');
       await shellClickNode(t, 'settings-scope-global');
       await waitSettings(() => {
         const s = window.__SHELL__.state().settings;
@@ -3980,6 +4002,36 @@ const CASES = [
       assert(errNode && errNode.role === 'alert' && errNode.name.includes('设置保存失败'), `settings-error 语义不符(实际 ${JSON.stringify(errNode)})`);
       assert(retryNode && retryNode.role === 'button' && retryNode.name === '重试', 'settings-retry 语义不符');
       assert(reloadNode && reloadNode.role === 'button' && reloadNode.name === '还原', 'settings-reload 语义不符');
+      // #t201b1-fix2 焦点不变量:Tab 到 settings-retry 并按 Enter 重试成功——错误条清除后
+      // retry/reload 节点被删除,focusId 不得指向已删除节点(修复前 focused 变空)。
+      await t.page.locator('canvas').focus();
+      let hitRetry = false;
+      for (let i = 0; i < 30; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(80);
+        const focRetry = (await nodes()).filter((n) => n.focused === 'true');
+        if (focRetry.some((n) => n.id === 'settings-retry')) { hitRetry = true; break; }
+      }
+      assert(hitRetry, 'Tab 应能到达 settings-retry(焦点不变量)');
+      await t.page.keyboard.press('Enter');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.error === null && s.saving === false;
+      });
+      await shellWaitNode(t, 'settings-retry', false);
+      await assertFocusedOne('Enter 重试成功清错后');
+      // 重试成功已把 25 落盘;点字号减号回到 24,保持后续「还原」原流程期望值不变。
+      await shellClickNode(t, 'settings-font-size-minus');
+      await waitFontSize(24);
+      await waitSettled();
+      t.log('#t201b1-fix2 保存失败 Tab→settings-retry→Enter 重试成功:清错后 focused 恰一个且在面板内 OK');
+      // 「还原」契约不变:再次注入失败,随后点 settings-reload 还原服务端真值(24)。
+      await t.page.evaluate(() => window.__SHELL__.setSettingsFailNext('saveSettings'));
+      await shellClickNode(t, 'settings-font-size-plus');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.error !== null && s.saving === false;
+      });
       // 「还原」:丢弃本地未保存修改,重载服务端真值(24),错误清除。
       await shellClickNode(t, 'settings-reload');
       await waitSettings(() => {
