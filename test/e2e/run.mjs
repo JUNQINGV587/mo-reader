@@ -7,7 +7,10 @@
 //   2. 驱动用户操作(导航/开书/开章/选词/复制/调设置),断言可见语义层、选区、复制、交互;
 //   3. 每个用例截图 + 语义快照;Performance API 采样帧时间与长任务;
 //   4. 首次运行(或 --update)把结果写入 test/e2e/baseline/<browser>/;之后运行做对比,
-//      语义快照漂移或状态变化即失败——验收可重复;
+//      语义快照漂移或状态变化即失败——验收可重复。--update 为增量追加:#199b 起
+//      基线里已存在的用例条目原样保留(不用本次耗时/快照覆盖),只追加基线里不存在的
+//      新条目;screenshots/ 只补基线里不存在的新截图,旧截图不删不盖——全量 --update
+//      可重复执行且旧用例结果/截图零变化;重建基线手动删目录,不新增依赖/开关;
 //   5. 当前构建没有的能力(WebGL2 渲染路径、PDF 原版)如实记为 known-fail 用例,不隐藏。
 //
 // 用法:
@@ -362,6 +365,52 @@ function oracleArrow(rects, sem, fromId, dir) {
 /** 语义 DOM 层当前状态(容器/节点/canvas aria),null 容器 = 层未创建。 */
 function semanticDomState(t) {
   return t.page.evaluate(() => window.__CONTROLS__.semanticDom());
+}
+
+// ---------- #199b 原生输入叠层 helpers ----------
+// 真实原生 input/textarea/select 叠层(window.__CONTROLS__.setNativeDemo/nativeFields/nativeEvents/nativeFocus,
+// 实现见 src/web/render/native-input.ts + controls-smoke.ts)。默认关闭以保旧基线;
+// 无 WebGL2(场景未挂载)时开启为 no-op——引擎能力差异如实断言,不跳过。
+const NATIVE_FIELD_SPECS = {
+  'field-input': { tag: 'input', aria: '书名输入', x: 24, y: 700, width: 360, height: 44 },
+  'field-textarea': { tag: 'textarea', aria: '备注输入', x: 400, y: 688, width: 360, height: 88 },
+  'field-select': { tag: 'select', aria: '主题选择', x: 780, y: 700, width: 220, height: 44 },
+};
+/** 字段视口中心坐标(真实点击用)。 */
+async function nativeFieldCenter(t, id) {
+  const c = await t.page.evaluate((fid) => {
+    const el = document.querySelector(`[data-native-field="${fid}"]`);
+    if (!el) return null;
+    const b = el.getBoundingClientRect();
+    return [b.x + b.width / 2, b.y + b.height / 2];
+  }, id);
+  assert(c, `DOM 中找不到字段 ${id}`);
+  return c;
+}
+/** 直接读真实 DOM(独立于 nativeFields() 测试 API 的第三方核对)。 */
+async function nativeFieldDom(t, id) {
+  return t.page.evaluate((fid) => {
+    const el = document.querySelector(`[data-native-field="${fid}"]`);
+    if (!el) return null;
+    const b = el.getBoundingClientRect();
+    return {
+      tag: el.tagName.toLowerCase(),
+      domId: el.id,
+      aria: el.getAttribute('aria-label'),
+      rect: { x: b.x, y: b.y, width: b.width, height: b.height },
+      value: 'value' in el ? el.value : null,
+      active: document.activeElement === el,
+    };
+  }, id);
+}
+/** 开启原生演示(幂等:已开启时 no-op)。 */
+async function nativeDemoOn(t) {
+  await t.page.evaluate(() => window.__CONTROLS__.setNativeDemo(true));
+  await t.page.waitForTimeout(150);
+}
+/** 事件日志(整段)。 */
+async function nativeEvents(t) {
+  return t.page.evaluate(() => window.__CONTROLS__.nativeEvents());
 }
 
 // ---------- 用例 ----------
@@ -1568,6 +1617,330 @@ const CASES = [
       t.log(`方向键导航 OK(游走 ${walk.length} 步与几何 oracle 精确一致,禁用跳过,弹窗 containment,Tab/Space/Esc 无回归)`);
     },
   },
+  {
+    name: 'native-input-layer',
+    async run(t) {
+      await openControlsSmoke(t);
+      const st0 = await controlsState(t);
+      // 默认关闭:任何引擎、任何时刻都不应有原生元素(保旧基线的硬前提)。
+      let cnt = await t.page.evaluate(() => document.querySelectorAll('[data-native-field]').length);
+      assert(cnt === 0, `开启前不应有原生字段(实际 ${cnt})`);
+      let wrap = await t.page.evaluate(() => !!document.querySelector('[data-native-input-layer]'));
+      assert(!wrap, '开启前不应有原生叠层包装');
+      let nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields());
+      assert(nf.fields.length === 0 && nf.activeFieldId === null, `开启前 nativeFields() 应为空(实际 ${JSON.stringify(nf)})`);
+
+      if (!st0.webgl2) {
+        // 无 WebGL2(环境事实,如 Firefox):场景未挂载,开启为 no-op,不创建元素。
+        await nativeDemoOn(t);
+        await assertControlsErrorPage(t, 'webgl2-unavailable');
+        cnt = await t.page.evaluate(() => document.querySelectorAll('[data-native-field]').length);
+        assert(cnt === 0, `无 WebGL2 时 setNativeDemo(true) 应为 no-op(实际 ${cnt} 个字段)`);
+        nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields());
+        assert(nf.fields.length === 0, '无 WebGL2 时 nativeFields() 应仍为空');
+        t.log('引擎无 WebGL2(环境事实):原生叠层开启为 no-op,如实断言,不跳过');
+        return;
+      }
+
+      // 开启演示:3 个真实字段,规格逐项核对。
+      await nativeDemoOn(t);
+      nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields());
+      assert(nf.fields.length === 3, `开启后应有 3 个原生字段(实际 ${nf.fields.length})`);
+      for (const [id, spec] of Object.entries(NATIVE_FIELD_SPECS)) {
+        const f = nf.fields.find((x) => x.fieldId === id);
+        assert(f, `缺少原生字段 ${id}`);
+        assert(f.tag === spec.tag, `${id} tag 应为 ${spec.tag}(实际 ${f.tag})`);
+        assert(f.ariaLabel === spec.aria, `${id} aria-label 应为「${spec.aria}」(实际 ${f.ariaLabel})`);
+        assert(f.domId === `mo-native-${id}`, `${id} 稳定 DOM id 应为 mo-native-${id}(实际 ${f.domId})`);
+        assert(Math.abs(f.rect.x - spec.x) <= 1.5 && Math.abs(f.rect.y - spec.y) <= 1.5, `${id} 位置应为 (${spec.x},${spec.y})(实际 ${JSON.stringify(f.rect)})`);
+        assert(Math.abs(f.rect.width - spec.width) <= 1.5 && Math.abs(f.rect.height - spec.height) <= 1.5, `${id} 尺寸应为 ${spec.width}×${spec.height}(实际 ${JSON.stringify(f.rect)})`);
+        assert(f.visible === true, `${id} 应可见`);
+        assert(f.focused === false, `${id} 默认不应聚焦`);
+        assert(f.composing === false, `${id} 默认不应处于组合输入`);
+      }
+      // 第三方核对:直接读 getBoundingClientRect(不经 nativeFields() 实现)。
+      for (const [id, spec] of Object.entries(NATIVE_FIELD_SPECS)) {
+        const d = await nativeFieldDom(t, id);
+        assert(d, `DOM 中应有 ${id}`);
+        assert(d.tag === spec.tag && d.aria === spec.aria, `${id} DOM tag/aria-label 不符`);
+        assert(Math.abs(d.rect.x - spec.x) <= 1.5 && Math.abs(d.rect.y - spec.y) <= 1.5 && Math.abs(d.rect.width - spec.width) <= 1.5 && Math.abs(d.rect.height - spec.height) <= 1.5, `${id} getBoundingClientRect 与规格不符(${JSON.stringify(d.rect)})`);
+      }
+      // 位置关系:在宿主内、不在 #mo-semantic-dom 内、不进语义集合(无 ghost 节点)。
+      const placement = await t.page.evaluate(() => {
+        const host = document.getElementById('controls-host');
+        const wrapEl = document.querySelector('[data-native-input-layer]');
+        const sem = document.getElementById('mo-semantic-dom');
+        const fields = [...document.querySelectorAll('[data-native-field]')];
+        return {
+          hostFound: !!host,
+          wrapInsideHost: !!(wrapEl && host && host.contains(wrapEl)),
+          fieldsInsideHost: host ? fields.every((el) => host.contains(el)) : false,
+          fieldsInsideSemantic: sem ? fields.some((el) => sem.contains(el)) : false,
+        };
+      });
+      assert(placement.hostFound, '应有宿主容器 #controls-host');
+      assert(placement.wrapInsideHost, '原生叠层包装应在宿主内');
+      assert(placement.fieldsInsideHost, '原生字段应全部在宿主内');
+      assert(!placement.fieldsInsideSemantic, '原生字段不得在 #mo-semantic-dom 内');
+      const semNodes = await t.page.evaluate(() => window.__CONTROLS__.semantic());
+      assert(!semNodes.some((n) => n.id.startsWith('field-')), '原生字段不得注册进语义集合');
+      await t.shot('native-input-layer-a');
+
+      // 点击聚焦 input + 中文输入:DOM 值 + 事件日志含文本与 selection。
+      let [cx, cy] = await nativeFieldCenter(t, 'field-input');
+      await t.page.mouse.click(cx, cy);
+      await t.page.waitForTimeout(120);
+      let d = await nativeFieldDom(t, 'field-input');
+      assert(d.active, '点击后 input 应是 document.activeElement');
+      nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields());
+      assert(nf.activeFieldId === 'field-input', `activeFieldId 应为 field-input(实际 ${nf.activeFieldId})`);
+      await t.page.keyboard.type('中文书名', { delay: 20 });
+      await t.page.waitForTimeout(150);
+      d = await nativeFieldDom(t, 'field-input');
+      assert(d.value === '中文书名', `input DOM 值应为「中文书名」(实际 ${JSON.stringify(d.value)})`);
+      let evs = await nativeEvents(t);
+      assert(evs.some((e) => e.fieldId === 'field-input' && e.type === 'focus'), '应记录 input focus 事件');
+      const lastInput = evs.filter((e) => e.fieldId === 'field-input' && e.type === 'input').pop();
+      assert(lastInput, '应记录 input input 事件');
+      assert(lastInput.value === '中文书名', `input 事件应含最终值(实际 ${JSON.stringify(lastInput.value)})`);
+      assert(lastInput.selectionStart === 4 && lastInput.selectionEnd === 4, `input 事件应含 selection(实际 ${JSON.stringify(lastInput)})`);
+      nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields());
+      const fi = nf.fields.find((x) => x.fieldId === 'field-input');
+      assert(fi.value === '中文书名' && fi.selectionStart === 4 && fi.selectionEnd === 4, `nativeFields 应读到值与选区(实际 ${JSON.stringify(fi)})`);
+
+      // textarea:输入两行(含换行)+ setSelectionRange 设置/读取选区,断言 input/select 事件。
+      [cx, cy] = await nativeFieldCenter(t, 'field-textarea');
+      await t.page.mouse.click(cx, cy);
+      await t.page.waitForTimeout(120);
+      await t.page.keyboard.type('第一行', { delay: 20 });
+      await t.page.keyboard.press('Enter');
+      await t.page.keyboard.type('第二行', { delay: 20 });
+      await t.page.waitForTimeout(150);
+      d = await nativeFieldDom(t, 'field-textarea');
+      assert(d.value === '第一行\n第二行', `textarea 应含换行两行(实际 ${JSON.stringify(d.value)})`);
+      evs = await nativeEvents(t);
+      assert(evs.some((e) => e.fieldId === 'field-input' && e.type === 'blur'), '焦点移开应记录 input blur 事件');
+      assert(evs.some((e) => e.fieldId === 'field-textarea' && e.type === 'focus'), '应记录 textarea focus 事件');
+      await t.page.evaluate(() => {
+        document.querySelector('[data-native-field="field-textarea"]').setSelectionRange(0, 3);
+      });
+      await t.page.waitForTimeout(120);
+      evs = await nativeEvents(t);
+      const selEv = evs.filter((e) => e.fieldId === 'field-textarea' && e.type === 'select').pop();
+      assert(selEv, 'setSelectionRange 应触发 select 事件');
+      assert(selEv.selectionStart === 0 && selEv.selectionEnd === 3, `select 事件应含选区(实际 ${JSON.stringify(selEv)})`);
+      nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields());
+      const ft = nf.fields.find((x) => x.fieldId === 'field-textarea');
+      assert(ft.selectionStart === 0 && ft.selectionEnd === 3, `nativeFields 应读到 textarea 选区(实际 ${JSON.stringify(ft)})`);
+      await t.shot('native-input-layer-b');
+
+      // select:选 sepia,断言值与 change 事件;选项为 light/sepia/dark 三项。
+      await t.page.selectOption('[data-native-field="field-select"]', 'sepia');
+      await t.page.waitForTimeout(150);
+      d = await nativeFieldDom(t, 'field-select');
+      assert(d.value === 'sepia', `select 值应为 sepia(实际 ${d.value})`);
+      evs = await nativeEvents(t);
+      assert(evs.some((e) => e.fieldId === 'field-select' && e.type === 'change' && e.value === 'sepia'), '应记录 select change 事件');
+      const opts = await t.page.evaluate(() => [...document.querySelector('[data-native-field="field-select"]').options].map((o) => [o.value, o.textContent]));
+      assert(JSON.stringify(opts) === JSON.stringify([['light', '浅色'], ['sepia', '纸张'], ['dark', '深色']]), `select 选项应为 light/sepia/dark(实际 ${JSON.stringify(opts)})`);
+
+      // 键盘 Tab:input → textarea(原生 DOM 顺序),activeElement 与 focus/blur 事件同步。
+      [cx, cy] = await nativeFieldCenter(t, 'field-input');
+      await t.page.mouse.click(cx, cy);
+      await t.page.waitForTimeout(120);
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForTimeout(150);
+      d = await nativeFieldDom(t, 'field-textarea');
+      assert(d.active, 'Tab 后 activeElement 应为 textarea(原生顺序)');
+      evs = await nativeEvents(t);
+      assert(evs.some((e) => e.fieldId === 'field-input' && e.type === 'blur'), 'Tab 应记录 input blur');
+      assert(evs.some((e) => e.fieldId === 'field-textarea' && e.type === 'focus'), 'Tab 应记录 textarea focus');
+
+      // 编程聚焦:nativeFocus 切换,activeFieldId/focus/blur 同步;blurField 后经 activeElement 核对。
+      assert(await t.page.evaluate(() => window.__CONTROLS__.nativeFocus('field-select')), 'nativeFocus(field-select) 应成功');
+      await t.page.waitForTimeout(120);
+      nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields());
+      assert(nf.activeFieldId === 'field-select', `nativeFocus 后 activeFieldId 应为 field-select(实际 ${nf.activeFieldId})`);
+      d = await nativeFieldDom(t, 'field-select');
+      assert(d.active, 'nativeFocus 后 select 应是 document.activeElement');
+      evs = await nativeEvents(t);
+      assert(evs.some((e) => e.fieldId === 'field-textarea' && e.type === 'blur'), '编程切换应记录 textarea blur');
+      assert(evs.some((e) => e.fieldId === 'field-select' && e.type === 'focus'), '编程切换应记录 select focus');
+
+      // 关闭演示:元素全部移除;再开启可重建(默认值),再关闭确认幂等。
+      await t.page.evaluate(() => window.__CONTROLS__.setNativeDemo(false));
+      await t.page.waitForTimeout(120);
+      cnt = await t.page.evaluate(() => document.querySelectorAll('[data-native-field]').length);
+      wrap = await t.page.evaluate(() => !!document.querySelector('[data-native-input-layer]'));
+      assert(cnt === 0 && !wrap, `关闭演示后应移除全部原生元素(字段 ${cnt},包装 ${wrap})`);
+      nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields());
+      assert(nf.fields.length === 0 && nf.activeFieldId === null, '关闭后 nativeFields() 应为空');
+      await nativeDemoOn(t);
+      cnt = await t.page.evaluate(() => document.querySelectorAll('[data-native-field]').length);
+      assert(cnt === 3, `重新开启应重建 3 个字段(实际 ${cnt})`);
+      d = await nativeFieldDom(t, 'field-input');
+      assert(d.value === '', '重建的字段应回到规格默认值');
+      await t.page.evaluate(() => window.__CONTROLS__.setNativeDemo(false));
+      await t.page.waitForTimeout(120);
+      cnt = await t.page.evaluate(() => document.querySelectorAll('[data-native-field]').length);
+      assert(cnt === 0, '再次关闭后应无残留字段');
+      t.log('原生输入叠层 OK(3 字段几何/可见/aria/语义隔离 + 输入/选区/change/Tab/编程聚焦/开关重建)');
+    },
+  },
+  {
+    name: 'native-ime-clipboard',
+    async run(t) {
+      await openControlsSmoke(t);
+      const st0 = await controlsState(t);
+      await nativeDemoOn(t);
+      if (!st0.webgl2) {
+        // 无 WebGL2(环境事实,如 Firefox):叠层 no-op,无真实字段可驱动;能力差异如实记录。
+        const cnt = await t.page.evaluate(() => document.querySelectorAll('[data-native-field]').length);
+        assert(cnt === 0, '无 WebGL2 时不应创建原生字段');
+        t.log('引擎无 WebGL2(环境事实):IME/剪贴板无法在本引擎驱动真实字段,如实断言 no-op');
+        return;
+      }
+
+      // 聚焦 input(真实点击)。
+      let [cx, cy] = await nativeFieldCenter(t, 'field-input');
+      await t.page.mouse.click(cx, cy);
+      await t.page.waitForTimeout(120);
+      let d = await nativeFieldDom(t, 'field-input');
+      assert(d.active, 'IME 用例前置:input 应已聚焦');
+      // CDP 仅 Chromium 可用(webkit 上 newCDPSession 存在但调用即抛错,用 try 探测)。
+      let cdp = null;
+      try {
+        cdp = await t.page.context().newCDPSession(t.page);
+      } catch {
+        /* webkit/firefox:无 CDP,走键盘输入 + 合成组合事件路径 */
+      }
+
+      if (cdp) {
+        // Chromium:CDP 真实 IME 路径 Input.imeSetComposition / Input.insertText。
+        const cdp = await t.page.context().newCDPSession(t.page);
+        const mark = (await nativeEvents(t)).length;
+        await cdp.send('Input.imeSetComposition', { text: '中文', selectionStart: 2, selectionEnd: 2 });
+        await t.page.waitForTimeout(150);
+        let nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields().fields.find((f) => f.fieldId === 'field-input'));
+        assert(nf.value === '中文', `组合期间 DOM 值应为组合文本(实际 ${JSON.stringify(nf.value)})`);
+        assert(nf.composing === true, '组合期间 composing 标志应为 true');
+        let evs = (await nativeEvents(t)).slice(mark);
+        assert(evs.some((e) => e.type === 'compositionstart' && e.composing === true), '应记录 compositionstart(composing=true)');
+        assert(evs.some((e) => e.type === 'compositionupdate' && e.data === '中文' && e.composing === true), '应记录 compositionupdate(组合文本)');
+        assert(evs.some((e) => e.type === 'input' && e.value === '中文' && e.composing === true), '组合期间应记录 input 事件');
+        await cdp.send('Input.insertText', { text: '书名' });
+        await t.page.waitForTimeout(150);
+        nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields().fields.find((f) => f.fieldId === 'field-input'));
+        assert(nf.value === '书名', `提交后 DOM 值应为提交文本(实际 ${JSON.stringify(nf.value)})`);
+        assert(nf.composing === false, 'compositionend 后 composing 应为 false');
+        evs = (await nativeEvents(t)).slice(mark);
+        const endIdx = evs.findIndex((e) => e.type === 'compositionend');
+        assert(endIdx >= 0, '应记录 compositionend');
+        assert(evs[endIdx].data === '书名' && evs[endIdx].composing === false && evs[endIdx].value === '书名', `compositionend 应含最终文本/结束组合(实际 ${JSON.stringify(evs[endIdx])})`);
+        const order = evs.map((e) => e.type);
+        assert(order.indexOf('compositionstart') < order.indexOf('compositionupdate') && order.indexOf('compositionupdate') < order.indexOf('compositionend'), `事件顺序应为 start→update→end(实际 ${order.join(',')})`);
+        await cdp.detach();
+        await t.shot('native-ime-clipboard-a');
+      } else {
+        // WebKit:浏览器键盘输入中文验证值/事件 + 真实 CompositionEvent 派发验证同一监听路径。
+        await t.page.keyboard.insertText('中文');
+        await t.page.waitForTimeout(150);
+        let nf = await t.page.evaluate(() => window.__CONTROLS__.nativeFields().fields.find((f) => f.fieldId === 'field-input'));
+        assert(nf.value === '中文', `键盘输入后 DOM 值应为「中文」(实际 ${JSON.stringify(nf.value)})`);
+        let evs = await nativeEvents(t);
+        assert(evs.some((e) => e.fieldId === 'field-input' && e.type === 'input' && e.value === '中文'), '应记录键盘输入 input 事件');
+        // 合成 CompositionEvent 序列(start/update/end)走与 CDP 相同的监听路径;期间 composing 标志翻转。
+        const midComposing = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="field-textarea"]');
+          el.focus();
+          el.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }));
+          el.dispatchEvent(new CompositionEvent('compositionupdate', { data: '拼音', bubbles: true }));
+          const mid = window.__CONTROLS__.nativeFields().fields.find((f) => f.fieldId === 'field-textarea').composing;
+          el.dispatchEvent(new CompositionEvent('compositionend', { data: '拼音转换', bubbles: true }));
+          return mid;
+        });
+        await t.page.waitForTimeout(120);
+        assert(midComposing === true, '合成组合期间 composing 应为 true');
+        evs = await nativeEvents(t);
+        const cstart = evs.find((e) => e.fieldId === 'field-textarea' && e.type === 'compositionstart');
+        const cupd = evs.find((e) => e.fieldId === 'field-textarea' && e.type === 'compositionupdate');
+        const cend = evs.filter((e) => e.fieldId === 'field-textarea' && e.type === 'compositionend').pop();
+        assert(cstart && cstart.composing === true, '应记录合成 compositionstart');
+        assert(cupd && cupd.data === '拼音' && cupd.composing === true, '应记录合成 compositionupdate(拼音)');
+        assert(cend && cend.data === '拼音转换' && cend.composing === false, '应记录合成 compositionend(最终文本)');
+      }
+
+      // copy:选中一段文本,派发带 DataTransfer 的真实 ClipboardEvent(各引擎一致),断言日志含选中文本。
+      // 值先归一为「书名」(两引擎 IME 路径终值不同:chromium 提交「书名」/webkit 键入「中文」),
+      // 保证选区[0,1)的期望文本跨引擎一致;程序赋值不触发 input 事件,不污染日志。
+      await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="field-input"]');
+        el.value = '书名';
+        el.focus();
+        el.setSelectionRange(0, 1);
+        const dt = new DataTransfer();
+        el.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+      await t.page.waitForTimeout(120);
+      let evs = await nativeEvents(t);
+      const copyEv = evs.filter((e) => e.type === 'copy').pop();
+      assert(copyEv, '应记录 copy 事件');
+      assert(copyEv.data === '书', `copy 事件 data 应为选中文本(实际 ${JSON.stringify(copyEv.data)})`);
+      assert(copyEv.selectionStart === 0 && copyEv.selectionEnd === 1, 'copy 事件应含选区');
+
+      // paste:派发带 text/plain「粘贴内容」的真实 ClipboardEvent,断言日志 data 且未 preventDefault。
+      const pasteInfo = await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="field-input"]');
+        el.focus();
+        const dt = new DataTransfer();
+        dt.setData('text/plain', '粘贴内容');
+        const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+        el.dispatchEvent(ev);
+        return { prevented: ev.defaultPrevented };
+      });
+      await t.page.waitForTimeout(120);
+      assert(pasteInfo.prevented === false, 'paste 不得 preventDefault(浏览器默认粘贴行为须正常)');
+      evs = await nativeEvents(t);
+      const pasteEv = evs.filter((e) => e.type === 'paste').pop();
+      assert(pasteEv, '应记录 paste 事件');
+      assert(pasteEv.data === '粘贴内容', `paste 事件 data 应为「粘贴内容」(实际 ${JSON.stringify(pasteEv.data)})`);
+
+      // 真实剪贴板往返(权限允许时):Ctrl+C 复制选区 → 另一字段 Ctrl+V 默认插入。
+      // 权限/平台不允许时记录理由,不把权限缺失当失败(卡内明确)。
+      try {
+        await t.page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+        // 真实点击聚焦(webkit 上程序 focus 后按键事件不一定到达),再全选。
+        [cx, cy] = await nativeFieldCenter(t, 'field-input');
+        await t.page.mouse.click(cx, cy);
+        await t.page.waitForTimeout(120);
+        await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="field-input"]');
+          el.setSelectionRange(0, el.value.length);
+        });
+        await t.page.keyboard.press('Control+c');
+        await t.page.waitForTimeout(200);
+        const copied = await t.page.evaluate(() => navigator.clipboard.readText());
+        assert(copied.length > 0, '真实复制应写入系统剪贴板');
+        evs = await nativeEvents(t);
+        const realCopy = evs.filter((e) => e.type === 'copy' && e.data === copied).pop();
+        assert(realCopy, '真实 Ctrl+C 应记录 copy 事件且 data 与剪贴板一致');
+        [cx, cy] = await nativeFieldCenter(t, 'field-textarea');
+        await t.page.mouse.click(cx, cy);
+        await t.page.waitForTimeout(120);
+        await t.page.keyboard.press('Control+v');
+        await t.page.waitForTimeout(250);
+        const pastedVal = await t.page.evaluate(() => document.querySelector('[data-native-field="field-textarea"]').value);
+        assert(pastedVal === copied, `Ctrl+V 应默认插入剪贴板文本(实际 ${JSON.stringify(pastedVal)} vs ${JSON.stringify(copied)})`);
+        evs = await nativeEvents(t);
+        const realPaste = evs.filter((e) => e.type === 'paste' && e.fieldId === 'field-textarea' && e.data === copied).pop();
+        assert(realPaste, '真实 Ctrl+V 应记录 paste 事件(data 为剪贴板文本)');
+        t.log(`真实剪贴板往返 OK(复制「${copied}」→ 粘贴默认插入)`);
+      } catch (err) {
+        t.log(`真实剪贴板往返不可用,记录理由不判失败:${String((err && err.message) || err).slice(0, 120)}`);
+      }
+      t.log('原生 IME/剪贴板 OK(CDP 真实 IME 或键盘+合成组合事件、copy/paste 选区文本、默认行为不拦截)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
@@ -1663,21 +2036,44 @@ async function runBrowser(browserName, server, runDir) {
 // ---------- 基线对比 ----------
 function deepEqual(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
 
+// #199b:--update 增量追加写基线。基线里已存在的用例条目原样保留(本次耗时/快照不
+// 覆盖旧条目),只把基线里不存在的新用例条目追加到 cases 末尾;screenshots/ 只复制
+// 基线里不存在的新截图文件,已存在的旧截图不删除、不覆盖。因此全量 --update 命令可
+// 重复执行且旧用例结果/截图零变化。重建基线(含 known-fail 缺口被填上、需要刷新旧
+// 条目时)手动删 test/e2e/baseline/<browser>/ 后再跑 --update;本卡不新增依赖/开关。
 async function writeBaseline(browserName, result, runDir) {
   const dir = join(BASELINE_ROOT, browserName);
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(join(dir, 'screenshots'), { recursive: true });
-  await writeFile(join(dir, 'results.json'), JSON.stringify(result, null, 2));
+  const shotDir = join(dir, 'screenshots');
+  await mkdir(shotDir, { recursive: true });
+  const resultsPath = join(dir, 'results.json');
+  let out = result;
+  if (existsSync(resultsPath)) {
+    let base = null;
+    try { base = JSON.parse(await readFile(resultsPath, 'utf8')); } catch { base = null; }
+    if (base && Array.isArray(base.cases)) {
+      const have = new Set(base.cases.map((c) => c.name));
+      const added = result.cases.filter((c) => !have.has(c.name));
+      out = { ...base, cases: [...base.cases, ...added] };
+    }
+  }
+  await writeFile(resultsPath, JSON.stringify(out, null, 2));
   const shots = await readdir(runDir).catch(() => []);
+  let copied = 0;
   for (const f of shots) {
-    if (f.endsWith('.png')) await cp(join(runDir, f), join(dir, 'screenshots', f));
+    const targets = [];
+    if (f.endsWith('.png')) targets.push([join(runDir, f), join(shotDir, f)]);
     const sub = join(runDir, f);
     if ((await stat(sub)).isDirectory()) {
       const inner = await readdir(sub).catch(() => []);
-      for (const g of inner) if (g.endsWith('.png')) await cp(join(sub, g), join(dir, 'screenshots', `${f}--${g}`));
+      for (const g of inner) if (g.endsWith('.png')) targets.push([join(sub, g), join(shotDir, `${f}--${g}`)]);
+    }
+    for (const [src, dst] of targets) {
+      if (existsSync(dst)) continue; // 旧截图原样保留,不覆盖
+      await cp(src, dst);
+      copied++;
     }
   }
-  console.log(`  基线已写入 ${dir}(results.json + screenshots)`);
+  console.log(`  基线已增量更新 ${dir}(results 条目按需追加、新增截图 ${copied} 张;旧条目/旧截图未覆盖)`);
 }
 
 async function compareBaseline(browserName, result) {

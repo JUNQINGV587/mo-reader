@@ -63,3 +63,23 @@ export type {
   RendererState,
   RGBA,
 } from './types'
+export {
+  NativeInputLayer,
+  nativeFieldDomId,
+  effectiveFieldHeight,
+  nativeFieldStyle,
+  nativeSelectStyle,
+  clampSelectionIndices,
+  shouldAdoptExternalValue,
+  optionsKey,
+  diffNativeFields,
+} from './native-input'
+export type {
+  NativeFieldKind,
+  NativeFieldOption,
+  NativeFieldSpec,
+  NativeFieldType,
+  NativeFieldEventRecord,
+  NativeFieldEventHandler,
+  NativeInputLayerOptions,
+} from './native-input'
