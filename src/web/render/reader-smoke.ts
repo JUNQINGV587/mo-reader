@@ -5,7 +5,7 @@
 import { createRenderer } from './index'
 import type { SharedRenderer } from './index'
 import { ReaderScene } from './reader-scene'
-import type { ReaderSceneOptions, ReaderReadingProgress, ReaderSettings } from './reader-scene'
+import type { ReaderSceneOptions, ReaderReadingProgress, ReaderLoadRowView, ReaderSettings } from './reader-scene'
 import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-session'
 import type { AutoScrollPauseReason } from '../../core/reader/auto-scroll'
 
@@ -20,6 +20,8 @@ export interface ReaderOpenOptions {
   settings?: Partial<ReaderSettings>
   /** E2E 用:loadChapter 对存在章节延迟该毫秒数后返回(默认 0);用于观察 loading 暂停原因。 */
   loadDelayMs?: number
+  /** #200b4 E2E 测试缝:每章索引的剩余失败预算;预算>0 时 loadChapter 对该章返回 null(消耗 1 次),触发加载失败行。 */
+  loadFailures?: Record<number, number>
   /** #200b2 九宫格点按动作码(0..13 或 -1);缺省由 ReaderScene 用 DEFAULT_TAP_ZONES。 */
   tapZones?: number[]
 }
@@ -52,6 +54,8 @@ interface ReaderStateView {
   lastProgress: ReaderReadingProgress | null
   /** #200b3 累计阅读进度回调次数(open 重置)。 */
   progressCount: number
+  /** #200b4 加载中/失败加载行(无行为空数组)。 */
+  loadRows: ReaderLoadRowView[]
 }
 
 const hostNode = document.getElementById('reader-host')
@@ -105,6 +109,7 @@ function emptyState(rs: { webgl2: boolean; status: string } | null): ReaderState
     tapActionCount: 0,
     lastProgress: null,
     progressCount: 0,
+    loadRows: [],
   }
 }
 
@@ -125,6 +130,12 @@ async function open(options: ReaderOpenOptions): Promise<void> {
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const initialChapter = chapterMap.get(options.startChapter) ?? null
   const loadDelayMs = Number.isFinite(options.loadDelayMs) ? (options.loadDelayMs as number) : 0
+  // #200b4 加载失败测试缝:每章剩余失败预算(正整数);预算>0 时该章 loadChapter 返回 null 并消耗 1 次。
+  const loadFailBudget = new Map<number, number>()
+  for (const [key, value] of Object.entries(options.loadFailures ?? {})) {
+    const budget = Number(value)
+    if (Number.isFinite(budget) && budget > 0) loadFailBudget.set(Number(key), Math.trunc(budget))
+  }
   const sceneOptions: ReaderSceneOptions = {
     order: options.order,
     startChapter: options.startChapter,
@@ -132,6 +143,13 @@ async function open(options: ReaderOpenOptions): Promise<void> {
     loadChapter: async (index: number) => {
       const ch = chapterMap.get(index) ?? null
       if (ch && loadDelayMs > 0) await new Promise((r) => setTimeout(r, loadDelayMs))
+      if (ch) {
+        const budget = loadFailBudget.get(index) ?? 0
+        if (budget > 0) {
+          loadFailBudget.set(index, budget - 1)
+          return null
+        }
+      }
       return ch
     },
     maxChapters: options.maxChapters,
@@ -190,15 +208,40 @@ function state(): ReaderStateView {
   return { ...scene.statePublic(), webgl2: rs.webgl2, status: rs.status, lastTapAction, tapActionCount, lastProgress, progressCount }
 }
 
-/** 全画布墨迹统计(整缓冲 readPixels,与文字场景同口径):非纸色像素计数。 */
-function inkStats(): { inkPixels: number; totalPixels: number } | null {
+/**
+ * 墨迹统计(与文字场景同口径):非纸色像素计数。
+ * 无参 = 全画布(整缓冲 readPixels,原口径不变);
+ * 带 (x, y, w, h) = 只统计该 CSS 像素矩形(画布局部坐标;y 自上而下,GL 缓冲 y 自下而上,内部翻转)。
+ */
+function inkStats(x?: number, y?: number, w?: number, h?: number): { inkPixels: number; totalPixels: number } | null {
   const gl = renderer ? renderer.getGL() : null
   if (!gl || gl.isContextLost()) return null
-  const w = gl.drawingBufferWidth
-  const h = gl.drawingBufferHeight
-  if (!w || !h) return null
-  const buf = new Uint8Array(w * h * 4)
-  gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf)
+  const bw = gl.drawingBufferWidth
+  const bh = gl.drawingBufferHeight
+  if (!bw || !bh) return null
+  let rx = 0
+  let ry = 0
+  let rw = bw
+  let rh = bh
+  if (x !== undefined || y !== undefined || w !== undefined || h !== undefined) {
+    const canvas = gl.canvas as HTMLCanvasElement
+    const cssW = canvas.clientWidth || bw
+    const cssH = canvas.clientHeight || bh
+    const sx = bw / cssW
+    const sy = bh / cssH
+    // 矩形裁剪到画布内;GL 缓冲 y 轴向上,CSS y 轴向下:ry = 缓冲高 − 矩形底边(设备像素)。
+    const dx0 = Math.max(0, Math.min(bw, Math.floor((x ?? 0) * sx)))
+    const dx1 = Math.max(dx0, Math.min(bw, Math.ceil(((x ?? 0) + (w ?? cssW)) * sx)))
+    const dt0 = Math.max(0, Math.min(bh, Math.floor((y ?? 0) * sy)))
+    const dt1 = Math.max(dt0, Math.min(bh, Math.ceil(((y ?? 0) + (h ?? cssH)) * sy)))
+    rx = dx0
+    rw = dx1 - dx0
+    ry = bh - dt1
+    rh = dt1 - dt0
+  }
+  if (!rw || !rh) return { inkPixels: 0, totalPixels: 0 }
+  const buf = new Uint8Array(rw * rh * 4)
+  gl.readPixels(rx, ry, rw, rh, gl.RGBA, gl.UNSIGNED_BYTE, buf)
   const paper = [247, 241, 227]
   let ink = 0
   for (let i = 0; i < buf.length; i += 4) {
@@ -207,7 +250,7 @@ function inkStats(): { inkPixels: number; totalPixels: number } | null {
     const b = buf[i + 2]
     if (Math.abs(r - paper[0]) > 12 || Math.abs(g - paper[1]) > 12 || Math.abs(b - paper[2]) > 12) ink++
   }
-  return { inkPixels: ink, totalPixels: w * h }
+  return { inkPixels: ink, totalPixels: rw * rh }
 }
 
 async function setSettings(partial: Partial<ReaderSettings>): Promise<void> {

@@ -2987,6 +2987,150 @@ const CASES = [
       t.log('进度验收通过:打开/滚动/重载恢复进度回调、长章扩窗锚点恢复、九宫格 3/4 切章、程序化 openChapter 与失败保持、失败切换不作废旧会话在飞加载(openChapter-fail-inflight)全部符合预期');
     },
   },
+  {
+    name: 'reader-scene-loading',
+    async run(t) {
+      await openReaderSmoke(t);
+      // #200b4 加载中/失败行:ch0 短(4 段,next 流行全在视口内)、ch1 长(40 段,prev 流可滚)。
+      const mkShort = (ci) => Array.from({ length: 4 }, (_, pi) =>
+        `第${ci + 1}章第${pi + 1}段:加载行用例 S${ci}P${pi},短内容。`);
+      const mkLong = (ci) => Array.from({ length: 40 }, (_, pi) =>
+        `第${ci + 1}章第${pi + 1}段:加载行用例 M${ci}P${pi},山川河岳草木鸟兽,marker ${ci}-${pi} 1234567890 alpha beta gamma。`);
+      const chapters = [
+        { index: 0, title: '第一章 加载行短章', text: mkShort(0).join('\n') },
+        { index: 1, title: '第二章 加载行长章', text: mkLong(1).join('\n') },
+      ];
+      const settings = { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false };
+      // ---- a) next 流:短 ch0 + loadFailures{1:1}。scrollToEnd 不 await,400ms 延迟窗内观察 loading 行,
+      //      随后 failed 行:rect 在视口内、墨迹>0、DOM 无文本、点按不触发九宫格;真实点击行中心重试成功。
+      await readerOpen(t, {
+        order: [0, 1], startChapter: 0, chapters, settings,
+        loadDelayMs: 400, loadFailures: { 1: 1 },
+      });
+      const st0 = await readerState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+        const canvasCount = await t.page.evaluate(() => document.querySelectorAll('#reader-host canvas').length);
+        assert(canvasCount === 0, `无 WebGL2 时宿主不应有 canvas(实际 ${canvasCount})`);
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      const box = await t.page.evaluate(() => {
+        const r = document.querySelector('#reader-host canvas').getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      });
+      assert(box.w > 0 && box.h > 0, `画布应有尺寸(实际 ${box.w}x${box.h})`);
+      const stA0 = await readerState(t);
+      assert(stA0.ready === true, `next 流打开后应 ready(实际 ${stA0.ready})`);
+      assert(Array.isArray(stA0.loadRows) && stA0.loadRows.length === 0,
+        `idle 应无加载行(实际 ${JSON.stringify(stA0.loadRows)})`);
+      await t.page.evaluate(() => { void window.__READER__.scrollToEnd(); });
+      await t.page.waitForFunction(
+        () => window.__READER__.state().loadRows.some((r) => r.kind === 'next' && r.status === 'loading' && r.text === '正在加载下一章…'),
+        null, { timeout: 5000 },
+      );
+      const stLoading = await readerState(t);
+      assert(stLoading.loadRows.length === 1,
+        `loading 时应恰有一条加载行(实际 ${JSON.stringify(stLoading.loadRows)})`);
+      await t.page.waitForFunction(
+        () => window.__READER__.state().loadRows.some((r) => r.kind === 'next' && r.status === 'failed' && r.text === '加载失败，点重试'),
+        null, { timeout: 8000 },
+      );
+      const stFailA = await readerState(t);
+      const rowA = stFailA.loadRows.find((r) => r.kind === 'next' && r.status === 'failed');
+      assert(rowA, `失败后应有 next failed 行(实际 ${JSON.stringify(stFailA.loadRows)})`);
+      assert(stFailA.loadRows.length === 1,
+        `失败后应恰有一条加载行(实际 ${JSON.stringify(stFailA.loadRows)})`);
+      assert(rowA.x >= 0 && rowA.y >= 0 && rowA.y + rowA.height <= stFailA.viewportHeight,
+        `failed 行 rect 应在视口内(实际 ${JSON.stringify(rowA)},视口高 ${stFailA.viewportHeight})`);
+      const inkA = await t.page.evaluate((r) => window.__READER__.inkStats(r.x, r.y, r.width, r.height), rowA);
+      assert(inkA && inkA.inkPixels > 0,
+        `failed 行文本区应有墨迹(GPU 真实绘制)(实际 ${inkA ? inkA.inkPixels : 'null'})`);
+      const domA = await t.page.evaluate(() => document.body.innerText);
+      assert(!domA.includes('加载失败') && !domA.includes('点重试') && !domA.includes('正在加载下一章'),
+        `加载行文本应仅 GPU 绘制、不进 DOM(实际 body 文本长 ${domA.length})`);
+      const tapA0 = stFailA.tapActionCount;
+      assert(tapA0 === 0, `点按加载行前不应有点按动作(实际 ${tapA0})`);
+      await t.page.mouse.click(box.x + rowA.x + rowA.width / 2, box.y + rowA.y + rowA.height / 2);
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__READER__.state();
+          return s.chapterIndexes.includes(1) && s.loadRows.length === 0;
+        },
+        null, { timeout: 8000 },
+      );
+      const stAfterA = await readerState(t);
+      assert(JSON.stringify(stAfterA.chapterIndexes) === '[0,1]',
+        `重试成功后窗口应为 [0,1](实际 ${JSON.stringify(stAfterA.chapterIndexes)})`);
+      assert(stAfterA.loadRows.length === 0,
+        `重试成功后行应消失(实际 ${JSON.stringify(stAfterA.loadRows)})`);
+      assert(stAfterA.tapActionCount === 0,
+        `点击加载行不得触发九宫格点按动作(实际 ${stAfterA.tapActionCount})`);
+      t.log(`next 流 OK:failed 行 ${JSON.stringify(rowA)} → 真实点击重试成功,tapActionCount=${stAfterA.tapActionCount}`);
+
+      // ---- b) prev 流:长 ch1 起始 + loadFailures{0:1}。scrollToStart 不 await → prev loading → failed;
+      //      行在视口顶可见(墨迹>0、DOM 无文本);记录 anchor 与 anchorViewportY,真实点击行中心重试,
+      //      prepend 成功后 anchor 三元组不变、anchorViewportY 差 ≤2px、tapActionCount 仍 0。
+      await readerOpen(t, {
+        order: [0, 1], startChapter: 1, chapters, settings,
+        loadDelayMs: 400, loadFailures: { 0: 1 },
+      });
+      const stB0 = await readerState(t);
+      assert(stB0.ready === true, `prev 流打开后应 ready(实际 ${stB0.ready})`);
+      assert(Array.isArray(stB0.loadRows) && stB0.loadRows.length === 0,
+        `idle 应无加载行(实际 ${JSON.stringify(stB0.loadRows)})`);
+      await t.page.evaluate(() => { void window.__READER__.scrollToStart(); });
+      await t.page.waitForFunction(
+        () => window.__READER__.state().loadRows.some((r) => r.kind === 'prev' && r.status === 'loading' && r.text === '正在加载上一章…'),
+        null, { timeout: 5000 },
+      );
+      await t.page.waitForFunction(
+        () => window.__READER__.state().loadRows.some((r) => r.kind === 'prev' && r.status === 'failed' && r.text === '加载失败，点重试'),
+        null, { timeout: 8000 },
+      );
+      const stFailB = await readerState(t);
+      const rowB = stFailB.loadRows.find((r) => r.kind === 'prev' && r.status === 'failed');
+      assert(rowB, `失败后应有 prev failed 行(实际 ${JSON.stringify(stFailB.loadRows)})`);
+      assert(stFailB.loadRows.length === 1,
+        `失败后应恰有一条加载行(实际 ${JSON.stringify(stFailB.loadRows)})`);
+      assert(rowB.y >= 0 && rowB.y + rowB.height <= stFailB.viewportHeight,
+        `prev failed 行 rect 应在视口内(实际 ${JSON.stringify(rowB)},视口高 ${stFailB.viewportHeight})`);
+      const inkB = await t.page.evaluate((r) => window.__READER__.inkStats(r.x, r.y, r.width, r.height), rowB);
+      assert(inkB && inkB.inkPixels > 0,
+        `prev failed 行文本区应有墨迹(GPU 真实绘制)(实际 ${inkB ? inkB.inkPixels : 'null'})`);
+      const domB = await t.page.evaluate(() => document.body.innerText);
+      assert(!domB.includes('加载失败') && !domB.includes('点重试') && !domB.includes('正在加载上一章'),
+        `加载行文本应仅 GPU 绘制、不进 DOM(实际 body 文本长 ${domB.length})`);
+      const anchorB = stFailB.anchor;
+      assert(anchorB && anchorB.chapterIndex === 1 && anchorB.paragraphIndex === 0 && anchorB.charOffset === 0,
+        `点击前锚点应为章 1 段 0 偏移 0(实际 ${JSON.stringify(anchorB)})`);
+      const anchorYB = stFailB.anchorViewportY;
+      assert(anchorYB !== null && anchorYB >= 0, `点击前 anchorViewportY 应为非负数字(实际 ${anchorYB})`);
+      const tapB0 = stFailB.tapActionCount;
+      assert(tapB0 === 0, `点按加载行前不应有点按动作(实际 ${tapB0})`);
+      await t.page.mouse.click(box.x + rowB.x + rowB.width / 2, box.y + rowB.y + rowB.height / 2);
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__READER__.state();
+          return JSON.stringify(s.chapterIndexes) === '[0,1]' && s.loadRows.length === 0;
+        },
+        null, { timeout: 8000 },
+      );
+      const stAfterB = await readerState(t);
+      assert(stAfterB.anchor && anchorB
+        && stAfterB.anchor.chapterIndex === anchorB.chapterIndex
+        && stAfterB.anchor.paragraphIndex === anchorB.paragraphIndex
+        && stAfterB.anchor.charOffset === anchorB.charOffset,
+        `重试成功后锚点三元组应不变(记录 ${JSON.stringify(anchorB)},实际 ${JSON.stringify(stAfterB.anchor)})`);
+      assert(stAfterB.anchorViewportY !== null && anchorYB !== null
+        && Math.abs(stAfterB.anchorViewportY - anchorYB) <= 2,
+        `点击前后 anchorViewportY 差应 ≤2px(前 ${anchorYB},后 ${stAfterB.anchorViewportY})`);
+      assert(stAfterB.tapActionCount === 0,
+        `点击加载行不得触发九宫格点按动作(实际 ${stAfterB.tapActionCount})`);
+      t.log(`prev 流 OK:failed 行 ${JSON.stringify(rowB)} → 真实点击重试成功,anchor ${JSON.stringify(anchorB)} viewportY ${anchorYB} → ${stAfterB.anchorViewportY},tapActionCount=${stAfterB.tapActionCount}`);
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

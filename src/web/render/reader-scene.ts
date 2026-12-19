@@ -213,6 +213,25 @@ export interface ReaderSceneStateView {
   autoScroll: ReaderAutoScrollStateView
   /** #200b2 当前净化后的九宫格副本(与传入数组无引用共享)。 */
   tapZones: number[]
+  /**
+   * #200b4 加载中/失败加载行视图;无行(idle 或未 ready)为空数组。
+   * x/y/width/height 均为画布 CSS 像素视口坐标(y 已减 scrollTop)。
+   */
+  loadRows: ReaderLoadRowView[]
+}
+
+/**
+ * #200b4 一条加载行的视口:kind 为所属方向(prev=上一章加载行,next=下一章加载行);
+ * status 只有 loading/failed 两种(idle 无行);text 为 GPU 绘制的固定文案(不进 DOM)。
+ */
+export interface ReaderLoadRowView {
+  kind: 'prev' | 'next'
+  status: 'loading' | 'failed'
+  text: string
+  x: number
+  y: number
+  width: number
+  height: number
 }
 
 /** 自动滚动状态视图(statePublic().autoScroll);pausedReasons 为复制数组。 */
@@ -235,6 +254,18 @@ interface ChapterRuntime {
   geom: AnchorChapterGeom | null
 }
 
+/** #200b4 一条加载行的运行时状态(排版结果与带高;文本由 kind+status 决定)。 */
+interface LoadRowRuntime {
+  kind: 'prev' | 'next'
+  status: 'loading' | 'failed'
+  text: string
+  layout: TextLayoutResult
+  /** 行带总高(文本排版高 + 上下内边距)。 */
+  bandHeight: number
+  /** 排版参数键(字号/行距/宽/注音设置),决定复用还是重排。 */
+  settingsKey: string
+}
+
 const DEFAULT_SETTINGS: ReaderSettings = {
   fontSize: 22,
   lineHeight: 34,
@@ -244,6 +275,14 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   pinyinFontSizeRatio: 0.42,
 }
 const DEFAULT_THEME = { paper: [247, 241, 227, 255] as RGBA, text: [42, 36, 30, 255] as RGBA }
+
+/** #200b4 加载行文案(固定文案,GPU 绘制,不进 DOM):prev/next × loading/failed。 */
+const LOAD_ROW_TEXT: Record<'prev' | 'next', Record<'loading' | 'failed', string>> = {
+  prev: { loading: '正在加载上一章…', failed: '加载失败，点重试' },
+  next: { loading: '正在加载下一章…', failed: '加载失败，点重试' },
+}
+/** #200b4 加载行带上下内边距(px):行带高 = 文本排版高 + 2×该值。 */
+const LOAD_ROW_PAD_PX = 16
 
 /** #200b2 点按/拖动判定阈值(px):水平或垂直位移超过即取消点按;垂直超过才开始拖动。 */
 const DRAG_THRESHOLD_PX = 8
@@ -292,6 +331,9 @@ export class ReaderScene implements RenderScene {
   private pendingClampRestore: { anchor: ParagraphAnchor; viewportY: number } | null = null
   /** 方向性加载意图(修复卡 spec194-t200a-fix2):由滚动/动作入口设置,triggerLoads 只触发该方向一侧。 */
   private loadIntent: LoadIntent = null
+  /** #200b4 加载行:无行为 null;仅当 session 快照 phase/prependPhase 为 loading/failed 时存在。 */
+  private loadRowPrev: LoadRowRuntime | null = null
+  private loadRowNext: LoadRowRuntime | null = null
   private pinyinCache: Map<string, string> | null = null
   private pinyinCacheSrc: Record<string, string> | null = null
   /** #200b1 自动滚动:纯逻辑控制器 + 250ms 轮询定时器(仅 running 时存在)。 */
@@ -363,6 +405,8 @@ export class ReaderScene implements RenderScene {
     this.inflight.clear()
     this.session = null
     this.loadIntent = null
+    this.loadRowPrev = null
+    this.loadRowNext = null
     this.inertia = null
     this.pointerState = null
     this.lastProgressKey = null
@@ -402,6 +446,19 @@ export class ReaderScene implements RenderScene {
         scrollY: this.scrollTop,
         viewTop: this.scrollTop - blockTop - 64,
         viewBottom: this.scrollTop - blockTop + env.height + 64,
+        glyphs,
+        metricsOf,
+      })
+      if (verts.length) env.draw.texturedBatch(tex, verts)
+    }
+    // #200b4 加载行:正文之后绘制(viewTop/viewBottom 与章循环同款行局部口径)。
+    for (const { runtime, contentTop } of this.loadRowGeoms()) {
+      const verts = buildTextQuads(runtime.layout, {
+        originX: this.originX(),
+        originY: contentTop,
+        scrollY: this.scrollTop,
+        viewTop: this.scrollTop - contentTop - 64,
+        viewBottom: this.scrollTop - contentTop + env.height + 64,
         glyphs,
         metricsOf,
       })
@@ -499,6 +556,21 @@ export class ReaderScene implements RenderScene {
       return
     }
     if (st.moved) return // 位移>8px(如纯水平划动):只清状态,不触发点按
+    // #200b4 加载行点按命中:loading 行消费点按;failed 行消费点按并重试该方向;
+    // 两者都不走九宫格点按动作;未命中才落回下面的九宫格逻辑。
+    const hitRow = this.hitLoadRow(ev.x, ev.y)
+    if (hitRow) {
+      if (hitRow.status === 'failed' && this.session) {
+        const idx = hitRow.kind === 'next' ? this.session.retryNext() : this.session.retryPrevious()
+        if (idx !== null) {
+          this.loadIntent = hitRow.kind
+          this.trackLoad(idx, hitRow.kind)
+        }
+        this.refreshLoadRows()
+        this.env?.requestFrame()
+      }
+      return
+    }
     if (this.laidW > 0 && this.laidH > 0) {
       const index = tapZoneIndex(ev.x / this.laidW, ev.y / this.laidH)
       const code = this.tapZonesValue[index] ?? -1
@@ -800,6 +872,7 @@ export class ReaderScene implements RenderScene {
       pinyinVisible: this.settings.showPinyin,
       autoScroll: this.autoScrollState(),
       tapZones: [...this.tapZonesValue],
+      loadRows: this.ready ? this.loadRowViews() : [],
     }
   }
 
@@ -897,6 +970,8 @@ export class ReaderScene implements RenderScene {
   }
 
   private relayoutAll(): void {
+    // #200b4 行状态/文本随快照刷新(幂等;在 computeGeometry 之前,几何要用行带高)。
+    this.syncLoadRowLayouts()
     for (const idx of this.orderCache) {
       const cs = this.chaptersMap.get(idx)
       if (!cs) continue
@@ -910,16 +985,21 @@ export class ReaderScene implements RenderScene {
   private computeGeometry(): void {
     const G = interChapterGapPx(this.laidH || 800)
     this.gapPx = G
+    // #200b4 加载行不入章间:prev 行带放在首章之前(所有 blockTops 整体下移),
+    // next 行带放在末章之后(contentHeight 加上带高)。
+    const prevBand = this.loadRowPrev ? this.loadRowPrev.bandHeight : 0
+    const nextBand = this.loadRowNext ? this.loadRowNext.bandHeight : 0
     this.blockTops = new Map()
-    let top = 0
+    let top = prevBand
     for (const idx of this.orderCache) {
       const cs = this.chaptersMap.get(idx)
       this.blockTops.set(idx, top)
       top += (cs?.layout?.height ?? 0) + G
     }
     const last = this.orderCache[this.orderCache.length - 1]
-    this.contentHeightValue =
+    const lastBottom =
       last === undefined ? 0 : (this.blockTops.get(last) ?? 0) + (this.chaptersMap.get(last)?.layout?.height ?? 0)
+    this.contentHeightValue = lastBottom + nextBand
   }
 
   private rebuildAnchorGeoms(): void {
@@ -1031,6 +1111,16 @@ export class ReaderScene implements RenderScene {
       const cs = this.chaptersMap.get(idx)
       if (!cs?.layout) continue
       for (const line of cs.layout.lines) {
+        if (line.blank) continue
+        for (const cl of line.clusters) {
+          if (cl.text.trim() !== '') requests.push({ cluster: cl.text, fontSize: line.fontSize })
+          if (cl.pinyin) requests.push({ cluster: cl.pinyin.text, fontSize: cl.pinyin.fontSize })
+        }
+      }
+    }
+    // #200b4 加载行文本也入图集(与正文同 cluster/字号口径)。
+    for (const { runtime } of this.loadRowGeoms()) {
+      for (const line of runtime.layout.lines) {
         if (line.blank) continue
         for (const cl of line.clusters) {
           if (cl.text.trim() !== '') requests.push({ cluster: cl.text, fontSize: line.fontSize })
@@ -1161,6 +1251,8 @@ export class ReaderScene implements RenderScene {
         started = true
       }
     }
+    // #200b4 loading 行随请求出现(phase 已置 loading),立即刷新绘制。
+    if (started) this.refreshLoadRows()
     return started
   }
 
@@ -1179,15 +1271,22 @@ export class ReaderScene implements RenderScene {
         if (stale()) return
         if (direction === 'next') {
           if (ch && this.session && this.session.appendChapter(ch)) this.onChapterInserted()
-          else this.session?.failNext()
+          else {
+            this.session?.failNext()
+            this.refreshLoadRows()
+          }
         } else {
           if (ch && this.session && this.session.prependChapter(ch)) this.onChapterInserted()
-          else this.session?.failPrevious()
+          else {
+            this.session?.failPrevious()
+            this.refreshLoadRows()
+          }
         }
       } catch {
         if (stale()) return
         if (direction === 'next') this.session?.failNext()
         else this.session?.failPrevious()
+        this.refreshLoadRows()
       }
     })()
     this.inflight.add(p)
@@ -1196,6 +1295,108 @@ export class ReaderScene implements RenderScene {
       this.inflight.delete(p)
       this.syncAutoScrollLoadReasons()
     })
+  }
+
+  // ---------- 内部:#200b4 加载行(加载中/失败) ----------
+
+  /** #200b4 加载行状态签名(prev/next 的 status 拼串),refreshLoadRows 据此决定是否重排。 */
+  private loadRowSignature(): string {
+    return `${this.loadRowPrev ? this.loadRowPrev.status : '-'}|${this.loadRowNext ? this.loadRowNext.status : '-'}`
+  }
+
+  /**
+   * #200b4 同步加载行状态:按 session 快照决定 prev/next 行是否存在(只有 loading/failed 有行,
+   * idle 无行),并按当前排版参数排版/复用行文本。每次 relayoutAll 开头都会调用,幂等。
+   */
+  private syncLoadRowLayouts(): void {
+    const snap = this.session ? this.session.snapshot() : null
+    const prevStatus = snap?.prependPhase === 'loading' ? 'loading' : snap?.prependPhase === 'failed' ? 'failed' : null
+    const nextStatus = snap?.phase === 'loading' ? 'loading' : snap?.phase === 'failed' ? 'failed' : null
+    this.loadRowPrev = prevStatus ? this.ensureLoadRow('prev', prevStatus) : null
+    this.loadRowNext = nextStatus ? this.ensureLoadRow('next', nextStatus) : null
+  }
+
+  /** #200b4 排版一条加载行(水平居中);kind+status+排版参数与现有运行时一致时直接复用。 */
+  private ensureLoadRow(kind: 'prev' | 'next', status: 'loading' | 'failed'): LoadRowRuntime {
+    const existing = kind === 'prev' ? this.loadRowPrev : this.loadRowNext
+    const text = LOAD_ROW_TEXT[kind][status]
+    const settingsKey = this.loadRowSettingsKey()
+    if (existing && existing.status === status && existing.settingsKey === settingsKey) return existing
+    const layout = layoutText(text, { ...this.baseLayoutOpts() })
+    // 水平居中:整行平移 (内容宽 − 行宽)/2(buildTextQuads 横坐标 = originX + cluster.x)。
+    const width = this.contentWidth()
+    for (const line of layout.lines) {
+      if (line.blank) continue
+      const offset = Math.max(0, (width - line.width) / 2)
+      for (const cl of line.clusters) {
+        cl.x += offset
+        if (cl.pinyin) cl.pinyin.x += offset
+      }
+    }
+    return { kind, status, text, layout, bandHeight: layout.height + LOAD_ROW_PAD_PX * 2, settingsKey }
+  }
+
+  /** #200b4 影响加载行排版的参数键;任一变化都需重排行文本。 */
+  private loadRowSettingsKey(): string {
+    const s = this.settings
+    return [
+      s.fontSize,
+      s.lineHeight,
+      this.contentWidth(),
+      s.showPinyin ? 1 : 0,
+      s.pinyinFontSizeRatio,
+      this.pinyinMapForLayout() ? 'p' : '-',
+    ].join('|')
+  }
+
+  /** #200b4 当前加载行几何(内容坐标):prev 行带 bandTop=0;next 行带 bandTop=contentHeight−带高。 */
+  private loadRowGeoms(): Array<{ runtime: LoadRowRuntime; contentTop: number }> {
+    const out: Array<{ runtime: LoadRowRuntime; contentTop: number }> = []
+    if (this.loadRowPrev) out.push({ runtime: this.loadRowPrev, contentTop: 0 })
+    if (this.loadRowNext) {
+      out.push({ runtime: this.loadRowNext, contentTop: this.contentHeightValue - this.loadRowNext.bandHeight })
+    }
+    return out
+  }
+
+  /** #200b4 加载行视图(视口坐标);statePublic().loadRows 与点按命中共用。 */
+  private loadRowViews(): ReaderLoadRowView[] {
+    return this.loadRowGeoms().map(({ runtime, contentTop }) => ({
+      kind: runtime.kind,
+      status: runtime.status,
+      text: runtime.text,
+      x: this.originX(),
+      y: contentTop - this.scrollTop,
+      width: this.contentWidth(),
+      height: runtime.bandHeight,
+    }))
+  }
+
+  /**
+   * #200b4 行状态/文本变化后刷新:全量重排(relayoutAll 内部会再同步行)。
+   * 阅读位置以当前 scrollTop 为准——加载行只加在窗口两端、不插在章节之间:
+   * prev 行出现相当于内容向上延伸,滚动位置不做补偿(行必须留在视口内才能点按重试;
+   * 内容与 scrollTop 的相对关系在重试成功 prepend 后由 onChapterInserted 的锚点补偿
+   * 精确复原到点击前位置);next 行出现只向下撑 contentHeight,本就无需补偿。
+   * 签名未变(idle 或状态未变)时不重排。
+   */
+  private refreshLoadRows(): void {
+    const sigBefore = this.loadRowSignature()
+    this.syncLoadRowLayouts()
+    if (this.loadRowSignature() === sigBefore) return
+    this.relayoutAll()
+    this.scrollTop = clampOffsetLocal(this.scrollTop, this.maxScrollTop())
+    this.notifyReadingProgress()
+    this.env?.requestFrame()
+  }
+
+  /** #200b4 加载行点按命中检测(画布 CSS 像素视口坐标);未命中返回 null。 */
+  private hitLoadRow(x: number, y: number): ReaderLoadRowView | null {
+    if (!this.ready) return null
+    for (const view of this.loadRowViews()) {
+      if (x >= view.x && x <= view.x + view.width && y >= view.y && y <= view.y + view.height) return view
+    }
+    return null
   }
 
   // ---------- 内部:自动滚动轮询(#200b1) ----------
