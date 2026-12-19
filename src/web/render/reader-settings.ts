@@ -301,6 +301,8 @@ export class ReaderSettingsPanel {
   private errorWasShown = false
   /** #201b3a 错误条出现前的滚动位置;错误清除后还原(顶部关闭按钮回可见窗口)。 */
   private scrollTopBeforeError = 0
+  /** #201b3a-fix 已做过自动滚动的错误文本:新错误(文本变化)按新展示更新状态,不沿用旧布尔边沿。 */
+  private errorTextShown: string | null = null
   private failedPatch: Partial<ReaderSettings> | null = null
   /** 作用域/开闭世代:在飞结果按它丢弃。 */
   private epoch = 0
@@ -362,6 +364,10 @@ export class ReaderSettingsPanel {
     this.scrollTop = 0
     this.error = null
     this.failedPatch = null
+    // #201b3a-fix 错误滚动状态复位:旧错误展示残留不得在重开后第一帧 draw 还原告旧滚动位置。
+    this.errorWasShown = false
+    this.scrollTopBeforeError = 0
+    this.errorTextShown = null
     // #t201b1-fix: open 只在关闭态可达(resetRuntime 已复位 saving);显式复位,
     // 保证「任何作废路径后 state.saving 反映当前真实保存」。
     this.saving = false
@@ -395,6 +401,10 @@ export class ReaderSettingsPanel {
     this.press = null
     this.scrollTop = 0
     this.maxScroll = 0
+    // #201b3a-fix 错误滚动状态复位:关闭/卸载后重开不得被旧值还原滚动位置。
+    this.errorWasShown = false
+    this.scrollTopBeforeError = 0
+    this.errorTextShown = null
     // #201b3a 作废字体请求并清列表/状态(在飞 getFont/listFonts 按 seq+epoch 丢弃)。
     this.fontReqSeq++
     this.fontList = []
@@ -494,8 +504,12 @@ export class ReaderSettingsPanel {
         raw = await this.deps.call('listFonts')
       } catch (e) {
         if (seq !== this.fontReqSeq || epoch !== this.epoch) return
+        // #201b3a-fix listFonts 失败同样清掉旧列表,并按当前 settings.fontId 同步场景
+        // (空 → 清场景自定义字体;非空 → 尝试 getFont/应用或失败回退提示),不得跳过场景同步。
+        this.fontList = []
         this.fontStatus = `字体列表加载失败：${errorMessage(e)}`
         this.deps.onStateChange()
+        await this.applyCurrentFont(seq)
         return
       }
       if (seq !== this.fontReqSeq || epoch !== this.epoch) return
@@ -761,6 +775,15 @@ export class ReaderSettingsPanel {
     this.error = null
     this.failedPatch = null
     this.scrollTop = 0
+    // #201b3a-fix 错误滚动状态复位:切作用域后第一帧 draw 不得被旧错误展示还原告旧滚动位置。
+    this.errorWasShown = false
+    this.scrollTopBeforeError = 0
+    this.errorTextShown = null
+    // #201b3a-fix 切作用域即作废旧字体请求并清列表/状态:旧作用域的列表/提示不得残留;
+    // 新作用域 load 完成后 refreshFonts 重建列表并同步场景。
+    this.fontReqSeq++
+    this.fontList = []
+    this.fontStatus = ''
     try {
       globalThis.localStorage?.setItem(this.scopeKey, next)
     } catch {
@@ -1130,13 +1153,20 @@ export class ReaderSettingsPanel {
     // #201b3a: 错误条(retry/reload,内容最后一行)首次出现时滚进可见窗口——字体区加高后
     // 内容可能超出面板高度,错误条滚出可见裁剪区会被下方 rects 过滤删掉,语义树因此拿不到
     // retry 按钮。错误清除后还原出现前的滚动位置(顶部标题/关闭按钮回到可见窗口)。
-    if (showError && !this.errorWasShown) {
-      this.scrollTopBeforeError = this.scrollTop
-      if (this.maxScroll > 0) this.scrollTop = this.maxScroll
-    } else if (!showError && this.errorWasShown) {
+    // #201b3a-fix 新错误(首次出现或错误文本变化)按新展示处理:记录错误前滚动位置并
+    // 把错误条滚进可见窗口;同一错误展示期间不重复改写状态,清除后只还原同一次展示。
+    if (showError) {
+      if (!this.errorWasShown || this.errorTextShown !== this.error) {
+        this.scrollTopBeforeError = this.scrollTop
+        if (this.maxScroll > 0) this.scrollTop = this.maxScroll
+        this.errorTextShown = this.error
+      }
+      this.errorWasShown = true
+    } else if (this.errorWasShown) {
       this.scrollTop = this.clampScroll(this.scrollTopBeforeError)
+      this.errorWasShown = false
+      this.errorTextShown = null
     }
-    this.errorWasShown = showError
     const px = Math.round((W - panelW) / 2)
     const py = Math.round((H - panelH) / 2)
     this.dialogRect = { x: px, y: py, width: panelW, height: panelH }

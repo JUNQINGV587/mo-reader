@@ -339,6 +339,12 @@ export class ReaderScene implements RenderScene {
   private fonts = new FontManager()
   /** #201b3a 已应用自定义字体的 id(null=当前用基础栈);与 fonts.customFamily 同步维护。 */
   private fontCustomId: string | null = null
+  /**
+   * #201b3a-fix 字体请求代次:setReaderCustomFont 入口递增;clearReaderCustomFont 等
+   * 作废入口同样递增。await 加载完成后代次不匹配 = 已被清除/被更新请求取代,
+   * 静默丢弃(不写 customFamily/customId、不重排);并发多次请求只允许最后一次生效。
+   */
+  private fontRequestSeq = 0
   private atlas = new GlyphAtlas()
   private entry: TextureEntry | null = null
   private build: AtlasBuildResult | null = null
@@ -732,6 +738,9 @@ export class ReaderScene implements RenderScene {
    */
   async setReaderCustomFont(id: string, family: string, dataBase64: string): Promise<boolean> {
     if (!id || !family || typeof dataBase64 !== 'string' || dataBase64 === '') return false
+    // #201b3a-fix 请求代次:入口即递增——并发调用只允许最后一次生效;清除/作废入口
+    // 递增后,在飞加载完成时按代次丢弃。
+    const seq = ++this.fontRequestSeq
     if (this.fontCustomId === id && this.fonts.getCustomFamily() === family && this.fonts.isCustomLoaded(family)) {
       return true
     }
@@ -746,6 +755,9 @@ export class ReaderScene implements RenderScene {
         return false
       }
       const ok = await this.fonts.loadCustomFontData(family, data)
+      // #201b3a-fix 代次校验:await 期间被清除(切字型/删除/切作用域)或被更新的
+      // setReaderCustomFont 取代 → 不写回状态、不重排(已注册进 document.fonts 的字形不受影响)。
+      if (seq !== this.fontRequestSeq) return false
       if (!ok) return false
     }
     const anchorBefore = this.deriveViewportAnchor()
@@ -765,6 +777,9 @@ export class ReaderScene implements RenderScene {
    * (回到基础栈),从无自定义 → no-op。面板关闭后不自动清除(已加载字体继续生效)。
    */
   clearReaderCustomFont(): void {
+    // #201b3a-fix 先作废再判断:即使当前没有已应用字体,也要使在飞加载失效
+    // (旧 FontFace 加载完成后不得把已清除/已删除的字体写回场景)。
+    this.fontRequestSeq++
     const had = this.fonts.getCustomFamily() !== null || this.fontCustomId !== null
     if (!had) return
     const anchorBefore = this.deriveViewportAnchor()
