@@ -157,7 +157,7 @@ export class ReaderShell implements RenderScene {
   private layoutTitle: SemanticRect | null = null
   private layoutProgress: SemanticRect | null = null
 
-  /** 语义同步签名:chrome/面板/标题/进度/焦点等变化才重建节点。 */
+  /** 语义同步签名:chrome/面板/标题/进度/焦点/环境宽高/布局几何变化才重建节点。 */
   private semSig = ''
 
   constructor(options: ReaderShellOptions) {
@@ -284,9 +284,12 @@ export class ReaderShell implements RenderScene {
     this.requestFrame()
   }
 
-  /** 打开 more 面板(幂等)。 */
+  /** 打开 more 面板(幂等);bars 壳层隐藏时先显示壳层再打开。 */
   openMore(): void {
     if (this.moreOpen) return
+    // bars 模式壳层隐藏时先显示:面板只画在可见 chrome 上,
+    // 避免 chromeVisible=false + moreOpen=true 的死输入态(面板不可见、输入被吞)。
+    if (this.currentMode() === 'bars') this.chromeVisible = true
     this.moreOpen = true
     this.focusId = null
     this.requestFrame()
@@ -296,6 +299,9 @@ export class ReaderShell implements RenderScene {
   closeMore(): void {
     if (!this.moreOpen) return
     this.moreOpen = false
+    // 同步清掉面板布局 rect:面板布局命中只在面板打开期间有效,
+    // 不得让上一帧的旧矩形在下一帧前吞掉滚轮/点按(hitChromeBackdrop 在 moreOpen=false 时可达)。
+    this.layoutPanel = null
     this.focusId = null
     this.requestFrame()
   }
@@ -352,6 +358,11 @@ export class ReaderShell implements RenderScene {
       const hit = this.hitEntry(x, y)
       if (hit) {
         this.press = { id: hit, x0: x, y0: y, moved: false }
+        return
+      }
+      // 面板内任意位置(含内边距/条目间空白)点击:消费事件,面板保持打开。
+      if (this.layoutPanel && this.rectHit(this.layoutPanel, x, y)) {
+        this.press = null
         return
       }
       // 面板打开时点击面板外 = 关面板;事件一律吞掉。
@@ -497,7 +508,9 @@ export class ReaderShell implements RenderScene {
 
   /** 条/rail/面板底色区(命中即吞,不触发九宫格)。 */
   private hitChromeBackdrop(x: number, y: number): boolean {
-    if (this.layoutPanel && this.rectHit(this.layoutPanel, x, y)) return true
+    // 面板底色区只在面板打开期间有效:调用点均在 moreOpen=false 时才走到这里,
+    // 无此守卫时残留的 layoutPanel 旧矩形会在下一帧前吞掉输入(面板已关,矩形未清)。
+    if (this.moreOpen && this.layoutPanel && this.rectHit(this.layoutPanel, x, y)) return true
     const mode = this.currentMode()
     if (mode === 'bars') return y < BAR_H || y >= this.envHeight() - BAR_H
     return x >= this.envWidth() - RAIL_W
@@ -791,6 +804,14 @@ export class ReaderShell implements RenderScene {
     const title = visible ? this.currentTitle() : ''
     const percentLabel = `全书 ${formatBookPercent(this.bookPercentRaw)}`
     const focus = this.focusId ?? ''
+    // 签名含环境宽高与本帧全部布局几何:同模式 resize 后布局变了,
+    // 语义节点必须随最新 rect 重建(否则语义 rect 永久停留旧布局,与绘制/命中脱节)。
+    const rectSig = (r: SemanticRect | null | undefined): number[] | null =>
+      r ? [r.x, r.y, r.width, r.height] : null
+    const mapSig = (m: Map<string, SemanticRect>): Array<[string, number[] | null]> =>
+      Array.from(m.entries())
+        .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+        .map(([id, r]) => [id, rectSig(r)])
     const sig = JSON.stringify([
       mode,
       visible,
@@ -800,7 +821,13 @@ export class ReaderShell implements RenderScene {
       this.nightActive,
       focus,
       entries.map((e) => [e.action, e.label, e.disabled, e.active ?? false]),
-      this.layoutPanel ? [this.layoutPanel.x, this.layoutPanel.y] : null,
+      this.envWidth(),
+      this.envHeight(),
+      mapSig(this.layoutButtons),
+      mapSig(this.layoutEntries),
+      rectSig(this.layoutPanel),
+      rectSig(this.layoutTitle),
+      rectSig(this.layoutProgress),
     ])
     if (sig === this.semSig) return
     this.semSig = sig

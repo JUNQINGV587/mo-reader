@@ -3391,6 +3391,24 @@ const CASES = [
       for (const id of ['shell-back', 'shell-search', 'shell-more', 'shell-toc', 'shell-settings', 'shell-progress']) {
         assert(!ids0.has(id), `壳层隐藏时 ${id} 不应存在`);
       }
+      // 回归(review-201a 阻断3):bars 壳层隐藏时 openMore() 应先显示壳层再打开面板,
+      // 不得进入 chromeVisible=false + moreOpen=true 的死输入态。
+      await t.page.evaluate(() => window.__SHELL__.openMore());
+      await t.page.waitForFunction(() => {
+        const st = window.__SHELL__.state();
+        return st.chromeVisible === true && st.moreOpen === true;
+      }, null, { timeout: 10000, polling: 250 });
+      await shellWaitNode(t, 'shell-more-panel');
+      // 无死输入 + 回归(review-201a 残留缺陷):点面板外(200,400 恒在面板外)关面板;
+      // 紧接着不等帧立刻真实点击中心(640,400 恒在旧面板矩形 480-800×296-744 内)——
+      // closeMore 后残留的旧 layoutPanel 矩形不得在下一帧前吞掉中心点按,chromeVisible 必须变 false。
+      // 两次点击之间不得插入任何等帧断言(等帧会让 draw() 清掉旧矩形,掩盖缺陷)。
+      // 「再点中心恢复可见」由紧随其后的原用例步骤承担:点中心 → 壳层出现 → 语义断言。
+      await t.page.mouse.click(200, 400);
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === false', null, { timeout: 10000, polling: 250 });
+      await shellWaitNode(t, 'shell-back', false);
+      t.log('回归 OK:bars 隐藏时 openMore 先显示壳层;点面板外关面板后,旧面板矩形不再吞中心点按(不等帧直达 reader)');
       // 真实鼠标点画布中心(640,400):九宫格中心动作 0 → 壳层出现。
       await t.page.mouse.click(640, 400);
       await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
@@ -3413,6 +3431,25 @@ const CASES = [
       assert(titleNode.name === '墨读测试 · 第 1 章', `shell-title name 应为当前标题(实际 ${titleNode && titleNode.name})`);
       await t.shot('reader-shell-bars');
       t.log('bars 壳层出现:5 按钮 + 进度 + 标题语义齐备,截图已存');
+      // 回归(review-201a 阻断1):同模式 resize(bars 1280×800→1280×600)后,语义 rect 随最新布局更新。
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 600));
+      await t.page.waitForFunction(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shell-toc') : null;
+        return n && n.top === 554;
+      }, null, { timeout: 10000, polling: 250 });
+      const byId600 = Object.fromEntries((await shellSemantic(t)).container.nodes.map((n) => [n.id, n]));
+      const toc600 = byId600['shell-toc'];
+      assert(toc600 && toc600.top === 554, `bars 600 高下 shell-toc top 应为 554(实际 ${toc600 && toc600.top})`);
+      assert(toc600.left >= 0 && toc600.top >= 0 && toc600.left + toc600.width <= 1280 && toc600.top + toc600.height <= 600, `shell-toc rect 应在画布内(实际 ${toc600.left},${toc600.top},${toc600.width},${toc600.height})`);
+      // 恢复 800 高:后续步骤与原用例完全一致。
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await t.page.waitForFunction(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shell-toc') : null;
+        return n && n.top === 754;
+      }, null, { timeout: 10000, polling: 250 });
+      t.log('回归 OK:bars resize 到 600 高后 shell-toc 语义 rect 随布局更新且在画布内');
       // 依次真实点击 settings/search/back/toc/more;events 顺序核对。
       for (const id of ['shell-settings', 'shell-search', 'shell-back', 'shell-toc']) {
         await shellClickNode(t, id);
@@ -3524,6 +3561,24 @@ const CASES = [
       }, null, { timeout: 5000 });
       st = await shellState(t);
       assert(st.nightActive === true, `setNightActive(true) 后应为 true(实际 ${st.nightActive})`);
+      // 回归(review-201a 阻断1):同模式 resize(rail 1280→1100)后,语义 rect 随最新布局更新。
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1100, 800));
+      await t.page.waitForFunction(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shell-back') : null;
+        return n && n.left === 1052;
+      }, null, { timeout: 10000, polling: 250 });
+      const byId1100 = Object.fromEntries((await shellSemantic(t)).container.nodes.map((n) => [n.id, n]));
+      const back1100 = byId1100['shell-back'];
+      assert(back1100 && back1100.left === 1052, `rail 1100 下 shell-back left 应为 1052(实际 ${back1100 && back1100.left})`);
+      assert(back1100.left + back1100.width <= 1100 && back1100.top >= 0 && back1100.top + back1100.height <= 800, `shell-back rect 应在画布内(实际 ${back1100.left},${back1100.top},${back1100.width},${back1100.height})`);
+      // 语义中心可点且命中真实按钮:点 shell-back 中心 → back 事件。
+      const evBefore1100 = (await shellEvents(t)).length;
+      await shellClickNode(t, 'shell-back');
+      await t.page.waitForFunction((n) => window.__SHELL__.events().length === n + 1, evBefore1100, { timeout: 10000, polling: 250 });
+      const ev1100 = await shellEvents(t);
+      assert(ev1100[ev1100.length - 1].type === 'back', `resize 后点 shell-back 语义中心应触发 back(实际 ${JSON.stringify(ev1100[ev1100.length - 1])})`);
+      t.log('回归 OK:rail resize 到 1100 后 shell-back 语义 rect 为 1052,语义中心命中真实按钮');
       // 切窄前验证:中心点按不影响 rail(动作 0 被吞)。
       await t.page.mouse.click(640, 400);
       await t.page.waitForTimeout(200);
@@ -3588,6 +3643,28 @@ const CASES = [
       assert(stDisabled.moreOpen === true, '点禁用条目后面板应保持打开');
       const evAfterDisabled = await shellEvents(t);
       assert(evAfterDisabled.length === evBefore, `点禁用条目不应产生事件(${evBefore} → ${evAfterDisabled.length})`);
+      // 回归(review-201a 阻断2):点面板内部空白(顶部/左侧内边距)不应关面板、不产生事件。
+      const evBeforeBlank = (await shellEvents(t)).length;
+      for (const spot of ['top', 'left']) {
+        const pt = await t.page.evaluate((which) => {
+          const sd = window.__SHELL__.semanticDom();
+          if (!sd || !sd.container) return null;
+          const n = sd.container.nodes.find((x) => x.id === 'shell-more-panel');
+          if (!n || n.left === null || n.top === null) return null;
+          const canvas = document.querySelector('canvas');
+          const box = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0 };
+          const x = which === 'top' ? n.left + n.width / 2 : n.left + 3;
+          const y = which === 'top' ? n.top + 3 : n.top + n.height / 2;
+          return { x: box.left + x, y: box.top + y };
+        }, spot);
+        assert(pt !== null, `面板语义节点应有 rect(spot=${spot})`);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(200);
+        const stBlank = await shellState(t);
+        assert(stBlank.moreOpen === true, `点面板 ${spot} 空白后面板应保持打开(实际 ${stBlank.moreOpen})`);
+        assert((await shellEvents(t)).length === evBeforeBlank, `点面板 ${spot} 空白不应产生事件`);
+      }
+      t.log('回归 OK:点面板顶部/左侧空白不关面板、不产生事件');
       // 点书签 → more-action + 面板关闭。
       await shellClickNode(t, 'shell-more-bookmark');
       await t.page.waitForFunction('window.__SHELL__.state().moreOpen === false', null, { timeout: 5000 });
