@@ -2321,27 +2321,33 @@ const CASES = [
     run: async function(t) {
   await openReaderSmoke(t);
 
-  // 场景:10 章,每章 8 段,每段 40 字,锚定第 0 章第 0 段。
-  const chapters = [];
-  for (let i = 0; i < 10; i++) {
+  // ---------- 夹具 ----------
+  // 每段约 147 字(≈4 行,约 132px),每章 60 段 ≈ 8000px:
+  // 保证 maxScrollTop > 2*viewportHeight,且场景 1 全程远离底部(无限滚动加载/裁剪不干扰测量)。
+  const longText = (chIdx, n) => {
     const paras = [];
-    for (let j = 0; j < 8; j++) {
-      paras.push(`第${i + 1}章第${j + 1}段,这是测试用的正文内容,用于验证自动滚动行为。`.repeat(3));
+    for (let j = 0; j < n; j++) {
+      paras.push(`第${chIdx + 1}章第${j + 1}段,这是自动滚动验收用的正文内容,用来验证滚动增量、暂停恢复与书末停止等行为是否符合规格。`.repeat(3));
     }
-    chapters.push({ index: i, title: `第${i + 1}章`, text: paras.join('\n') });
-  }
+    return paras.join('\n');
+  };
+  const sceneSettings = { fontSize: 20, lineHeight: 30, paragraphSpacing: 12, showPinyin: false };
+  // waitForFunction 谓词(页内执行):scrollTop 已越过 prev。
+  const advancedPast = (prev) => window.__READER__.state().scrollTop > prev + 2;
 
-  // 1. 打开场景,初始状态应为 idle。
-  const options = {
-    order: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  // ---------- 场景 1:初始状态 / 滚动增量 / 外部暂停恢复 / 用户暂停恢复 / 滚轮重置计时 ----------
+  await readerOpen(t, {
+    order: [0, 1],
     startChapter: 0,
-    chapters,
+    chapters: [
+      { index: 0, title: '第1章', text: longText(0, 60) },
+      { index: 1, title: '第2章', text: longText(1, 60) },
+    ],
     anchor: { chapterIndex: 0, paragraphIndex: 0, charOffset: 0 },
     maxChapters: 2,
     loadDelayMs: 0,
-    settings: { fontSize: 20, lineHeight: 30, paragraphSpacing: 12, showPinyin: false },
-  };
-  await readerOpen(t, options);
+    settings: sceneSettings,
+  });
   let state = await readerState(t);
   if (!state.webgl2) {
     assert(state.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${state.status})`);
@@ -2354,81 +2360,192 @@ const CASES = [
   assert(state.autoScroll.status === 'idle', `初始 autoScroll.status 应为 'idle'(实际 ${state.autoScroll.status})`);
   assert(state.autoScroll.seconds === 10, `初始 autoScroll.seconds 应为 10(实际 ${state.autoScroll.seconds})`);
   assert(state.autoScroll.pausedReasons.length === 0, `初始 pausedReasons 应为空(实际 ${state.autoScroll.pausedReasons.length})`);
-  t.log('初始状态 idle OK');
+  // 布局前提:内容足够长,滚动增量测量不受书末与加载影响。
+  assert(state.viewportHeight > 0, `viewportHeight 应为正(实际 ${state.viewportHeight})`);
+  assert(state.maxScrollTop > 2 * state.viewportHeight, `maxScrollTop(${state.maxScrollTop}) 应大于 2×viewportHeight(${2 * state.viewportHeight})`);
 
-  // 2. 启动自动滚动,状态应变为 running。
-  await t.page.evaluate(() => window.__READER__.startAutoScroll(1)); // 1s 间隔(最小值)
-  await t.page.waitForTimeout(50);
+  // 启动:running、seconds=1、label 文案。
+  await t.page.evaluate(() => window.__READER__.startAutoScroll(1));
+  state = await readerState(t);
+  assert(state.autoScroll.status === 'running', `startAutoScroll(1) 后 status 应为 'running'(实际 ${state.autoScroll.status})`);
+  assert(state.autoScroll.seconds === 1, `startAutoScroll(1) 后 seconds 应为 1(实际 ${state.autoScroll.seconds})`);
+  assert(state.autoScroll.label === '自动滚动 · 1 秒', `label 应为 '自动滚动 · 1 秒'(实际 '${state.autoScroll.label}')`);
+
+  // 滚动增量:首个 tick 推进约一屏(容差 ≤2px),且未到书末。
+  const incBefore = state.scrollTop;
+  await t.page.waitForFunction(advancedPast, incBefore, { timeout: 4000 });
   await t.page.evaluate(() => window.__READER__.flush());
   state = await readerState(t);
-  assert(state.autoScroll.status === 'running', `startAutoScroll 后 status 应为 'running'(实际 ${state.autoScroll.status})`);
-  assert(state.autoScroll.seconds === 1, `setSeconds(1) 后 seconds 应为 1(实际 ${state.autoScroll.seconds})`);
-  t.log('启动自动滚动 OK');
+  const inc = state.scrollTop - incBefore;
+  assert(Math.abs(inc - state.viewportHeight) <= 2, `首个 tick 滚动增量应≈viewportHeight(${state.viewportHeight}),实际 ${inc}`);
+  assert(state.scrollTop < state.maxScrollTop - 1, `首个 tick 后不应到书末(scrollTop=${state.scrollTop}, maxScrollTop=${state.maxScrollTop})`);
+  assert(state.autoScroll.status === 'running', `首个 tick 后 status 应仍为 'running'(实际 ${state.autoScroll.status})`);
 
-  // 3. 等待 1.2s,scrollTop 应增加(自动滚动生效)。
-  const beforeScroll = state.scrollTop;
-  await t.page.waitForTimeout(1500);
-  await t.page.evaluate(() => window.__READER__.flush());
-  state = await readerState(t);
-  t.log(`自动滚动生效(scrollTop ${beforeScroll} → ${state.scrollTop})`);
-
-  // 4. 外部暂停原因:添加 'hidden',状态应变为 paused。
+  // 外部暂停(hidden):paused + reasons + pauseLabel;暂停期间不滚动。
   await t.page.evaluate(() => window.__READER__.setAutoScrollPause('hidden', true));
-  await t.page.waitForTimeout(50);
-  await t.page.evaluate(() => window.__READER__.flush());
   state = await readerState(t);
-  assert(state.autoScroll.status === 'paused', `addPauseReason('hidden') 后 status 应为 'paused'(实际 ${state.autoScroll.status})`);
+  assert(state.autoScroll.status === 'paused', `setAutoScrollPause('hidden', true) 后 status 应为 'paused'(实际 ${state.autoScroll.status})`);
   assert(state.autoScroll.pausedReasons.includes('hidden'), `pausedReasons 应含 'hidden'(实际 ${JSON.stringify(state.autoScroll.pausedReasons)})`);
-  t.log('外部暂停原因 OK');
-
-  // 5. 移除暂停原因,状态应恢复 running。
-  await t.page.evaluate(() => window.__READER__.setAutoScrollPause('hidden', false));
-  await t.page.waitForTimeout(50);
+  assert(state.autoScroll.pauseLabel === '页面不可见', `pauseLabel 应为 '页面不可见'(实际 '${state.autoScroll.pauseLabel}')`);
+  const hidTop = state.scrollTop;
+  await t.page.waitForTimeout(1150);
   await t.page.evaluate(() => window.__READER__.flush());
   state = await readerState(t);
-  assert(state.autoScroll.status === 'running', `removePauseReason('hidden') 后 status 应为 'running'(实际 ${state.autoScroll.status})`);
-  t.log('移除外部暂停原因 OK');
+  assert(state.scrollTop === hidTop, `hidden 暂停期间 scrollTop 不应变化(${hidTop} → ${state.scrollTop})`);
 
-  // 6. 用户暂停:调用 pauseAutoScroll,状态应变为 paused。
+  // 移除 hidden:恢复 running,pauseLabel 清空。
+  await t.page.evaluate(() => window.__READER__.setAutoScrollPause('hidden', false));
+  state = await readerState(t);
+  assert(state.autoScroll.status === 'running', `移除 hidden 后 status 应为 'running'(实际 ${state.autoScroll.status})`);
+  assert(state.autoScroll.pauseLabel === '', `恢复后 pauseLabel 应为空(实际 '${state.autoScroll.pauseLabel}')`);
+
+  // 用户暂停:paused + pauseLabel '已暂停';暂停期间不滚动。
   await t.page.evaluate(() => window.__READER__.pauseAutoScroll());
-  await t.page.waitForTimeout(50);
-  await t.page.evaluate(() => window.__READER__.flush());
   state = await readerState(t);
   assert(state.autoScroll.status === 'paused', `pauseAutoScroll 后 status 应为 'paused'(实际 ${state.autoScroll.status})`);
-  t.log('用户暂停 OK');
-
-  // 7. 用户继续:调用 resumeAutoScroll,状态应恢复 running。
-  await t.page.evaluate(() => window.__READER__.resumeAutoScroll());
-  await t.page.waitForTimeout(50);
+  assert(state.autoScroll.pauseLabel === '已暂停', `pauseAutoScroll 后 pauseLabel 应为 '已暂停'(实际 '${state.autoScroll.pauseLabel}')`);
+  const upTop = state.scrollTop;
+  await t.page.waitForTimeout(1150);
   await t.page.evaluate(() => window.__READER__.flush());
+  state = await readerState(t);
+  assert(state.scrollTop === upTop, `用户暂停期间 scrollTop 不应变化(${upTop} → ${state.scrollTop})`);
+
+  // 用户继续:running 且可再次推进。
+  await t.page.evaluate(() => window.__READER__.resumeAutoScroll());
   state = await readerState(t);
   assert(state.autoScroll.status === 'running', `resumeAutoScroll 后 status 应为 'running'(实际 ${state.autoScroll.status})`);
-  t.log('用户继续 OK');
-
-  // 8. 停止自动滚动,状态应变为 idle。
-  await t.page.evaluate(() => window.__READER__.stopAutoScroll());
-  await t.page.waitForTimeout(50);
+  const rsBefore = state.scrollTop;
+  await t.page.waitForFunction(advancedPast, rsBefore, { timeout: 4000 });
   await t.page.evaluate(() => window.__READER__.flush());
+  state = await readerState(t);
+  const rsInc = state.scrollTop - rsBefore;
+  assert(Math.abs(rsInc - state.viewportHeight) <= 2, `resume 后滚动增量应≈viewportHeight(${state.viewportHeight}),实际 ${rsInc}`);
+
+  // 手动滚轮重置计时:重启拿干净计时基线(tick 的 250ms 网格锚定计时器起点)。
+  await t.page.evaluate(() => window.__READER__.stopAutoScroll());
   state = await readerState(t);
   assert(state.autoScroll.status === 'idle', `stopAutoScroll 后 status 应为 'idle'(实际 ${state.autoScroll.status})`);
-  assert(state.autoScroll.pausedReasons.length === 0, `stopAutoScroll 后 pausedReasons 应为空(实际 ${state.autoScroll.pausedReasons.length})`);
-  t.log('停止自动滚动 OK');
-
-  // 9. 书末停止:启动自动滚动,滚到书末,notice 应出现或状态变为 idle/paused。
-  await t.page.evaluate(() => window.__READER__.scrollToEnd());
-  await t.page.evaluate(() => window.__READER__.flush());
-  await t.page.evaluate(() => window.__READER__.startAutoScroll(1)); // 1s 间隔
-  await t.page.waitForTimeout(1500); // 等待触发书末检测
+  await t.page.evaluate(() => window.__READER__.startAutoScroll(1));
+  // 在 ~start+0.76s 滚轮:原 due(start+1s)距滚轮仅 ~0.24s——若未重置,550ms 检查前必已滚动。
+  await t.page.waitForTimeout(700);
+  const wBefore = (await readerState(t)).scrollTop;
+  await t.page.mouse.move(640, 400);
+  await t.page.mouse.wheel(0, 120);
+  await t.page.waitForTimeout(120);
+  state = await readerState(t);
+  assert(state.autoScroll.status === 'running', `滚轮后 status 应仍为 'running'(实际 ${state.autoScroll.status})`);
+  assert(state.scrollTop === wBefore + 120, `真实滚轮应使 scrollTop 前进 120(${wBefore} → ${state.scrollTop})`);
+  const wTop = state.scrollTop;
+  // 原 due 已过而新 due(滚轮+1s)未到:不应自动滚动。
+  await t.page.waitForTimeout(550);
   await t.page.evaluate(() => window.__READER__.flush());
   state = await readerState(t);
-  // 书末时,若已到底,notice 应非空或状态应为 idle/paused。
-  if (state.maxScrollTop <= state.scrollTop + 1) {
-    const atEnd = state.autoScroll.notice !== '' || state.autoScroll.status === 'idle' || state.autoScroll.status === 'paused';
-    assert(atEnd, `书末应提示或停止(notice='${state.autoScroll.notice}', status=${state.autoScroll.status})`);
-  }
-  t.log('书末停止与提示 OK');
+  assert(state.scrollTop === wTop, `滚轮后 1s 内不应自动滚动(${wTop} → ${state.scrollTop})`);
+  // 跨过新 due(~滚轮+1.24s):应再次推进一屏。
+  await t.page.waitForFunction(advancedPast, wTop, { timeout: 3000 });
+  await t.page.evaluate(() => window.__READER__.flush());
+  state = await readerState(t);
+  const wInc = state.scrollTop - wTop;
+  assert(Math.abs(wInc - state.viewportHeight) <= 2, `滚轮重置后滚动增量应≈viewportHeight(${state.viewportHeight}),实际 ${wInc}`);
 
-  t.log(`自动滚动全流程 OK(最终 status=${state.autoScroll.status}, notice='${state.autoScroll.notice}')`);
+  // ---------- 场景 2:loading 暂停(loadDelayMs=800) ----------
+  await readerOpen(t, {
+    order: [0, 1],
+    startChapter: 0,
+    chapters: [
+      { index: 0, title: '第1章', text: longText(0, 40) },
+      { index: 1, title: '第2章', text: longText(1, 40) },
+    ],
+    anchor: { chapterIndex: 0, paragraphIndex: 0, charOffset: 0 },
+    maxChapters: 2,
+    loadDelayMs: 800,
+    settings: sceneSettings,
+  });
+  state = await readerState(t);
+  assert(state.ready === true && state.autoScroll.status === 'idle', `场景2 初始应 ready+idle(实际 ready=${state.ready}, status=${state.autoScroll.status})`);
+  await t.page.evaluate(() => window.__READER__.startAutoScroll(1));
+  // scrollToEnd 触发下一章加载;fire-and-forget:不 await 内部 flush,才能观察到 800ms 加载窗。
+  await t.page.evaluate(() => { window.__READER__.scrollToEnd(); });
+  await t.page.waitForFunction(() => {
+    const s = window.__READER__.state().autoScroll;
+    return s.status === 'paused' && s.pausedReasons.includes('loading');
+  }, null, { timeout: 700 });
+  state = await readerState(t);
+  assert(state.autoScroll.status === 'paused', `加载期间 status 应为 'paused'(实际 ${state.autoScroll.status})`);
+  assert(state.autoScroll.pausedReasons.includes('loading'), `pausedReasons 应含 'loading'(实际 ${JSON.stringify(state.autoScroll.pausedReasons)})`);
+  assert(state.autoScroll.pauseLabel === '正在加载章节', `加载期间 pauseLabel 应为 '正在加载章节'(实际 '${state.autoScroll.pauseLabel}')`);
+  // 加载完成(800ms)→ 章节追加 → loading 原因移除 → 自动恢复。
+  await t.page.waitForFunction(() => window.__READER__.state().autoScroll.status === 'running', null, { timeout: 4000 });
+  state = await readerState(t);
+  assert(state.autoScroll.status === 'running', `加载完成后 status 应为 'running'(实际 ${state.autoScroll.status})`);
+  const ldBefore = state.scrollTop;
+  await t.page.waitForFunction(advancedPast, ldBefore, { timeout: 4000 });
+  await t.page.evaluate(() => window.__READER__.flush());
+  state = await readerState(t);
+  const ldInc = state.scrollTop - ldBefore;
+  assert(Math.abs(ldInc - state.viewportHeight) <= 2, `加载完成恢复后滚动增量应≈viewportHeight(${state.viewportHeight}),实际 ${ldInc}`);
+
+  // ---------- 场景 3:load-failed 暂停(order [0,1] 但 chapters 仅第 0 章) ----------
+  await readerOpen(t, {
+    order: [0, 1],
+    startChapter: 0,
+    chapters: [{ index: 0, title: '第1章', text: longText(0, 40) }],
+    anchor: { chapterIndex: 0, paragraphIndex: 0, charOffset: 0 },
+    maxChapters: 2,
+    loadDelayMs: 0,
+    settings: sceneSettings,
+  });
+  state = await readerState(t);
+  assert(state.ready === true && state.autoScroll.status === 'idle', `场景3 初始应 ready+idle(实际 ready=${state.ready}, status=${state.autoScroll.status})`);
+  await t.page.evaluate(() => window.__READER__.startAutoScroll(1));
+  // scrollToEnd 触发下一章加载;第 1 章缺失 → loadChapter 返回 null → failNext → phase='failed'。
+  await t.page.evaluate(() => window.__READER__.scrollToEnd());
+  await t.page.waitForFunction(() => {
+    const s = window.__READER__.state().autoScroll;
+    return s.status === 'paused' && s.pausedReasons.includes('load-failed');
+  }, null, { timeout: 2000 });
+  state = await readerState(t);
+  assert(state.autoScroll.status === 'paused', `load-failed 时 status 应为 'paused'(实际 ${state.autoScroll.status})`);
+  assert(state.autoScroll.pausedReasons.includes('load-failed'), `pausedReasons 应含 'load-failed'(实际 ${JSON.stringify(state.autoScroll.pausedReasons)})`);
+  assert(state.autoScroll.pauseLabel === '章节加载失败', `load-failed 时 pauseLabel 应为 '章节加载失败'(实际 '${state.autoScroll.pauseLabel}')`);
+  // stopAutoScroll 清空全部暂停原因:idle + notice 空 + pausedReasons 空。
+  await t.page.evaluate(() => window.__READER__.stopAutoScroll());
+  state = await readerState(t);
+  assert(state.autoScroll.status === 'idle', `stopAutoScroll 后 status 应为 'idle'(实际 ${state.autoScroll.status})`);
+  assert(state.autoScroll.notice === '', `stopAutoScroll 后 notice 应为空(实际 '${state.autoScroll.notice}')`);
+  assert(state.autoScroll.pausedReasons.length === 0, `stopAutoScroll 后 pausedReasons 应为空(实际 ${JSON.stringify(state.autoScroll.pausedReasons)})`);
+
+  // ---------- 场景 4:单章完整书,书末精确停止 ----------
+  await readerOpen(t, {
+    order: [0],
+    startChapter: 0,
+    chapters: [{ index: 0, title: '第1章', text: longText(0, 30) }],
+    anchor: { chapterIndex: 0, paragraphIndex: 0, charOffset: 0 },
+    loadDelayMs: 0,
+    settings: sceneSettings,
+  });
+  state = await readerState(t);
+  assert(state.ready === true && state.autoScroll.status === 'idle', `场景4 初始应 ready+idle(实际 ready=${state.ready}, status=${state.autoScroll.status})`);
+  await t.page.evaluate(() => window.__READER__.scrollToEnd());
+  await t.page.evaluate(() => window.__READER__.startAutoScroll(1));
+  // 首个 tick(~1–1.25s)atBookEnd → end():status 'idle' + 精确 notice 文案。
+  await t.page.waitForFunction(() => {
+    const s = window.__READER__.state().autoScroll;
+    return s.status === 'idle' && s.notice === '已到全书末尾';
+  }, null, { timeout: 3000 });
+  state = await readerState(t);
+  assert(state.autoScroll.status === 'idle', `书末 status 应为 'idle'(实际 ${state.autoScroll.status})`);
+  assert(state.autoScroll.notice === '已到全书末尾', `书末 notice 应为 '已到全书末尾'(实际 '${state.autoScroll.notice}')`);
+  const endTop = state.scrollTop;
+  assert(endTop >= state.maxScrollTop - 1, `书末 scrollTop 应在 maxScrollTop(${endTop} vs ${state.maxScrollTop})`);
+  // 书末后定时器已停:再等 ≥1.1s 不应再滚动。
+  await t.page.waitForTimeout(1150);
+  await t.page.evaluate(() => window.__READER__.flush());
+  state = await readerState(t);
+  assert(state.scrollTop === endTop, `书末后 scrollTop 不应再变化(${endTop} → ${state.scrollTop})`);
+  assert(state.autoScroll.status === 'idle' && state.autoScroll.notice === '已到全书末尾', `书末等待后 status/notice 应仍为 idle+'已到全书末尾'(实际 ${state.autoScroll.status}/${state.autoScroll.notice})`);
+
+  t.log(`自动滚动验收通过:增量≈一屏、hidden/用户暂停恢复、滚轮重置计时、loading/load-failed 暂停、书末停止(最终 status=${state.autoScroll.status})`);
     },
   },
 ];
