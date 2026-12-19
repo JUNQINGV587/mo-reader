@@ -30,6 +30,8 @@ import {
 } from '../../core/reader/reader-bar'
 import { morePanelEntries } from '../../core/reader/reader-more'
 import type { ReaderMoreAction, ReaderMoreEntry, ReaderMoreState } from '../../core/reader/reader-more'
+import { ReaderSettingsPanel } from './reader-settings'
+import type { ReaderSettingsCall, ReaderSettingsScope, ReaderSettingsView } from './reader-settings'
 
 // ---------- 布局常量(逻辑 CSS px) ----------
 
@@ -92,6 +94,17 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
   onNightToggle?: () => void
   /** more 面板条目动作。 */
   onMoreAction?: (action: ReaderMoreAction) => void
+  /**
+   * #201b1 设置桥:给了则点 shell-settings 在壳层内打开 GPU 绘制的设置面板
+   * (模态,输入全给面板);没给则 shell-settings 只调用 onOpenSettings(t201a 行为不变)。
+   */
+  settingsBridge?: {
+    call: ReaderSettingsCall
+    bookId?: string
+    initialScope?: ReaderSettingsScope
+    scopeStorageKey?: string
+    onScopeChange?: (scope: ReaderSettingsScope) => void
+  }
 }
 
 /** statePublic() 返回形状;reader 为内层 ReaderScene 的状态原样透出。 */
@@ -104,6 +117,8 @@ export interface ReaderShellStateView {
   bookPercent: number
   nightActive: boolean
   moreEntries: ReaderMoreEntry[]
+  /** 设置面板视图(实时);无 settingsBridge 为 null。 */
+  settings: ReaderSettingsView | null
   reader: ReaderSceneStateView
 }
 
@@ -160,6 +175,9 @@ export class ReaderShell implements RenderScene {
   /** 语义同步签名:chrome/面板/标题/进度/焦点/环境宽高/布局几何变化才重建节点。 */
   private semSig = ''
 
+  /** 设置面板(给了 settingsBridge 才创建)。 */
+  private settingsPanel: ReaderSettingsPanel | null = null
+
   constructor(options: ReaderShellOptions) {
     this.options = options
     this.bookName = options.bookName ?? ''
@@ -180,6 +198,30 @@ export class ReaderShell implements RenderScene {
         }
       },
     })
+    if (options.settingsBridge) {
+      const bridge = options.settingsBridge
+      this.settingsPanel = new ReaderSettingsPanel({
+        call: bridge.call,
+        bookId: bridge.bookId,
+        initialScope: bridge.initialScope,
+        scopeStorageKey: bridge.scopeStorageKey,
+        onScopeChange: bridge.onScopeChange,
+        // 应用设置:转发内层 ReaderScene(保锚重排);load/乐观修改/重载/重置成功都会回调。
+        onApply: (settings) => {
+          this.reader.setSettings({
+            fontSize: settings.fontSize,
+            lineHeight: Math.round(settings.fontSize * settings.lineSpacing),
+            paragraphSpacing: settings.paragraphSpacing,
+          })
+        },
+        onStateChange: () => this.requestFrame(),
+        onClosed: () => {
+          // 关闭后恢复壳层焦点到 shell-settings。
+          this.focusId = 'shell-settings'
+          this.requestFrame()
+        },
+      })
+    }
   }
 
   // ---------- 生命周期 ----------
@@ -200,6 +242,7 @@ export class ReaderShell implements RenderScene {
   }
 
   unmount(): void {
+    this.settingsPanel?.dispose()
     this.reader.unmount()
     for (const node of this.registry.all()) this.registry.remove(node.id)
     this.focusId = null
@@ -243,6 +286,7 @@ export class ReaderShell implements RenderScene {
       bookPercent: this.bookPercentRaw,
       nightActive: this.nightActive,
       moreEntries: this.moreEntries(),
+      settings: this.settingsPanel ? this.settingsPanel.view() : null,
       reader: rs,
     }
   }
@@ -306,9 +350,33 @@ export class ReaderShell implements RenderScene {
     this.requestFrame()
   }
 
+  /** 打开设置面板(幂等):先关 more;bars 壳层隐藏时先显示,避免面板不可见的死输入态。 */
+  private openSettings(): void {
+    if (!this.settingsPanel || this.settingsPanel.isOpen) return
+    if (this.moreOpen) this.closeMore()
+    if (this.currentMode() === 'bars') this.chromeVisible = true
+    this.settingsPanel.open()
+    this.requestFrame()
+  }
+
+  /** 关闭设置面板(幂等);实际关闭后面板回调恢复壳层焦点。 */
+  private closeSettings(): void {
+    this.settingsPanel?.close()
+    this.requestFrame()
+  }
+
   // ---------- 输入 ----------
 
   onInput(ev: RenderInputEvent): void {
+    // 设置面板打开:输入全给面板,背景 ReaderScene 不接收(touch* 也吞掉,激活走指针事件)。
+    if (this.settingsPanel && this.settingsPanel.isOpen) {
+      if (ev.type === 'pointerdown') this.settingsPanel.onPointerDown(ev)
+      else if (ev.type === 'pointermove') this.settingsPanel.onPointerMove(ev)
+      else if (ev.type === 'pointerup') this.settingsPanel.onPointerUp(ev)
+      else if (ev.type === 'wheel') this.settingsPanel.onWheel(ev)
+      else if (ev.type === 'keydown') this.settingsPanel.handleKey(ev)
+      return
+    }
     switch (ev.type) {
       case 'pointerdown':
         this.onPointerDown(ev)
@@ -340,6 +408,8 @@ export class ReaderShell implements RenderScene {
 
   /** 纯状态判定(无副作用):壳层已消费的输入返回 true,供宿主 preventDefault。 */
   onInputPrevent(ev: RenderInputEvent): boolean {
+    // 设置面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
+    if (this.settingsPanel && this.settingsPanel.isOpen) return true
     if (ev.type === 'keydown') {
       if (ev.key === 'Escape' && this.moreOpen) return true
       if (ev.key === 'Tab' && this.focusableButtons().length > 0) return true
@@ -455,7 +525,9 @@ export class ReaderShell implements RenderScene {
         this.options.onToc?.()
         return
       case 'shell-settings':
-        this.options.onOpenSettings?.()
+        // 有设置桥:打开 GPU 绘制设置面板;无桥:只打事件(t201a 行为不变)。
+        if (this.settingsPanel) this.openSettings()
+        else this.options.onOpenSettings?.()
         return
       case 'shell-night':
         this.options.onNightToggle?.()
@@ -559,8 +631,11 @@ export class ReaderShell implements RenderScene {
     const mode = this.currentMode()
     if (this.lastMode !== null && mode !== this.lastMode) {
       this.chromeVisible = mode === 'rail'
-      this.focusId = null
       this.moreOpen = false
+      // 模式切换强制关闭设置面板(close() 的 onClosed 会恢复 shell-settings 焦点,
+      // 随后统一清掉,避免残留状态)。
+      this.settingsPanel?.close()
+      this.focusId = null
     }
     this.lastMode = mode
 
@@ -577,6 +652,10 @@ export class ReaderShell implements RenderScene {
     }
     if (this.moreOpen && this.chromeVisibleNow()) {
       this.drawPanel(env)
+    }
+    // 设置面板(#201b1):模态,盖在壳层/正文之上;面板打开时输入全给面板。
+    if (this.settingsPanel && this.settingsPanel.isOpen) {
+      this.settingsPanel.draw(env, this.tokens, this.text)
     }
     this.text?.flushQuads(env)
     this.syncSemantics(mode)
@@ -812,6 +891,30 @@ export class ReaderShell implements RenderScene {
       Array.from(m.entries())
         .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
         .map(([id, r]) => [id, rectSig(r)])
+
+    // 设置面板打开:语义注册表只保留 settings-* 节点(旧壳层 shell-* 全部移除)。
+    if (this.settingsPanel && this.settingsPanel.isOpen) {
+      const settingsSig = JSON.stringify([
+        'settings-panel',
+        this.settingsPanel.view(),
+        this.settingsPanel.focusIdRaw(),
+        mapSig(this.settingsPanel.rects),
+        this.envWidth(),
+        this.envHeight(),
+      ])
+      if (settingsSig === this.semSig) return
+      this.semSig = settingsSig
+      const nodes = this.settingsPanel.nodes()
+      this.registry.batch(() => {
+        this.registry.removePrefix('shell-')
+        // 面板节点同样全量重建:状态行/错误条等节点随状态出现或消失,
+        // 只 upsert 不删除会让上一状态的 settings-* 节点永久残留。
+        this.registry.removePrefix('settings-')
+        for (const node of nodes) this.registry.upsert(node)
+      })
+      return
+    }
+
     const sig = JSON.stringify([
       mode,
       visible,
@@ -836,6 +939,7 @@ export class ReaderShell implements RenderScene {
     if (!visible) {
       this.registry.batch(() => {
         this.registry.removePrefix('shell-')
+        this.registry.removePrefix('settings-')
       })
       return
     }
@@ -897,6 +1001,8 @@ export class ReaderShell implements RenderScene {
 
     this.registry.batch(() => {
       this.registry.removePrefix('shell-')
+      // 面板已关:上一轮打开时的 settings-* 节点不得残留。
+      this.registry.removePrefix('settings-')
       for (const node of nodes) this.registry.upsert(node)
     })
   }

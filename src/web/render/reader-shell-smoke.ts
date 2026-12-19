@@ -10,6 +10,16 @@ import type { ReaderShellOptions } from './reader-shell'
 import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-session'
 import type { ReaderSettings } from './reader-scene'
 import type { ReaderMoreState, ReaderMoreAction } from '../../core/reader/reader-more'
+import {
+  BOOK_OVERRIDE_FIELDS,
+  defaultGroupSettings,
+  mergeReaderSettings,
+  normalizeBookOverrides,
+  normalizeReaderSettings,
+  normalizeReaderSettingsPatch,
+  settingsGroup,
+} from '../../core/reader/settings'
+import type { SettingsGroupKey } from '../../core/reader/settings'
 
 export interface ShellOpenOptions {
   order: number[]
@@ -30,13 +40,16 @@ export interface ShellOpenOptions {
   maxChars?: number
   /** E2E 用:loadChapter 对存在章节延迟该毫秒数后返回(默认 0)。 */
   loadDelayMs?: number
+  /** E2E 用:#201b1 设置桥(假存储 + scope-change 事件记录)。 */
+  settingsBridge?: { bookId?: string; initialScope?: 'global' | 'book' }
 }
 
 /** 壳层回调事件日志(供 E2E 断言按钮/条目动作确实转发)。 */
 export interface ShellEvent {
-  type: 'back' | 'search' | 'toc' | 'settings' | 'fullscreen' | 'night' | 'more-action' | 'tap-action'
+  type: 'back' | 'search' | 'toc' | 'settings' | 'fullscreen' | 'night' | 'more-action' | 'tap-action' | 'scope-change'
   action?: ReaderMoreAction
   code?: number
+  scope?: 'global' | 'book'
 }
 
 const hostNode = document.getElementById('shell-host')
@@ -48,6 +61,132 @@ let renderer: SharedRenderer | null = null
 let semantic: SemanticDomLayer | null = null
 let eventLog: ShellEvent[] = []
 let openError: string | null = null
+
+// ---- #201b1 设置假存储:镜像 src/server/service.ts 的设置契约(纯函数 + localStorage 持久化)。----
+const FAKE_GLOBAL_KEY = 'mo-e2e-fake-settings-global'
+const fakeBookKey = (bookId: string): string => `mo-e2e-fake-settings-book-${bookId}`
+let failNextMethod: string | null = null
+/** #t201b1-fix: setSettingsDelayNext 注入的「下一次调用延迟」;命中一次即清除。 */
+let delayNext: { method: string; ms: number } | null = null
+
+function isPlain(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function fakeRead(key: string): unknown {
+  try {
+    const raw = window.localStorage.getItem(key)
+    return raw === null ? undefined : JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+}
+
+function fakeWrite(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value))
+  } catch {
+    // 写不进(隐私模式等)静默忽略:E2E 每引擎独立 context,不依赖跨页持久。
+  }
+}
+
+function fakeSettingsCall(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    // #t201b1-fix: 延迟注入只作用一次(自动清除);与 setSettingsFailNext 可叠加,
+    // 失败优先——延迟结束后仍按 failNextMethod 走 reject。
+    let delayMs = 16
+    if (delayNext !== null && delayNext.method === method) {
+      delayMs += Math.max(0, delayNext.ms)
+      delayNext = null
+    }
+    setTimeout(() => {
+      if (failNextMethod === method) {
+        failNextMethod = null
+        reject(new Error('设置保存失败（E2E 注入）'))
+        return
+      }
+      try {
+        resolve(fakeDispatch(method, args))
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    }, delayMs)
+  })
+}
+
+function fakeDispatch(method: string, args: Record<string, unknown>): unknown {
+  const bookId = typeof args.bookId === 'string' && args.bookId.length > 0 ? args.bookId : null
+  if (method === 'getSettings') {
+    const global = normalizeReaderSettings(fakeRead(FAKE_GLOBAL_KEY))
+    if (bookId === null) return { settings: global }
+    const overrides = normalizeBookOverrides(fakeRead(fakeBookKey(bookId)))
+    return {
+      settings: mergeReaderSettings(global, overrides),
+      bookOverridden: Object.keys(overrides).length > 0,
+      bookOverrides: overrides,
+    }
+  }
+  if (method === 'saveSettings') {
+    if (!isPlain(args.settings)) throw new Error('saveSettings 需要 settings')
+    const normalized = normalizeReaderSettingsPatch(args.settings)
+    const global = normalizeReaderSettings(fakeRead(FAKE_GLOBAL_KEY))
+    if (bookId === null) {
+      const next = normalizeReaderSettings({ ...global, ...normalized })
+      fakeWrite(FAKE_GLOBAL_KEY, next)
+      return { settings: next }
+    }
+    const overrides = normalizeBookOverrides(fakeRead(fakeBookKey(bookId)))
+    for (const field of BOOK_OVERRIDE_FIELDS) {
+      if (field in normalized) (overrides as Record<string, unknown>)[field] = (normalized as Record<string, unknown>)[field]
+    }
+    if (Object.keys(overrides).length === 0) {
+      return { settings: mergeReaderSettings(global, overrides), bookOverridden: false, bookOverrides: {} }
+    }
+    fakeWrite(fakeBookKey(bookId), overrides)
+    return { settings: mergeReaderSettings(global, overrides), bookOverridden: true, bookOverrides: overrides }
+  }
+  if (method === 'resetBookSettings') {
+    if (bookId === null) throw new Error('resetBookSettings 需要 bookId')
+    try {
+      window.localStorage.removeItem(fakeBookKey(bookId))
+    } catch {
+      // 忽略
+    }
+    return { settings: normalizeReaderSettings(fakeRead(FAKE_GLOBAL_KEY)), bookOverridden: false, bookOverrides: {} }
+  }
+  if (method === 'resetSettingsGroup') {
+    const group = typeof args.group === 'string' ? args.group : ''
+    const groupDef = settingsGroup(group as SettingsGroupKey)
+    if (!groupDef) throw new Error(`未知设置分组: ${group}`)
+    const global = normalizeReaderSettings(fakeRead(FAKE_GLOBAL_KEY))
+    // #t201b1-fix: 对齐 src/server/service.ts resetSettingsGroup 的真实契约——
+    // 无 bookId:把全局该 group 恢复默认并写回;
+    // 带 bookId:只从本书覆盖里删该 group 字段,全局层完全不变,
+    // 返回 merge(全局, 剩余本书覆盖)。旧实现误把全局也重置,属假存储偏差。
+    if (bookId === null) {
+      const next = normalizeReaderSettings({ ...global, ...defaultGroupSettings(group as SettingsGroupKey) })
+      fakeWrite(FAKE_GLOBAL_KEY, next)
+      return { settings: next }
+    }
+    const overrides = normalizeBookOverrides(fakeRead(fakeBookKey(bookId)))
+    for (const field of groupDef.fields) delete (overrides as Record<string, unknown>)[field]
+    if (Object.keys(overrides).length === 0) {
+      try {
+        window.localStorage.removeItem(fakeBookKey(bookId))
+      } catch {
+        // 忽略
+      }
+      return { settings: mergeReaderSettings(global, overrides), bookOverridden: false, bookOverrides: overrides }
+    }
+    fakeWrite(fakeBookKey(bookId), overrides)
+    return {
+      settings: mergeReaderSettings(global, overrides),
+      bookOverridden: true,
+      bookOverrides: overrides,
+    }
+  }
+  throw new Error(`未知设置方法: ${method}`)
+}
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
@@ -103,6 +242,14 @@ async function open(options: ShellOpenOptions): Promise<void> {
     onNightToggle: () => eventLog.push({ type: 'night' }),
     onMoreAction: (action) => eventLog.push({ type: 'more-action', action }),
     onTapAction: (code) => eventLog.push({ type: 'tap-action', code }),
+  }
+  if (options.settingsBridge) {
+    shellOptions.settingsBridge = {
+      call: fakeSettingsCall,
+      bookId: options.settingsBridge.bookId,
+      initialScope: options.settingsBridge.initialScope,
+      onScopeChange: (scope) => eventLog.push({ type: 'scope-change', scope }),
+    }
   }
   shell = new ReaderShell(shellOptions)
 
@@ -228,6 +375,17 @@ function setUiTheme(theme: 'light' | 'sepia' | 'dark'): void {
   shell?.setUiTheme(theme)
 }
 
+/** E2E 注入:让下一次指定设置方法失败一次(验保存失败/重试)。 */
+function setSettingsFailNext(method: string | null): void {
+  failNextMethod = method
+}
+
+/** #t201b1-fix: E2E 注入:让下一次指定设置方法延迟 ms 返回(只一次,自动清除;传 null 清除)。
+ *  用于 saving 竞态验证:延迟在飞期间切作用域,断言旧保存不污染新作用域状态。 */
+function setSettingsDelayNext(method: string | null, ms: number): void {
+  delayNext = method === null ? null : { method, ms: Number.isFinite(ms) ? Number(ms) : 0 }
+}
+
 async function flush(): Promise<void> {
   await shell?.flush()
 }
@@ -268,6 +426,8 @@ const api = {
   setMoreState,
   setNightActive,
   setUiTheme,
+  setSettingsFailNext,
+  setSettingsDelayNext,
   flush,
   openMore,
   closeMore,
