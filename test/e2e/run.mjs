@@ -4483,6 +4483,198 @@ const CASES = [
       t.log('#201b2-fix 自定义主题全局/本书作用域隔离 OK');
     },
   },
+  {
+    // #201b3a 阅读设置字体区(_GPU):字体区语义/焦点、黑体/宋体切换+持久化、
+    // 自定义字体加载(真 TTF → FontFace → 保锚重排)、失败回退+重试、删除回退。
+    // ReaderScene.setReaderFontMode/setReaderCustomFont/clearReaderCustomFont。
+    name: 'reader-settings-font-gpu',
+    async run(t) {
+      assert(t.hasFont, 'E2E 环境没有字体文件(DejaVuSans.ttf 缺失,预期如实失败)');
+      await openShellSmoke(t);
+      // 清掉前例遗留(本书覆盖与作用域 key),保证字体区断言从干净的全局状态开始。
+      await t.page.evaluate(() => {
+        window.localStorage.removeItem('mo-e2e-fake-settings-book-book-1');
+        window.localStorage.removeItem('mo-reader-settings-scope');
+      });
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: { bookId: 'book-1', initialScope: 'global' },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      // 持久化判据:fake 全局存储真的写成目标值(fake store 处理 saveSettings 时同步写盘,同主题用例口径)。
+      const waitFakeGlobal = (fn, timeout = 15000) => t.page.waitForFunction(fn, null, { timeout });
+      // 显示 chrome → 打开设置面板。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      // 等字体区就绪:listFonts 落地(自定义字体按钮出现);默认黑体选中。
+      await shellWaitNode(t, 'settings-font-custom-font-e2e');
+      // 字体区语义:标题 + 黑体/宋体 + 自定义字体选择/删除;高度 ≥44、在面板内;默认黑体选中。
+      let ns = await nodes();
+      const byId = Object.fromEntries(ns.map((n) => [n.id, n]));
+      const dlg = byId['settings-dialog'];
+      assert(dlg, 'settings-dialog 应存在');
+      const fontTitle = byId['settings-font-title'];
+      assert(fontTitle && fontTitle.role === 'heading' && fontTitle.name === '字体', `settings-font-title 语义不符(实际 ${JSON.stringify(fontTitle)})`);
+      const fontBtns = [
+        ['settings-font-sans', '黑体'],
+        ['settings-font-serif', '宋体'],
+        ['settings-font-custom-font-e2e', 'E2E 自定义字体'],
+        ['settings-font-delete-font-e2e', '删除字体：E2E 自定义字体'],
+      ];
+      for (const [id, name] of fontBtns) {
+        const n = byId[id];
+        assert(n && n.role === 'button' && n.name === name, `${id} 语义不符(实际 ${JSON.stringify(n)})`);
+        assert(n.height >= 44, `${id} 高度应 ≥44(实际 ${n.height})`);
+        assert(n.left >= dlg.left && n.top >= dlg.top && n.left + n.width <= dlg.left + dlg.width && n.top + n.height <= dlg.top + dlg.height, `${id} 矩形应落在面板内`);
+      }
+      assert(byId['settings-font-sans'].selected === 'true', '默认应选中黑体');
+      assert(byId['settings-font-serif'].selected !== 'true' && byId['settings-font-custom-font-e2e'].selected !== 'true', '默认不应选中宋体/自定义字体');
+      t.log('#201b3a 字体区语义:标题/黑体/宋体/自定义选择删除/默认黑体选中 OK');
+      // Tab 聚焦:字体按钮可键盘到达(每次 Tab 恰一个聚焦节点)。
+      await t.page.locator('canvas').focus();
+      const isFontBtn = (id) =>
+        id === 'settings-font-sans' || id === 'settings-font-serif' || id.startsWith('settings-font-custom-') || id.startsWith('settings-font-delete-');
+      let tabbedFont = false;
+      for (let i = 0; i < 30 && !tabbedFont; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(100);
+        const foc = (await nodes()).filter((n) => n.focused === 'true');
+        assert(foc.length === 1, `Tab 后应恰有一个聚焦节点(实际 ${JSON.stringify(foc.map((n) => n.id))})`);
+        if (isFontBtn(foc[0].id)) tabbedFont = true;
+      }
+      assert(tabbedFont, 'Tab 循环应能到达字体区按钮(settings-font-*)');
+      t.log('#201b3a Tab 聚焦字体区按钮 OK');
+      // 切宋体:视图 fontMode + 场景字型/有效栈 + fake 全局持久化;fontId 清空。
+      await shellClickNode(t, 'settings-font-serif');
+      await waitSettings(() => window.__SHELL__.state().settings.fontMode === 'serif');
+      await waitSettings(() => {
+        const f = window.__SHELL__.state().reader.font;
+        return !!f && f.mode === 'serif' && f.stack[0] === 'Noto Serif CJK SC' && f.customId === null;
+      });
+      await waitFakeGlobal(() => {
+        try {
+          const g = JSON.parse(window.localStorage.getItem('mo-e2e-fake-settings-global') || 'null');
+          return !!g && g.fontMode === 'serif' && g.fontId === '';
+        } catch {
+          return false;
+        }
+      });
+      await waitSettled();
+      ns = await nodes();
+      const byId2 = Object.fromEntries(ns.map((n) => [n.id, n]));
+      assert(byId2['settings-font-serif'].selected === 'true', '点击宋体后 settings-font-serif 应 selected');
+      assert(byId2['settings-font-sans'].selected !== 'true', '宋体选中后黑体不应 selected');
+      // 关闭重开:宋体仍选中(全局持久)。
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await openPanel();
+      await waitSettings(() => window.__SHELL__.state().settings.fontMode === 'serif');
+      await waitSettled();
+      ns = await nodes();
+      assert(ns.some((n) => n.id === 'settings-font-serif' && n.selected === 'true'), '重开后宋体应仍选中');
+      await t.shot('reader-settings-font-gpu');
+      t.log('#201b3a 宋体切换生效(视图+场景栈+fake 持久)+ 重开保留 OK');
+      // 自定义字体:点击 → getFont(真 TTF)→ FontFace → 场景 customId/customFamily/stack[0];fake 全局 fontId 持久;按钮 selected。
+      await shellClickNode(t, 'settings-font-custom-font-e2e');
+      await waitSettings(() => {
+        const f = window.__SHELL__.state().reader.font;
+        return !!f && f.customId === 'font-e2e' && f.customFamily === 'MoReaderFont_fonte2e' && f.stack[0] === 'MoReaderFont_fonte2e';
+      });
+      await waitFakeGlobal(() => {
+        try {
+          const g = JSON.parse(window.localStorage.getItem('mo-e2e-fake-settings-global') || 'null');
+          return !!g && g.fontId === 'font-e2e';
+        } catch {
+          return false;
+        }
+      });
+      await waitSettled();
+      const stC = await st();
+      assert(stC.settings.fontId === 'font-e2e' && stC.settings.fontStatus === '', `点击自定义字体后视图应为 fontId=font-e2e 且无提示(实际 ${JSON.stringify(stC.settings)})`);
+      ns = await nodes();
+      const byIdC = Object.fromEntries(ns.map((n) => [n.id, n]));
+      assert(byIdC['settings-font-custom-font-e2e'].selected === 'true', '点击自定义字体后应 selected');
+      assert(byIdC['settings-font-sans'].selected !== 'true' && byIdC['settings-font-serif'].selected !== 'true', '自定义字体选中时黑体/宋体不应 selected');
+      // 关闭重开:自定义字体仍生效(fontId 持久 → 打开时自动重应用)。
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await openPanel();
+      await waitSettings(() => window.__SHELL__.state().reader.font.customId === 'font-e2e');
+      await waitSettled();
+      t.log('#201b3a 自定义字体加载生效(真 TTF→FontFace→栈首)+ 关闭重开持久 OK');
+      // 失败回退+重试:切黑体清空 fontId → 注入 getFont 失败 → 点自定义字体 → 回退默认+提示;重试同一按钮成功、提示清空。
+      await shellClickNode(t, 'settings-font-sans');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        const f = window.__SHELL__.state().reader.font;
+        return s.fontId === '' && s.fontMode === 'sans' && !!f && f.customId === null && f.stack[0] === 'Noto Sans CJK SC';
+      });
+      await t.page.evaluate(() => window.__SHELL__.setSettingsFailNext('getFont'));
+      await shellClickNode(t, 'settings-font-custom-font-e2e');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        const f = window.__SHELL__.state().reader.font;
+        return typeof s.fontStatus === 'string' && s.fontStatus.includes('字体加载失败') && !!f && f.customId === null && f.stack[0] !== 'MoReaderFont_fonte2e';
+      });
+      await t.page.waitForTimeout(150);
+      ns = await nodes();
+      const stF = Object.fromEntries(ns.map((n) => [n.id, n]))['settings-font-status'];
+      assert(stF && stF.role === 'status' && String(stF.name).includes('字体加载失败'), `失败后 settings-font-status 语义应含回退提示(实际 ${JSON.stringify(stF)})`);
+      // 重试同一按钮:getFont 成功 → 自定义字体重新生效、提示清空(旧失败请求不覆盖新结果)。
+      await shellClickNode(t, 'settings-font-custom-font-e2e');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        const f = window.__SHELL__.state().reader.font;
+        return s.fontStatus === '' && !!f && f.customId === 'font-e2e' && f.stack[0] === 'MoReaderFont_fonte2e';
+      });
+      await waitSettled();
+      t.log('#201b3a 自定义字体失败回退(提示+场景回落)与重试成功 OK');
+      // 删除当前自定义字体:列表无该按钮、场景回落、fontId 清空并持久、提示「字体已删除」。
+      await shellClickNode(t, 'settings-font-delete-font-e2e');
+      await shellWaitNode(t, 'settings-font-custom-font-e2e', false);
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        const f = window.__SHELL__.state().reader.font;
+        return s.fontId === '' && typeof s.fontStatus === 'string' && s.fontStatus.includes('字体已删除') && !!f && f.customId === null && f.customFamily === null;
+      });
+      await waitFakeGlobal(() => {
+        try {
+          const g = JSON.parse(window.localStorage.getItem('mo-e2e-fake-settings-global') || 'null');
+          return !!g && g.fontId === '';
+        } catch {
+          return false;
+        }
+      });
+      await waitSettled();
+      t.log('#201b3a 删除自定义字体(列表刷新+场景回落+fontId 清空持久+提示)OK');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

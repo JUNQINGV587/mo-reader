@@ -21,13 +21,14 @@ import {
 } from '../../core/reader/scroll-batch'
 import { layoutText } from '../../core/reader/text-layout'
 import type { TextLayoutResult } from '../../core/reader/text-layout'
+import type { ReaderFontMode } from '../../core/reader/settings'
 import { DEFAULT_TAP_ZONES, sanitizeTapZones, tapZoneIndex } from '../../core/reader/reader-config'
 import { smallScrollStep } from '../../core/reader/scroll-progress'
 import { SCROLL, clampVelocity, dragVelocity, stepInertia } from './ui-scroll'
 import type { ScrollState } from './ui-scroll'
 import { buildTextQuads, GlyphAtlas } from './text-atlas'
 import type { AtlasBuildResult } from './text-atlas'
-import { FontManager } from './text-fonts'
+import { FontManager, SERIF_FONT_STACK, SYSTEM_FONT_STACK } from './text-fonts'
 import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
 import type { TextureEntry } from './texture-cache'
 
@@ -158,6 +159,8 @@ export interface ReaderSettings {
   pinyinMap: Record<string, string> | null
   /** 拼音字号相对正文的比例(行带高 = 比例×字号×1.3)。 */
   pinyinFontSizeRatio: number
+  /** #201b3a 字型模式(sans=黑体/serif=宋体);宿主 onApply 透传核心设置的 fontMode。 */
+  fontMode?: ReaderFontMode
 }
 
 export interface ReaderSceneOptions {
@@ -218,6 +221,11 @@ export interface ReaderSceneStateView {
    * 构造 theme 参数/默认主题的初始值,或 setReaderTheme 切换后的值。
    */
   theme: { paper: RGBA; text: RGBA }
+  /**
+   * #201b3a 字体视图:mode=黑体/宋体;customId/customFamily=已应用自定义字体(null=无);
+   * stack=当前生效字体栈副本(自定义已加载时首位为自定义族,其后为基础栈)。
+   */
+  font: { mode: ReaderFontMode; customId: string | null; customFamily: string | null; stack: string[] }
   /**
    * #200b4 加载中/失败加载行视图;无行(idle 或未 ready)为空数组。
    * x/y/width/height 均为画布 CSS 像素视口坐标(y 已减 scrollTop)。
@@ -329,6 +337,8 @@ export class ReaderScene implements RenderScene {
   private env: SceneEnv | null = null
   private ready = false
   private fonts = new FontManager()
+  /** #201b3a 已应用自定义字体的 id(null=当前用基础栈);与 fonts.customFamily 同步维护。 */
+  private fontCustomId: string | null = null
   private atlas = new GlyphAtlas()
   private entry: TextureEntry | null = null
   private build: AtlasBuildResult | null = null
@@ -374,6 +384,8 @@ export class ReaderScene implements RenderScene {
     this.options = options
     this.settings = { ...DEFAULT_SETTINGS, ...(options.settings ?? {}) }
     if (options.pinyinMap && !this.settings.pinyinMap) this.settings.pinyinMap = options.pinyinMap
+    // #201b3a 初始字型:宿主可经 settings.fontMode 指定 serif(缺省黑体)。
+    this.fonts.setBaseStack(this.settings.fontMode === 'serif' ? SERIF_FONT_STACK : SYSTEM_FONT_STACK)
     this.theme = options.theme ?? DEFAULT_THEME
     this.autoScrollCtl = new AutoScrollController()
     this.tapZonesValue = sanitizeTapZones(options.tapZones ?? DEFAULT_TAP_ZONES).zones
@@ -688,6 +700,84 @@ export class ReaderScene implements RenderScene {
     this.env?.requestFrame()
   }
 
+  /**
+   * #201b3a 字型切换(sans=黑体/serif=宋体):与当前模式一致且基础栈未变 → no-op;
+   * 否则更新 settings.fontMode 与 FontManager 基础栈,并走 setSettings/setReaderTheme
+   * 同款保锚重排路径(字宽变化,必须重排+重建字形图集)。自定义族(已加载时)仍优先于
+   * 基础栈(旧 App 语义:自定义字体优先),不改变 customFamily。
+   */
+  setReaderFontMode(mode: ReaderFontMode): void {
+    const nextStack = mode === 'serif' ? SERIF_FONT_STACK : SYSTEM_FONT_STACK
+    const currentStack = this.fonts.getBaseStack()
+    const stackChanged =
+      nextStack.length !== currentStack.length || nextStack.some((f, i) => f !== currentStack[i])
+    const currentMode: ReaderFontMode = this.settings.fontMode === 'serif' ? 'serif' : 'sans'
+    if (currentMode === mode && !stackChanged) return
+    const anchorBefore = this.deriveViewportAnchor()
+    const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
+    this.settings = { ...this.settings, fontMode: mode }
+    this.fonts.setBaseStack(nextStack)
+    this.relayoutAll()
+    this.restoreAfterRelayout(anchorBefore, yBefore)
+    this.syncAnchorProtection()
+    this.notifyReadingProgress()
+    this.env?.requestFrame()
+  }
+
+  /**
+   * #201b3a 应用自定义字体(id/family/dataBase64):base64→ArrayBuffer→FontFace 注册
+   * (按 family 缓存已加载;与当前相同且已加载 → no-op 但返回 true)。成功后设置
+   * customFamily/customId 并保锚重排(字宽变化,必须重排+重建图集);失败返回 false
+   * 且不改当前字体(面板负责回退默认字体并提示)。
+   */
+  async setReaderCustomFont(id: string, family: string, dataBase64: string): Promise<boolean> {
+    if (!id || !family || typeof dataBase64 !== 'string' || dataBase64 === '') return false
+    if (this.fontCustomId === id && this.fonts.getCustomFamily() === family && this.fonts.isCustomLoaded(family)) {
+      return true
+    }
+    if (!this.fonts.isCustomLoaded(family)) {
+      let data: ArrayBuffer
+      try {
+        const bin = atob(dataBase64)
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        data = bytes.buffer
+      } catch {
+        return false
+      }
+      const ok = await this.fonts.loadCustomFontData(family, data)
+      if (!ok) return false
+    }
+    const anchorBefore = this.deriveViewportAnchor()
+    const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
+    this.fonts.setCustomFamily(family)
+    this.fontCustomId = id
+    this.relayoutAll()
+    this.restoreAfterRelayout(anchorBefore, yBefore)
+    this.syncAnchorProtection()
+    this.notifyReadingProgress()
+    this.env?.requestFrame()
+    return true
+  }
+
+  /**
+   * #201b3a 清除自定义字体:customFamily/customId 置 null;之前有自定义才走保锚重排
+   * (回到基础栈),从无自定义 → no-op。面板关闭后不自动清除(已加载字体继续生效)。
+   */
+  clearReaderCustomFont(): void {
+    const had = this.fonts.getCustomFamily() !== null || this.fontCustomId !== null
+    if (!had) return
+    const anchorBefore = this.deriveViewportAnchor()
+    const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
+    this.fonts.setCustomFamily(null)
+    this.fontCustomId = null
+    this.relayoutAll()
+    this.restoreAfterRelayout(anchorBefore, yBefore)
+    this.syncAnchorProtection()
+    this.notifyReadingProgress()
+    this.env?.requestFrame()
+  }
+
   scrollBy(deltaY: number): void {
     this.inertia = null
     this.moveBy(deltaY)
@@ -901,6 +991,12 @@ export class ReaderScene implements RenderScene {
       autoScroll: this.autoScrollState(),
       tapZones: [...this.tapZonesValue],
       theme: { paper: [...this.theme.paper] as RGBA, text: [...this.theme.text] as RGBA },
+      font: {
+        mode: this.settings.fontMode === 'serif' ? 'serif' : 'sans',
+        customId: this.fontCustomId,
+        customFamily: this.fonts.getCustomFamily(),
+        stack: this.fonts.stack(),
+      },
       loadRows: this.ready ? this.loadRowViews() : [],
     }
   }

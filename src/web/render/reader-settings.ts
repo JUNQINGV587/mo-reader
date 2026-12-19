@@ -22,9 +22,13 @@ import {
   presetSettingsPatch,
   READER_PRESETS,
 } from '../../core/reader/settings'
-import type { ReaderPreset, ReaderSettings, SettingsGroupKey } from '../../core/reader/settings'
+import type { ReaderFontMode, ReaderPreset, ReaderSettings, SettingsGroupKey } from '../../core/reader/settings'
 import { BUILTIN_THEME_NAMES, BUILTIN_THEMES, resolveThemeColors } from '../../core/reader/theme'
 import type { CustomTheme } from '../../core/reader/theme'
+import { readerFontFamily } from './text-fonts'
+
+// #201b3a 自定义字体家族名口径(面板/探针/场景共用);从 text-fonts 重新导出。
+export { readerFontFamily }
 
 // ---------- 对外类型 ----------
 
@@ -51,6 +55,14 @@ export interface ReaderSettingsView {
   indent: number
   /** #201b2 当前选中主题 id(内置 light/sepia/dark 或自定义主题 id)。 */
   theme: string
+  /** #201b3a 当前字型模式(sans=黑体/serif=宋体)。 */
+  fontMode: ReaderFontMode
+  /** #201b3a 当前选中自定义字体 id(''=用基础栈)。 */
+  fontId: string
+  /** #201b3a 自定义字体列表(listFonts 归一副本)。 */
+  fonts: Array<{ id: string; name: string; fileName: string; size: number }>
+  /** #201b3a 字体区状态提示(加载失败/已删除/列表加载失败;''=无提示)。 */
+  fontStatus: string
 }
 
 /** 一次 load/save 归一后的结果。 */
@@ -152,6 +164,8 @@ const FOCUS_ORDER: readonly string[] = [
   'settings-paragraph-spacing-plus',
   'settings-indent-toggle',
   'settings-reset-layout',
+  'settings-font-sans',
+  'settings-font-serif',
   'settings-theme-light',
   'settings-theme-sepia',
   'settings-theme-dark',
@@ -233,6 +247,10 @@ export interface ReaderSettingsPanelDeps {
   onScopeChange?: (scope: ReaderSettingsScope) => void
   /** 设置变化应用回调(乐观修改/加载/重载/重置成功都会调;壳层转发给 ReaderScene.setSettings)。 */
   onApply: (settings: ReaderSettings) => void
+  /** #201b3a 应用自定义字体到 GPU 阅读(getFont 成功 → 场景注册 + 保锚重排);返回 false 按失败处理(回退+提示)。 */
+  onApplyCustomFont?: (input: { id: string; family: string; dataBase64: string }) => Promise<boolean> | boolean
+  /** #201b3a 清除自定义字体(场景回落基础栈);切字型/加载失败/删除当前字体/设置清空 fontId 时调用。 */
+  onClearCustomFont?: () => void
   /** 任何影响视图的状态变化(壳层 requestFrame)。 */
   onStateChange: () => void
   /** 面板实际关闭时回调(壳层恢复焦点到 shell-settings)。 */
@@ -279,6 +297,10 @@ export class ReaderSettingsPanel {
   private loading = false
   private saving = false
   private error: string | null = null
+  /** #201b3a 上一帧是否已显示错误条(首次出现时把错误条滚进可见窗口)。 */
+  private errorWasShown = false
+  /** #201b3a 错误条出现前的滚动位置;错误清除后还原(顶部关闭按钮回可见窗口)。 */
+  private scrollTopBeforeError = 0
   private failedPatch: Partial<ReaderSettings> | null = null
   /** 作用域/开闭世代:在飞结果按它丢弃。 */
   private epoch = 0
@@ -289,6 +311,12 @@ export class ReaderSettingsPanel {
   private saveGeneration = 0
   private ioTail: Promise<void> = Promise.resolve()
   private focusId: string | null = null
+  /** #201b3a 自定义字体列表(listFonts 归一副本;空 = 未加载或无自定义字体)。 */
+  private fontList: Array<{ id: string; name: string; fileName: string; size: number }> = []
+  /** #201b3a 字体区状态提示('' = 无提示)。 */
+  private fontStatus = ''
+  /** #201b3a 字体请求序号:关闭/切字型/删除/新选择使旧 getFont/listFonts 结果作废。 */
+  private fontReqSeq = 0
   private press: PanelPress | null = null
   private scrollTop = 0
   private maxScroll = 0
@@ -367,6 +395,10 @@ export class ReaderSettingsPanel {
     this.press = null
     this.scrollTop = 0
     this.maxScroll = 0
+    // #201b3a 作废字体请求并清列表/状态(在飞 getFont/listFonts 按 seq+epoch 丢弃)。
+    this.fontReqSeq++
+    this.fontList = []
+    this.fontStatus = ''
     this.rects.clear()
     this.rowBounds.clear()
     this.dialogRect = null
@@ -385,6 +417,10 @@ export class ReaderSettingsPanel {
       paragraphSpacing: this.settings.paragraphSpacing,
       indent: this.settings.indent,
       theme: this.settings.theme,
+      fontMode: this.settings.fontMode,
+      fontId: this.settings.fontId,
+      fonts: this.fontList.map((f) => ({ ...f })),
+      fontStatus: this.fontStatus,
     }
   }
 
@@ -415,6 +451,8 @@ export class ReaderSettingsPanel {
       }
       this.loading = false
       this.error = null
+      // #201b3a 设置加载完成:刷新自定义字体列表并应用当前 fontId。
+      this.refreshFonts()
     } catch (e) {
       if (epoch !== this.epoch) return
       this.loading = false
@@ -422,6 +460,134 @@ export class ReaderSettingsPanel {
     } finally {
       if (epoch === this.epoch) this.deps.onStateChange()
     }
+  }
+
+  // ---------- 自定义字体(#201b3a) ----------
+
+  /** listFonts 结果归一为面板字体列表(id/name 缺失的项丢弃;size/fileName 容错)。 */
+  private normalizeFontList(raw: unknown): Array<{ id: string; name: string; fileName: string; size: number }> {
+    const rec = (raw ?? {}) as { fonts?: unknown }
+    if (!Array.isArray(rec.fonts)) return []
+    const out: Array<{ id: string; name: string; fileName: string; size: number }> = []
+    for (const item of rec.fonts) {
+      const it = (item ?? {}) as Record<string, unknown>
+      const id = typeof it.id === 'string' ? it.id : ''
+      const name = typeof it.name === 'string' ? it.name : ''
+      if (!id || !name) continue
+      out.push({
+        id,
+        name,
+        fileName: typeof it.fileName === 'string' ? it.fileName : '',
+        size: typeof it.size === 'number' && Number.isFinite(it.size) ? it.size : 0,
+      })
+    }
+    return out
+  }
+
+  /** #201b3a 设置加载/重置完成后:刷新自定义字体列表,再应用当前 fontId(空 → 清场景自定义字体)。 */
+  private refreshFonts(): void {
+    const seq = ++this.fontReqSeq
+    const epoch = this.epoch
+    this.enqueue(async () => {
+      let raw: unknown
+      try {
+        raw = await this.deps.call('listFonts')
+      } catch (e) {
+        if (seq !== this.fontReqSeq || epoch !== this.epoch) return
+        this.fontStatus = `字体列表加载失败：${errorMessage(e)}`
+        this.deps.onStateChange()
+        return
+      }
+      if (seq !== this.fontReqSeq || epoch !== this.epoch) return
+      this.fontList = this.normalizeFontList(raw)
+      this.fontStatus = ''
+      this.deps.onStateChange()
+      await this.applyCurrentFont(seq)
+    })
+  }
+
+  /** #201b3a 应用当前 fontId:非空 → getFont+场景注册;空 → 清场景自定义字体。 */
+  private async applyCurrentFont(seq: number): Promise<void> {
+    const fontId = this.settings.fontId
+    if (!fontId) {
+      this.deps.onClearCustomFont?.()
+      return
+    }
+    await this.loadCustomFontById(fontId, seq)
+  }
+
+  /**
+   * #201b3a 拉取并应用指定自定义字体:getFont 失败/无数据/场景注册失败 → 回退默认字体
+   * (onClearCustomFont)+提示「字体加载失败，已回退默认字体」;已保存的 fontId 选择保持不变
+   * (不额外改写设置,重试同一按钮即重新走本路径)。seq 为字体请求序号:切字型/删除/关闭/
+   * 新选择使其作废后,本请求结果静默丢弃。
+   */
+  private async loadCustomFontById(id: string, seq: number): Promise<boolean> {
+    const epoch = this.epoch
+    const fail = (): false => {
+      if (seq !== this.fontReqSeq || epoch !== this.epoch) return false
+      this.fontStatus = '字体加载失败，已回退默认字体'
+      this.deps.onClearCustomFont?.()
+      this.deps.onStateChange()
+      return false
+    }
+    let raw: unknown
+    try {
+      raw = await this.deps.call('getFont', { id })
+    } catch {
+      return fail()
+    }
+    if (seq !== this.fontReqSeq || epoch !== this.epoch) return false
+    const rec = (raw ?? {}) as { dataBase64?: unknown }
+    const dataBase64 = typeof rec.dataBase64 === 'string' ? rec.dataBase64 : ''
+    if (!dataBase64) return fail()
+    let ok = false
+    try {
+      ok = (await this.deps.onApplyCustomFont?.({ id, family: readerFontFamily(id), dataBase64 })) === true
+    } catch {
+      ok = false
+    }
+    if (seq !== this.fontReqSeq || epoch !== this.epoch) return ok
+    if (!ok) return fail()
+    this.fontStatus = ''
+    this.deps.onStateChange()
+    return true
+  }
+
+  /** #201b3a 删除自定义字体:成功重拉列表;删的是当前 fontId → 清空选择并回退;失败不改列表/设置。 */
+  private async deleteCustomFont(id: string, seq: number): Promise<void> {
+    const epoch = this.epoch
+    try {
+      await this.deps.call('deleteFont', { id })
+    } catch (e) {
+      if (seq !== this.fontReqSeq || epoch !== this.epoch) return
+      this.fontStatus = `字体删除失败：${errorMessage(e)}`
+      this.deps.onStateChange()
+      return
+    }
+    if (seq !== this.fontReqSeq || epoch !== this.epoch) return
+    try {
+      const raw = await this.deps.call('listFonts')
+      if (seq !== this.fontReqSeq || epoch !== this.epoch) return
+      this.fontList = this.normalizeFontList(raw)
+    } catch {
+      // 列表重拉失败:保留旧列表,不影响删除结果提示。
+    }
+    if (this.settings.fontId === id) {
+      this.mutate({ fontId: '' })
+      this.deps.onClearCustomFont?.()
+    }
+    this.fontStatus = '字体已删除'
+    this.deps.onStateChange()
+  }
+
+  /** #201b3a 字型切换:设置模式并清空自定义字体(与旧 App 一致)+ 场景清除 + 清状态 + 作废在飞字体请求。 */
+  private setFontMode(mode: ReaderFontMode): void {
+    this.fontReqSeq++
+    this.mutate({ fontMode: mode, fontId: '' })
+    this.deps.onClearCustomFont?.()
+    this.fontStatus = ''
+    this.deps.onStateChange()
   }
 
   // ---------- 本地修改与保存 ----------
@@ -570,6 +736,8 @@ export class ReaderSettingsPanel {
       this.error = null
       this.failedPatch = null
       this.loading = false
+      // #201b3a 恢复默认可能清掉 fontId/fontMode(layout 组含字体字段):同步刷新字体区。
+      this.refreshFonts()
     } catch (e) {
       if (epoch !== this.epoch) return
       this.loading = false
@@ -662,6 +830,11 @@ export class ReaderSettingsPanel {
       case 'settings-paragraph-spacing-plus':
         this.stepParagraphSpacing(1)
         return
+      // #201b3a 字型(黑体/宋体):切模式并清空自定义字体(与旧 App 一致),作废在飞字体请求。
+      case 'settings-font-sans':
+      case 'settings-font-serif':
+        this.setFontMode(id === 'settings-font-sans' ? 'sans' : 'serif')
+        return
       // #201b2 内置主题:只改 theme 字段(乐观保存管线;本书作用域 theme 在 BOOK_OVERRIDE_FIELDS)。
       case 'settings-theme-light':
       case 'settings-theme-sepia':
@@ -683,6 +856,21 @@ export class ReaderSettingsPanel {
       const index = Number(id.slice('settings-theme-custom-'.length))
       const custom = this.settings.customThemes[index]
       if (custom) this.mutate({ theme: custom.id, customThemes: this.settings.customThemes })
+      return
+    }
+    // #201b3a 自定义字体按钮:选中 + (重)加载——失败后重试同一字体也走这里(mutate 幂等,
+    // 保存 diff 为空时 runSave 直接返回;getFont → onApplyCustomFont 必然重跑)。
+    if (id.startsWith('settings-font-custom-')) {
+      const fontId = id.slice('settings-font-custom-'.length)
+      if (this.fontList.some((f) => f.id === fontId)) {
+        this.mutate({ fontId })
+        void this.loadCustomFontById(fontId, ++this.fontReqSeq)
+      }
+      return
+    }
+    // #201b3a 删除自定义字体按钮。
+    if (id.startsWith('settings-font-delete-')) {
+      void this.deleteCustomFont(id.slice('settings-font-delete-'.length), ++this.fontReqSeq)
     }
   }
 
@@ -720,8 +908,11 @@ export class ReaderSettingsPanel {
   /** #201b2 完整焦点顺序:FOCUS_ORDER + 自定义主题按钮(内置主题之后、retry/reload 之前)。 */
   private focusOrder(): string[] {
     const customs = this.settings.customThemes.map((_, i) => `settings-theme-custom-${i}`)
+    // #201b3a 自定义字体选择/删除按钮(每字体一对,插在黑体/宋体之后、主题区之前)。
+    const fontIds = this.fontList.flatMap((f) => [`settings-font-custom-${f.id}`, `settings-font-delete-${f.id}`])
     const order: string[] = []
     for (const id of FOCUS_ORDER) {
+      if (id === 'settings-theme-light') order.push(...fontIds)
       if (id === 'settings-retry') order.push(...customs)
       order.push(id)
     }
@@ -920,6 +1111,10 @@ export class ReaderSettingsPanel {
     rowHeights.push(ROW_H, ROW_H, ROW_H)
     rowHeights.push(ROW_H)
     rowHeights.push(ROW_H)
+    // #201b3a 字体区:标题行 + 黑体/宋体行 + 每自定义字体一行 + 状态行(仅有提示时)。
+    rowHeights.push(ROW_H, ROW_H)
+    for (let i = 0; i < this.fontList.length; i++) rowHeights.push(ROW_H)
+    if (this.fontStatus !== '') rowHeights.push(ROW_H)
     // #201b2 主题区:标题行 + 按钮行(每行 3 枚,自定义主题按序追加)。
     const themeRowCount = this.themeEntries().length
     const themeRows = Math.max(1, Math.ceil(themeRowCount / THEME_PER_ROW))
@@ -932,6 +1127,16 @@ export class ReaderSettingsPanel {
     const panelH = Math.min(contentH, H - 24)
     this.maxScroll = Math.max(0, contentH - panelH)
     this.scrollTop = this.clampScroll(this.scrollTop)
+    // #201b3a: 错误条(retry/reload,内容最后一行)首次出现时滚进可见窗口——字体区加高后
+    // 内容可能超出面板高度,错误条滚出可见裁剪区会被下方 rects 过滤删掉,语义树因此拿不到
+    // retry 按钮。错误清除后还原出现前的滚动位置(顶部标题/关闭按钮回到可见窗口)。
+    if (showError && !this.errorWasShown) {
+      this.scrollTopBeforeError = this.scrollTop
+      if (this.maxScroll > 0) this.scrollTop = this.maxScroll
+    } else if (!showError && this.errorWasShown) {
+      this.scrollTop = this.clampScroll(this.scrollTopBeforeError)
+    }
+    this.errorWasShown = showError
     const px = Math.round((W - panelW) / 2)
     const py = Math.round((H - panelH) / 2)
     this.dialogRect = { x: px, y: py, width: panelW, height: panelH }
@@ -1046,6 +1251,59 @@ export class ReaderSettingsPanel {
         text.drawText(env, '恢复本节默认', rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'center' })
       }
       this.rects.set('settings-reset-layout', rect)
+      y += ROW_H + GAP
+    }
+
+    // ---- #201b3a 字体区:标题 + 黑体/宋体 + 自定义字体列表(选择/删除)+ 状态 ----
+    {
+      const top = sy(y)
+      const titleRect = { x: cx, y: top, width: cw, height: ROW_H }
+      if (text) {
+        text.drawText(env, '字体', titleRect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'left' })
+      }
+      this.rects.set('settings-font-title', titleRect)
+      y += ROW_H + GAP
+    }
+    {
+      const top = sy(y)
+      const modeW = (cw - GAP) / 2
+      const sansRect = { x: cx, y: top, width: modeW, height: ROW_H }
+      const serifRect = { x: cx + modeW + GAP, y: top, width: modeW, height: ROW_H }
+      const sansSelected = this.settings.fontId === '' && this.settings.fontMode !== 'serif'
+      const serifSelected = this.settings.fontId === '' && this.settings.fontMode === 'serif'
+      this.drawRectBg(env, 'settings-font-sans', sansRect, t, sansSelected ? rgba(t.accentSoft) : undefined)
+      this.drawRectBg(env, 'settings-font-serif', serifRect, t, serifSelected ? rgba(t.accentSoft) : undefined)
+      if (text) {
+        text.drawText(env, '黑体', sansRect.x + sansRect.width / 2, top + (ROW_H - FONT_TAB) / 2, FONT_TAB, css(sansSelected ? t.accent : t.ink2), { align: 'center' })
+        text.drawText(env, '宋体', serifRect.x + serifRect.width / 2, top + (ROW_H - FONT_TAB) / 2, FONT_TAB, css(serifSelected ? t.accent : t.ink2), { align: 'center' })
+      }
+      this.rects.set('settings-font-sans', sansRect)
+      this.rects.set('settings-font-serif', serifRect)
+      y += ROW_H + GAP
+    }
+    for (const font of this.fontList) {
+      const top = sy(y)
+      const delW = 88
+      const customRect = { x: cx, y: top, width: Math.max(0, cw - delW - GAP), height: ROW_H }
+      const delRect = { x: cx + customRect.width + GAP, y: top, width: delW, height: ROW_H }
+      const selected = this.settings.fontId === font.id
+      this.drawRectBg(env, `settings-font-custom-${font.id}`, customRect, t, selected ? rgba(t.accentSoft) : undefined)
+      this.drawRectBg(env, `settings-font-delete-${font.id}`, delRect, t)
+      if (text) {
+        text.drawText(env, font.name, customRect.x + 12, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(selected ? t.accent : t.ink), { align: 'left', maxWidth: Math.max(0, customRect.width - 24) })
+        text.drawText(env, '删除', delRect.x + delRect.width / 2, top + (ROW_H - FONT_SMALL) / 2, FONT_SMALL, css(t.danger), { align: 'center' })
+      }
+      this.rects.set(`settings-font-custom-${font.id}`, customRect)
+      this.rects.set(`settings-font-delete-${font.id}`, delRect)
+      y += ROW_H + GAP
+    }
+    if (this.fontStatus !== '') {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      if (text) {
+        text.drawText(env, this.fontStatus, rect.x + 4, top + (ROW_H - FONT_SMALL) / 2, FONT_SMALL, css(t.ink2), { align: 'left', maxWidth: Math.max(0, cw - 8) })
+      }
+      this.rects.set('settings-font-status', rect)
       y += ROW_H + GAP
     }
 
@@ -1304,6 +1562,41 @@ export class ReaderSettingsPanel {
       states: { ...st('settings-indent-toggle'), checked: this.settings.indent > 0 },
     })
     add({ id: 'settings-reset-layout', role: 'button', name: '恢复本节默认', bounds: r('settings-reset-layout'), states: st('settings-reset-layout') })
+    // #201b3a 字体区:标题 + 黑体/宋体 + 自定义字体(选择/删除)+ 状态(仅有提示时注册)。
+    add({ id: 'settings-font-title', role: 'heading', name: '字体', bounds: r('settings-font-title') })
+    add({
+      id: 'settings-font-sans',
+      role: 'button',
+      name: '黑体',
+      bounds: r('settings-font-sans'),
+      states: { ...st('settings-font-sans'), selected: this.settings.fontId === '' && this.settings.fontMode !== 'serif' },
+    })
+    add({
+      id: 'settings-font-serif',
+      role: 'button',
+      name: '宋体',
+      bounds: r('settings-font-serif'),
+      states: { ...st('settings-font-serif'), selected: this.settings.fontId === '' && this.settings.fontMode === 'serif' },
+    })
+    for (const font of this.fontList) {
+      add({
+        id: `settings-font-custom-${font.id}`,
+        role: 'button',
+        name: font.name,
+        bounds: r(`settings-font-custom-${font.id}`),
+        states: { ...st(`settings-font-custom-${font.id}`), selected: this.settings.fontId === font.id },
+      })
+      add({
+        id: `settings-font-delete-${font.id}`,
+        role: 'button',
+        name: `删除字体：${font.name}`,
+        bounds: r(`settings-font-delete-${font.id}`),
+        states: st(`settings-font-delete-${font.id}`),
+      })
+    }
+    if (this.fontStatus !== '') {
+      add({ id: 'settings-font-status', role: 'status', name: this.fontStatus, bounds: r('settings-font-status') })
+    }
     // #201b2 主题区:标题 + 内置/自定义主题按钮(selected = 当前选中主题)。
     add({ id: 'settings-theme-title', role: 'heading', name: '主题', bounds: r('settings-theme-title') })
     for (const entry of this.themeEntries()) {

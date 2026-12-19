@@ -114,7 +114,26 @@ function fakeSettingsCall(method: string, args: Record<string, unknown> = {}): P
   })
 }
 
-function fakeDispatch(method: string, args: Record<string, unknown>): unknown {
+// ---- #201b3a 自定义字体假 API(镜像 src/server/service.ts 的 listFonts/getFont/deleteFont 契约)----
+/** 模块级字体列表:删除从中移除;每个 E2E 用例独立 page(goto 重载文档),天然隔离。 */
+let fakeFonts: Array<{ id: string; name: string; fileName: string; size: number }> = [
+  { id: 'font-e2e', name: 'E2E 自定义字体', fileName: 'DejaVuSans.ttf', size: 757000 },
+]
+/** font-data 缓存:首次 getFont 拉 /host/font-data.json(真 DejaVuSans.ttf base64;缺失时 null)。 */
+let fakeFontDataPromise: Promise<{ dataBase64?: string } | null> | null = null
+
+function fakeFontData(): Promise<{ dataBase64?: string } | null> {
+  if (fakeFontDataPromise === null) {
+    fakeFontDataPromise = fetch('/host/font-data.json')
+      .then((r) => (r.ok ? (r.json() as Promise<{ dataBase64?: string }>) : null))
+      .catch(() => null)
+  }
+  return fakeFontDataPromise
+}
+
+/** 异步分发:getFont 需 fetch,返回 Promise 由 fakeSettingsCall 的 resolve() 采纳;
+ *  同步抛错也经 Promise 采纳转为 reject,失败注入(failNextMethod)语义不变。 */
+async function fakeDispatch(method: string, args: Record<string, unknown>): Promise<unknown> {
   const bookId = typeof args.bookId === 'string' && args.bookId.length > 0 ? args.bookId : null
   if (method === 'getSettings') {
     const global = normalizeReaderSettings(fakeRead(FAKE_GLOBAL_KEY))
@@ -184,6 +203,26 @@ function fakeDispatch(method: string, args: Record<string, unknown>): unknown {
       bookOverridden: true,
       bookOverrides: overrides,
     }
+  }
+  // #201b3a listFonts:模块级列表(删除从中移除);至少含 font-e2e 一条。
+  if (method === 'listFonts') {
+    return { fonts: fakeFonts.map((f) => ({ ...f })) }
+  }
+  // #201b3a getFont:/host/font-data.json 取真 TTF base64(缺失/为空时抛错);返回 font/mime/dataBase64。
+  if (method === 'getFont') {
+    const id = typeof args.id === 'string' ? args.id : ''
+    const entry = fakeFonts.find((f) => f.id === id)
+    if (!entry) throw new Error(`字体不存在: ${id}`)
+    const data = await fakeFontData()
+    const dataBase64 = data && typeof data.dataBase64 === 'string' ? data.dataBase64 : ''
+    if (dataBase64 === '') throw new Error('E2E 环境缺少字体文件(/host/font-data.json)')
+    return { font: { ...entry }, mime: 'font/ttf', dataBase64 }
+  }
+  // #201b3a deleteFont:从列表移除并返回 deleted。
+  if (method === 'deleteFont') {
+    const id = typeof args.id === 'string' ? args.id : ''
+    fakeFonts = fakeFonts.filter((f) => f.id !== id)
+    return { deleted: true }
   }
   throw new Error(`未知设置方法: ${method}`)
 }

@@ -8,10 +8,21 @@
 import type { TextShaper } from '../../core/reader/text-layout'
 
 export const SYSTEM_FONT_STACK = ['Noto Sans CJK SC', 'Noto Color Emoji', 'DejaVu Sans', 'sans-serif'] as const
+/** #201b3a 宋体(衬线)基础栈:系统已装 Noto Serif CJK SC;通用族放末尾回退。 */
+export const SERIF_FONT_STACK = ['Noto Serif CJK SC', 'Noto Color Emoji', 'DejaVu Serif', 'serif'] as const
+
+/**
+ * 自定义字体的 CSS 家族名(#201b3a):`MoReaderFont_<去非字母数字>`。
+ * 与旧 App 一致(如 'font-e2e' → 'MoReaderFont_foonte2e');注册名会进 FontFace/字体栈,
+ * 去掉引号/空格/标点等 CSS 家族名危险字符,面板/GPU 阅读共用同一口径。
+ */
+export function readerFontFamily(id: string): string {
+  return `MoReaderFont_${String(id ?? '').replace(/[^a-zA-Z0-9]/g, '')}`
+}
 
 /** CSS font 简写:families 逐一带引号(通用族 sans-serif 除外),sizePx 为 px。 */
 export function fontSpec(families: readonly string[], sizePx: number, weight: string | number = 400): string {
-  const list = families.map((f) => (f === 'sans-serif' ? 'sans-serif' : `"${f}"`)).join(', ')
+  const list = families.map((f) => (f === 'sans-serif' || f === 'serif' ? f : `"${f}"`)).join(', ')
   return `${weight} ${sizePx}px ${list}`
 }
 
@@ -26,6 +37,8 @@ export class FontManager implements TextShaper {
   private loadedCustom = new Set<string>()
   private widthCache = new Map<string, number>()
   private metricsCache = new Map<string, FontMetrics>()
+  /** #201b3a 基础栈(黑体/宋体切换):自定义族已加载时优先于它入栈首位。 */
+  private baseStack: readonly string[] = SYSTEM_FONT_STACK
   private segmenter: { segment(text: string): Iterable<{ segment: string }> } | null = null
   private segmenterReady = false
 
@@ -41,11 +54,31 @@ export class FontManager implements TextShaper {
   }
 
   setCustomFamily(family: string | null): void {
+    if (this.customFamily === family) return
     this.customFamily = family
+    // #201b3a:切自定义族必须清测量缓存——宽度/度量按旧字体栈算的值全部失效。
+    this.widthCache.clear()
+    this.metricsCache.clear()
   }
 
   getCustomFamily(): string | null {
     return this.customFamily
+  }
+
+  /** #201b3a 当前基础栈(黑体/宋体)副本。 */
+  getBaseStack(): readonly string[] {
+    return this.baseStack
+  }
+
+  /** #201b3a 切换基础栈(黑体 SYSTEM_FONT_STACK / 宋体 SERIF_FONT_STACK);同值 no-op。 */
+  setBaseStack(stack: readonly string[]): void {
+    if (stack === this.baseStack) return
+    const same =
+      stack.length === this.baseStack.length && stack.every((f, i) => f === this.baseStack[i])
+    if (same) return
+    this.baseStack = stack
+    this.widthCache.clear()
+    this.metricsCache.clear()
   }
 
   isCustomLoaded(family: string): boolean {
@@ -67,10 +100,28 @@ export class FontManager implements TextShaper {
     }
   }
 
+  /**
+   * #201b3a 注册 FontFace(自定义字体,直接给字节数据——E2E/宿主 getFont 的 dataBase64 通道)。
+   * 成功:加载、入 document.fonts、记入 loadedCustom、清测量缓存;失败(格式错/非法数据)返回 false。
+   */
+  async loadCustomFontData(family: string, data: ArrayBuffer): Promise<boolean> {
+    try {
+      const face = new FontFace(family, data)
+      const loaded = await face.load()
+      document.fonts.add(loaded)
+      this.loadedCustom.add(family)
+      this.widthCache.clear()
+      this.metricsCache.clear()
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** 生效的字体家族列表(自定义已注册才入栈)。 */
   stack(family?: string | null): string[] {
     const custom = family ?? this.customFamily
-    return custom && this.loadedCustom.has(custom) ? [custom, ...SYSTEM_FONT_STACK] : [...SYSTEM_FONT_STACK]
+    return custom && this.loadedCustom.has(custom) ? [custom, ...this.baseStack] : [...this.baseStack]
   }
 
   stackSpec(sizePx: number, weight: string | number = 400): string {

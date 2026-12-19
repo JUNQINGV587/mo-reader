@@ -216,7 +216,13 @@ export class ReaderShell implements RenderScene {
           // #201b2 主题:themeToSceneTheme 把主题 id 解析成 RGBA(paper/text),
           // setReaderTheme 同锚重排并重建字形图集(与当前主题相同即 no-op)。
           this.reader.setReaderTheme(themeToSceneTheme(settings.theme, settings.customThemes))
+          // #201b3a 字型:sans/serif 基础栈切换(与当前模式相同即 no-op;保锚重排)。
+          this.reader.setReaderFontMode(settings.fontMode)
         },
+        // #201b3a 自定义字体:应用到 GPU 阅读(FontFace 注册 + 保锚重排);false → 面板回退默认并提示。
+        onApplyCustomFont: async ({ id, family, dataBase64 }) => this.reader.setReaderCustomFont(id, family, dataBase64),
+        // #201b3a 清除自定义字体:场景回落基础栈(从无自定义 → no-op)。
+        onClearCustomFont: () => this.reader.clearReaderCustomFont(),
         onStateChange: () => this.requestFrame(),
         onClosed: () => {
           // 关闭后恢复壳层焦点到 shell-settings。
