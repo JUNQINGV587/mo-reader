@@ -30,7 +30,7 @@ import {
 } from '../../core/reader/reader-bar'
 import { morePanelEntries } from '../../core/reader/reader-more'
 import type { ReaderMoreAction, ReaderMoreEntry, ReaderMoreState } from '../../core/reader/reader-more'
-import { ReaderSettingsPanel } from './reader-settings'
+import { ReaderSettingsPanel, themeToSceneTheme } from './reader-settings'
 import type { ReaderSettingsCall, ReaderSettingsScope, ReaderSettingsView } from './reader-settings'
 
 // ---------- 布局常量(逻辑 CSS px) ----------
@@ -213,6 +213,9 @@ export class ReaderShell implements RenderScene {
             lineHeight: Math.round(settings.fontSize * settings.lineSpacing),
             paragraphSpacing: settings.paragraphSpacing,
           })
+          // #201b2 主题:themeToSceneTheme 把主题 id 解析成 RGBA(paper/text),
+          // setReaderTheme 同锚重排并重建字形图集(与当前主题相同即 no-op)。
+          this.reader.setReaderTheme(themeToSceneTheme(settings.theme, settings.customThemes))
         },
         onStateChange: () => this.requestFrame(),
         onClosed: () => {

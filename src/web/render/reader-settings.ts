@@ -23,6 +23,8 @@ import {
   READER_PRESETS,
 } from '../../core/reader/settings'
 import type { ReaderPreset, ReaderSettings, SettingsGroupKey } from '../../core/reader/settings'
+import { BUILTIN_THEME_NAMES, BUILTIN_THEMES, resolveThemeColors } from '../../core/reader/theme'
+import type { CustomTheme } from '../../core/reader/theme'
 
 // ---------- 对外类型 ----------
 
@@ -47,6 +49,8 @@ export interface ReaderSettingsView {
   lineSpacing: number
   paragraphSpacing: number
   indent: number
+  /** #201b2 当前选中主题 id(内置 light/sepia/dark 或自定义主题 id)。 */
+  theme: string
 }
 
 /** 一次 load/save 归一后的结果。 */
@@ -148,6 +152,9 @@ const FOCUS_ORDER: readonly string[] = [
   'settings-paragraph-spacing-plus',
   'settings-indent-toggle',
   'settings-reset-layout',
+  'settings-theme-light',
+  'settings-theme-sepia',
+  'settings-theme-dark',
   'settings-retry',
   'settings-reload',
 ]
@@ -168,6 +175,48 @@ function errorMessage(e: unknown): string {
 function clampNum(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v))
 }
+
+// ---------- #201b2 主题 id → 阅读场景 RGBA ----------
+
+/** 阅读场景主题色(RGBA 0..255):paper=纸色(背景),text=字色(图集光栅化)。 */
+export interface SceneThemeColors {
+  paper: RGBA
+  text: RGBA
+}
+
+/**
+ * #201b2 主题 id → 场景 RGBA。颜色解析复用 resolveThemeColors(内置 light/sepia/dark;
+ * 'system' 与未知 id 回落 light;自定义主题按 id 在 customThemes 里查),
+ * 支持 #rgb/#rgba/#rrggbb/#rrggbbaa 与 rgb()/rgba();alpha 缺省 255,
+ * rgba 的 alpha 0..1 四舍五入到 0..255。纯函数,单测/壳层共用。
+ */
+export function themeToSceneTheme(themeId: string, customThemes: CustomTheme[] = []): SceneThemeColors {
+  const colors = resolveThemeColors(themeId, customThemes)
+  return { paper: parseColorToRGBA(colors.bg), text: parseColorToRGBA(colors.text) }
+}
+
+/** CSS 颜色 → RGBA(0..255)。无法解析时回落 light 纸色 #fbfbf8(与 resolveThemeColors 同口径)。 */
+function parseColorToRGBA(input: string): RGBA {
+  const s = String(input ?? '').trim()
+  const hex = /^#([0-9a-fA-F]+)$/.exec(s)
+  if (hex) {
+    let h = hex[1]
+    if (h.length === 3 || h.length === 4) h = h.split('').map((c) => c + c).join('')
+    if (h.length === 6 || h.length === 8) {
+      const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) : 255
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), a]
+    }
+  }
+  const fn = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9]*\.?[0-9]+)\s*)?\)$/.exec(s)
+  if (fn) {
+    const alpha = fn[4] === undefined ? 255 : clampNum(Math.round(parseFloat(fn[4]) * 255), 0, 255)
+    return [clampNum(parseInt(fn[1], 10), 0, 255), clampNum(parseInt(fn[2], 10), 0, 255), clampNum(parseInt(fn[3], 10), 0, 255), alpha]
+  }
+  return [251, 251, 248, 255]
+}
+
+/** #201b2 主题区每行按钮数(与预设区同款网格口径)。 */
+const THEME_PER_ROW = 3
 
 // ---------- 面板 ----------
 
@@ -335,6 +384,7 @@ export class ReaderSettingsPanel {
       lineSpacing: this.settings.lineSpacing,
       paragraphSpacing: this.settings.paragraphSpacing,
       indent: this.settings.indent,
+      theme: this.settings.theme,
     }
   }
 
@@ -603,6 +653,12 @@ export class ReaderSettingsPanel {
       case 'settings-paragraph-spacing-plus':
         this.stepParagraphSpacing(1)
         return
+      // #201b2 内置主题:只改 theme 字段(乐观保存管线;本书作用域 theme 在 BOOK_OVERRIDE_FIELDS)。
+      case 'settings-theme-light':
+      case 'settings-theme-sepia':
+      case 'settings-theme-dark':
+        this.mutate({ theme: id.slice('settings-theme-'.length) })
+        return
       default:
         break
     }
@@ -610,6 +666,14 @@ export class ReaderSettingsPanel {
       const key = id.slice('settings-preset-'.length)
       const preset = READER_PRESETS.find((p) => p.key === key)
       if (preset) this.mutate(presetSettingsPatch(preset))
+      return
+    }
+    if (id.startsWith('settings-theme-custom-')) {
+      // #201b2 自定义主题按钮:选中对应 customThemes[i].id;patch 必须同时带完整 customThemes,
+      // 否则 normalizeReaderSettingsPatch 的已知 id 校验会丢弃自定义 id 回落 light。
+      const index = Number(id.slice('settings-theme-custom-'.length))
+      const custom = this.settings.customThemes[index]
+      if (custom) this.mutate({ theme: custom.id, customThemes: this.settings.customThemes })
     }
   }
 
@@ -640,8 +704,32 @@ export class ReaderSettingsPanel {
    *  控件(Tab 会先把它滚回可见区再聚焦);retry/reload 仅错误条绘制时存在。
    *  首帧尚未绘制(rowBounds 为空)时回落静态顺序。 */
   private focusableIds(): string[] {
-    if (this.rowBounds.size === 0) return FOCUS_ORDER.filter((id) => !this.isDisabled(id))
-    return FOCUS_ORDER.filter((id) => this.rowBounds.has(id) && !this.isDisabled(id))
+    if (this.rowBounds.size === 0) return this.focusOrder().filter((id) => !this.isDisabled(id))
+    return this.focusOrder().filter((id) => this.rowBounds.has(id) && !this.isDisabled(id))
+  }
+
+  /** #201b2 完整焦点顺序:FOCUS_ORDER + 自定义主题按钮(内置主题之后、retry/reload 之前)。 */
+  private focusOrder(): string[] {
+    const customs = this.settings.customThemes.map((_, i) => `settings-theme-custom-${i}`)
+    const order: string[] = []
+    for (const id of FOCUS_ORDER) {
+      if (id === 'settings-retry') order.push(...customs)
+      order.push(id)
+    }
+    return order
+  }
+
+  /** #201b2 主题区按钮清单:内置三枚(固定 id/settings-theme-<name>)+ customThemes 按序追加。 */
+  private themeEntries(): Array<{ id: string; name: string; themeId: string }> {
+    const entries: Array<{ id: string; name: string; themeId: string }> = BUILTIN_THEME_NAMES.map((name) => ({
+      id: `settings-theme-${name}`,
+      name: BUILTIN_THEMES[name].name,
+      themeId: name,
+    }))
+    this.settings.customThemes.forEach((custom, i) => {
+      entries.push({ id: `settings-theme-custom-${i}`, name: custom.name, themeId: custom.id })
+    })
+    return entries
   }
 
   private firstFocusable(): string | null {
@@ -687,7 +775,7 @@ export class ReaderSettingsPanel {
   private ensureFocusInView(): void {
     if (!this.openFlag) return
     if (this.focusId !== null && this.rects.has(this.focusId)) return
-    const candidates = FOCUS_ORDER.filter((id) => this.rects.has(id) && !this.isDisabled(id))
+    const candidates = this.focusOrder().filter((id) => this.rects.has(id) && !this.isDisabled(id))
     if (candidates.length === 0) {
       // 无可见可聚焦控件:不伪造焦点;仅当焦点悬空时清一次(已为 null 不重复触发)。
       if (this.focusId !== null) {
@@ -823,6 +911,11 @@ export class ReaderSettingsPanel {
     rowHeights.push(ROW_H, ROW_H, ROW_H)
     rowHeights.push(ROW_H)
     rowHeights.push(ROW_H)
+    // #201b2 主题区:标题行 + 按钮行(每行 3 枚,自定义主题按序追加)。
+    const themeRowCount = this.themeEntries().length
+    const themeRows = Math.max(1, Math.ceil(themeRowCount / THEME_PER_ROW))
+    rowHeights.push(ROW_H)
+    rowHeights.push(themeRows * ROW_H + (themeRows - 1) * GAP)
     if (showError) rowHeights.push(ERR_H)
     const contentH = rowHeights.reduce((a, b) => a + b, 0) + GAP * rowHeights.length
 
@@ -945,6 +1038,35 @@ export class ReaderSettingsPanel {
       }
       this.rects.set('settings-reset-layout', rect)
       y += ROW_H + GAP
+    }
+
+    // ---- #201b2 主题区(排版区下方):标题 + 内置/自定义主题按钮 ----
+    {
+      const top = sy(y)
+      const titleRect = { x: cx, y: top, width: cw, height: ROW_H }
+      if (text) {
+        text.drawText(env, '主题', titleRect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'left' })
+      }
+      this.rects.set('settings-theme-title', titleRect)
+      y += ROW_H + GAP
+    }
+    {
+      const top = sy(y)
+      const entries = this.themeEntries()
+      entries.forEach((entry, i) => {
+        const row = Math.floor(i / THEME_PER_ROW)
+        const col = i % THEME_PER_ROW
+        const cellW = (cw - GAP * (THEME_PER_ROW - 1)) / THEME_PER_ROW
+        const rect = { x: cx + col * (cellW + GAP), y: top + row * (ROW_H + GAP), width: cellW, height: ROW_H }
+        const selected = this.settings.theme === entry.themeId
+        this.drawRectBg(env, entry.id, rect, t, selected ? rgba(t.accentSoft) : undefined)
+        if (text) {
+          text.drawText(env, entry.name, rect.x + rect.width / 2, rect.y + (ROW_H - FONT_PRESET) / 2, FONT_PRESET, css(selected ? t.accent : t.ink), { align: 'center', maxWidth: rect.width - 8 })
+        }
+        this.rects.set(entry.id, rect)
+      })
+      const rows = Math.max(1, Math.ceil(entries.length / THEME_PER_ROW))
+      y += rows * (ROW_H + GAP)
     }
 
     // ---- 错误条 ----
@@ -1173,6 +1295,17 @@ export class ReaderSettingsPanel {
       states: { ...st('settings-indent-toggle'), checked: this.settings.indent > 0 },
     })
     add({ id: 'settings-reset-layout', role: 'button', name: '恢复本节默认', bounds: r('settings-reset-layout'), states: st('settings-reset-layout') })
+    // #201b2 主题区:标题 + 内置/自定义主题按钮(selected = 当前选中主题)。
+    add({ id: 'settings-theme-title', role: 'heading', name: '主题', bounds: r('settings-theme-title') })
+    for (const entry of this.themeEntries()) {
+      add({
+        id: entry.id,
+        role: 'button',
+        name: entry.name,
+        bounds: r(entry.id),
+        states: { ...st(entry.id), selected: this.settings.theme === entry.themeId },
+      })
+    }
     if (this.error !== null) {
       add({ id: 'settings-error', role: 'alert', name: this.error, bounds: r('settings-error'), states: { error: true } })
       add({ id: 'settings-retry', role: 'button', name: '重试', bounds: r('settings-retry'), states: st('settings-retry') })

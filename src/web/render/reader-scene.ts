@@ -214,6 +214,11 @@ export interface ReaderSceneStateView {
   /** #200b2 当前净化后的九宫格副本(与传入数组无引用共享)。 */
   tapZones: number[]
   /**
+   * #201b2 当前主题(副本):paper=纸色(背景 quad),text=字色(图集光栅化色)。
+   * 构造 theme 参数/默认主题的初始值,或 setReaderTheme 切换后的值。
+   */
+  theme: { paper: RGBA; text: RGBA }
+  /**
    * #200b4 加载中/失败加载行视图;无行(idle 或未 ready)为空数组。
    * x/y/width/height 均为画布 CSS 像素视口坐标(y 已减 scrollTop)。
    */
@@ -293,6 +298,11 @@ const KEYBOARD_SCROLL_KEYS = new Set(['ArrowDown', 'ArrowUp', 'PageDown', 'PageU
 
 function cssColor(c: RGBA): string {
   return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${c[3] / 255})`
+}
+
+/** #201b2 RGBA 逐分量相等(主题 no-op 判定用)。 */
+function sameRGBA(a: RGBA, b: RGBA): boolean {
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]
 }
 
 function nextFrame(): Promise<void> {
@@ -660,6 +670,24 @@ export class ReaderScene implements RenderScene {
     this.env?.requestFrame()
   }
 
+  /**
+   * #201b2 主题切换(paper=纸色/text=字色,RGBA 0..255):与当前主题相同(逐分量)即 no-op;
+   * 否则按 setSettings 同款保锚重排路径:先存视口锚点几何 → 更新 this.theme →
+   * relayoutAll(rebuildAtlas 用新 text 色重建字形图集)→ restoreAfterRelayout 精确回位 +
+   * syncAnchorProtection + notifyReadingProgress + requestFrame。传入数组被复制持有,不改引用。
+   */
+  setReaderTheme(theme: { paper: RGBA; text: RGBA }): void {
+    if (sameRGBA(this.theme.paper, theme.paper) && sameRGBA(this.theme.text, theme.text)) return
+    const anchorBefore = this.deriveViewportAnchor()
+    const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
+    this.theme = { paper: [...theme.paper] as RGBA, text: [...theme.text] as RGBA }
+    this.relayoutAll()
+    this.restoreAfterRelayout(anchorBefore, yBefore)
+    this.syncAnchorProtection()
+    this.notifyReadingProgress()
+    this.env?.requestFrame()
+  }
+
   scrollBy(deltaY: number): void {
     this.inertia = null
     this.moveBy(deltaY)
@@ -872,6 +900,7 @@ export class ReaderScene implements RenderScene {
       pinyinVisible: this.settings.showPinyin,
       autoScroll: this.autoScrollState(),
       tapZones: [...this.tapZonesValue],
+      theme: { paper: [...this.theme.paper] as RGBA, text: [...this.theme.text] as RGBA },
       loadRows: this.ready ? this.loadRowViews() : [],
     }
   }

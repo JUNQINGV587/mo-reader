@@ -4150,6 +4150,162 @@ const CASES = [
       t.log('reader-settings-layout 验收 OK:布局/语义/作用域/持久化/失败重试/键盘/焦点恢复');
     },
   },
+  {
+    // #201b2 GPU 阅读页主题选择:设置面板主题区(内置 light/sepia/dark + 自定义)→
+    // ReaderScene.setReaderTheme 保锚重排 + 图集重建;语义 selected、Tab 聚焦、
+    // 关闭重开持久、本书/全局作用域隔离、像素级生效(drawImage+getImageData)。
+    name: 'reader-settings-theme-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: { bookId: 'book-1', initialScope: 'global' },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      // 像素取样:renderer preserveDrawingBuffer:true → drawImage 到 2D canvas 再 getImageData。
+      // 取样点 (4,400):避开顶/底 48px 横条与内容列(originX=(W-760)/2),恒为纸色。
+      const samplePixel = (cssX, cssY) =>
+        t.page.evaluate(([cx, cy]) => {
+          const canvas = document.querySelector('canvas');
+          if (!canvas) return null;
+          const box = canvas.getBoundingClientRect();
+          const scale = canvas.width / box.width;
+          const c2 = document.createElement('canvas');
+          c2.width = canvas.width;
+          c2.height = canvas.height;
+          const ctx = c2.getContext('2d');
+          ctx.drawImage(canvas, 0, 0);
+          const d = ctx.getImageData(Math.round(cx * scale), Math.round(cy * scale), 1, 1).data;
+          return [d[0], d[1], d[2], d[3]];
+        }, [cssX, cssY]);
+      const waitReaderTheme = (paper, timeout = 10000) =>
+        t.page.waitForFunction(
+          (paper) => {
+            const th = window.__SHELL__.state().reader.theme;
+            return !!th && Array.isArray(th.paper) && th.paper[0] === paper[0] && th.paper[1] === paper[1] && th.paper[2] === paper[2];
+          },
+          paper,
+          { timeout },
+        );
+      // 显示 chrome → 打开设置面板。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      // 主题区语义:标题 + 内置三枚(纸白/米黄/夜读),默认 light 选中;高度 ≥44、在面板内。
+      let ns = await nodes();
+      const byId = Object.fromEntries(ns.map((n) => [n.id, n]));
+      const dlg = byId['settings-dialog'];
+      assert(dlg, 'settings-dialog 应存在');
+      assert(byId['settings-theme-title'] && byId['settings-theme-title'].role === 'heading' && byId['settings-theme-title'].name === '主题', `settings-theme-title 语义不符(实际 ${JSON.stringify(byId['settings-theme-title'])})`);
+      const builtinNames = { 'settings-theme-light': '纸白', 'settings-theme-sepia': '米黄', 'settings-theme-dark': '夜读' };
+      for (const [id, name] of Object.entries(builtinNames)) {
+        const n = byId[id];
+        assert(n && n.role === 'button' && n.name === name, `${id} 语义不符(实际 ${JSON.stringify(n)})`);
+        assert(n.height >= 44, `${id} 高度应 ≥44(实际 ${n.height})`);
+        assert(n.left >= dlg.left && n.top >= dlg.top && n.left + n.width <= dlg.left + dlg.width && n.top + n.height <= dlg.top + dlg.height, `${id} 矩形应落在面板内`);
+      }
+      assert(byId['settings-theme-light'].selected === 'true', '默认应选中 light(纸白)');
+      assert(byId['settings-theme-sepia'].selected !== 'true' && byId['settings-theme-dark'].selected !== 'true', '默认不应选中 sepia/dark');
+      t.log('#201b2 主题区语义:标题/内置三枚/默认 light 选中 OK');
+      // Tab 聚焦:主题按钮可键盘到达(焦点顺序含主题区,每次 Tab 恰一个聚焦)。
+      await t.page.locator('canvas').focus();
+      let tabbedTheme = false;
+      for (let i = 0; i < 30 && !tabbedTheme; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(100);
+        const foc = (await nodes()).filter((n) => n.focused === 'true');
+        assert(foc.length === 1, `Tab 后应恰有一个聚焦节点(实际 ${JSON.stringify(foc.map((n) => n.id))})`);
+        if (foc[0].id.startsWith('settings-theme-')) tabbedTheme = true;
+      }
+      assert(tabbedTheme, 'Tab 循环应能到达主题区按钮(settings-theme-*)');
+      t.log('#201b2 Tab 聚焦主题区按钮 OK');
+      // light 基线像素(关面板):纸白 #fbfbf8。
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      const paperLight = await samplePixel(4, 400);
+      assert(paperLight && paperLight[0] === 251 && paperLight[1] === 251 && paperLight[2] === 248, `light 纸色像素应为 [251,251,248,255](实际 ${JSON.stringify(paperLight)})`);
+      // 切夜读:重开面板 → 点夜读 → 场景主题(RGBA)+ selected 语义 + 保存管线落定。
+      await openPanel();
+      await shellClickNode(t, 'settings-theme-dark');
+      await waitSettings(() => window.__SHELL__.state().settings.theme === 'dark');
+      await waitReaderTheme([19, 20, 23]);
+      await waitSettled();
+      ns = await nodes();
+      const byId2 = Object.fromEntries(ns.map((n) => [n.id, n]));
+      assert(byId2['settings-theme-dark'].selected === 'true', '点击夜读后 settings-theme-dark 应 selected');
+      assert(byId2['settings-theme-light'].selected !== 'true' && byId2['settings-theme-sepia'].selected !== 'true', '夜读选中后 light/sepia 不应 selected');
+      await t.shot('reader-settings-theme-gpu');
+      // 关闭重开:主题持久(全局),夜读仍选中。
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await openPanel();
+      const stRe = await st();
+      assert(stRe.reader.theme.paper.join(',') === '19,20,23,255' && stRe.reader.theme.text.join(',') === '201,196,184,255', `重开后主题应仍为夜读(实际 ${JSON.stringify(stRe.reader.theme)})`);
+      ns = await nodes();
+      assert(ns.some((n) => n.id === 'settings-theme-dark' && n.selected === 'true'), '重开后夜读应仍选中');
+      t.log('#201b2 夜读生效(语义+像素)+ 重开保留 OK');
+      // 夜读像素(关面板):夜读纸色 #131417。
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      const paperDark = await samplePixel(4, 400);
+      assert(paperDark && paperDark[0] === 19 && paperDark[1] === 20 && paperDark[2] === 23, `夜读纸色像素应为 [19,20,23,255](实际 ${JSON.stringify(paperDark)})`);
+      // 本书作用域:选米黄 → bookOverridden;切回全局夜读不受污染;再回本书米黄。
+      await openPanel();
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false;
+      });
+      await shellClickNode(t, 'settings-theme-sepia');
+      await waitSettings(() => window.__SHELL__.state().settings.theme === 'sepia');
+      await waitReaderTheme([241, 229, 201]);
+      await waitSettled();
+      const sBook = (await st()).settings;
+      assert(sBook.bookOverridden === true, 'book 作用域选主题后应 bookOverridden=true');
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false;
+      });
+      await waitSettings(() => window.__SHELL__.state().settings.theme === 'dark');
+      const stG = await st();
+      assert(stG.reader.theme.paper.join(',') === '19,20,23,255', `切回全局主题应仍为夜读(实际 ${JSON.stringify(stG.reader.theme)})`);
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false;
+      });
+      await waitSettings(() => window.__SHELL__.state().settings.theme === 'sepia');
+      const stB = await st();
+      assert(stB.reader.theme.paper.join(',') === '241,229,201,255', `book 作用域主题应为米黄(实际 ${JSON.stringify(stB.reader.theme)})`);
+      t.log('#201b2 本书/全局作用域主题隔离与持久化 OK:主题选择生效且重开保留');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
