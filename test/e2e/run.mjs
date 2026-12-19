@@ -413,6 +413,29 @@ async function nativeEvents(t) {
   return t.page.evaluate(() => window.__CONTROLS__.nativeEvents());
 }
 
+// ---------- #200a 阅读场景(ReaderScene)辅助 ----------
+// 阅读场景由 test/e2e/host/reader-smoke.html 提供;window.__READER__ 是测试 API
+// (实现见 src/web/render/reader-smoke.ts + reader-scene.ts,esbuild 独立入口 build:reader)。
+// 场景状态全部走 __READER__.state():多章 ScrollSession、段落窗、锚点与几何、墨量。
+async function openReaderSmoke(t) {
+  await t.page.goto(t.server.url + '/reader-smoke.html', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await t.page.waitForFunction('window.__READER__ && typeof window.__READER__.open === "function"', null, { timeout: 15000 });
+}
+async function readerOpen(t, options) {
+  await t.page.evaluate((o) => window.__READER__.open(o), options);
+}
+async function readerState(t) {
+  return t.page.evaluate(() => window.__READER__.state());
+}
+async function readerInk(t) {
+  return t.page.evaluate(() => window.__READER__.inkStats());
+}
+async function assertReaderSmokeErrorPage(t, reason) {
+  const err = t.page.locator('[data-testid="render-error-page"]');
+  assert(await err.count() === 1, '错误页应是唯一可见视图');
+  assert((await err.getAttribute('data-render-error')) === reason, `错误页原因应为 ${reason}`);
+}
+
 // ---------- 用例 ----------
 // kind: 'normal' 必须通过; 'known-fail' 断言当前如实缺口——失败=缺口仍在(记录),
 //         通过=缺口已被填上(gap-closed,同样让运行失败,提醒复核基线)。
@@ -1939,6 +1962,358 @@ const CASES = [
         t.log(`真实剪贴板往返不可用,记录理由不判失败:${String((err && err.message) || err).slice(0, 120)}`);
       }
       t.log('原生 IME/剪贴板 OK(CDP 真实 IME 或键盘+合成组合事件、copy/paste 选区文本、默认行为不拦截)');
+    },
+  },
+  // ---------- #200a 阅读场景(全站 WebGL2 阅读场景核心) ----------
+  {
+    name: 'reader-scene-core',
+    async run(t) {
+      await openReaderSmoke(t);
+      // 单章 260 段:每段含唯一编号与中文/CJK 标点/emoji,中文覆盖 pinyinMap(供拼音步)。
+      const paras = [];
+      for (let i = 0; i < 260; i++) {
+        const n = i + 1;
+        paras.push(`第${n}段:中文国学,山水火风雷,草木鸟兽虫鱼。the quick brown fox ${n} jumps 1234567890。「标点」——!?;:()《》、。✨🌏`);
+      }
+      const pinyinMap = { 中: 'zhōng', 文: 'wén', 国: 'guó', 学: 'xué', 山: 'shān', 水: 'shuǐ', 火: 'huǒ', 风: 'fēng', 雷: 'léi', 草: 'cǎo', 木: 'mù', 鸟: 'niǎo', 兽: 'shòu', 虫: 'chóng', 鱼: 'yú', 第: 'dì', 段: 'duàn' };
+      const options = {
+        order: [0], startChapter: 0,
+        chapters: [{ index: 0, title: '第一章 山水草木', text: paras.join('\n') }],
+        anchor: { chapterIndex: 0, paragraphIndex: 130, charOffset: 0 },
+        pinyinMap,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      };
+      await readerOpen(t, options);
+      const st0 = await readerState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+        const canvasCount = await t.page.evaluate(() => document.querySelectorAll('#reader-host canvas').length);
+        assert(canvasCount === 0, `无 WebGL2 时宿主不应有 canvas(实际 ${canvasCount})`);
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      assert(st0.renderer === 'webgl2', `渲染器应为 webgl2(实际 ${st0.renderer})`);
+      assert(st0.ready === true, 'open 完成后台景应 ready');
+      // DOM 纯净:可见正文只在 WebGL2 四边形上,宿主 DOM 不得出现正文文本
+      const dom = await t.page.evaluate(() => ({
+        body: document.body.innerText,
+        hostHtml: document.getElementById('reader-host').innerHTML,
+        canvases: document.querySelectorAll('#reader-host canvas').length,
+      }));
+      assert(!dom.body.includes('第131段') && !dom.body.includes('the quick brown fox'), 'document.body.innerText 不得含测试正文');
+      assert(!dom.hostHtml.includes('第131段'), '宿主 innerHTML 不得含正文文本');
+      assert(dom.canvases === 1, `宿主应恰有一个 canvas(实际 ${dom.canvases})`);
+      const ink0 = await readerInk(t);
+      assert(ink0 && ink0.inkPixels > 0, `首帧应有墨(实际 ${ink0 ? ink0.inkPixels : 'null'})`);
+      assert(st0.chapterIndexes.length === 1 && st0.chapterIndexes[0] === 0, `chapterIndexes 应为 [0](实际 ${JSON.stringify(st0.chapterIndexes)})`);
+      assert(st0.anchor && st0.anchor.chapterIndex === 0, '锚点应在第 0 章');
+      const win0 = st0.paragraphWindow;
+      assert(win0 && win0.start <= 130 && 130 < win0.end, `段落窗应覆盖段 130(实际 ${JSON.stringify(win0)})`);
+      const winLen = win0.end - win0.start;
+      assert(winLen <= 120, `非章边界段落窗长度应 ≤120(实际 ${winLen})`);
+      assert(winLen === 120, `段落窗应约 120 段(实际 ${winLen})`);
+      await t.shot('reader-scene-core-initial');
+      // 向下扩窗:滚到接近窗尾,应向下扩 80 段(章末截断),锚点仍在视口顶
+      const nearEnd = win0.end - 2;
+      await t.page.evaluate((a) => window.__READER__.scrollToAnchor(a), { chapterIndex: 0, paragraphIndex: nearEnd, charOffset: 0 });
+      const st1 = await readerState(t);
+      assert(st1.paragraphWindow.end === Math.min(260, win0.end + 80), `向下扩窗应为 80 段步进且章末截断(期望 ${Math.min(260, win0.end + 80)},实际 ${st1.paragraphWindow.end})`);
+      assert(st1.paragraphWindow.start === win0.start, '向下扩窗不应移动窗口头');
+      assert(st1.anchor && st1.anchor.paragraphIndex === nearEnd, `向下扩窗后锚点段应不变(实际 ${st1.anchor && st1.anchor.paragraphIndex})`);
+      assert(Math.abs(st1.anchorViewportY) <= 2, `向下扩窗后锚点应仍在视口顶(实际 ${st1.anchorViewportY})`);
+      await t.shot('reader-scene-core-expand-bottom');
+      // 向上扩窗:滚到接近扩窗后的窗口头,应向上扩 80 段,锚点仍在视口顶
+      const nearStart = st1.paragraphWindow.start + 2;
+      await t.page.evaluate((a) => window.__READER__.scrollToAnchor(a), { chapterIndex: 0, paragraphIndex: nearStart, charOffset: 0 });
+      const st2 = await readerState(t);
+      assert(st2.paragraphWindow.start === Math.max(0, win0.start - 80), `向上扩窗应为 80 段步进(期望 ${Math.max(0, win0.start - 80)},实际 ${st2.paragraphWindow.start})`);
+      assert(st2.anchor && st2.anchor.paragraphIndex === nearStart, `向上扩窗后锚点段应不变(实际 ${st2.anchor && st2.anchor.paragraphIndex})`);
+      assert(Math.abs(st2.anchorViewportY) <= 2, `向上扩窗后锚点应仍在视口顶(实际 ${st2.anchorViewportY})`);
+      await t.shot('reader-scene-core-expand-top');
+      // 重排保位:锚点定在段内字符位,先滚到视口顶记录,再改字号/行高,锚点应不变且仍在视口顶
+      await t.page.evaluate((a) => window.__READER__.scrollToAnchor(a), { chapterIndex: 0, paragraphIndex: 130, charOffset: 5 });
+      const stA = await readerState(t);
+      assert(Math.abs(stA.anchorViewportY) <= 2, `scrollToAnchor 后锚点应在视口顶(实际 ${stA.anchorViewportY})`);
+      const recAnchor = stA.anchor;
+      const chBefore = stA.contentHeight;
+      await t.page.evaluate(() => window.__READER__.setSettings({ fontSize: 32, lineHeight: 48 }));
+      const stB = await readerState(t);
+      assert(stB.anchor && stB.anchor.chapterIndex === recAnchor.chapterIndex && stB.anchor.paragraphIndex === recAnchor.paragraphIndex && stB.anchor.charOffset === recAnchor.charOffset,
+        `重排后锚点应不变(记录 ${JSON.stringify(recAnchor)},实际 ${JSON.stringify(stB.anchor)})`);
+      assert(Math.abs(stB.anchorViewportY) <= 2, `重排后 anchorViewportY 应 ≤2(实际 ${stB.anchorViewportY})`);
+      assert(stB.contentHeight > chBefore, `字号放大后 contentHeight 应增大(${chBefore} → ${stB.contentHeight})`);
+      await t.shot('reader-scene-core-reflow');
+      // 宿主尺寸变化:560×900 重排,同锚点仍应在视口顶
+      await t.page.evaluate(() => window.__READER__.setHostSize(560, 900));
+      const stC = await readerState(t);
+      assert(stC.anchor && stC.anchor.chapterIndex === recAnchor.chapterIndex && stC.anchor.paragraphIndex === recAnchor.paragraphIndex && stC.anchor.charOffset === recAnchor.charOffset,
+        `宿主尺寸变化后锚点应不变(记录 ${JSON.stringify(recAnchor)},实际 ${JSON.stringify(stC.anchor)})`);
+      assert(Math.abs(stC.anchorViewportY) <= 2, `宿主尺寸变化后 anchorViewportY 应 ≤2(实际 ${stC.anchorViewportY})`);
+      await t.shot('reader-scene-core-resize');
+      // 拼音:contentHeight 与整幅墨量都应增加(对比基准 = 同一状态下关拼音的 inkPixels)
+      const inkNo = await readerInk(t);
+      await t.page.evaluate(() => window.__READER__.setSettings({ showPinyin: true, pinyinFontSizeRatio: 1.5 }));
+      const stD = await readerState(t);
+      const inkYes = await readerInk(t);
+      assert(stD.pinyinVisible === true, 'pinyinVisible 应为 true');
+      assert(stD.contentHeight > stC.contentHeight, `拼音开启后 contentHeight 应增大(${stC.contentHeight} → ${stD.contentHeight})`);
+      assert(inkNo && inkYes && inkYes.inkPixels > inkNo.inkPixels, `拼音开启后 inkPixels 应增加(${inkNo ? inkNo.inkPixels : 'null'} → ${inkYes ? inkYes.inkPixels : 'null'})`);
+      await t.shot('reader-scene-core-pinyin');
+      await t.page.evaluate(() => window.__READER__.setSettings({ showPinyin: false }));
+      const stE = await readerState(t);
+      assert(stE.pinyinVisible === false, '关闭拼音后 pinyinVisible 应回到 false');
+      // 滚轮:真实浏览器输入(非 API 调用),scrollTop 增大且锚点随之变化
+      const box = await t.page.evaluate(() => {
+        const c = document.querySelector('#reader-host canvas');
+        const r = c.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+      const stF0 = await readerState(t);
+      await t.page.mouse.move(box.x, box.y);
+      await t.page.mouse.wheel(0, 300);
+      await t.page.waitForFunction((prev) => window.__READER__.state().scrollTop > prev + 1, stF0.scrollTop, { timeout: 5000 });
+      const stF = await readerState(t);
+      assert(stF.scrollTop > stF0.scrollTop, `滚轮后 scrollTop 应增大(${stF0.scrollTop} → ${stF.scrollTop})`);
+      assert(stF.anchor && stF0.anchor && (stF.anchor.paragraphIndex !== stF0.anchor.paragraphIndex || stF.anchor.charOffset !== stF0.anchor.charOffset),
+        `滚轮后锚点应随之变化(前 ${JSON.stringify(stF0.anchor)},后 ${JSON.stringify(stF.anchor)})`);
+      await t.shot('reader-scene-core-wheel');
+      t.log(`核心 OK(窗 ${JSON.stringify(win0)}→${JSON.stringify(st2.paragraphWindow)},锚点 ${JSON.stringify(recAnchor)},墨 ${ink0.inkPixels}→拼音 ${inkYes.inkPixels},滚轮 ${stF0.scrollTop}→${stF.scrollTop})`);
+    },
+  },
+  {
+    name: 'reader-scene-chapters',
+    async run(t) {
+      await openReaderSmoke(t);
+      // 4 短章(每章 40 段 ≈ 3300px,> 2 屏触发区,避免链式加载):章标题唯一可定位,正文含章节标记。
+      const titles = ['第一章 山川草木', '第二章 河岳风雨', '第三章 宇宙洪荒', '第四章 日月轮回'];
+      const chapters = titles.map((title, ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 40; pi++) {
+          paras.push(`第${ci + 1}章第${pi + 1}段:标记C${ci}P${pi},本文检验章节衔接与段落窗口裁剪,山川河岳草木鸟兽。marker ${ci}-${pi} 1234567890 alpha beta gamma。`);
+        }
+        return { index: ci, title, text: paras.join('\n') };
+      });
+      const options = {
+        order: [0, 1, 2, 3], startChapter: 1, chapters,
+        anchor: { chapterIndex: 1, paragraphIndex: 0, charOffset: 0 },
+        maxChapters: 2,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      };
+      await readerOpen(t, options);
+      const st0 = await readerState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+        const canvasCount = await t.page.evaluate(() => document.querySelectorAll('#reader-host canvas').length);
+        assert(canvasCount === 0, `无 WebGL2 时宿主不应有 canvas(实际 ${canvasCount})`);
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      assert(st0.renderer === 'webgl2', `渲染器应为 webgl2(实际 ${st0.renderer})`);
+      assert(st0.ready === true, 'open 完成后台景应 ready');
+      const dom = await t.page.evaluate(() => ({
+        body: document.body.innerText,
+        canvases: document.querySelectorAll('#reader-host canvas').length,
+      }));
+      assert(!dom.body.includes('marker C'), '正文文本不应出现在 DOM');
+      assert(dom.canvases === 1, `宿主应恰有一个 canvas(实际 ${dom.canvases})`);
+      assert(JSON.stringify(st0.chapterIndexes) === '[1]', `open 后应只有第 1 章(实际 ${JSON.stringify(st0.chapterIndexes)})`);
+      assert(st0.anchor && st0.anchor.chapterIndex === 1 && st0.anchor.paragraphIndex === 0, `锚点应为第 1 章段 0(实际 ${JSON.stringify(st0.anchor)})`);
+      assert(Math.abs(st0.anchorViewportY) <= 2, `open 后锚点应在视口顶(实际 ${st0.anchorViewportY})`);
+      assert(st0.paragraphWindow && st0.paragraphWindow.start === 0, `单章全窗口应从 0 开始(实际 ${JSON.stringify(st0.paragraphWindow)})`);
+      const ink0 = await readerInk(t);
+      assert(ink0 && ink0.inkPixels > 0, `首帧应有墨(实际 ${ink0 ? ink0.inkPixels : 'null'})`);
+      await t.shot('reader-scene-chapters-open');
+      // 1) 向上回补:从第 1 章顶部向上滚,触发 prepend 第 0 章;回补后 scrollTop 增量≈H0,锚点仍在视口顶
+      const pre = st0;
+      await t.page.evaluate(() => window.__READER__.scrollBy(-600));
+      const post = await readerState(t);
+      assert(JSON.stringify(post.chapterIndexes) === '[0,1]', `prepend 后应为 [0,1] 升序(实际 ${JSON.stringify(post.chapterIndexes)})`);
+      const H0 = post.contentHeight - pre.contentHeight;
+      assert(H0 > 0, `prepend 后 contentHeight 应增大(${pre.contentHeight} → ${post.contentHeight})`);
+      assert(Math.abs((post.scrollTop - pre.scrollTop) - H0) <= 2, `scrollTop 增量应≈H0=${H0}(实际增量 ${post.scrollTop - pre.scrollTop})`);
+      assert(post.anchor && post.anchor.chapterIndex === pre.anchor.chapterIndex && post.anchor.paragraphIndex === pre.anchor.paragraphIndex && post.anchor.charOffset === pre.anchor.charOffset,
+        `prepend 后锚点应仍在第 1 章同段(记录 ${JSON.stringify(pre.anchor)},实际 ${JSON.stringify(post.anchor)})`);
+      assert(Math.abs(post.anchorViewportY) <= 2, `prepend 后锚点应仍在视口顶(实际 ${post.anchorViewportY})`);
+      // 截图前再上滚一点,让第 0 章尾→第 1 章标题的交界进入画面(安全区,不触发新加载)
+      await t.page.evaluate(() => window.__READER__.scrollBy(-400));
+      const stPre = await readerState(t);
+      assert(stPre.chapterGeometry[0].index === 0 && stPre.chapterGeometry[1].index === 1, `章几何应为 [0,1](实际 ${JSON.stringify(stPre.chapterGeometry.map((g) => g.index))})`);
+      await t.shot('reader-scene-chapters-prepend');
+      // 2) 章界无缝:滚到底触发 append 第 2 章(窗口头裁掉第 0 章);章间留白∈(0, 0.25×视口高],无「本章完/下一章」
+      await t.page.evaluate(() => window.__READER__.scrollToEnd());
+      const post2 = await readerState(t);
+      assert(post2.chapterIndexes.includes(2), `chapterIndexes 应含第 2 章(实际 ${JSON.stringify(post2.chapterIndexes)})`);
+      assert(post2.chapterIndexes.length <= 2, `窗口长度应 ≤2(实际 ${post2.chapterIndexes.length})`);
+      const sorted = [...post2.chapterIndexes].sort((a, b) => a - b);
+      assert(JSON.stringify(post2.chapterIndexes) === JSON.stringify(sorted), 'chapterIndexes 应升序');
+      assert(post2.chapterGeometry.length === post2.chapterIndexes.length, '章几何应与窗口一一对应');
+      assert(post2.chapterGeometry[0].title === titles[1], `章几何标题应真实(第 1 槽 ${post2.chapterGeometry[0].title})`);
+      assert(post2.chapterGeometry[1].title === titles[2], `章几何标题应真实(第 2 槽 ${post2.chapterGeometry[1].title})`);
+      const gap = post2.chapterGeometry[1].titleTop - post2.chapterGeometry[0].contentBottom;
+      const vh = post2.viewportHeight;
+      assert(gap > 0 && gap <= 0.25 * vh, `章间留白应 >0 且 ≤25% 视口高(实际 ${gap},视口 ${vh})`);
+      const dom2 = await t.page.evaluate(() => ({
+        text: document.body.innerText,
+        html: document.getElementById('reader-host').innerHTML,
+        buttons: document.querySelectorAll('button').length,
+      }));
+      assert(!dom2.text.includes('本章完') && !dom2.text.includes('下一章'), '页面不应出现「本章完」「下一章」文本');
+      assert(!dom2.html.includes('本章完') && !dom2.html.includes('下一章'), '宿主 HTML 不应有「本章完」「下一章」');
+      assert(dom2.buttons === 0, '页面不应有按钮');
+      const ink2 = await readerInk(t);
+      assert(ink2 && ink2.inkPixels > 0, '画面应有墨(标题/正文区)');
+      // 再下滚一点让章 1 尾→章 2 标题交界完整入画(安全区),截图
+      await t.page.evaluate(() => window.__READER__.scrollBy(400));
+      await t.shot('reader-scene-chapters-seam');
+      // 3) 到末章:连续 scrollToEnd 直到第 3 章出现;每步按「用户位移 − 被裁章高度」记账 scrollTop;到末后滚轮到底不再加载
+      let st3 = await readerState(t);
+      let guard = 0;
+      while (!st3.chapterIndexes.includes(3) && guard < 8) {
+        const prev = st3;
+        await t.page.evaluate(() => window.__READER__.scrollToEnd());
+        st3 = await readerState(t);
+        const userDelta = prev.maxScrollTop - prev.scrollTop;
+        const gGap = st3.chapterGeometry.length > 1
+          ? st3.chapterGeometry[1].titleTop - st3.chapterGeometry[0].contentBottom
+          : 0;
+        const dropped = prev.chapterIndexes.filter((ci) => !st3.chapterIndexes.includes(ci));
+        let droppedAbove = gGap;
+        for (const ci of dropped) {
+          const g = prev.chapterGeometry.find((x) => x.index === ci);
+          if (g) droppedAbove += g.contentBottom - g.titleTop;
+        }
+        const expected = prev.scrollTop + userDelta - droppedAbove;
+        assert(Math.abs(st3.scrollTop - expected) <= 2,
+          `裁章记账应成立(期望 ${expected},实际 ${st3.scrollTop};用户位移 ${userDelta},被裁 ${JSON.stringify(dropped)},裁上高度 ${droppedAbove})`);
+        assert(st3.chapterIndexes.length <= 2, `窗口长度应 ≤2(实际 ${st3.chapterIndexes.length})`);
+        const srt = [...st3.chapterIndexes].sort((a, b) => a - b);
+        assert(JSON.stringify(st3.chapterIndexes) === JSON.stringify(srt), 'chapterIndexes 应升序');
+        guard++;
+      }
+      assert(st3.chapterIndexes.includes(3), `应到达第 3 章(实际 ${JSON.stringify(st3.chapterIndexes)})`);
+      // 末章内:滚到底不再加载(没有下一章),锚点仍在末章
+      await t.page.evaluate(() => window.__READER__.scrollToEnd());
+      const stBottom = await readerState(t);
+      assert(Math.abs(stBottom.scrollTop - stBottom.maxScrollTop) <= 1, `应到底(实际 ${stBottom.scrollTop}/${stBottom.maxScrollTop})`);
+      await t.page.evaluate(() => window.__READER__.scrollBy(600));
+      const stAfter = await readerState(t);
+      assert(Math.abs(stAfter.scrollTop - stBottom.maxScrollTop) <= 1, `到底后继续下滚不应越过底(实际 ${stAfter.scrollTop}/${stBottom.maxScrollTop})`);
+      assert(stAfter.chapterIndexes.length <= 2, '到底后窗口长度仍应 ≤2');
+      assert(stAfter.anchor && stAfter.anchor.chapterIndex === st3.chapterIndexes[st3.chapterIndexes.length - 1],
+        `锚点应仍在末章(实际 ${JSON.stringify(stAfter.anchor)})`);
+      await t.shot('reader-scene-chapters-last');
+      t.log(`多章 OK(窗 ${JSON.stringify(st3.chapterIndexes)},锚点 ${JSON.stringify(stAfter.anchor)},scrollTop ${stBottom.scrollTop},章间留白 ${gap})`);
+      // 4) 短章活锁回归(修复卡 spec194-t200a-fix):3 个 4 段短章 + maxChapters 2,scrollToEnd
+      //    必须挂得起且锚点章 0 不被裁;再换长/短/长夹具验证「锚点离开后可回收」:第一次
+      //    scrollToEnd 保护锚点章(允许暂超上限),滚到真底锚点移到末章后窗口应收回 ≤2。
+      const shortChapters = ['第一章 短甲', '第二章 短乙', '第三章 短丙'].map((title, ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 4; pi++) {
+          paras.push(`第${ci + 1}章第${pi + 1}段:标记H1P${ci}-${pi},短内容。`);
+        }
+        return { index: ci, title, text: paras.join('\n') };
+      });
+      await readerOpen(t, {
+        order: [0, 1, 2], startChapter: 0, chapters: shortChapters,
+        anchor: { chapterIndex: 0, paragraphIndex: 0, charOffset: 0 },
+        maxChapters: 2,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      });
+      const stS0 = await readerState(t);
+      if (stS0.webgl2) {
+        assert(stS0.ready === true, '短章夹具 open 后应 ready');
+        await t.page.evaluate(() => window.__READER__.scrollToEnd());
+        const stS = await readerState(t);
+        assert(stS.chapterIndexes.includes(0), `短章 scrollToEnd 后锚点章 0 不应被裁(实际 ${JSON.stringify(stS.chapterIndexes)})`);
+        assert(stS.anchor && stS.anchor.chapterIndex === 0 && stS.anchor.paragraphIndex === 0 && stS.anchor.charOffset === 0,
+          `短章 scrollToEnd 后锚点应仍在第 0 章段 0(实际 ${JSON.stringify(stS.anchor)})`);
+        const srtS = [...stS.chapterIndexes].sort((a, b) => a - b);
+        assert(JSON.stringify(stS.chapterIndexes) === JSON.stringify(srtS), '短章窗口应升序');
+        assert(stS.chapterIndexes.length >= 2 && stS.chapterIndexes.length <= 3,
+          `短章窗口长度应 ∈[2,3](实际 ${stS.chapterIndexes.length})`);
+        await t.shot('reader-scene-chapters-short-anchor');
+        // 混合夹具:长(60 段)/短(2 段)/长(60 段)。第一次 scrollToEnd 后窗口暂超上限但含锚点章 0;
+        // 第二次 scrollToEnd 到真底,锚点移到末章,回收裁剪应把窗口收回 ≤2 且末章仍在。
+        const longPara = (ci, i) => `第${ci + 1}章第${i + 1}段:标记H3P${ci}-${i},内容内容内容内容内容内容内容内容内容内容。`;
+        const mixChapters = [
+          { index: 0, title: '第一章 长章', text: Array.from({ length: 60 }, (_, i) => longPara(0, i)).join('\n') },
+          { index: 1, title: '第二章 短章', text: Array.from({ length: 2 }, (_, i) => longPara(1, i)).join('\n') },
+          { index: 2, title: '第三章 长章', text: Array.from({ length: 60 }, (_, i) => longPara(2, i)).join('\n') },
+        ];
+        await readerOpen(t, {
+          order: [0, 1, 2], startChapter: 0, chapters: mixChapters,
+          anchor: { chapterIndex: 0, paragraphIndex: 0, charOffset: 0 },
+          maxChapters: 2,
+          settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        });
+        await t.page.evaluate(() => window.__READER__.scrollToEnd());
+        const stM = await readerState(t);
+        assert(stM.chapterIndexes.includes(0) && stM.chapterIndexes.includes(2),
+          `混合夹具 scrollToEnd 后窗口应含锚点章 0 与末章 2(实际 ${JSON.stringify(stM.chapterIndexes)})`);
+        assert(stM.anchor && stM.anchor.chapterIndex === 0,
+          `混合夹具第一次 scrollToEnd 锚点应仍在第 0 章(实际 ${JSON.stringify(stM.anchor)})`);
+        await t.page.evaluate(() => window.__READER__.scrollToEnd());
+        const stM2 = await readerState(t);
+        assert(stM2.chapterIndexes.length <= 2, `锚点离开后窗口应回收到 ≤2(实际 ${JSON.stringify(stM2.chapterIndexes)})`);
+        assert(stM2.chapterIndexes.includes(2), `回收后应仍含末章 2(实际 ${JSON.stringify(stM2.chapterIndexes)})`);
+        const srtM = [...stM2.chapterIndexes].sort((a, b) => a - b);
+        assert(JSON.stringify(stM2.chapterIndexes) === JSON.stringify(srtM), '回收后窗口应升序');
+        assert(stM2.anchor && stM2.anchor.chapterIndex === 2,
+          `第二次 scrollToEnd 锚点应在末章 2(实际 ${JSON.stringify(stM2.anchor)})`);
+        t.log(`短章活锁回归 OK(短章窗 ${JSON.stringify(stS.chapterIndexes)},混合 ${JSON.stringify(stM.chapterIndexes)}→回收 ${JSON.stringify(stM2.chapterIndexes)})`);
+        // 5) 双侧阈值振荡回归(修复卡 spec194-t200a-fix2):4 章×12 段短章 + maxChapters 3 + startChapter 1。
+        //    短章内容不足一屏,距底与距顶同时进入两屏触发区;旧行为双侧同发,append/prepend 与
+        //    trim 交替成微任务死循环,scrollToEnd/scrollToStart 永不返回(红灯 HANG>4s)。
+        //    修后方向意图互斥:scrollToEnd 只发 next 侧收敛到 [1,2,3],scrollToStart 只发 prev 侧
+        //    收敛到 [0,1,2],停止操作后窗口不再更换。
+        const oscChapters = ['振一 山川', '振二 草木', '振三 河岳', '振四 风雨'].map((title, ci) => ({
+          index: ci,
+          title,
+          text: Array.from({ length: 12 }, (_, pi) => `第${ci + 1}章第${pi + 1}段:标记OSC${ci}-${pi},短内容。`).join('\n'),
+        }));
+        await readerOpen(t, {
+          order: [0, 1, 2, 3], startChapter: 1, chapters: oscChapters,
+          anchor: { chapterIndex: 1, paragraphIndex: 0, charOffset: 0 },
+          maxChapters: 3,
+          settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        });
+        const oscSt0 = await readerState(t);
+        if (oscSt0.webgl2) {
+          assert(oscSt0.ready === true, '振荡夹具 open 后应 ready');
+          assert(JSON.stringify(oscSt0.chapterIndexes) === '[1]', `振荡夹具 open 后应只有第 1 章(实际 ${JSON.stringify(oscSt0.chapterIndexes)})`);
+          // Node 侧超时保护:即使页面微任务循环饿死,race 也能按时返回(页面内 setTimeout 做不到)。
+          const timedAct = (expr) => Promise.race([
+            t.page.evaluate(expr).then(() => 'ok', (e) => 'err:' + e.message),
+            new Promise((r) => setTimeout(() => r('hang'), 4000)),
+          ]);
+          const actEnd = await timedAct(() => window.__READER__.scrollToEnd());
+          assert(actEnd === 'ok', `振荡夹具 scrollToEnd 应 4s 内返回(实际 ${actEnd})`);
+          const oscS1 = await readerState(t);
+          assert(oscS1.chapterIndexes.length <= 3, `scrollToEnd 后窗口长度应 ≤3(实际 ${JSON.stringify(oscS1.chapterIndexes)})`);
+          assert(oscS1.chapterIndexes.includes(1), `scrollToEnd 后窗口应含起始章 1(实际 ${JSON.stringify(oscS1.chapterIndexes)})`);
+          const oscSrt1 = [...oscS1.chapterIndexes].sort((a, b) => a - b);
+          assert(JSON.stringify(oscS1.chapterIndexes) === JSON.stringify(oscSrt1), 'scrollToEnd 后窗口应升序');
+          await new Promise((r) => setTimeout(r, 300));
+          const oscS2 = await readerState(t);
+          assert(JSON.stringify(oscS2.chapterIndexes) === JSON.stringify(oscS1.chapterIndexes),
+            `scrollToEnd 后应停止换窗(先 ${JSON.stringify(oscS1.chapterIndexes)},后 ${JSON.stringify(oscS2.chapterIndexes)})`);
+          const actStart = await timedAct(() => window.__READER__.scrollToStart());
+          assert(actStart === 'ok', `振荡夹具 scrollToStart 应 4s 内返回(实际 ${actStart})`);
+          const oscS3 = await readerState(t);
+          assert(oscS3.chapterIndexes.length <= 3, `scrollToStart 后窗口长度应 ≤3(实际 ${JSON.stringify(oscS3.chapterIndexes)})`);
+          assert(oscS3.chapterIndexes.includes(0), `scrollToStart 后窗口应含第 0 章(实际 ${JSON.stringify(oscS3.chapterIndexes)})`);
+          const oscSrt2 = [...oscS3.chapterIndexes].sort((a, b) => a - b);
+          assert(JSON.stringify(oscS3.chapterIndexes) === JSON.stringify(oscSrt2), 'scrollToStart 后窗口应升序');
+          await new Promise((r) => setTimeout(r, 300));
+          const oscS4 = await readerState(t);
+          assert(JSON.stringify(oscS4.chapterIndexes) === JSON.stringify(oscS3.chapterIndexes),
+            `scrollToStart 后应停止换窗(先 ${JSON.stringify(oscS3.chapterIndexes)},后 ${JSON.stringify(oscS4.chapterIndexes)})`);
+          await t.shot('reader-scene-chapters-oscillation');
+          t.log(`振荡回归 OK(${JSON.stringify(oscS1.chapterIndexes)} → ${JSON.stringify(oscS3.chapterIndexes)})`);
+        }
+      }
     },
   },
 ];

@@ -5,7 +5,7 @@ import test from 'node:test'
  * 章滚动窗（#178）：纯状态机，负责追加、去重、在飞去重、距底触发与书末停止。
  * 不碰 DOM、不 sleep；宿主只负责按它给出的章序号取内容再 append 回来。
  */
-const { createScrollSession, resolveReadingAnchor, resolveLegacyOpenAnchor, bookProgressOf } = await import(
+const { createScrollSession, pickLoadBranches, resolveReadingAnchor, resolveLegacyOpenAnchor, bookProgressOf } = await import(
   '../dist/core/reader/scroll-session.js'
 )
 
@@ -612,4 +612,171 @@ test('章界偏移与锚点同一把尺：CRLF 按归一化长度累计', () => 
   // 归一化后首章是 3 个字符（甲、\n、乙），章界偏移与锚点口径一致。
   assert.equal(session.streamOffsetOf(1), 3)
   assert.equal(session.chapterLengthOf(0), 3)
+})
+
+// ---- 视口锚点章保护(修复卡 spec194-t200a-fix 阻断 2) ----
+
+test('锚点章保护:裁剪不裁锚点章;窗口暂超限,锚点离开后回收', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2, 3],
+    startChapter: 0,
+    chapter: chapter(0),
+    maxChapters: 2,
+  })
+  // 未上报锚点、未超限时:setAnchorChapter 只记账,不裁剪。
+  assert.equal(session.setAnchorChapter(0), null)
+  assert.equal(session.appendChapter(chapter(1)), true)
+  assert.equal(session.setAnchorChapter(0), null) // 窗口 [0,1] 未超限
+  // 追加第 3 章:窗口 [0,1,2] 超限,但首章 0 是锚点章,裁剪不得裁它。
+  assert.equal(session.appendChapter(chapter(2)), true)
+  let snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [0, 1, 2])
+  assert.deepEqual(snap.lastChange.trim.droppedStart, [])
+  assert.deepEqual(snap.lastChange.trim.droppedEnd, [])
+  // 锚点离开章 0 移到章 1:立即从章数多的一侧(末尾)回收,窗口回到上限内。
+  const reclaim = session.setAnchorChapter(1)
+  assert.ok(reclaim)
+  assert.deepEqual(reclaim.droppedStart, [])
+  assert.deepEqual(reclaim.droppedEnd, [2])
+  snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [0, 1])
+  // 锚点未变:重复上报返回 null,不重复裁剪。
+  assert.equal(session.setAnchorChapter(1), null)
+})
+
+test('prepend 侧同样不裁锚点章,锚点离开后从末尾回收', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2],
+    startChapter: 1,
+    chapter: chapter(1),
+    maxChapters: 1,
+  })
+  assert.equal(session.setAnchorChapter(1), null) // 窗口 [1] 未超限
+  // 回补上一章 0:窗口 [0,1] 超限,但旧首章 1 是保护章、也是锚点章,末尾无可裁。
+  assert.equal(session.prependChapter(chapter(0)), true)
+  let snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [0, 1])
+  assert.deepEqual(snap.lastChange.trim.droppedEnd, [])
+  // 锚点移到章 0:回收裁掉末尾的章 1,窗口回到 [0]。
+  const reclaim = session.setAnchorChapter(0)
+  assert.ok(reclaim)
+  assert.deepEqual(reclaim.droppedStart, [])
+  assert.deepEqual(reclaim.droppedEnd, [1])
+  snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [0])
+})
+
+test('未上报锚点时默认裁剪行为不变(向后兼容)', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2],
+    startChapter: 0,
+    chapter: chapter(0),
+    maxChapters: 2,
+  })
+  assert.equal(session.appendChapter(chapter(1)), true)
+  assert.equal(session.appendChapter(chapter(2)), true)
+  // 没有锚点保护:远端裁剪照旧裁掉首章 0,窗口 [1,2]。
+  const snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [1, 2])
+  assert.deepEqual(snap.lastChange.trim.droppedStart, [0])
+  // 从未上报过锚点(null → null):返回 null,不裁剪。
+  assert.equal(session.setAnchorChapter(null), null)
+})
+
+test('连续 append/prepend:保护章不裁、窗口升序、回收收敛', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2, 3],
+    startChapter: 1,
+    chapter: chapter(1),
+    maxChapters: 2,
+  })
+  assert.equal(session.setAnchorChapter(1), null)
+  assert.equal(session.appendChapter(chapter(2)), true)
+  assert.equal(session.appendChapter(chapter(3)), true)
+  // 窗口 [1,2,3] 超限,首章 1 是锚点章:不裁,允许暂超限。
+  let snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [1, 2, 3])
+  assert.deepEqual(snap.lastChange.trim.droppedStart, [])
+  // 回补章 0:prepend 从末尾回收,锚点章 1 与章 0 留下,窗口升序 [0,1]。
+  assert.equal(session.prependChapter(chapter(0)), true)
+  snap = session.snapshot()
+  assert.deepEqual(snap.chapters.map((item) => item.index), [0, 1])
+  assert.deepEqual(snap.lastChange.trim.droppedEnd, [2, 3])
+})
+
+// ---------- 方向触发互斥(修复卡 spec194-t200a-fix2 阻断 1) ----------
+
+test('pickLoadBranches:双侧阈值同时满足只发意图单侧;无意图两侧都不发', () => {
+  assert.deepEqual(pickLoadBranches('next', true, true), { next: true, prev: false })
+  assert.deepEqual(pickLoadBranches('prev', true, true), { next: false, prev: true })
+  assert.deepEqual(pickLoadBranches(null, true, true), { next: false, prev: false })
+  assert.deepEqual(pickLoadBranches('next', true, false), { next: true, prev: false })
+  assert.deepEqual(pickLoadBranches('prev', false, true), { next: false, prev: true })
+  assert.deepEqual(pickLoadBranches('next', false, true), { next: false, prev: false })
+  assert.deepEqual(pickLoadBranches('prev', true, false), { next: false, prev: false })
+})
+
+test('振荡前提:短章时距底与距顶同时处于触发区(旧行为会双侧触发)', () => {
+  const session = createScrollSession({
+    order: [0, 1, 2, 3],
+    startChapter: 1,
+    chapter: chapter(1),
+    maxChapters: 3,
+  })
+  // 12 段短章 ≈636px 不足一屏(800):distanceToBottom<0,scrollTop=0,两阈值同时成立。
+  const m = { scrollTop: 0, viewportHeight: 800, contentHeight: 636 }
+  assert.equal(session.shouldRequestNext(m), true, '短章时距底应在触发区')
+  assert.equal(session.shouldRequestPrevious(m), true, '短章时距顶应在触发区')
+})
+
+test('振荡回归:短章+maxChapters 双侧阈值同满足,方向互斥级联收敛且窗口不重复', () => {
+  // 与红灯夹具同形:4 章短文、maxChapters=3、startChapter=1。旧行为双侧同发:
+  // append/prepend 与 trim 交替,窗口 [0,1,2]↔[1,2,3] 永久振荡,微任务循环饿死宿主。
+  // 模拟宿主闭环(triggerLoads+onChapterInserted):按意图单侧触发,append/prepend 后立即重算。
+  const session = createScrollSession({
+    order: [0, 1, 2, 3],
+    startChapter: 1,
+    chapter: chapter(1),
+    maxChapters: 3,
+  })
+  const CH = 636 // 单短章内容高(12 段×48px+标题),不足一屏
+  const seen = []
+  function runCascade(intent) {
+    let iterations = 0
+    for (;;) {
+      assert.ok(iterations++ < 30, '级联应在有限步内收敛(无活锁)')
+      const snap = session.snapshot()
+      const contentHeight = CH * snap.chapters.length
+      // 补偿保位下视口锚点恒在第 1 章;scrollTop 恒 0(短章顶到不了距顶阈值之外)。
+      session.setAnchorChapter(1)
+      const branches = pickLoadBranches(
+        intent,
+        snap.phase === 'idle' && snap.canAppend && session.shouldRequestNext({ scrollTop: 0, viewportHeight: 800, contentHeight }),
+        snap.prependPhase === 'idle' && snap.canPrepend && session.shouldRequestPrevious({ scrollTop: 0, viewportHeight: 800, contentHeight }),
+      )
+      assert.ok(!(branches.next && branches.prev), '两侧不得同时触发')
+      if (!branches.next && !branches.prev) return
+      seen.push(snap.chapters.map((c) => c.index).join(','))
+      if (branches.next) {
+        const idx = session.requestNext()
+        assert.ok(idx !== null, 'next 侧触发时应有章号')
+        assert.equal(session.appendChapter(chapter(idx)), true, 'append 应成功(模拟加载即时可用)')
+      } else {
+        const idx = session.requestPrevious()
+        assert.ok(idx !== null, 'prev 侧触发时应有章号')
+        assert.equal(session.prependChapter(chapter(idx)), true, 'prepend 应成功(模拟加载即时可用)')
+      }
+    }
+  }
+  runCascade('next')
+  const afterNext = session.snapshot().chapters.map((c) => c.index)
+  assert.deepEqual(afterNext, [1, 2, 3], 'scrollToEnd 等价级联后窗口应收敛到 [1,2,3]')
+  runCascade('prev')
+  const afterPrev = session.snapshot().chapters.map((c) => c.index)
+  assert.deepEqual(afterPrev, [0, 1, 2], 'scrollToStart 等价级联后窗口应收敛到 [0,1,2] 且含第 0 章')
+  assert.equal(new Set(seen).size, seen.length, '级联中窗口签名不得重复(无振荡)')
+  for (const win of [afterNext, afterPrev]) {
+    assert.ok(win.length <= 3, `窗口长度应 ≤maxChapters(实际 ${win.length})`)
+    for (let i = 1; i < win.length; i += 1) assert.ok(win[i] > win[i - 1], '窗口应严格升序')
+  }
 })

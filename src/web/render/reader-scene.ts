@@ -1,0 +1,817 @@
+// #200a ReaderScene:全站唯一 WebGL2 文字阅读场景核心(规格 #194 整书阅读)。
+// 多章连续滚动流:每章只排版段落窗(scroll-batch 120/80/12),章与章之间只用标题+留白衔接;
+// 可见文字只有 WebGL2 纹理 quad(Canvas2D 仅离屏测量/光栅化),宿主内无可见 DOM 文字、无回退。
+// 锚点 = 视口顶部的正文位置 ParagraphAnchor;任何会改变上方内容高度的操作
+// (扩窗 / 前插一章 / 裁掉上方若干章 / 改字号行距 / 改宿主宽)都先记录锚点几何,
+// 重排后用 compensateScrollTop 精确回位,保证同一锚点仍停在视口顶部。
+// 本文件不触 DOM(夹具层 reader-smoke.ts 负责),纯函数可直接在 Node 单测。
+
+import { createScrollSession, pickLoadBranches } from '../../core/reader/scroll-session'
+import type { LoadIntent, ParagraphAnchor, ScrollChapter, ScrollSession } from '../../core/reader/scroll-session'
+import { buildScrollParagraphs } from '../../core/reader/scroll-text'
+import {
+  PARAGRAPH_MARGIN,
+  PARAGRAPH_STEP,
+  ensureParagraphVisible,
+  expandParagraphWindow,
+  initialParagraphWindow,
+  nearParagraphEdge,
+} from '../../core/reader/scroll-batch'
+import { layoutText } from '../../core/reader/text-layout'
+import type { TextLayoutResult } from '../../core/reader/text-layout'
+import { buildTextQuads, GlyphAtlas } from './text-atlas'
+import type { AtlasBuildResult } from './text-atlas'
+import { FontManager } from './text-fonts'
+import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
+import type { TextureEntry } from './texture-cache'
+
+// ---------- 纯函数(单测可直接调用) ----------
+
+/** 章间留白:随视口高缩放,恒 >0 且 ≤25% 视口高(卡验收式)。 */
+export function interChapterGapPx(viewportHeight: number): number {
+  if (!(viewportHeight > 0)) return 24
+  return Math.min(160, Math.max(24, 0.15 * viewportHeight), 0.25 * viewportHeight)
+}
+
+/** 保位补偿:内容重排后把滚动位置平移 (yAfter − yBefore),再钳制。前插为正、顶裁为负、尾插为 0。 */
+export function compensateScrollTop(scrollTop: number, yBefore: number, yAfter: number, maxTop: number): number {
+  return clampOffsetLocal(scrollTop + (yAfter - yBefore), maxTop)
+}
+
+function clampOffsetLocal(offset: number, max: number): number {
+  if (!(max > 0)) return 0
+  return Math.min(Math.max(0, offset), max)
+}
+
+/** 锚点映射用的轻量几何(视口坐标无关,全部是内容坐标;由 ReaderScene 从排版结果重建)。 */
+export interface AnchorLineGeom {
+  top: number
+  bottom: number
+  /** 该行第一个非空白 cluster 的段内偏移(行首偏移)。 */
+  firstOffset: number
+}
+export interface AnchorParagraphGeom {
+  paragraphIndex: number
+  /** 段首偏移(恒 0:段内第一个 cluster)。 */
+  firstOffset: number
+  /** 段尾偏移(text.length)。 */
+  lastOffset: number
+  lines: AnchorLineGeom[]
+}
+export interface AnchorChapterGeom {
+  index: number
+  blockTop: number
+  /** 标题行底部(无标题时 = blockTop)。 */
+  titleBottom: number
+  /** 章内容底部 = blockTop + 排版高。 */
+  contentBottom: number
+  paragraphs: AnchorParagraphGeom[]
+}
+
+function firstParagraphAnchor(ch: AnchorChapterGeom): ParagraphAnchor | null {
+  const pg = ch.paragraphs[0]
+  if (!pg) return null
+  return { chapterIndex: ch.index, paragraphIndex: pg.paragraphIndex, charOffset: pg.firstOffset }
+}
+
+/**
+ * 内容坐标 y → 锚点。规则(单调):
+ * - y 在某章 blockTop 之前(首章前或章间留白)→ 该章首段段首;
+ * - y 在标题区 → 该章首段段首(下一段正文);
+ * - y 落在某行盒内 → 该行行首偏移(行盒坐标是章内局部坐标,比较前减 blockTop);
+ * - y 落在段间空隙 → 下一段段首;
+ * - y 超出全部内容 → 末章末段段尾。
+ */
+export function mapViewportYToAnchor(chapters: AnchorChapterGeom[], y: number): ParagraphAnchor | null {
+  for (let i = 0; i < chapters.length; i++) {
+    const ch = chapters[i]
+    if (y < ch.blockTop) {
+      const fa = firstParagraphAnchor(ch)
+      if (fa) return fa
+      continue
+    }
+    if (y >= ch.contentBottom) continue
+    if (y < ch.titleBottom) {
+      const fa = firstParagraphAnchor(ch)
+      if (fa) return fa
+      continue
+    }
+    const local = y - ch.blockTop
+    for (const pg of ch.paragraphs) {
+      for (const ln of pg.lines) {
+        if (local >= ln.top && local < ln.bottom) {
+          return { chapterIndex: ch.index, paragraphIndex: pg.paragraphIndex, charOffset: ln.firstOffset }
+        }
+      }
+    }
+    // 在块内但不在任何行盒上(段间空隙):取下一段段首
+    for (const pg of ch.paragraphs) {
+      const firstTop = pg.lines.length ? pg.lines[0].top : ch.titleBottom - ch.blockTop
+      if (local < firstTop) {
+        return { chapterIndex: ch.index, paragraphIndex: pg.paragraphIndex, charOffset: pg.firstOffset }
+      }
+    }
+    const lastPg = ch.paragraphs[ch.paragraphs.length - 1]
+    if (lastPg) {
+      return { chapterIndex: ch.index, paragraphIndex: lastPg.paragraphIndex, charOffset: lastPg.lastOffset }
+    }
+  }
+  const last = chapters[chapters.length - 1]
+  if (!last) return null
+  const lastPg = last.paragraphs[last.paragraphs.length - 1]
+  if (!lastPg) return null
+  return { chapterIndex: last.index, paragraphIndex: lastPg.paragraphIndex, charOffset: lastPg.lastOffset }
+}
+
+/** 锚点 → 内容坐标 y(所在行的行顶)。锚点章/段不在几何里返回 null。 */
+export function anchorYOf(chapters: AnchorChapterGeom[], anchor: ParagraphAnchor): number | null {
+  const ch = chapters.find((c) => c.index === anchor.chapterIndex)
+  if (!ch) return null
+  const pg = ch.paragraphs.find((p) => p.paragraphIndex === anchor.paragraphIndex)
+  if (!pg || !pg.lines.length) return null
+  let line = pg.lines[0]
+  for (const ln of pg.lines) {
+    if (ln.firstOffset <= anchor.charOffset) line = ln
+    else break
+  }
+  return ch.blockTop + line.top
+}
+
+// ---------- 场景 ----------
+
+export interface ReaderSettings {
+  /** 正文字号(px)。 */
+  fontSize: number
+  /** 布局行高(px)。 */
+  lineHeight: number
+  /** 段间距(px)。 */
+  paragraphSpacing: number
+  /** 是否显示拼音(带加高行)。 */
+  showPinyin: boolean
+  /** 单字 → 拼音映射;null 表示未提供。 */
+  pinyinMap: Record<string, string> | null
+  /** 拼音字号相对正文的比例(行带高 = 比例×字号×1.3)。 */
+  pinyinFontSizeRatio: number
+}
+
+export interface ReaderSceneOptions {
+  /** 阅读顺序(章序号数组)。 */
+  order: number[]
+  /** 起始章。 */
+  startChapter: number
+  /** 起始章内容(打开时同步可用;后续章走 loadChapter 异步)。 */
+  initialChapter?: ScrollChapter | null
+  /** 按章序号取内容;返回 null 表示没有该章(加载失败)。 */
+  loadChapter: (index: number) => Promise<ScrollChapter | null>
+  maxChapters?: number
+  maxChars?: number
+  screensBeforeRequest?: number
+  /** 打开时的锚点;给了就把它滚到视口顶部。 */
+  anchor?: ParagraphAnchor | null
+  /** 拼音映射(字 → 拼音);给了且 settings.showPinyin 时渲染拼音带。 */
+  pinyinMap?: Record<string, string> | null
+  settings?: Partial<ReaderSettings>
+  theme?: { paper: RGBA; text: RGBA }
+}
+
+/** statePublic() 的返回形状;reader-smoke 在此基础上补 webgl2/status 两个渲染器字段。 */
+export interface ReaderSceneStateView {
+  renderer: string
+  ready: boolean
+  chapterIndexes: number[]
+  start: number
+  end: number
+  anchor: ParagraphAnchor | null
+  anchorViewportY: number | null
+  scrollTop: number
+  viewportHeight: number
+  contentHeight: number
+  maxScrollTop: number
+  paragraphWindow: { start: number; end: number } | null
+  chapterGeometry: Array<{ index: number; title: string; titleTop: number; contentBottom: number }>
+  pinyinVisible: boolean
+}
+
+interface ChapterRuntime {
+  chapter: ScrollChapter
+  /** buildScrollParagraphs 的结果(整章,不裁剪)。 */
+  paragraphs: Array<{ start: number; end: number; text: string }>
+  /** 段落窗 [start, end)。 */
+  window: { start: number; end: number }
+  layout: TextLayoutResult | null
+  geom: AnchorChapterGeom | null
+}
+
+const DEFAULT_SETTINGS: ReaderSettings = {
+  fontSize: 22,
+  lineHeight: 34,
+  paragraphSpacing: 14,
+  showPinyin: false,
+  pinyinMap: null,
+  pinyinFontSizeRatio: 0.42,
+}
+const DEFAULT_THEME = { paper: [247, 241, 227, 255] as RGBA, text: [42, 36, 30, 255] as RGBA }
+
+function cssColor(c: RGBA): string {
+  return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${c[3] / 255})`
+}
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => resolve())
+  })
+}
+
+export class ReaderScene implements RenderScene {
+  readonly id = 'reader'
+
+  private options: ReaderSceneOptions
+  private settings: ReaderSettings
+  private theme: { paper: RGBA; text: RGBA }
+  private session: ScrollSession | null = null
+  private chaptersMap = new Map<number, ChapterRuntime>()
+  private blockTops = new Map<number, number>()
+  private orderCache: number[] = []
+  private gapPx = 120
+  private contentHeightValue = 0
+  private scrollTop = 0
+  private laidW = 0
+  private laidH = 0
+  private env: SceneEnv | null = null
+  private ready = false
+  private fonts = new FontManager()
+  private atlas = new GlyphAtlas()
+  private entry: TextureEntry | null = null
+  private build: AtlasBuildResult | null = null
+  private inflight = new Set<Promise<void>>()
+  /**
+   * 顶部/底部钳制 displacement 记录:向上滚到顶被钳住(但上一章其实存在、即将加载)时,
+   * 锚点被钳制挤离了原视口位置;章节插入后按这里记录的位置复原,
+   * 使「钳制」不会在内容到达后永久挤走阅读位置(卡验收:prepend 后锚点仍在视口顶、scrollTop 增量≈H0)。
+   */
+  private pendingClampRestore: { anchor: ParagraphAnchor; viewportY: number } | null = null
+  /** 方向性加载意图(修复卡 spec194-t200a-fix2):由滚动/动作入口设置,triggerLoads 只触发该方向一侧。 */
+  private loadIntent: LoadIntent = null
+  private pinyinCache: Map<string, string> | null = null
+  private pinyinCacheSrc: Record<string, string> | null = null
+
+  constructor(options: ReaderSceneOptions) {
+    this.options = options
+    this.settings = { ...DEFAULT_SETTINGS, ...(options.settings ?? {}) }
+    if (options.pinyinMap && !this.settings.pinyinMap) this.settings.pinyinMap = options.pinyinMap
+    this.theme = options.theme ?? DEFAULT_THEME
+  }
+
+  // ---------- 生命周期 ----------
+
+  mount(env: SceneEnv): void {
+    this.env = env
+    this.laidW = env.width
+    this.laidH = env.height
+    this.session = createScrollSession({
+      order: this.options.order,
+      startChapter: this.options.startChapter,
+      chapter: this.options.initialChapter ?? undefined,
+      screensBeforeRequest: this.options.screensBeforeRequest ?? 2,
+      maxChapters: this.options.maxChapters,
+      maxChars: this.options.maxChars,
+    })
+    this.syncOrder()
+    for (const ch of this.session.snapshot().chapters) this.initChapter(ch)
+    this.relayoutAll()
+    if (this.options.anchor) this.scrollToAnchorSync(this.options.anchor)
+    this.scrollTop = clampOffsetLocal(this.scrollTop, this.maxScrollTop())
+    this.syncAnchorProtection()
+    this.ready = true
+  }
+
+  unmount(): void {
+    if (this.env && this.entry) this.env.cache.remove(this.entry.key)
+    this.entry = null
+    this.build = null
+    this.chaptersMap.clear()
+    this.blockTops.clear()
+    this.orderCache = []
+    this.inflight.clear()
+    this.session = null
+    this.loadIntent = null
+    this.env = null
+    this.ready = false
+  }
+
+  isAnimating(): boolean {
+    return this.inflight.size > 0
+  }
+
+  /** 夹具用:场景是否已完成初始化(挂载并排好首版)。 */
+  isReady(): boolean {
+    return this.ready
+  }
+
+  draw(env: SceneEnv, _dtMs: number): void {
+    if (env.width !== this.laidW || env.height !== this.laidH) {
+      this.handleHostResize(env)
+    }
+    env.draw.rect(0, 0, env.width, env.height, this.theme.paper)
+    if (!this.ready || !this.entry || !this.build) return
+    const tex = env.cache.ensureTexture(this.entry)
+    if (!tex) return
+    const glyphs = this.build.glyphs
+    const metricsOf = (fontSize: number) => this.fonts.metrics(fontSize)
+    for (const idx of this.orderCache) {
+      const cs = this.chaptersMap.get(idx)
+      if (!cs?.layout) continue
+      const blockTop = this.blockTops.get(idx) ?? 0
+      const verts = buildTextQuads(cs.layout, {
+        originX: this.originX(),
+        originY: blockTop,
+        scrollY: this.scrollTop,
+        viewTop: this.scrollTop - blockTop - 64,
+        viewBottom: this.scrollTop - blockTop + env.height + 64,
+        glyphs,
+        metricsOf,
+      })
+      if (verts.length) env.draw.texturedBatch(tex, verts)
+    }
+  }
+
+  onInput(ev: RenderInputEvent): void {
+    if (ev.type !== 'wheel') return
+    this.moveBy(ev.deltaY)
+  }
+
+  // ---------- 对外动作(夹具调用;resolve 由夹具负责等加载与绘制) ----------
+
+  setSettings(partial: Partial<ReaderSettings>): void {
+    this.settings = { ...this.settings, ...partial }
+    const anchorBefore = this.deriveViewportAnchor()
+    const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
+    this.relayoutAll()
+    this.restoreAfterRelayout(anchorBefore, yBefore)
+    this.syncAnchorProtection()
+    this.env?.requestFrame()
+  }
+
+  scrollBy(deltaY: number): void {
+    this.moveBy(deltaY)
+  }
+
+  scrollToStart(): void {
+    this.loadIntent = 'prev'
+    this.scrollTop = 0
+    this.afterScrollChanged()
+  }
+
+  scrollToEnd(): void {
+    this.loadIntent = 'next'
+    this.scrollTop = this.maxScrollTop()
+    this.afterScrollChanged()
+  }
+
+  scrollToAnchor(anchor: ParagraphAnchor): void {
+    const before = this.scrollTop
+    this.scrollToAnchorSync(anchor)
+    // 锚点跳转也有方向:按实际滚动增量定意图,triggerLoads 只触发该侧。
+    this.loadIntent = this.scrollTop > before ? 'next' : this.scrollTop < before ? 'prev' : this.loadIntent
+    this.syncAnchorProtection()
+    this.maybeExpand()
+    this.triggerLoads()
+    this.env?.requestFrame()
+  }
+
+  /** 等待本轮触发的章节加载全部落定(链式加载会再触发,循环到静默),再等一帧绘制完成。 */
+  async flush(): Promise<void> {
+    let guard = 0
+    while (this.inflight.size > 0 && guard++ < 100) {
+      await Promise.allSettled([...this.inflight])
+      this.triggerLoads()
+    }
+    this.env?.requestFrame()
+    await nextFrame()
+    await nextFrame()
+  }
+
+  /** 宿主尺寸变化后 draw 内重排;夹具轮询此函数确认新布局已生效。 */
+  laidSizeMatches(w: number, h: number): boolean {
+    return this.laidW === w && this.laidH === h
+  }
+
+  statePublic(): ReaderSceneStateView {
+    const snap = this.session ? this.session.snapshot() : null
+    const chapters = snap?.chapters ?? []
+    const anchor = this.ready ? this.deriveViewportAnchor() : null
+    const ay = anchor ? this.anchorContentY(anchor) : null
+    const anchorChapter = anchor ? this.chaptersMap.get(anchor.chapterIndex) : undefined
+    return {
+      renderer: 'webgl2',
+      ready: this.ready,
+      chapterIndexes: chapters.map((c) => c.index),
+      start: snap?.start ?? -1,
+      end: snap?.end ?? -1,
+      anchor,
+      anchorViewportY: ay !== null && ay !== undefined ? ay - this.scrollTop : null,
+      scrollTop: this.scrollTop,
+      viewportHeight: this.laidH,
+      contentHeight: this.contentHeightValue,
+      maxScrollTop: this.maxScrollTop(),
+      paragraphWindow: anchorChapter?.window ? { ...anchorChapter.window } : null,
+      chapterGeometry: chapters.map((ch) => {
+        const cs = this.chaptersMap.get(ch.index)
+        const blockTop = this.blockTops.get(ch.index) ?? 0
+        const h = cs?.layout?.height ?? 0
+        return {
+          index: ch.index,
+          title: ch.title,
+          titleTop: blockTop - this.scrollTop,
+          contentBottom: blockTop + h - this.scrollTop,
+        }
+      }),
+      pinyinVisible: this.settings.showPinyin,
+    }
+  }
+
+  // ---------- 内部:布局与几何 ----------
+
+  private contentWidth(): number {
+    return Math.max(120, Math.min(this.laidW - 48, 760))
+  }
+
+  private originX(): number {
+    return (this.laidW - this.contentWidth()) / 2
+  }
+
+  private maxScrollTop(): number {
+    return Math.max(0, this.contentHeightValue - (this.laidH || 0))
+  }
+
+  private pinyinMapForLayout(): ReadonlyMap<string, string> | null {
+    const s = this.settings
+    if (!s.showPinyin || !s.pinyinMap) return null
+    if (this.pinyinCacheSrc !== s.pinyinMap || !this.pinyinCache) {
+      this.pinyinCache = new Map(Object.entries(s.pinyinMap))
+      this.pinyinCacheSrc = s.pinyinMap
+    }
+    return this.pinyinCache
+  }
+
+  private baseLayoutOpts() {
+    const s = this.settings
+    return {
+      width: this.contentWidth(),
+      fontSize: s.fontSize,
+      lineHeight: s.lineHeight,
+      paragraphSpacing: s.paragraphSpacing,
+      indent: false,
+      align: 'left' as const,
+      titleMode: 0,
+      pinyinMap: this.pinyinMapForLayout(),
+      pinyinFontSizeRatio: s.pinyinFontSizeRatio,
+      shaper: this.fonts,
+    }
+  }
+
+  private syncOrder(): void {
+    this.orderCache = this.session ? this.session.snapshot().chapters.map((c) => c.index) : []
+  }
+
+  private initChapter(ch: ScrollChapter): void {
+    const paragraphs = buildScrollParagraphs(ch.text)
+    const count = paragraphs.length
+    const isStart = ch.index === this.options.startChapter
+    const anchorPara =
+      isStart && this.options.anchor ? this.options.anchor.paragraphIndex : undefined
+    this.chaptersMap.set(ch.index, {
+      chapter: ch,
+      paragraphs,
+      window: initialParagraphWindow(count, anchorPara),
+      layout: null,
+      geom: null,
+    })
+  }
+
+  private relayoutChapterLayout(cs: ChapterRuntime): void {
+    const windowText = cs.paragraphs
+      .slice(cs.window.start, cs.window.end)
+      .map((p) => p.text)
+      .join('\n')
+    cs.layout = layoutText(windowText, { ...this.baseLayoutOpts(), title: cs.chapter.title })
+  }
+
+  private relayoutAll(): void {
+    for (const idx of this.orderCache) {
+      const cs = this.chaptersMap.get(idx)
+      if (!cs) continue
+      this.relayoutChapterLayout(cs)
+    }
+    this.computeGeometry()
+    this.rebuildAnchorGeoms()
+    if (this.env) this.rebuildAtlas(this.env)
+  }
+
+  private computeGeometry(): void {
+    const G = interChapterGapPx(this.laidH || 800)
+    this.gapPx = G
+    this.blockTops = new Map()
+    let top = 0
+    for (const idx of this.orderCache) {
+      const cs = this.chaptersMap.get(idx)
+      this.blockTops.set(idx, top)
+      top += (cs?.layout?.height ?? 0) + G
+    }
+    const last = this.orderCache[this.orderCache.length - 1]
+    this.contentHeightValue =
+      last === undefined ? 0 : (this.blockTops.get(last) ?? 0) + (this.chaptersMap.get(last)?.layout?.height ?? 0)
+  }
+
+  private rebuildAnchorGeoms(): void {
+    for (const [idx, cs] of this.chaptersMap) {
+      const layout = cs.layout
+      if (!layout) {
+        cs.geom = null
+        continue
+      }
+      const blockTop = this.blockTops.get(idx) ?? 0
+      const paragraphs: AnchorParagraphGeom[] = []
+      for (const p of layout.paragraphs) {
+        if (p.index < 0) continue
+        const paraIdx = cs.window.start + p.index
+        const paraText = cs.paragraphs[paraIdx]?.text ?? ''
+        const lines: AnchorLineGeom[] = []
+        for (let li = p.firstLineIndex; li <= p.lastLineIndex; li++) {
+          const line = layout.lines[li]
+          if (!line || line.blank) continue
+          let firstOffset = 0
+          for (const cl of line.clusters) {
+            if (cl.text.trim() !== '') {
+              firstOffset = cl.offset - p.start
+              break
+            }
+          }
+          lines.push({ top: line.top, bottom: line.top + line.height, firstOffset })
+        }
+        paragraphs.push({ paragraphIndex: paraIdx, firstOffset: 0, lastOffset: paraText.length, lines })
+      }
+      let titleBottom = blockTop
+      for (const line of layout.lines) {
+        if (line.paragraphIndex === -1) {
+          titleBottom = blockTop + line.top + line.height
+          break
+        }
+      }
+      cs.geom = { index: idx, blockTop, titleBottom, contentBottom: blockTop + layout.height, paragraphs }
+    }
+  }
+
+  private anchorGeoms(): AnchorChapterGeom[] {
+    const out: AnchorChapterGeom[] = []
+    for (const idx of this.orderCache) {
+      const geom = this.chaptersMap.get(idx)?.geom
+      if (geom) out.push(geom)
+    }
+    return out
+  }
+
+  private deriveViewportAnchor(): ParagraphAnchor | null {
+    const geoms = this.anchorGeoms()
+    if (!geoms.length) return null
+    return mapViewportYToAnchor(geoms, this.scrollTop)
+  }
+
+  private anchorContentY(anchor: ParagraphAnchor): number | null {
+    return anchorYOf(this.anchorGeoms(), anchor)
+  }
+
+  /** 重排后回位:锚点章仍在则按几何差精确补偿;否则只钳制(锚点章被裁的边角情形)。 */
+  private restoreAfterRelayout(anchorBefore: ParagraphAnchor | null, yBefore: number | null): void {
+    if (anchorBefore && yBefore !== null && this.chaptersMap.has(anchorBefore.chapterIndex)) {
+      const yAfter = this.anchorContentY(anchorBefore)
+      if (yAfter !== null) {
+        this.scrollTop = compensateScrollTop(this.scrollTop, yBefore, yAfter, this.maxScrollTop())
+        return
+      }
+    }
+    this.scrollTop = clampOffsetLocal(this.scrollTop, this.maxScrollTop())
+  }
+
+  /**
+   * 把视口锚点所在章上报给会话做「裁剪保护」(修复卡 spec194-t200a-fix 阻断 2):
+   * 裁剪永不裁读者当前所在章。锚点章变化后若窗口仍超上限,会话会从章数多的一侧
+   * 回收裁剪并返回被裁的章;这里把它们从 chaptersMap 移除,并按与章节插入一致的
+   * 记账(锚点内容坐标差)重新定位,视口不跳。
+   */
+  private syncAnchorProtection(): void {
+    if (!this.session) return
+    const anchorBefore = this.deriveViewportAnchor()
+    const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
+    const trim = this.session.setAnchorChapter(anchorBefore ? anchorBefore.chapterIndex : null)
+    if (!trim || (trim.droppedStart.length === 0 && trim.droppedEnd.length === 0)) return
+    for (const idx of trim.droppedStart) this.chaptersMap.delete(idx)
+    for (const idx of trim.droppedEnd) this.chaptersMap.delete(idx)
+    this.syncOrder()
+    this.relayoutAll()
+    this.restoreAfterRelayout(anchorBefore, yBefore)
+    this.env?.requestFrame()
+  }
+
+  private handleHostResize(env: SceneEnv): void {
+    const anchorBefore = this.deriveViewportAnchor()
+    const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
+    this.laidW = env.width
+    this.laidH = env.height
+    this.relayoutAll()
+    this.restoreAfterRelayout(anchorBefore, yBefore)
+    this.syncAnchorProtection()
+    env.requestFrame()
+  }
+
+  private rebuildAtlas(env: SceneEnv): void {
+    const requests: Array<{ cluster: string; fontSize: number }> = []
+    for (const idx of this.orderCache) {
+      const cs = this.chaptersMap.get(idx)
+      if (!cs?.layout) continue
+      for (const line of cs.layout.lines) {
+        if (line.blank) continue
+        for (const cl of line.clusters) {
+          if (cl.text.trim() !== '') requests.push({ cluster: cl.text, fontSize: line.fontSize })
+          if (cl.pinyin) requests.push({ cluster: cl.pinyin.text, fontSize: cl.pinyin.fontSize })
+        }
+      }
+    }
+    const oldKey = this.entry?.key ?? null
+    this.build = this.atlas.build(requests, this.fonts, cssColor(this.theme.text))
+    this.entry = env.cache.putCanvas(this.build.key, this.build.canvas)
+    if (oldKey && oldKey !== this.build.key) env.cache.remove(oldKey)
+  }
+
+  // ---------- 内部:滚动行为 ----------
+
+  /** 相对滚动:被端点钳制时记录锚点的钳制前视口位置,供章节插入后复原(见 pendingClampRestore)。 */
+  private moveBy(deltaY: number): void {
+    if (deltaY !== 0) this.loadIntent = deltaY > 0 ? 'next' : 'prev'
+    const requested = this.scrollTop + deltaY
+    const clamped = clampOffsetLocal(requested, this.maxScrollTop())
+    if (clamped !== requested) {
+      const anchor = this.deriveViewportAnchor()
+      const y = anchor ? this.anchorContentY(anchor) : null
+      this.pendingClampRestore = anchor && y !== null ? { anchor, viewportY: y - this.scrollTop } : null
+    } else {
+      this.pendingClampRestore = null
+    }
+    this.scrollTop = clamped
+    this.afterScrollChanged()
+  }
+
+  private afterScrollChanged(): void {
+    this.maybeExpand()
+    this.syncAnchorProtection()
+    const started = this.triggerLoads()
+    if (!started) this.pendingClampRestore = null
+    this.env?.requestFrame()
+  }
+
+  private scrollToAnchorSync(anchor: ParagraphAnchor): void {
+    this.ensureAnchorWindow(anchor)
+    // 目标锚点接近窗口缘时先扩窗:否则窗口内容不足以把锚点顶到视口顶,定位会被
+    // maxScrollTop 钳制,锚点沉到视口中段(卡验收:扩窗后锚点仍在视口顶)。
+    this.expandForTargetAnchor(anchor)
+    const y = this.anchorContentY(anchor)
+    this.scrollTop = clampOffsetLocal(y ?? this.scrollTop, this.maxScrollTop())
+  }
+
+  /** 为目标锚点扩窗(与 maybeExpand 同一边缘判据);此时尚未滚动,无需位置补偿。 */
+  private expandForTargetAnchor(anchor: ParagraphAnchor): void {
+    const cs = this.chaptersMap.get(anchor.chapterIndex)
+    if (!cs?.layout) return
+    const count = cs.paragraphs.length
+    const edge = nearParagraphEdge(cs.window, anchor.paragraphIndex, count, PARAGRAPH_MARGIN)
+    if (!edge) return
+    const expanded = expandParagraphWindow(cs.window, count, edge, PARAGRAPH_STEP)
+    if (!expanded) return
+    cs.window = expanded
+    this.relayoutChapterLayout(cs)
+    this.computeGeometry()
+    this.rebuildAnchorGeoms()
+    if (this.env) this.rebuildAtlas(this.env)
+  }
+
+  private ensureAnchorWindow(anchor: ParagraphAnchor): void {
+    const cs = this.chaptersMap.get(anchor.chapterIndex)
+    if (!cs) return
+    const count = cs.paragraphs.length
+    const inWin = anchor.paragraphIndex >= cs.window.start && anchor.paragraphIndex < cs.window.end
+    if (inWin) return
+    cs.window = ensureParagraphVisible(cs.window, count, anchor.paragraphIndex)
+    this.relayoutChapterLayout(cs)
+    this.computeGeometry()
+    this.rebuildAnchorGeoms()
+    if (this.env) this.rebuildAtlas(this.env)
+  }
+
+  /** 视口锚点接近段落窗边缘(12 段内)时按 80 段步进扩窗,并保位。 */
+  private maybeExpand(): void {
+    const anchor = this.deriveViewportAnchor()
+    if (!anchor) return
+    const cs = this.chaptersMap.get(anchor.chapterIndex)
+    if (!cs?.layout) return
+    const count = cs.paragraphs.length
+    const edge = nearParagraphEdge(cs.window, anchor.paragraphIndex, count, PARAGRAPH_MARGIN)
+    if (!edge) return
+    const expanded = expandParagraphWindow(cs.window, count, edge, PARAGRAPH_STEP)
+    if (!expanded) return
+    const yBefore = this.anchorContentY(anchor)
+    cs.window = expanded
+    this.relayoutChapterLayout(cs)
+    this.computeGeometry()
+    this.rebuildAnchorGeoms()
+    if (this.env) this.rebuildAtlas(this.env)
+    if (yBefore !== null) {
+      const yAfter = this.anchorContentY(anchor)
+      if (yAfter !== null) {
+        this.scrollTop = compensateScrollTop(this.scrollTop, yBefore, yAfter, this.maxScrollTop())
+      }
+    }
+    this.env?.requestFrame()
+  }
+
+  private triggerLoads(): boolean {
+    if (!this.session) return false
+    const snap = this.session.snapshot()
+    const metrics = { scrollTop: this.scrollTop, viewportHeight: this.laidH, contentHeight: this.contentHeightValue }
+    // 方向触发互斥(修复卡 spec194-t200a-fix2):短章时两侧阈值同时成立,
+    // 双侧触发会与 trim 交替振荡死循环;只触发当前意图方向的一侧。
+    const branches = pickLoadBranches(
+      this.loadIntent,
+      snap.phase === 'idle' && snap.canAppend && this.session.shouldRequestNext(metrics),
+      snap.prependPhase === 'idle' && snap.canPrepend && this.session.shouldRequestPrevious(metrics),
+    )
+    let started = false
+    if (branches.next) {
+      const idx = this.session.requestNext()
+      if (idx !== null) {
+        this.trackLoad(idx, 'next')
+        started = true
+      }
+    }
+    if (branches.prev) {
+      const idx = this.session.requestPrevious()
+      if (idx !== null) {
+        this.trackLoad(idx, 'prev')
+        started = true
+      }
+    }
+    return started
+  }
+
+  private trackLoad(index: number, direction: 'next' | 'prev'): void {
+    const p: Promise<void> = (async () => {
+      try {
+        const ch = await this.options.loadChapter(index)
+        if (direction === 'next') {
+          if (ch && this.session && this.session.appendChapter(ch)) this.onChapterInserted()
+          else this.session?.failNext()
+        } else {
+          if (ch && this.session && this.session.prependChapter(ch)) this.onChapterInserted()
+          else this.session?.failPrevious()
+        }
+      } catch {
+        if (direction === 'next') this.session?.failNext()
+        else this.session?.failPrevious()
+      }
+    })()
+    this.inflight.add(p)
+    // p 内部已捕获全部异常(不会 reject),then 后即可安全移出 inflight。
+    void p.then(() => {
+      this.inflight.delete(p)
+    })
+  }
+
+  private onChapterInserted(): void {
+    if (!this.session) return
+    const anchorBefore = this.deriveViewportAnchor()
+    const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
+    const snap = this.session.snapshot()
+    const change = snap.lastChange
+    if (change?.trim) {
+      for (const idx of change.trim.droppedStart) this.chaptersMap.delete(idx)
+      for (const idx of change.trim.droppedEnd) this.chaptersMap.delete(idx)
+    }
+    this.syncOrder()
+    for (const ch of snap.chapters) {
+      if (!this.chaptersMap.has(ch.index)) this.initChapter(ch)
+    }
+    this.relayoutAll()
+    this.restoreAfterRelayout(anchorBefore, yBefore)
+    // 钳制 displacement 复原:本次插入若是被钳制的滚动触发的,把锚点放回钳制前的视口位置。
+    if (this.pendingClampRestore && this.chaptersMap.has(this.pendingClampRestore.anchor.chapterIndex)) {
+      const yRestore = this.anchorContentY(this.pendingClampRestore.anchor)
+      if (yRestore !== null) {
+        this.scrollTop = clampOffsetLocal(yRestore - this.pendingClampRestore.viewportY, this.maxScrollTop())
+      }
+    }
+    this.pendingClampRestore = null
+    this.syncAnchorProtection()
+    this.maybeExpand()
+    this.triggerLoads()
+    this.env?.requestFrame()
+  }
+}

@@ -1,0 +1,215 @@
+// #200a 阅读场景验收夹具:静态页 reader-smoke.html 加载本文件,暴露 window.__READER__ 测试接口。
+// 只承担 DOM/装配:建 host、开 renderer、把 E2E 的章节数据喂给 ReaderScene;
+// 所有阅读逻辑都在 ReaderScene 内(本文件不排版、不绘制文字)。
+
+import { createRenderer } from './index'
+import type { SharedRenderer } from './index'
+import { ReaderScene } from './reader-scene'
+import type { ReaderSceneOptions, ReaderSettings } from './reader-scene'
+import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-session'
+
+export interface ReaderOpenOptions {
+  order: number[]
+  startChapter: number
+  chapters: Array<{ index: number; title: string; text: string }>
+  anchor?: ParagraphAnchor | null
+  maxChapters?: number
+  maxChars?: number
+  pinyinMap?: Record<string, string> | null
+  settings?: Partial<ReaderSettings>
+}
+
+interface ReaderStateView {
+  renderer: string
+  ready: boolean
+  webgl2: boolean
+  status: string
+  chapterIndexes: number[]
+  start: number
+  end: number
+  anchor: ParagraphAnchor | null
+  anchorViewportY: number | null
+  scrollTop: number
+  viewportHeight: number
+  contentHeight: number
+  maxScrollTop: number
+  paragraphWindow: { start: number; end: number } | null
+  chapterGeometry: Array<{ index: number; title: string; titleTop: number; contentBottom: number }>
+  pinyinVisible: boolean
+}
+
+const hostNode = document.getElementById('reader-host')
+if (!hostNode) throw new Error('reader-smoke: 缺少 #reader-host')
+const host: HTMLElement = hostNode
+
+let scene: ReaderScene | null = null
+let renderer: SharedRenderer | null = null
+let openError: string | null = null
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => resolve())
+  })
+}
+
+function emptyState(rs: { webgl2: boolean; status: string } | null): ReaderStateView {
+  return {
+    renderer: rs?.webgl2 ? 'webgl2' : 'none',
+    ready: false,
+    webgl2: rs?.webgl2 ?? false,
+    status: rs?.status ?? 'idle',
+    chapterIndexes: [],
+    start: -1,
+    end: -1,
+    anchor: null,
+    anchorViewportY: null,
+    scrollTop: 0,
+    viewportHeight: 0,
+    contentHeight: 0,
+    maxScrollTop: 0,
+    paragraphWindow: null,
+    chapterGeometry: [],
+    pinyinVisible: false,
+  }
+}
+
+async function open(options: ReaderOpenOptions): Promise<void> {
+  // 重开前先彻底销毁旧实例(画布、纹理缓存、场景),保证宿主内永远只有一张画布。
+  if (renderer) {
+    renderer.destroy()
+    renderer = null
+    scene = null
+  }
+  host.innerHTML = ''
+  openError = null
+
+  const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
+  const initialChapter = chapterMap.get(options.startChapter) ?? null
+  const sceneOptions: ReaderSceneOptions = {
+    order: options.order,
+    startChapter: options.startChapter,
+    initialChapter,
+    loadChapter: (index: number) => Promise.resolve(chapterMap.get(index) ?? null),
+    maxChapters: options.maxChapters,
+    maxChars: options.maxChars,
+    anchor: options.anchor ?? null,
+    pinyinMap: options.pinyinMap ?? null,
+    settings: options.settings,
+  }
+  scene = new ReaderScene(sceneOptions)
+
+  let firstFrameResolve: () => void = () => {}
+  const firstFrame = new Promise<void>((resolve) => {
+    firstFrameResolve = resolve
+  })
+  renderer = createRenderer({
+    clearColor: [15, 18, 23, 255],
+    preserveDrawingBuffer: true,
+    onFirstFrame: () => firstFrameResolve(),
+  })
+  renderer.setScene(scene)
+  renderer.mount(host)
+  await Promise.race([firstFrame, new Promise((_, reject) => setTimeout(() => reject(new Error('首帧超时')), 15000))])
+  await nextFrame()
+  await nextFrame()
+}
+
+function state(): ReaderStateView {
+  const rs = renderer ? renderer.state() : null
+  if (!rs) return emptyState(null)
+  if (!rs.webgl2 || !scene) return emptyState(rs)
+  return { ...scene.statePublic(), webgl2: rs.webgl2, status: rs.status }
+}
+
+/** 全画布墨迹统计(整缓冲 readPixels,与文字场景同口径):非纸色像素计数。 */
+function inkStats(): { inkPixels: number; totalPixels: number } | null {
+  const gl = renderer ? renderer.getGL() : null
+  if (!gl || gl.isContextLost()) return null
+  const w = gl.drawingBufferWidth
+  const h = gl.drawingBufferHeight
+  if (!w || !h) return null
+  const buf = new Uint8Array(w * h * 4)
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf)
+  const paper = [247, 241, 227]
+  let ink = 0
+  for (let i = 0; i < buf.length; i += 4) {
+    const r = buf[i]
+    const g = buf[i + 1]
+    const b = buf[i + 2]
+    if (Math.abs(r - paper[0]) > 12 || Math.abs(g - paper[1]) > 12 || Math.abs(b - paper[2]) > 12) ink++
+  }
+  return { inkPixels: ink, totalPixels: w * h }
+}
+
+async function setSettings(partial: Partial<ReaderSettings>): Promise<void> {
+  if (!scene) return
+  scene.setSettings(partial)
+  await scene.flush()
+}
+
+async function setHostSize(width: number, height: number): Promise<void> {
+  host.style.width = `${width}px`
+  host.style.height = `${height}px`
+  const t0 = performance.now()
+  while (performance.now() - t0 < 5000) {
+    await nextFrame()
+    if (scene && scene.laidSizeMatches(width, height)) break
+  }
+  await nextFrame()
+  await nextFrame()
+}
+
+async function scrollBy(deltaY: number): Promise<void> {
+  if (!scene) return
+  scene.scrollBy(deltaY)
+  await scene.flush()
+}
+
+async function scrollToStart(): Promise<void> {
+  if (!scene) return
+  scene.scrollToStart()
+  await scene.flush()
+}
+
+async function scrollToEnd(): Promise<void> {
+  if (!scene) return
+  scene.scrollToEnd()
+  await scene.flush()
+}
+
+async function scrollToAnchor(anchor: ParagraphAnchor): Promise<void> {
+  if (!scene) return
+  scene.scrollToAnchor(anchor)
+  await scene.flush()
+}
+
+function destroy(): void {
+  if (renderer) {
+    renderer.destroy()
+    renderer = null
+  }
+  scene = null
+}
+
+const api = {
+  get openError() {
+    return openError
+  },
+  open,
+  state,
+  inkStats,
+  setSettings,
+  setHostSize,
+  scrollBy,
+  scrollToStart,
+  scrollToEnd,
+  scrollToAnchor,
+  destroy,
+}
+
+;(window as unknown as { __READER__: typeof api }).__READER__ = api
+
+// 页面级未捕获错误如实暴露给 E2E(不静默)。
+window.addEventListener('error', (e) => {
+  openError = e.message
+})

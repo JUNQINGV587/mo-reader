@@ -1046,6 +1046,64 @@
         "maxLongTaskMs": 162,
         "longTaskTotalMs": 307
       }
+    },
+    {
+      "name": "reader-scene-chapters",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 1117,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 1079,
+        "frameCount": 52,
+        "avgFrameMs": 20.53,
+        "p50FrameMs": 16.69999999999999,
+        "p95FrameMs": 33.40000000000009,
+        "longTaskCount": 1,
+        "maxLongTaskMs": 86,
+        "longTaskTotalMs": 86
+      }
+    },
+    {
+      "name": "reader-scene-core",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 1787,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 1767,
+        "frameCount": 77,
+        "avgFrameMs": 22.94,
+        "p50FrameMs": 16.69999999999999,
+        "p95FrameMs": 66.59999999999991,
+        "longTaskCount": 2,
+        "maxLongTaskMs": 113,
+        "longTaskTotalMs": 180
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

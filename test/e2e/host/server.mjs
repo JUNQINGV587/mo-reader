@@ -177,6 +177,9 @@ export async function startServer({ port = 0 } = {}) {
     // #198 控件画廊最小验收场景:独立 esbuild 入口产物 + 专用宿主测试页。
     ['/controls-smoke.html', join(HERE, 'controls-smoke.html')],
     ['/controls-smoke.js', join(REPO_ROOT, 'dist/client/controls-smoke.js')],
+    // #200a 阅读场景(ReaderScene)验收:独立 esbuild 入口产物 + 专用宿主测试页。
+    ['/reader-smoke.html', join(HERE, 'reader-smoke.html')],
+    ['/reader-smoke.js', join(REPO_ROOT, 'dist/client/reader-smoke.js')],
     ['/fonts/cjk-subset.otf', join(REPO_ROOT, 'test/fixtures/cjk-subset.otf')],
   ];
 
