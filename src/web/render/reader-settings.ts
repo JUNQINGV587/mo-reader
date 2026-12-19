@@ -1153,15 +1153,17 @@ export class ReaderSettingsPanel {
     // #201b3a: 错误条(retry/reload,内容最后一行)首次出现时滚进可见窗口——字体区加高后
     // 内容可能超出面板高度,错误条滚出可见裁剪区会被下方 rects 过滤删掉,语义树因此拿不到
     // retry 按钮。错误清除后还原出现前的滚动位置(顶部标题/关闭按钮回到可见窗口)。
-    // #201b3a-fix 新错误(首次出现或错误文本变化)按新展示处理:记录错误前滚动位置并
-    // 把错误条滚进可见窗口;同一错误展示期间不重复改写状态,清除后只还原同一次展示。
+    // #201b3a-fix2 scrollTopBeforeError 只在首次进入错误态时记录;展示期间错误文本变化只
+    // 更新 errorTextShown 并把错误条保持在可见窗口,清除后还原的必须是首次错误前位置。
     if (showError) {
-      if (!this.errorWasShown || this.errorTextShown !== this.error) {
+      if (!this.errorWasShown) {
         this.scrollTopBeforeError = this.scrollTop
-        if (this.maxScroll > 0) this.scrollTop = this.maxScroll
-        this.errorTextShown = this.error
+        this.errorWasShown = true
       }
-      this.errorWasShown = true
+      if (this.errorTextShown !== this.error) {
+        this.errorTextShown = this.error
+        if (this.maxScroll > 0) this.scrollTop = this.maxScroll
+      }
     } else if (this.errorWasShown) {
       this.scrollTop = this.clampScroll(this.scrollTopBeforeError)
       this.errorWasShown = false
