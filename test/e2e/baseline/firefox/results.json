@@ -1510,6 +1510,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "reader-settings-page-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 487,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 230,
+        "frameCount": 12,
+        "avgFrameMs": 18.87,
+        "p50FrameMs": 17.119999999999997,
+        "p95FrameMs": 33.25999999999999,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:58:59.747Z"

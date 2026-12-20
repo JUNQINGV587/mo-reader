@@ -220,6 +220,10 @@ export class ReaderShell implements RenderScene {
             titleSize: settings.titleSize,
             compressPunctuation: settings.compressPunctuation,
             kinsoku: settings.kinsoku,
+            // #201b5 页面字段:左右边距(核心 padding 的 left/right 分量)+ 阅读亮度。
+            // 边距变化走 setSettings 保锚重排;仅亮度变化时场景只重绘不跳锚。
+            padding: { left: settings.padding.left, right: settings.padding.right },
+            readerBrightness: settings.readerBrightness,
           })
           // #201b2 主题:themeToSceneTheme 把主题 id 解析成 RGBA(paper/text),
           // setReaderTheme 同锚重排并重建字形图集(与当前主题相同即 no-op)。

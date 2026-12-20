@@ -5149,6 +5149,330 @@ const CASES = [
       t.log('#201b4 reader-settings-typography-gpu 全步骤通过(11 断言组,未改旧用例/旧断言)');
     },
   },
+  {
+    name: 'reader-settings-page-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: { bookId: 'book-1', initialScope: 'global' },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      // 等 reader.layout 视图形状存在(含 #201b5 新字段)。
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.contentWidth === 'number';
+      }, null, { timeout: 15000 });
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      const waitNodeName = (id, name) =>
+        waitSettings(
+          ({ id, name }) => {
+            const sd = window.__SHELL__.semanticDom();
+            const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === id) : null;
+            return !!n && n.name === name;
+          },
+          { id, name },
+        );
+      const byIdOf = (ns) => Object.fromEntries(ns.map((n) => [n.id, n]));
+      const PAGE_IDS = [
+        'settings-page-title',
+        'settings-page-left-minus', 'settings-page-left-plus', 'settings-page-left-value',
+        'settings-page-right-minus', 'settings-page-right-plus', 'settings-page-right-value',
+        'settings-page-brightness-minus', 'settings-page-brightness-plus', 'settings-page-brightness-value',
+        'settings-reset-page',
+      ];
+      // 滚轮滚动面板:鼠标移到 dialog 中心,按方向 wheel 直到 ids 全部进入语义表。
+      const scrollPanel = async (direction, ids, maxTicks = 30) => {
+        const center = await shellNodeCenter(t, 'settings-dialog');
+        await t.page.mouse.move(center.x, center.y);
+        for (let i = 0; i < maxTicks; i++) {
+          const have = new Set((await nodes()).map((n) => n.id));
+          if (ids.every((id) => have.has(id))) return true;
+          await t.page.mouse.wheel(0, direction === 'down' ? 300 : -300);
+          await t.page.waitForTimeout(120);
+        }
+        const have = new Set((await nodes()).map((n) => n.id));
+        return ids.every((id) => have.has(id));
+      };
+      /** 连点步进按钮(每点一次等一帧落语义)。 */
+      const clickStepper = async (id, times) => {
+        for (let i = 0; i < times; i++) await shellClickNode(t, id);
+        await t.page.waitForTimeout(150);
+      };
+      /** 画布像素采样(CSS 坐标入参;y 翻转;preserveDrawingBuffer 保证可读)。 */
+      const samplePx = (pts) =>
+        t.page.evaluate((pts) => {
+          const c = document.querySelector('canvas');
+          const gl = c.getContext('webgl2');
+          if (!gl) return null;
+          const dpr = c.clientWidth > 0 ? c.width / c.clientWidth : 1;
+          const h = c.clientHeight;
+          return pts.map(([x, y]) => {
+            const buf = new Uint8Array(4);
+            gl.readPixels(Math.round(x * dpr), Math.round((h - y) * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            return [buf[0], buf[1], buf[2]];
+          });
+        }, pts);
+      /** 当前聚焦语义节点 id(无焦点 null)。 */
+      const focusedId = async () => {
+        const ns = await nodes();
+        const f = ns.find((n) => n.focused === 'true');
+        return f ? f.id : null;
+      };
+      const expCw = (hostWidth, left, right) => Math.max(120, Math.min(hostWidth - left - right, 760));
+
+      // 步骤 1:默认值 — padding 24/24、亮度 100、contentWidth = max(120, min(hostWidth-48, 760))。
+      const s1 = await st();
+      assert(s1.reader.layout.padding.left === 24 && s1.reader.layout.padding.right === 24,
+        `默认 padding 应 24/24(实际 ${JSON.stringify(s1.reader.layout.padding)})`);
+      assert(s1.reader.readerBrightness === 100, `默认亮度应 100(实际 ${s1.reader.readerBrightness})`);
+      assert(Math.abs(s1.reader.layout.contentWidth - expCw(s1.hostWidth, 24, 24)) <= 1,
+        `默认 contentWidth 应=hostWidth-48(封顶760)(实际 ${s1.reader.layout.contentWidth}, hostWidth ${s1.hostWidth})`);
+
+      // 步骤 2:窄视口 — contentWidth < 760 且 = hostWidth - 总边距;断言后恢复原尺寸。
+      const hostW = s1.hostWidth;
+      const hostH = s1.hostHeight;
+      await t.page.evaluate((h) => window.__SHELL__.setHostSize(400, h), hostH);
+      await t.page.waitForTimeout(300);
+      const s2 = await st();
+      assert(s2.hostWidth < 760, `窄视口 hostWidth 应 <760(实际 ${s2.hostWidth})`);
+      assert(s2.reader.layout.contentWidth < 760, `窄视口 contentWidth 应 <760(实际 ${s2.reader.layout.contentWidth})`);
+      assert(Math.abs(s2.reader.layout.contentWidth - expCw(s2.hostWidth, 24, 24)) <= 1,
+        `窄视口 contentWidth 应=hostWidth-48(实际 ${s2.reader.layout.contentWidth})`);
+      await t.page.evaluate(([w, h]) => window.__SHELL__.setHostSize(w, h), [hostW, hostH]);
+      await t.page.waitForTimeout(300);
+
+      // 步骤 3:显示 chrome → 开面板 → 滚到页面区 → 语义结构断言。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      assert(await scrollPanel('down', PAGE_IDS), '页面区应能滚进语义表');
+      const ns3 = byIdOf(await nodes());
+      assert(ns3['settings-page-title'].role === 'heading' && ns3['settings-page-title'].name === '页面',
+        `页面标题应为 heading「页面」(实际 ${ns3['settings-page-title'] && ns3['settings-page-title'].role}/${ns3['settings-page-title'] && ns3['settings-page-title'].name})`);
+      assert(ns3['settings-page-left-value'].role === 'status' && ns3['settings-page-left-value'].name === '左距 24',
+        `左距值应为 status「左距 24」(实际 ${ns3['settings-page-left-value'] && ns3['settings-page-left-value'].name})`);
+      assert(ns3['settings-page-right-value'].role === 'status' && ns3['settings-page-right-value'].name === '右距 24',
+        `右距值应为 status「右距 24」(实际 ${ns3['settings-page-right-value'] && ns3['settings-page-right-value'].name})`);
+      assert(ns3['settings-page-brightness-value'].role === 'status' && ns3['settings-page-brightness-value'].name === '亮度 100%',
+        `亮度值应为 status「亮度 100%」(实际 ${ns3['settings-page-brightness-value'] && ns3['settings-page-brightness-value'].name})`);
+      const dlg3 = ns3['settings-dialog'];
+      assert(dlg3, 'settings-dialog 应存在');
+      for (const id of ['settings-page-left-minus', 'settings-page-left-plus', 'settings-page-right-minus',
+        'settings-page-right-plus', 'settings-page-brightness-minus', 'settings-page-brightness-plus', 'settings-reset-page']) {
+        assert(ns3[id].role === 'button', `${id} 应为 button(实际 ${ns3[id] && ns3[id].role})`);
+        assert(ns3[id].height >= 44, `${id} 触控目标应 ≥44(实际 ${ns3[id] && ns3[id].height})`);
+        assert(ns3[id].left >= dlg3.left && ns3[id].top >= dlg3.top
+          && ns3[id].left + ns3[id].width <= dlg3.left + dlg3.width
+          && ns3[id].top + ns3[id].height <= dlg3.top + dlg3.height,
+        `${id} 应在 dialog 内`);
+      }
+      t.log('#201b5 步骤1-3:默认 padding/亮度/contentWidth + 窄视口 <760 + 页面区语义结构 OK');
+
+      // 步骤 4:左右边距步进 — plus→26;边界 48 禁增、8 禁减;单侧独立。
+      await clickStepper('settings-page-left-plus', 1);
+      await waitNodeName('settings-page-left-value', '左距 26');
+      let s4 = await st();
+      assert(s4.settings.padding.left === 26 && s4.settings.padding.right === 24,
+        `左距+2 后应 26/24(实际 ${s4.settings.padding.left}/${s4.settings.padding.right})`);
+      assert(s4.reader.layout.padding.left === 26, `阅读视图左距应同步 26(实际 ${s4.reader.layout.padding.left})`);
+      await clickStepper('settings-page-left-plus', 11); // 26→48
+      let ns4 = byIdOf(await nodes());
+      assert(ns4['settings-page-left-plus'].disabled === 'true', '左距 48 应禁用增大');
+      s4 = await st();
+      assert(s4.settings.padding.left === 48, `左距应钳到 48(实际 ${s4.settings.padding.left})`);
+      await clickStepper('settings-page-left-minus', 12); // 48→24
+      await waitNodeName('settings-page-left-value', '左距 24');
+      await clickStepper('settings-page-right-minus', 8); // 24→8
+      ns4 = byIdOf(await nodes());
+      assert(ns4['settings-page-right-minus'].disabled === 'true', '右距 8 应禁用减小');
+      s4 = await st();
+      assert(s4.settings.padding.right === 8 && s4.settings.padding.left === 24,
+        `右距应钳到 8 且左距不受影响(实际 ${s4.settings.padding.left}/${s4.settings.padding.right})`);
+      await clickStepper('settings-page-right-plus', 8); // 8→24
+      await waitNodeName('settings-page-right-value', '右距 24');
+      t.log('#201b5 步骤4:左右边距 ±2 步进 + 48/8 边界禁用 OK');
+
+      // 步骤 5:不对称边距 + 窄视口 contentWidth = hostWidth - 左 - 右。
+      await clickStepper('settings-page-left-plus', 2); // 24→28(总 52)
+      await t.page.evaluate((h) => window.__SHELL__.setHostSize(400, h), hostH);
+      await t.page.waitForTimeout(300);
+      const s5 = await st();
+      assert(s5.reader.layout.padding.left === 28 && s5.reader.layout.padding.right === 24,
+        `不对称边距应 28/24(实际 ${s5.reader.layout.padding.left}/${s5.reader.layout.padding.right})`);
+      assert(s5.reader.layout.contentWidth === expCw(s5.hostWidth, 28, 24),
+        `不对称边距 contentWidth 应=hostWidth-52(实际 ${s5.reader.layout.contentWidth}, hostWidth ${s5.hostWidth})`);
+      await t.page.evaluate(([w, h]) => window.__SHELL__.setHostSize(w, h), [hostW, hostH]);
+      await t.page.waitForTimeout(300);
+      await clickStepper('settings-page-left-minus', 2); // 28→24
+      await waitNodeName('settings-page-left-value', '左距 24');
+      t.log('#201b5 步骤5:不对称边距窄视口 contentWidth OK');
+
+      // 步骤 6:亮度步进 — 95 → 20 禁减 → 100 禁增。
+      assert(await scrollPanel('down', PAGE_IDS), '步骤6 页面区应滚进语义表');
+      await clickStepper('settings-page-brightness-minus', 1);
+      await waitNodeName('settings-page-brightness-value', '亮度 95%');
+      const s6 = await st();
+      assert(s6.settings.readerBrightness === 95 && s6.reader.readerBrightness === 95,
+        `亮度-5 后应 95(实际 settings ${s6.settings.readerBrightness}/reader ${s6.reader.readerBrightness})`);
+      await clickStepper('settings-page-brightness-minus', 15); // 95→20
+      let ns6 = byIdOf(await nodes());
+      assert(ns6['settings-page-brightness-minus'].disabled === 'true', '亮度 20 应禁用减小');
+      await clickStepper('settings-page-brightness-plus', 16); // 20→100
+      ns6 = byIdOf(await nodes());
+      assert(ns6['settings-page-brightness-plus'].disabled === 'true', '亮度 100 应禁用增大');
+      t.log('#201b5 步骤6:亮度 ±5 步进 + 20/100 边界禁用 OK');
+
+      // 步骤 7:像素 — 亮度 100 vs 60:阅读区显著变暗,面板像素不变(只压暗阅读区)。
+      const dlgPt = await shellNodeCenter(t, 'settings-dialog');
+      const READ_PT = [350, 650];
+      const px100 = await samplePx([READ_PT, [dlgPt.x, dlgPt.y]]);
+      assert(px100 !== null, '画布应可 readPixels(preserveDrawingBuffer)');
+      await clickStepper('settings-page-brightness-minus', 8); // 100→60
+      await waitNodeName('settings-page-brightness-value', '亮度 60%');
+      await t.page.waitForTimeout(400);
+      const px60 = await samplePx([READ_PT, [dlgPt.x, dlgPt.y]]);
+      const dRead = Math.abs(px100[0][0] - px60[0][0]) + Math.abs(px100[0][1] - px60[0][1]) + Math.abs(px100[0][2] - px60[0][2]);
+      const dPanel = Math.abs(px100[1][0] - px60[1][0]) + Math.abs(px100[1][1] - px60[1][1]) + Math.abs(px100[1][2] - px60[1][2]);
+      assert(dRead >= 25, `阅读区像素应随亮度 100→60 变暗(实际 Δ=${dRead})`);
+      assert(dPanel < 6, `面板像素不应被压暗(实际 Δ=${dPanel})`);
+      t.log('#201b5 步骤7:阅读区变暗/面板不压暗像素断言 OK');
+
+      // 步骤 8:持久化 — 左 30 + 亮度 80,关闭重开保留。
+      await scrollPanel('down', PAGE_IDS);
+      await clickStepper('settings-page-left-plus', 3); // 24→30
+      await clickStepper('settings-page-brightness-plus', 4); // 60→80
+      await waitSettled();
+      assert(await scrollPanel('up', ['settings-close']), '步骤8 关闭前应滚回顶部');
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await openPanel();
+      assert(await scrollPanel('down', PAGE_IDS), '重开后页面区应可滚到');
+      const s8 = await st();
+      assert(s8.settings.padding.left === 30 && s8.reader.layout.padding.left === 30,
+        `重开应保留左距 30(实际 ${s8.settings.padding.left})`);
+      assert(s8.settings.readerBrightness === 80 && s8.reader.readerBrightness === 80,
+        `重开应保留亮度 80(实际 ${s8.settings.readerBrightness})`);
+      t.log('#201b5 步骤8:关闭重开持久化 OK');
+
+      // 步骤 9:重载保留(localStorage)。
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await t.page.waitForFunction('window.__SHELL__ && typeof window.__SHELL__.open === "function"', null, { timeout: 15000 });
+      await shellOpen(t, opts);
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.contentWidth === 'number';
+      }, null, { timeout: 15000 });
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      const s9 = await st();
+      assert(s9.settings.padding.left === 30 && s9.reader.readerBrightness === 80,
+        `重载应保留页面设置(实际左距 ${s9.settings.padding.left}, 亮度 ${s9.reader.readerBrightness})`);
+      t.log('#201b5 步骤9:重载持久化 OK');
+
+      // 步骤 10:本书作用域覆盖 + 恢复全局。亮度为仅全局设置(core BOOK_OVERRIDE_FIELDS
+      // 不含 readerBrightness):本书作用域亮度 ± 按钮应禁用(disabled='true'),值保持全局 80;
+      // 左距属 padding,可本书覆盖。
+      await shellClickNode(t, 'settings-scope-book'); // 作用域页签在面板顶部,先在顶部点击
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false && s.saving === false;
+      });
+      assert(await scrollPanel('down', PAGE_IDS), '本书覆盖步进前页面区应可滚到');
+      const ns10 = byIdOf(await nodes());
+      assert(ns10['settings-page-brightness-minus'] && ns10['settings-page-brightness-minus'].disabled === 'true',
+        '本书作用域亮度减小应禁用(仅全局)');
+      assert(ns10['settings-page-brightness-plus'] && ns10['settings-page-brightness-plus'].disabled === 'true',
+        '本书作用域亮度增大应禁用(仅全局)');
+      await clickStepper('settings-page-left-plus', 1); // 30→32(本书覆盖)
+      await waitSettled();
+      let s10 = await st();
+      assert(s10.settings.bookOverridden === true,
+        `本书覆盖应置 bookOverridden(实际 ${s10.settings.bookOverridden})`);
+      assert(s10.reader.layout.padding.left === 32,
+        `本书覆盖左距应生效(实际左距 ${s10.reader.layout.padding.left})`);
+      assert(s10.reader.readerBrightness === 80 && s10.settings.readerBrightness === 80,
+        `亮度仅全局,本书覆盖不应变(实际 reader ${s10.reader.readerBrightness}, settings ${s10.settings.readerBrightness})`);
+      assert(await scrollPanel('up', ['settings-restore-global']), '恢复全局前应滚回顶部');
+      await shellClickNode(t, 'settings-restore-global');
+      await waitSettled();
+      s10 = await st();
+      assert(s10.settings.bookOverridden === false,
+        `恢复全局应清 bookOverridden(实际 ${s10.settings.bookOverridden})`);
+      assert(s10.settings.padding.left === 30 && s10.settings.readerBrightness === 80,
+        `恢复全局应回全局值(实际左距 ${s10.settings.padding.left}, 亮度 ${s10.settings.readerBrightness})`);
+      assert(s10.reader.readerBrightness === 80 && s10.reader.layout.padding.left === 30,
+        `恢复全局后阅读视图应同步(实际左距 ${s10.reader.layout.padding.left}, 亮度 ${s10.reader.readerBrightness})`);
+      // 切回全局作用域:步骤 11/12 按原全局作用域假设运行(步骤 12 的亮度 ±5 需可用)。
+      assert(await scrollPanel('up', ['settings-scope-global']), '切回全局作用域前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false && s.saving === false;
+      });
+      t.log('#201b5 步骤10:本书作用域覆盖/恢复全局 + 亮度仅全局禁用 OK');
+
+      // 步骤 11:键盘 — Tab 聚焦/Enter+Space 激活/Escape 关/焦点回设置按钮。
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      let focused = null;
+      for (let i = 0; i < 80; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(60);
+        focused = await focusedId();
+        if (focused === 'settings-page-left-plus') break;
+      }
+      assert(focused === 'settings-page-left-plus', `Tab 应能聚焦左距增大(实际 ${focused})`);
+      const before11 = (await st()).settings.padding.left;
+      await t.page.keyboard.press('Enter');
+      await t.page.waitForTimeout(150);
+      await t.page.keyboard.press(' ');
+      await t.page.waitForTimeout(150);
+      const s11 = await st();
+      assert(s11.settings.padding.left === before11 + 4,
+        `Enter/Space 应各加左距 2(实际 ${before11}→${s11.settings.padding.left})`);
+      await t.page.keyboard.press('Escape');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await t.page.waitForTimeout(200);
+      const nsF = byIdOf(await nodes());
+      assert(nsF['shell-settings'] && nsF['shell-settings'].focused === 'true', '关闭后焦点应回设置按钮');
+      t.log('#201b5 步骤11:Tab/Enter/Space/Escape + 焦点回设置按钮 OK');
+
+      // 步骤 12:截图 — 页面区可见 + 亮度 60(阅读区压暗、面板不压暗)。
+      await openPanel();
+      assert(await scrollPanel('down', PAGE_IDS), '截图前页面区应可滚到');
+      await clickStepper('settings-page-brightness-minus', 4); // 80→60
+      await waitNodeName('settings-page-brightness-value', '亮度 60%');
+      await t.page.waitForTimeout(400);
+      await t.shot('reader-settings-page-gpu');
+      t.log('#201b5 reader-settings-page-gpu 全步骤通过(12 断言组,未改旧用例/旧断言)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

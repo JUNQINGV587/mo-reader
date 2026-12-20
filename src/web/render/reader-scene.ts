@@ -50,6 +50,31 @@ function clampOffsetLocal(offset: number, max: number): number {
   return Math.min(Math.max(0, offset), max)
 }
 
+/**
+ * #201b5 版心宽(纯函数):视口宽减去左右页边距,钳到 120..760。
+ * 默认边距(24/24)下与旧固定 48 总边距完全一致(零回归);单测直接调用。
+ */
+export function contentWidthFor(laidW: number, padding: { left: number; right: number }): number {
+  return Math.max(120, Math.min(laidW - padding.left - padding.right, 760))
+}
+
+/** #201b5 边距取值:左右各钳到 8..48 整数;非有限值回退 fallback。 */
+export function normalizeScenePadding(
+  value: { left?: number; right?: number } | null | undefined,
+  fallback: { left: number; right: number },
+): { left: number; right: number } {
+  const clamp = (raw: unknown, fb: number): number =>
+    typeof raw === 'number' && Number.isFinite(raw) ? Math.min(48, Math.max(8, Math.round(raw))) : fb
+  return { left: clamp(value?.left, fallback.left), right: clamp(value?.right, fallback.right) }
+}
+
+/** #201b5 亮度取值:钳到 20..100 整数;非有限值回退 fallback。 */
+export function normalizeReaderBrightness(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(100, Math.max(20, Math.round(value)))
+    : fallback
+}
+
 /** 锚点映射用的轻量几何(视口坐标无关,全部是内容坐标;由 ReaderScene 从排版结果重建)。 */
 export interface AnchorLineGeom {
   top: number
@@ -175,6 +200,13 @@ export interface ReaderSettings {
   pinyinFontSizeRatio: number
   /** #201b3a 字型模式(sans=黑体/serif=宋体);宿主 onApply 透传核心设置的 fontMode。 */
   fontMode?: ReaderFontMode
+  /**
+   * #201b5 页面边距:左右各 8..48 px(默认 24/24),与版心限宽 760 共同决定正文宽。
+   * 与核心 ReaderSettings.padding 的 left/right 分量同口径(上下分量与本场景无关)。
+   */
+  padding?: { left: number; right: number }
+  /** #201b5 阅读亮度(20..100,默认 100);<100 时在阅读区叠半透明黑遮罩压暗正文。 */
+  readerBrightness?: number
 }
 
 export interface ReaderSceneOptions {
@@ -244,7 +276,13 @@ export interface ReaderSceneStateView {
     kinsoku: boolean
     titleVisible: boolean
     firstChapterLines: number
+    /** #201b5 当前生效的左右页边距副本(8..48 整数)。 */
+    padding: { left: number; right: number }
+    /** #201b5 当前版心宽(contentWidthFor 结果;窄视口/小边距时 < 760)。 */
+    contentWidth: number
   }
+  /** #201b5 当前阅读亮度(20..100 整数;100 = 不压暗)。 */
+  readerBrightness: number
   /** #200b2 当前净化后的九宫格副本(与传入数组无引用共享)。 */
   tapZones: number[]
   /**
@@ -310,6 +348,10 @@ interface LoadRowRuntime {
   settingsKey: string
 }
 
+/** #201b5 页面字段默认值(必需常量;ReaderSettings 里这两个字段是可选的,传参/断言时用它们)。 */
+const DEFAULT_SCENE_PADDING: { left: number; right: number } = { left: 24, right: 24 }
+const DEFAULT_READER_BRIGHTNESS = 100
+
 const DEFAULT_SETTINGS: ReaderSettings = {
   fontSize: 22,
   lineHeight: 34,
@@ -325,6 +367,9 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   showPinyin: false,
   pinyinMap: null,
   pinyinFontSizeRatio: 0.42,
+  // #201b5 页面默认值:左右边距 24(旧布局固定总边距 48 的左右各半),亮度 100(不压暗)。
+  padding: { ...DEFAULT_SCENE_PADDING },
+  readerBrightness: DEFAULT_READER_BRIGHTNESS,
 }
 const DEFAULT_THEME = { paper: [247, 241, 227, 255] as RGBA, text: [42, 36, 30, 255] as RGBA }
 
@@ -429,6 +474,13 @@ export class ReaderScene implements RenderScene {
     this.options = options
     this.settings = { ...DEFAULT_SETTINGS, ...(options.settings ?? {}) }
     if (options.pinyinMap && !this.settings.pinyinMap) this.settings.pinyinMap = options.pinyinMap
+    // #201b5 页面字段净化:padding/readerBrightness 缺省取默认,越界钳到合法区间。
+    const hostSettings = options.settings ?? {}
+    this.settings.padding = normalizeScenePadding(hostSettings.padding, DEFAULT_SCENE_PADDING)
+    this.settings.readerBrightness = normalizeReaderBrightness(
+      hostSettings.readerBrightness,
+      DEFAULT_READER_BRIGHTNESS,
+    )
     // #201b3a 初始字型:宿主可经 settings.fontMode 指定 serif(缺省黑体)。
     this.fonts.setBaseStack(this.settings.fontMode === 'serif' ? SERIF_FONT_STACK : SYSTEM_FONT_STACK)
     this.theme = options.theme ?? DEFAULT_THEME
@@ -498,7 +550,10 @@ export class ReaderScene implements RenderScene {
     }
     this.stepInertiaFrame(dtMs)
     env.draw.rect(0, 0, env.width, env.height, this.theme.paper)
-    if (!this.ready || !this.entry || !this.build) return
+    if (!this.ready || !this.entry || !this.build) {
+      this.drawBrightnessOverlay(env)
+      return
+    }
     const tex = env.cache.ensureTexture(this.entry)
     if (!tex) return
     const glyphs = this.build.glyphs
@@ -531,6 +586,18 @@ export class ReaderScene implements RenderScene {
       })
       if (verts.length) env.draw.texturedBatch(tex, verts)
     }
+    // #201b5 阅读亮度:正文/加载行之后叠压暗遮罩(壳层 chrome/设置面板在其后绘制,不受影响)。
+    this.drawBrightnessOverlay(env)
+  }
+
+  /**
+   * #201b5 亮度遮罩:brightness<100 时全屏叠黑色半透明矩形,alpha=(100−brightness)/100;
+   * =100 时不画(默认零开销)。只画在阅读场景内,壳层条/面板在场景之后绘制不受压暗。
+   */
+  private drawBrightnessOverlay(env: SceneEnv): void {
+    const brightness = this.settings.readerBrightness
+    if (typeof brightness !== 'number' || !Number.isFinite(brightness) || brightness >= 100) return
+    env.draw.rect(0, 0, env.width, env.height, [0, 0, 0, 255], (100 - brightness) / 100)
   }
 
   onInput(ev: RenderInputEvent): void {
@@ -717,7 +784,32 @@ export class ReaderScene implements RenderScene {
   // ---------- 对外动作(夹具调用;resolve 由夹具负责等加载与绘制) ----------
 
   setSettings(partial: Partial<ReaderSettings>): void {
-    this.settings = { ...this.settings, ...partial }
+    const before = this.settings
+    const next = { ...before, ...partial }
+    // #201b5 页面字段净化:传入值越界钳制;缺省分量保持当前值(不回落默认)。
+    next.padding = normalizeScenePadding(next.padding, before.padding ?? DEFAULT_SCENE_PADDING)
+    next.readerBrightness = normalizeReaderBrightness(next.readerBrightness, DEFAULT_READER_BRIGHTNESS)
+    this.settings = next
+    // #201b5-fix:快路径只在「没有任何字段变化、或仅 readerBrightness 变化」时生效——亮度是纯
+    // 覆盖层字段,不影响布局;其它任何字段(fontSize/lineSpacing/paragraphSpacing/letterSpacing/
+    // indent/align/titleMode/titleSize/compressPunctuation/kinsoku/padding 等)变化都必须走保锚
+    // 重排,否则 contentHeight/锚点/reader.layout 不更新(旧实现只比 padding,字号/字距等变化被
+    // 错误跳过重排,reader-scene-core、reader-settings-layout、typography-gpu 因此失败)。
+    const paddingChanged =
+      next.padding.left !== before.padding?.left || next.padding.right !== before.padding?.right
+    let layoutFieldChanged = false
+    for (const key of Object.keys(next) as Array<keyof ReaderSettings>) {
+      if (key === 'padding' || key === 'readerBrightness') continue
+      if (!Object.is(next[key], before[key])) {
+        layoutFieldChanged = true
+        break
+      }
+    }
+    if (!paddingChanged && !layoutFieldChanged) {
+      // 仅亮度(或无字段)变化:只请求重绘,不保锚重排——内容/锚点不动。
+      this.env?.requestFrame()
+      return
+    }
     const anchorBefore = this.deriveViewportAnchor()
     const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
     this.relayoutAll()
@@ -1070,7 +1162,11 @@ export class ReaderScene implements RenderScene {
         kinsoku: this.settings.kinsoku,
         titleVisible: firstLayout ? firstLayout.lines.some((ln) => ln.paragraphIndex === -1) : false,
         firstChapterLines: firstLayout ? firstLayout.lines.length : 0,
+        // #201b5 页面视图:边距副本 + 当前版心宽(窄视口时 <760,供 E2E/单测断言)。
+        padding: { ...(this.settings.padding ?? DEFAULT_SCENE_PADDING) },
+        contentWidth: this.contentWidth(),
       },
+      readerBrightness: this.settings.readerBrightness ?? DEFAULT_READER_BRIGHTNESS,
       loadRows: this.ready ? this.loadRowViews() : [],
     }
   }
@@ -1104,7 +1200,7 @@ export class ReaderScene implements RenderScene {
   // ---------- 内部:布局与几何 ----------
 
   private contentWidth(): number {
-    return Math.max(120, Math.min(this.laidW - 48, 760))
+    return contentWidthFor(this.laidW, this.settings.padding ?? DEFAULT_SCENE_PADDING)
   }
 
   private originX(): number {

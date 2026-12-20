@@ -66,6 +66,10 @@ export interface ReaderSettingsView {
   compressPunctuation: boolean
   /** #201b4 避头尾。 */
   kinsoku: boolean
+  /** #201b5 页面边距(左右各 8..48,默认 24/24;上下分量不在本面板)。 */
+  padding: { left: number; right: number }
+  /** #201b5 阅读亮度(20..100,默认 100)。 */
+  readerBrightness: number
   /** #201b2 当前选中主题 id(内置 light/sepia/dark 或自定义主题 id)。 */
   theme: string
   /** #201b3a 当前字型模式(sans=黑体/serif=宋体)。 */
@@ -201,6 +205,14 @@ const FOCUS_ORDER: readonly string[] = [
   'settings-align-justify',
   'settings-compress-punctuation',
   'settings-kinsoku',
+  // #201b5 页面区(更多排版之下):左距/右距/亮度步进 + 恢复页面默认(标题行不可聚焦)。
+  'settings-page-left-minus',
+  'settings-page-left-plus',
+  'settings-page-right-minus',
+  'settings-page-right-plus',
+  'settings-page-brightness-minus',
+  'settings-page-brightness-plus',
+  'settings-reset-page',
   'settings-retry',
   'settings-reload',
 ]
@@ -499,6 +511,9 @@ export class ReaderSettingsPanel {
       align: this.settings.align,
       compressPunctuation: this.settings.compressPunctuation,
       kinsoku: this.settings.kinsoku,
+      // #201b5 页面字段(视图只露 left/right,核心 padding 的 top/bottom 不进面板)。
+      padding: { left: this.settings.padding.left, right: this.settings.padding.right },
+      readerBrightness: this.settings.readerBrightness,
       theme: this.settings.theme,
       fontMode: this.settings.fontMode,
       fontId: this.settings.fontId,
@@ -926,6 +941,18 @@ export class ReaderSettingsPanel {
     this.enqueue(() => this.runReset(epoch, 'layout'))
   }
 
+  /** #201b5 恢复页面默认:resetGroup(当前作用域,'page') 后加载应用(只重置 page 组,不动 layout)。 */
+  private resetPage(): void {
+    this.saveGeneration++
+    this.saveQueued = false
+    this.saving = false // 作废在飞/排队保存后, saving 复位(与 resetLayout 同口径)。
+    this.cancelFontUpload() // 重置作废在飞字体上传并复位 busy。
+    this.loading = true
+    const epoch = this.epoch
+    this.deps.onStateChange()
+    this.enqueue(() => this.runReset(epoch, 'page'))
+  }
+
   /** 恢复全局(仅本书作用域):resetBook 后加载应用,回到跟随全局。 */
   private restoreBook(): void {
     if (!this.bookId || this.scope !== 'book') return
@@ -939,10 +966,15 @@ export class ReaderSettingsPanel {
     this.enqueue(() => this.runReset(epoch, 'book'))
   }
 
-  private async runReset(epoch: number, kind: 'layout' | 'book'): Promise<void> {
+  private async runReset(epoch: number, kind: 'layout' | 'page' | 'book'): Promise<void> {
     if (epoch !== this.epoch) return
     try {
-      const result = kind === 'book' ? await this.store.resetBook() : await this.store.resetGroup(this.scope, 'layout')
+      const result =
+        kind === 'book'
+          ? await this.store.resetBook()
+          : kind === 'page'
+            ? await this.store.resetGroup(this.scope, 'page')
+            : await this.store.resetGroup(this.scope, 'layout')
       if (epoch !== this.epoch) return
       this.settings = result.settings
       this.baseline = result.settings
@@ -1022,7 +1054,27 @@ export class ReaderSettingsPanel {
     this.mutate({ titleSize: clampNum(this.settings.titleSize + delta, 0, 8) })
   }
 
+  /** #201b5 左右边距步进:±2,两侧各 clamp 8..48(同动;单侧到界时另一侧仍动)。 */
+  /** #201b5 左/右边距步进:单侧 ±2,clamp 8..48(另一侧不动)。 */
+  private stepPagePadding(side: 'left' | 'right', delta: number): void {
+    const p = this.settings.padding
+    this.mutate({ padding: { ...p, [side]: clampNum(p[side] + delta, 8, 48) } })
+  }
+
+  /** #201b5 阅读亮度步进:±5,clamp 20..100。 */
+  private stepReaderBrightness(delta: number): void {
+    this.mutate({ readerBrightness: clampNum(this.settings.readerBrightness + delta, 20, 100) })
+  }
+
+  /** #201b5 亮度值标签:本书作用域追加「仅全局」提示(绘制与语义节点共用)。 */
+  private brightnessLabel(): string {
+    return `亮度 ${this.settings.readerBrightness}%${this.scope === 'book' ? ' · 仅全局' : ''}`
+  }
+
   private activateId(id: string): void {
+    // #201b5 禁用控件不响应激活(鼠标点击/键盘 Enter/Space 共用此入口)。
+    // 既有禁用项本就靠 clamp/switch guard 空转,此处统一收紧,不改变原有行为。
+    if (this.isDisabled(id)) return
     switch (id) {
       case 'settings-close':
         this.close()
@@ -1116,6 +1168,28 @@ export class ReaderSettingsPanel {
       case 'settings-kinsoku':
         this.mutate({ kinsoku: !this.settings.kinsoku })
         return
+      // #201b5 页面区:左距/右距各 ±2(8..48,单侧)、亮度 ±5(20..100)、恢复页面默认。
+      case 'settings-page-left-minus':
+        this.stepPagePadding('left', -2)
+        return
+      case 'settings-page-left-plus':
+        this.stepPagePadding('left', 2)
+        return
+      case 'settings-page-right-minus':
+        this.stepPagePadding('right', -2)
+        return
+      case 'settings-page-right-plus':
+        this.stepPagePadding('right', 2)
+        return
+      case 'settings-page-brightness-minus':
+        this.stepReaderBrightness(-5)
+        return
+      case 'settings-page-brightness-plus':
+        this.stepReaderBrightness(5)
+        return
+      case 'settings-reset-page':
+        this.resetPage()
+        return
       default:
         break
     }
@@ -1175,6 +1249,21 @@ export class ReaderSettingsPanel {
         return this.settings.titleSize <= 0
       case 'settings-title-size-plus':
         return this.settings.titleSize >= 8
+      // #201b5 页面区:左/右各自到边界才禁用;亮度 20..100。
+      // 亮度为仅全局设置(BOOK_OVERRIDE_FIELDS 不含 readerBrightness):
+      // 本书作用域直接禁用加减(activateId 守卫兜底,见上)。
+      case 'settings-page-left-minus':
+        return this.settings.padding.left <= 8
+      case 'settings-page-left-plus':
+        return this.settings.padding.left >= 48
+      case 'settings-page-right-minus':
+        return this.settings.padding.right <= 8
+      case 'settings-page-right-plus':
+        return this.settings.padding.right >= 48
+      case 'settings-page-brightness-minus':
+        return this.scope === 'book' || this.settings.readerBrightness <= 20
+      case 'settings-page-brightness-plus':
+        return this.scope === 'book' || this.settings.readerBrightness >= 100
       case 'settings-font-upload':
         // #201b3b 上传进行中禁用(等待文件选择器不置 busy,不在此禁用)。
         return this.fontUploading
@@ -1408,6 +1497,8 @@ export class ReaderSettingsPanel {
     rowHeights.push(ROW_H)
     rowHeights.push(themeRows * ROW_H + (themeRows - 1) * GAP)
     // #201b4 更多排版区:标题行 + 字距 + 标题位置 + 标题字号 + 对齐/开关(共 5 行)。
+    rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
+    // #201b5 页面区:标题行 + 左距 + 右距 + 阅读亮度 + 恢复页面默认(共 5 行)。
     rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
     if (showError) rowHeights.push(ERR_H)
     const contentH = rowHeights.reduce((a, b) => a + b, 0) + GAP * rowHeights.length
@@ -1703,6 +1794,34 @@ export class ReaderSettingsPanel {
       y += ROW_H + GAP
     }
 
+    // ---- #201b5 页面区(更多排版之下、错误条之上;旧控件几何/可见性不变) ----
+    {
+      const top = sy(y)
+      const titleRect = { x: cx, y: top, width: cw, height: ROW_H }
+      if (text) {
+        text.drawText(env, '页面', titleRect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'left' })
+      }
+      this.rects.set('settings-page-title', titleRect)
+      y += ROW_H + GAP
+    }
+    // 左距/右距步进:各 ±2,clamp 8..48(单侧动)。
+    y = this.drawStepperRow(env, text, 'settings-page-left-', `左距 ${this.settings.padding.left}`, y, cx, cw, sy, t)
+    y = this.drawStepperRow(env, text, 'settings-page-right-', `右距 ${this.settings.padding.right}`, y, cx, cw, sy, t)
+    // 阅读亮度步进:±5,clamp 20..100。
+    // 亮度仅全局:本书作用域按钮禁用置灰(dim),值标签带「仅全局」提示。
+    y = this.drawStepperRow(env, text, 'settings-page-brightness-', this.brightnessLabel(), y, cx, cw, sy, t, this.scope === 'book')
+    // 恢复页面默认(resetGroup 'page';与「恢复本节默认」同款整行按钮)。
+    {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      this.drawRectBg(env, 'settings-reset-page', rect, t)
+      if (text) {
+        text.drawText(env, '恢复页面默认', rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'center' })
+      }
+      this.rects.set('settings-reset-page', rect)
+      y += ROW_H + GAP
+    }
+
     // ---- 错误条 ----
     if (showError) {
       const top = sy(y)
@@ -1769,6 +1888,7 @@ export class ReaderSettingsPanel {
     cw: number,
     sy: (contentY: number) => number,
     t: UiTokens,
+    dim = false,
   ): number {
     const top = sy(yContent)
     const minusRect = { x: cx, y: top, width: BTN, height: ROW_H }
@@ -1776,14 +1896,15 @@ export class ReaderSettingsPanel {
     const valueRect = { x: minusRect.x + BTN + GAP, y: top, width: Math.max(0, cw - BTN * 2 - GAP * 2), height: ROW_H }
     this.drawRectBg(env, `${idPrefix}minus`, minusRect, t)
     this.drawRectBg(env, `${idPrefix}plus`, plusRect, t)
-    // 图标:减号一条线;加号两条线。
+    // 图标:减号一条线;加号两条线。dim(如本书作用域的仅全局亮度)置灰绘制。
+    const iconColor = rgba(dim ? t.ink3 : t.ink2)
     const mcy = minusRect.y + ROW_H / 2
     const mcx = minusRect.x + BTN / 2
-    env.draw.line(mcx - 8, mcy, mcx + 8, mcy, 2, rgba(t.ink2))
+    env.draw.line(mcx - 8, mcy, mcx + 8, mcy, 2, iconColor)
     const pcx = plusRect.x + BTN / 2
     const pcy = plusRect.y + ROW_H / 2
-    env.draw.line(pcx - 8, pcy, pcx + 8, pcy, 2, rgba(t.ink2))
-    env.draw.line(pcx, pcy - 8, pcx, pcy + 8, 2, rgba(t.ink2))
+    env.draw.line(pcx - 8, pcy, pcx + 8, pcy, 2, iconColor)
+    env.draw.line(pcx, pcy - 8, pcx, pcy + 8, 2, iconColor)
     if (text) {
       text.drawText(env, valueLabel, valueRect.x + valueRect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink), { align: 'center', maxWidth: valueRect.width })
     }
@@ -2053,6 +2174,54 @@ export class ReaderSettingsPanel {
       bounds: r('settings-kinsoku'),
       states: { ...st('settings-kinsoku'), checked: this.settings.kinsoku },
     })
+    // #201b5 页面区:标题 + 左距 + 右距 + 阅读亮度 + 恢复页面默认。
+    add({ id: 'settings-page-title', role: 'heading', name: '页面', bounds: r('settings-page-title') })
+    add({ id: 'settings-page-left-value', role: 'status', name: `左距 ${this.settings.padding.left}`, bounds: r('settings-page-left-value') })
+    add({
+      id: 'settings-page-left-minus',
+      role: 'button',
+      name: '左距减小',
+      bounds: r('settings-page-left-minus'),
+      states: { ...st('settings-page-left-minus'), disabled: this.isDisabled('settings-page-left-minus') },
+    })
+    add({
+      id: 'settings-page-left-plus',
+      role: 'button',
+      name: '左距增大',
+      bounds: r('settings-page-left-plus'),
+      states: { ...st('settings-page-left-plus'), disabled: this.isDisabled('settings-page-left-plus') },
+    })
+    add({ id: 'settings-page-right-value', role: 'status', name: `右距 ${this.settings.padding.right}`, bounds: r('settings-page-right-value') })
+    add({
+      id: 'settings-page-right-minus',
+      role: 'button',
+      name: '右距减小',
+      bounds: r('settings-page-right-minus'),
+      states: { ...st('settings-page-right-minus'), disabled: this.isDisabled('settings-page-right-minus') },
+    })
+    add({
+      id: 'settings-page-right-plus',
+      role: 'button',
+      name: '右距增大',
+      bounds: r('settings-page-right-plus'),
+      states: { ...st('settings-page-right-plus'), disabled: this.isDisabled('settings-page-right-plus') },
+    })
+    add({ id: 'settings-page-brightness-value', role: 'status', name: this.brightnessLabel(), bounds: r('settings-page-brightness-value') })
+    add({
+      id: 'settings-page-brightness-minus',
+      role: 'button',
+      name: '亮度减小',
+      bounds: r('settings-page-brightness-minus'),
+      states: { ...st('settings-page-brightness-minus'), disabled: this.isDisabled('settings-page-brightness-minus') },
+    })
+    add({
+      id: 'settings-page-brightness-plus',
+      role: 'button',
+      name: '亮度增大',
+      bounds: r('settings-page-brightness-plus'),
+      states: { ...st('settings-page-brightness-plus'), disabled: this.isDisabled('settings-page-brightness-plus') },
+    })
+    add({ id: 'settings-reset-page', role: 'button', name: '恢复页面默认', bounds: r('settings-reset-page'), states: st('settings-reset-page') })
     if (this.error !== null) {
       add({ id: 'settings-error', role: 'alert', name: this.error, bounds: r('settings-error'), states: { error: true } })
       add({ id: 'settings-retry', role: 'button', name: '重试', bounds: r('settings-retry'), states: st('settings-retry') })
