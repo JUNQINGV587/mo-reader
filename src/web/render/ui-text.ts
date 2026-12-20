@@ -169,6 +169,12 @@ export class UiTextRenderer {
    * 请求簇并(按需)重建图集;drawText 内部使用。
    * 重建必须重打全部已请求簇:新画布只含本次打包的字形,旧字形 UV 对新画布无效,
    * 所以 g.glyphs 整体替换为本次 build 的结果(与 text-scene 的整组重建同口径)。
+   *
+   * 重建前必须先提交本帧已累积的批量:cache.remove(oldKey) 会立即 deleteTexture,
+   * 旧代纹理随条目逐出即失效;而 this.batch 里可能还压着同 groupKey 的旧代顶点
+   * (同帧先画旧串、后画引入新字形的串)。若先重建再 flush,flushQuads 会把新纹理
+   * 绑到旧 UV 上采样出错误字形(串字)。先 flush 再重建,旧顶点始终以旧纹理提交,
+   * 绘制顺序保持「先累积先提交」。
    */
   private collect(env: SceneEnv, g: TextGroup, clusters: readonly string[]): void {
     let dirty = false
@@ -177,6 +183,7 @@ export class UiTextRenderer {
       if (!g.glyphs.has(glyphKey(c, g.fontSize))) dirty = true
     }
     if (!dirty) return
+    this.flushQuads(env)
     g.pending.clear()
     const requests = [...g.requested].map((cluster) => ({ cluster, fontSize: g.fontSize }))
     const oldKey = g.entry?.key ?? null
@@ -185,7 +192,6 @@ export class UiTextRenderer {
     if (oldKey && oldKey !== build.key) this.cache.remove(oldKey)
     g.glyphs = build.glyphs
     this.builds++
-    void env
   }
 }
 
