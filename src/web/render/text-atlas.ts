@@ -211,12 +211,20 @@ function bytesEqual(a: Uint8ClampedArray, b: Uint8ClampedArray): boolean {
   return true
 }
 
+/** 模块级 GlyphAtlas 实例序号:build key 含实例序号,多个实例(ReaderScene / TextScene /
+ * UiTextRenderer 各自 new)共享同一 TextureCache 时键仍全局唯一,不会互相 putCanvas 覆盖、
+ * 也不会被 cache.remove(oldKey) 误删对方在用纹理(串字根因)。 */
+let atlasInstanceSeq = 0
+
 export class GlyphAtlas {
+  /** 实例序号(构造时从模块级序号取,全模块单调):与 generation 组合后键跨实例唯一。 */
+  private readonly instanceId = ++atlasInstanceSeq
   private generation = 0
 
   /**
    * 构建图集:requests(去重后)→ 逐字测量/缺字判定 → shelf 打包 → 光栅化到离屏 canvas。
-   * 返回的 canvas 即 TextureCache 的源;key 每代唯一(旧条目由调用方逐出)。
+   * 返回的 canvas 即 TextureCache 的源;key 跨实例全局唯一(实例序号 + 本实例代际,
+   * 旧条目由调用方逐出)。
    * textColor 烧进图集(纸色/字色主题切换 = 重建图集)。
    */
   build(
@@ -400,7 +408,8 @@ export class GlyphAtlas {
 
     this.generation++
     return {
-      key: `text-atlas-${this.generation}`,
+      // 键 = 实例序号 + 本实例代际:跨实例、跨代际都唯一(共享 TextureCache 不撞车)。
+      key: `text-atlas-${this.instanceId}-${this.generation}`,
       canvas,
       width: atlasW,
       height: canvas.height,
