@@ -28,7 +28,8 @@ import type { TtsEngine } from '../../core/reader/tts'
 import { BUILTIN_THEME_NAMES, BUILTIN_THEMES, resolveThemeColors } from '../../core/reader/theme'
 import type { CustomTheme } from '../../core/reader/theme'
 import { readerFontFamily } from './text-fonts'
-import { pickNativeFile } from './native-input'
+import { NativeInputLayer, pickNativeFile } from './native-input'
+import type { NativeFieldEventRecord, NativeFieldSpec } from './native-input'
 
 // #201b3a 自定义字体家族名口径(面板/探针/场景共用);从 text-fonts 重新导出。
 export { readerFontFamily }
@@ -364,6 +365,9 @@ export interface FontFilePick {
 export interface ReaderSettingsPanelDeps {
   /** 持久化调用(注入)。 */
   call: ReaderSettingsCall
+  /** #t201b9 原生输入叠层宿主(如 #shell-host,position:relative):GPU 面板在其上叠加真实「查找内容/替换为」输入框。
+   *  未注入时无任何原生字段,行为与 base 完全一致。 */
+  nativeHost?: HTMLElement
   /** 本书 id;缺省则只有全局作用域。 */
   bookId?: string
   /** 初始作用域(优先于 localStorage);无 bookId 强制 global。 */
@@ -464,6 +468,14 @@ export class ReaderSettingsPanel {
   private scrollTop = 0
   private maxScroll = 0
   private dialogRect: SemanticRect | null = null
+  /** #t201b9 原生输入叠层(替换区「查找内容/替换为」真实输入框);null=未注入 nativeHost 或未创建。 */
+  private nativeLayer: NativeInputLayer | null = null
+  /** #t201b9 叠层已应用的主题 token(引用比较,主题变化时 setTokens 刷新输入样式)。 */
+  private nativeTokens: UiTokens | null = null
+  /** #t201b9 宿主滚轮转发监听(字段上滚轮 → 面板滚动;passive:false 以允许 preventDefault)。 */
+  private nativeWheelHandler: ((ev: WheelEvent) => void) | null = null
+  /** #t201b9 宿主键盘监听(输入聚焦时 Escape → 关闭面板)。 */
+  private nativeKeyHandler: ((ev: KeyboardEvent) => void) | null = null
 
   constructor(deps: ReaderSettingsPanelDeps) {
     this.deps = deps
@@ -527,6 +539,90 @@ export class ReaderSettingsPanel {
   /** 卸载清理(不触发 onClosed)。 */
   dispose(): void {
     this.resetRuntime()
+    // #t201b9 卸载:摘除宿主监听并销毁原生输入叠层。
+    const host = this.deps.nativeHost
+    if (this.nativeWheelHandler && host) host.removeEventListener('wheel', this.nativeWheelHandler)
+    if (this.nativeKeyHandler && host) host.removeEventListener('keydown', this.nativeKeyHandler)
+    this.nativeWheelHandler = null
+    this.nativeKeyHandler = null
+    this.nativeTokens = null
+    this.nativeLayer?.destroy()
+    this.nativeLayer = null
+  }
+
+  // ---------- #t201b9 原生输入叠层(替换区「查找内容/替换为」字段) ----------
+
+  /**
+   * 惰性创建原生输入叠层并挂载宿主级滚轮/Escape 转发(幂等)。
+   * 未注入 nativeHost 时直接返回(行为与 base 完全一致)。宿主容器被重建
+   * (叠层根已不在容器内)时丢弃旧叠层重建;监听器留在宿主上,不重复挂载。
+   */
+  private ensureNativeLayer(tokens: UiTokens): void {
+    const host = this.deps.nativeHost
+    if (!host) return
+    if (this.nativeLayer && this.nativeLayer.root.parentNode !== host) {
+      this.nativeLayer.destroy()
+      this.nativeLayer = null
+    }
+    if (!this.nativeLayer) {
+      this.nativeLayer = new NativeInputLayer({
+        container: host,
+        tokens,
+        onEvent: (rec) => this.onNativeFieldEvent(rec),
+      })
+      this.nativeTokens = tokens
+      if (!this.nativeWheelHandler) {
+        this.nativeWheelHandler = (ev: WheelEvent): void => {
+          if (!this.openFlag) return
+          const root = this.nativeLayer?.root
+          if (!root || !(ev.target instanceof Node) || !root.contains(ev.target)) return
+          // 字段上的滚轮:阻止原生滚动/过滚动回弹,转发给面板滚动(dialog 中心滚轮仍可用)。
+          ev.preventDefault()
+          this.onWheel({ deltaY: ev.deltaY })
+        }
+        host.addEventListener('wheel', this.nativeWheelHandler, { passive: false })
+      }
+      if (!this.nativeKeyHandler) {
+        this.nativeKeyHandler = (ev: KeyboardEvent): void => {
+          if (!this.openFlag || ev.key !== 'Escape') return
+          const ae = document.activeElement
+          if (!(ae instanceof HTMLElement) || !ae.hasAttribute('data-native-field')) return
+          // 输入聚焦时 Escape:关闭面板(resetRuntime 清字段,blur 掉聚焦元素),壳层恢复焦点到 shell-settings。
+          ev.preventDefault()
+          ev.stopPropagation()
+          this.close()
+        }
+        host.addEventListener('keydown', this.nativeKeyHandler)
+      }
+    } else if (this.nativeTokens !== tokens) {
+      // 主题刷新:输入样式(背景/文字/边框/占位符/焦点环)随 UiTokens。
+      this.nativeLayer.setTokens(tokens)
+      this.nativeTokens = tokens
+    }
+  }
+
+  /**
+   * 字段事件 → 写规则 pattern/replacement:仅处理非组合的 input/change/blur/compositionend
+   * (blur/change/compositionend 提交最终值);组合期间 input 不写(IME 未提交),
+   * 异步 load 由 rev 检查丢弃,不会覆盖用户输入。值未变化不写(blur 与 change 去重,避免重复保存);
+   * 无效正则不影响保存(这里不编译)。
+   */
+  private onNativeFieldEvent(rec: NativeFieldEventRecord): void {
+    if (!this.openFlag) return
+    if (rec.type === 'input' && rec.composing) return
+    if (rec.type !== 'input' && rec.type !== 'change' && rec.type !== 'blur' && rec.type !== 'compositionend') return
+    const m = /^settings-replace-(pattern|replacement)-(.+)$/.exec(rec.fieldId)
+    if (!m) return
+    const isPattern = m[1] === 'pattern'
+    const rules = this.settings.replaceRules
+    const idx = rules.findIndex((r) => r.id === m[2])
+    if (idx < 0) return
+    const rule = rules[idx]
+    const nextValue = rec.value
+    if (isPattern ? rule.pattern === nextValue : rule.replacement === nextValue) return
+    const next = rules.slice()
+    next[idx] = isPattern ? { ...rule, pattern: nextValue } : { ...rule, replacement: nextValue }
+    this.mutate({ replaceRules: next })
   }
 
   private resetRuntime(): void {
@@ -555,6 +651,8 @@ export class ReaderSettingsPanel {
     this.rects.clear()
     this.rowBounds.clear()
     this.dialogRect = null
+    // #t201b9 清空原生字段(关闭/切作用域/重置/卸载 → [data-native-field] 计数归 0;叠层与宿主监听保留)。
+    this.nativeLayer?.setFields([])
   }
 
   view(): ReaderSettingsView {
@@ -1821,6 +1919,10 @@ export class ReaderSettingsPanel {
     this.dialogRect = null
     if (!this.openFlag) return
     const t = tokens
+    // #t201b9 原生输入叠层:打开后首帧创建;主题变化时 setTokens 刷新字段样式。
+    this.ensureNativeLayer(t)
+    /** #t201b9 本帧原生字段规格(仅可见规则的「查找内容/替换为」;由 setFields diff 进叠层)。 */
+    const nativeSpecs: NativeFieldSpec[] = []
     const W = env.width
     const H = env.height
 
@@ -1853,9 +1955,11 @@ export class ReaderSettingsPanel {
     rowHeights.push(ROW_H, ROW_H, ROW_H)
     // #201b7 朗读区:标题行 + 引擎行 + 音色/规则行(互斥,恒占一行)+ 语速步进 + 连续朗读 + 恢复朗读默认(共 6 行)。
     rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
-    // #t201b8 替换区:标题行 + 启用替换行 + 加规则行 + 每条规则 3 行(摘要行 + 两行三等宽控件)+ 恢复替换默认行(行数随规则数动态增长)。
+    // #t201b8/#t201b9 替换区:标题行 + 启用替换行 + 加规则行 + 每规则一个紧凑块(摘要行 + 查找/替换输入行 +
+    // 两行控件,4 行共用一个 rowHeights 条目、块内零 GAP——3 规则时全区 752px ≤ 面板可见高 776px,旧断言「同帧全可见」仍成立)+
+    // 恢复替换默认行(行数随规则数动态增长)。
     rowHeights.push(ROW_H, ROW_H, ROW_H)
-    for (let i = 0; i < this.settings.replaceRules.length; i++) rowHeights.push(ROW_H, ROW_H, ROW_H)
+    for (let i = 0; i < this.settings.replaceRules.length; i++) rowHeights.push(ROW_H * 4)
     rowHeights.push(ROW_H)
     if (showError) rowHeights.push(ERR_H)
     const contentH = rowHeights.reduce((a, b) => a + b, 0) + GAP * rowHeights.length
@@ -2314,19 +2418,59 @@ export class ReaderSettingsPanel {
       this.rects.set('settings-replace-add', rect)
       y += ROW_H + GAP
     }
-    // 规则列表:每条规则 3 行——只读摘要行 + 控件第 1 行(作用域/正则/启用)+ 控件第 2 行(上移/下移/删除)。
+    // 规则列表:每规则一个紧凑块(4 行,块内零 GAP)——摘要行 + 查找/替换输入行(两列,
+    // GPU 背景/边框 + 真实原生输入)+ 控件第 1 行(作用域/正则/启用)+ 控件第 2 行(上移/下移/删除)。
     for (const [i, rule] of this.settings.replaceRules.entries()) {
+      const blockTop = y
       {
-        const top = sy(y)
+        // 摘要行(块第 1 行;语义不变)。
+        const top = sy(blockTop)
         const rect = { x: cx, y: top, width: cw, height: ROW_H }
         if (text) {
           text.drawText(env, this.replaceRuleSummary(i, rule), rect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink3), { align: 'left', maxWidth: Math.max(0, cw - 8) })
         }
         this.rects.set(`settings-replace-summary-${rule.id}`, rect)
-        y += ROW_H + GAP
       }
       {
-        const top = sy(y)
+        // #t201b9 查找/替换输入行(块第 2 行):GPU 画背景/边框,真实原生输入叠加(NativeInputLayer,几何严格重合)。
+        const top = sy(blockTop + ROW_H)
+        const inputW = (cw - GAP) / 2
+        const patternRect = { x: cx, y: top, width: inputW, height: ROW_H }
+        const replacementRect = { x: cx + inputW + GAP, y: top, width: inputW, height: ROW_H }
+        this.drawInputBox(env, patternRect, t)
+        this.drawInputBox(env, replacementRect, t)
+        // 仅注册完整落在 dialog 内的字段(裁剪与 rects 一致);滚出裁剪区的字段由 setFields diff 移除。
+        const dlgNow = this.dialogRect
+        if (this.rectInsideDialog(patternRect, dlgNow)) {
+          nativeSpecs.push({
+            id: `settings-replace-pattern-${rule.id}`,
+            name: `规则 ${i + 1} 查找内容`,
+            kind: 'input',
+            x: patternRect.x,
+            y: patternRect.y,
+            width: patternRect.width,
+            height: patternRect.height,
+            value: rule.pattern,
+            placeholder: '查找内容',
+          })
+        }
+        if (this.rectInsideDialog(replacementRect, dlgNow)) {
+          nativeSpecs.push({
+            id: `settings-replace-replacement-${rule.id}`,
+            name: `规则 ${i + 1} 替换为`,
+            kind: 'input',
+            x: replacementRect.x,
+            y: replacementRect.y,
+            width: replacementRect.width,
+            height: replacementRect.height,
+            value: rule.replacement,
+            placeholder: '替换为',
+          })
+        }
+      }
+      {
+        // 控件第 1 行(块第 3 行):作用域/正则/启用(语义不变)。
+        const top = sy(blockTop + ROW_H * 2)
         const btnW = (cw - GAP * 2) / 3
         const scopeId = `settings-replace-scope-${rule.id}`
         const scopeRect = { x: cx, y: top, width: btnW, height: ROW_H }
@@ -2349,10 +2493,10 @@ export class ReaderSettingsPanel {
           text.drawText(env, `启用 ${rule.enabled ? '开' : '关'}`, enRect.x + btnW / 2, top + (ROW_H - FONT_PRESET) / 2, FONT_PRESET, css(rule.enabled ? t.accent : t.ink2), { align: 'center', maxWidth: btnW - 8 })
         }
         this.rects.set(enId, enRect)
-        y += ROW_H + GAP
       }
       {
-        const top = sy(y)
+        // 控件第 2 行(块第 4 行):上移/下移/删除(语义不变)。
+        const top = sy(blockTop + ROW_H * 3)
         const btnW = (cw - GAP * 2) / 3
         const moveDefs: Array<[string, string, boolean]> = [
           [`settings-replace-up-${rule.id}`, '上移', this.isDisabled(`settings-replace-up-${rule.id}`)],
@@ -2367,8 +2511,8 @@ export class ReaderSettingsPanel {
           }
           this.rects.set(id, rect)
         })
-        y += ROW_H + GAP
       }
+      y = blockTop + ROW_H * 4 + GAP
     }
     // 恢复替换默认(resetGroup 'replace';与「恢复朗读默认」同款整行按钮)。
     {
@@ -2424,6 +2568,9 @@ export class ReaderSettingsPanel {
     // 到当前可见可聚焦控件;本帧随后的壳层 syncSemantics 与 rects 共用同一 focusId,
     // 语义树与重绘因此保持一致。
     this.ensureFocusInView()
+    // #t201b9 原生字段 diff 同步:滚出裁剪区/删除规则/重置后字段自动移除(setFields diff);
+    // 面板关闭时 resetRuntime 已 setFields([]),不会走到这里。
+    this.nativeLayer?.setFields(nativeSpecs)
   }
 
   /** #t201b1-fix: rect 完整落在 dialogRect 内(含边界)才算可见。 */
@@ -2494,6 +2641,18 @@ export class ReaderSettingsPanel {
   }
 
   /** 控件底(焦点环 + 圆角底)。 */
+  /** #t201b9 原生输入框背景:GPU 画 paper2 底 + line 边框(真实输入以相同几何、相同 token 叠加,
+   *  nativeFieldStyle 同底/边框/圆角,视觉无缝;draw 无圆角描边原语,边框用四边 1px 线)。 */
+  private drawInputBox(env: SceneEnv, rect: SemanticRect, t: UiTokens): void {
+    env.draw.roundRect(rect.x, rect.y, rect.width, rect.height, t.radius.sm, rgba(t.paper2))
+    const inset = t.radius.sm
+    const b = rgba(t.line)
+    env.draw.line(rect.x + inset, rect.y, rect.x + rect.width - inset, rect.y, 1, b)
+    env.draw.line(rect.x + inset, rect.y + rect.height, rect.x + rect.width - inset, rect.y + rect.height, 1, b)
+    env.draw.line(rect.x, rect.y + inset, rect.x, rect.y + rect.height - inset, 1, b)
+    env.draw.line(rect.x + rect.width, rect.y + inset, rect.x + rect.width, rect.y + rect.height - inset, 1, b)
+  }
+
   private drawRectBg(env: SceneEnv, id: string, rect: SemanticRect, t: UiTokens, fill?: RGBA): void {
     if (this.focusId === id) {
       env.draw.roundRect(rect.x - 3, rect.y - 3, rect.width + 6, rect.height + 6, t.radius.md + 2, rgba(t.accentSoft))

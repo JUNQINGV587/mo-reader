@@ -323,6 +323,9 @@ export class NativeInputLayer {
   /** 几何 + 值 + 选项同步;保留焦点字段的焦点、光标与选区。 */
   private syncField(entry: FieldEntry): void {
     const { spec, el } = entry
+    // #t201b9:可访问名(含序号)随规格同步——上移/下移/增删规则后位置变化,aria-label 须跟随;
+    // 仅在变化时写,避免每帧无谓属性写(创建路径已设同名,这里不重复触发)。
+    if (el.getAttribute('aria-label') !== spec.name) el.setAttribute('aria-label', spec.name)
     const h = effectiveFieldHeight(this.tokens, spec)
     el.style.left = `${spec.x}px`
     el.style.top = `${spec.y}px`

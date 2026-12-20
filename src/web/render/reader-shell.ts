@@ -106,6 +106,8 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
     onScopeChange?: (scope: ReaderSettingsScope) => void
     /** #201b7 注入浏览器音色列表(面板音色按钮循环用);缺省 [](只剩「自动」)。 */
     ttsVoices?: Array<{ voiceURI: string; name: string; lang: string }>
+    /** #t201b9 原生输入叠层宿主(如 #shell-host,position:relative);透传给设置面板。未注入时无原生字段。 */
+    nativeHost?: HTMLElement
   }
 }
 
@@ -204,6 +206,8 @@ export class ReaderShell implements RenderScene {
       const bridge = options.settingsBridge
       this.settingsPanel = new ReaderSettingsPanel({
         call: bridge.call,
+        // #t201b9 原生输入叠层宿主透传(未注入时面板无原生字段,行为与 base 一致)。
+        nativeHost: bridge.nativeHost,
         bookId: bridge.bookId,
         initialScope: bridge.initialScope,
         scopeStorageKey: bridge.scopeStorageKey,

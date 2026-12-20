@@ -332,6 +332,8 @@ async function open(options: ShellOpenOptions): Promise<void> {
   if (options.settingsBridge) {
     shellOptions.settingsBridge = {
       call: fakeSettingsCall,
+      // #t201b9 原生输入叠层宿主:#shell-host(position:relative 1280×800),替换区「查找内容/替换为」真实输入框叠加其上。
+      nativeHost: host,
       bookId: options.settingsBridge.bookId,
       initialScope: options.settingsBridge.initialScope,
       onScopeChange: (scope) => eventLog.push({ type: 'scope-change', scope }),
