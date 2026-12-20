@@ -1481,6 +1481,35 @@
         "maxLongTaskMs": 112,
         "longTaskTotalMs": 329
       }
+    },
+    {
+      "name": "reader-settings-typography-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 5277,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 5259,
+        "frameCount": 236,
+        "avgFrameMs": 22.32,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 49.89999999999998,
+        "longTaskCount": 3,
+        "maxLongTaskMs": 119,
+        "longTaskTotalMs": 288
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

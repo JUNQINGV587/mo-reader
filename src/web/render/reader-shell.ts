@@ -212,6 +212,14 @@ export class ReaderShell implements RenderScene {
             fontSize: settings.fontSize,
             lineHeight: Math.round(settings.fontSize * settings.lineSpacing),
             paragraphSpacing: settings.paragraphSpacing,
+            // #201b4 更多排版字段:同一 setSettings 调用下发(保锚重排路径不变)。
+            letterSpacing: settings.letterSpacing,
+            indent: settings.indent > 0,
+            align: settings.align,
+            titleMode: settings.titleMode,
+            titleSize: settings.titleSize,
+            compressPunctuation: settings.compressPunctuation,
+            kinsoku: settings.kinsoku,
           })
           // #201b2 主题:themeToSceneTheme 把主题 id 解析成 RGBA(paper/text),
           // setReaderTheme 同锚重排并重建字形图集(与当前主题相同即 no-op)。

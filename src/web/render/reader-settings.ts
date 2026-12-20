@@ -22,7 +22,7 @@ import {
   presetSettingsPatch,
   READER_PRESETS,
 } from '../../core/reader/settings'
-import type { ReaderFontMode, ReaderPreset, ReaderSettings, SettingsGroupKey } from '../../core/reader/settings'
+import type { ReaderAlign, ReaderFontMode, ReaderPreset, ReaderSettings, SettingsGroupKey } from '../../core/reader/settings'
 import { BUILTIN_THEME_NAMES, BUILTIN_THEMES, resolveThemeColors } from '../../core/reader/theme'
 import type { CustomTheme } from '../../core/reader/theme'
 import { readerFontFamily } from './text-fonts'
@@ -54,6 +54,18 @@ export interface ReaderSettingsView {
   lineSpacing: number
   paragraphSpacing: number
   indent: number
+  /** #201b4 字距(0..4 步 0.5)。 */
+  letterSpacing: number
+  /** #201b4 标题位置(0 靠左/1 居中/2 隐藏/3 靠右)。 */
+  titleMode: number
+  /** #201b4 标题字号增量(0..8)。 */
+  titleSize: number
+  /** #201b4 正文对齐。 */
+  align: ReaderAlign
+  /** #201b4 标点压缩。 */
+  compressPunctuation: boolean
+  /** #201b4 避头尾。 */
+  kinsoku: boolean
   /** #201b2 当前选中主题 id(内置 light/sepia/dark 或自定义主题 id)。 */
   theme: string
   /** #201b3a 当前字型模式(sans=黑体/serif=宋体)。 */
@@ -176,6 +188,19 @@ const FOCUS_ORDER: readonly string[] = [
   'settings-theme-light',
   'settings-theme-sepia',
   'settings-theme-dark',
+  // #201b4 更多排版区(自定义主题按钮由 focusOrder 插在 theme-dark 之后、这些之前)。
+  'settings-letter-spacing-minus',
+  'settings-letter-spacing-plus',
+  'settings-title-mode-0',
+  'settings-title-mode-1',
+  'settings-title-mode-2',
+  'settings-title-mode-3',
+  'settings-title-size-minus',
+  'settings-title-size-plus',
+  'settings-align-left',
+  'settings-align-justify',
+  'settings-compress-punctuation',
+  'settings-kinsoku',
   'settings-retry',
   'settings-reload',
 ]
@@ -468,6 +493,12 @@ export class ReaderSettingsPanel {
       lineSpacing: this.settings.lineSpacing,
       paragraphSpacing: this.settings.paragraphSpacing,
       indent: this.settings.indent,
+      letterSpacing: this.settings.letterSpacing,
+      titleMode: this.settings.titleMode,
+      titleSize: this.settings.titleSize,
+      align: this.settings.align,
+      compressPunctuation: this.settings.compressPunctuation,
+      kinsoku: this.settings.kinsoku,
       theme: this.settings.theme,
       fontMode: this.settings.fontMode,
       fontId: this.settings.fontId,
@@ -981,6 +1012,16 @@ export class ReaderSettingsPanel {
     this.mutate({ paragraphSpacing: clampNum(Math.round(this.settings.paragraphSpacing) + delta, 0, 24) })
   }
 
+  /** #201b4 字距步进:±0.5,clamp 0..4(乘 2 取整再除,避免 0.1 型浮点误差)。 */
+  private stepLetterSpacing(delta: number): void {
+    this.mutate({ letterSpacing: clampNum(Math.round((this.settings.letterSpacing + delta) * 2) / 2, 0, 4) })
+  }
+
+  /** #201b4 标题字号步进:±1,clamp 0..8。 */
+  private stepTitleSize(delta: number): void {
+    this.mutate({ titleSize: clampNum(this.settings.titleSize + delta, 0, 8) })
+  }
+
   private activateId(id: string): void {
     switch (id) {
       case 'settings-close':
@@ -1040,6 +1081,41 @@ export class ReaderSettingsPanel {
       case 'settings-theme-dark':
         this.mutate({ theme: id.slice('settings-theme-'.length) })
         return
+      // #201b4 更多排版:字距 ±0.5(0..4,按 0.5 步取整避免浮点误差)。
+      case 'settings-letter-spacing-minus':
+        this.stepLetterSpacing(-0.5)
+        return
+      case 'settings-letter-spacing-plus':
+        this.stepLetterSpacing(0.5)
+        return
+      // #201b4 标题位置:0 靠左/1 居中/2 隐藏/3 靠右。
+      case 'settings-title-mode-0':
+      case 'settings-title-mode-1':
+      case 'settings-title-mode-2':
+      case 'settings-title-mode-3':
+        this.mutate({ titleMode: Number(id.slice('settings-title-mode-'.length)) })
+        return
+      // #201b4 标题字号 ±1(0..8)。
+      case 'settings-title-size-minus':
+        this.stepTitleSize(-1)
+        return
+      case 'settings-title-size-plus':
+        this.stepTitleSize(1)
+        return
+      // #201b4 对齐:左齐/两端。
+      case 'settings-align-left':
+        this.mutate({ align: 'left' })
+        return
+      case 'settings-align-justify':
+        this.mutate({ align: 'justify' })
+        return
+      // #201b4 标点压缩/避头尾开关。
+      case 'settings-compress-punctuation':
+        this.mutate({ compressPunctuation: !this.settings.compressPunctuation })
+        return
+      case 'settings-kinsoku':
+        this.mutate({ kinsoku: !this.settings.kinsoku })
+        return
       default:
         break
     }
@@ -1091,6 +1167,14 @@ export class ReaderSettingsPanel {
         return this.settings.paragraphSpacing <= 0
       case 'settings-paragraph-spacing-plus':
         return this.settings.paragraphSpacing >= 24
+      case 'settings-letter-spacing-minus':
+        return this.settings.letterSpacing <= 0
+      case 'settings-letter-spacing-plus':
+        return this.settings.letterSpacing >= 4
+      case 'settings-title-size-minus':
+        return this.settings.titleSize <= 0
+      case 'settings-title-size-plus':
+        return this.settings.titleSize >= 8
       case 'settings-font-upload':
         // #201b3b 上传进行中禁用(等待文件选择器不置 busy,不在此禁用)。
         return this.fontUploading
@@ -1107,7 +1191,8 @@ export class ReaderSettingsPanel {
     return this.focusOrder().filter((id) => this.rowBounds.has(id) && !this.isDisabled(id))
   }
 
-  /** #201b2 完整焦点顺序:FOCUS_ORDER + 自定义主题按钮(内置主题之后、retry/reload 之前)。 */
+  /** #201b2 完整焦点顺序:FOCUS_ORDER + 自定义主题按钮(内置主题之后)。#201b4 自定义主题
+   *  插在 theme-dark 之后(新排版控件之前),不再挂 retry。 */
   private focusOrder(): string[] {
     const customs = this.settings.customThemes.map((_, i) => `settings-theme-custom-${i}`)
     // #201b3a 自定义字体选择/删除按钮(每字体一对,插在黑体/宋体之后、主题区之前)。
@@ -1115,7 +1200,7 @@ export class ReaderSettingsPanel {
     const order: string[] = []
     for (const id of FOCUS_ORDER) {
       if (id === 'settings-theme-light') order.push(...fontIds)
-      if (id === 'settings-retry') order.push(...customs)
+      if (id === 'settings-theme-dark') order.push(...customs)
       order.push(id)
     }
     return order
@@ -1322,6 +1407,8 @@ export class ReaderSettingsPanel {
     const themeRows = Math.max(1, Math.ceil(themeRowCount / THEME_PER_ROW))
     rowHeights.push(ROW_H)
     rowHeights.push(themeRows * ROW_H + (themeRows - 1) * GAP)
+    // #201b4 更多排版区:标题行 + 字距 + 标题位置 + 标题字号 + 对齐/开关(共 5 行)。
+    rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
     if (showError) rowHeights.push(ERR_H)
     const contentH = rowHeights.reduce((a, b) => a + b, 0) + GAP * rowHeights.length
 
@@ -1563,6 +1650,57 @@ export class ReaderSettingsPanel {
       })
       const rows = Math.max(1, Math.ceil(entries.length / THEME_PER_ROW))
       y += rows * (ROW_H + GAP)
+    }
+
+    // ---- #201b4 更多排版区(主题区之下、错误条之上;旧控件几何/可见性不变) ----
+    {
+      const top = sy(y)
+      const titleRect = { x: cx, y: top, width: cw, height: ROW_H }
+      if (text) {
+        text.drawText(env, '更多排版', titleRect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'left' })
+      }
+      this.rects.set('settings-more-layout-title', titleRect)
+      y += ROW_H + GAP
+    }
+    // 字距步进:±0.5,clamp 0..4(disabled 规则统一走 isDisabled)。
+    y = this.drawStepperRow(env, text, 'settings-letter-spacing-', `字距 ${this.settings.letterSpacing.toFixed(1)}`, y, cx, cw, sy, t)
+    // 标题位置:4 个等高按钮(绘制 靠左/居中/隐藏/靠右;语义名 标题靠左/标题居中/标题隐藏/标题靠右)。
+    {
+      const top = sy(y)
+      const btnW = (cw - GAP * 3) / 4
+      const modeLabels = ['靠左', '居中', '隐藏', '靠右'] as const
+      modeLabels.forEach((label, i) => {
+        const rect = { x: cx + i * (btnW + GAP), y: top, width: btnW, height: ROW_H }
+        const selected = this.settings.titleMode === i
+        this.drawRectBg(env, `settings-title-mode-${i}`, rect, t, selected ? rgba(t.accentSoft) : undefined)
+        if (text) {
+          text.drawText(env, label, rect.x + rect.width / 2, rect.y + (ROW_H - FONT_PRESET) / 2, FONT_PRESET, css(selected ? t.accent : t.ink2), { align: 'center', maxWidth: rect.width - 8 })
+        }
+        this.rects.set(`settings-title-mode-${i}`, rect)
+      })
+      y += ROW_H + GAP
+    }
+    // 标题字号步进:±1,clamp 0..8。
+    y = this.drawStepperRow(env, text, 'settings-title-size-', `标题字号 +${this.settings.titleSize}`, y, cx, cw, sy, t)
+    // 对齐/开关行:4 个等高按钮均分宽(左齐/两端/标点/避头尾;开关选中=当前布尔值)。
+    {
+      const top = sy(y)
+      const btnW = (cw - GAP * 3) / 4
+      const cells: Array<{ id: string; label: string; active: boolean }> = [
+        { id: 'settings-align-left', label: '左齐', active: this.settings.align === 'left' },
+        { id: 'settings-align-justify', label: '两端', active: this.settings.align === 'justify' },
+        { id: 'settings-compress-punctuation', label: '标点', active: this.settings.compressPunctuation },
+        { id: 'settings-kinsoku', label: '避头尾', active: this.settings.kinsoku },
+      ]
+      cells.forEach((cell, i) => {
+        const rect = { x: cx + i * (btnW + GAP), y: top, width: btnW, height: ROW_H }
+        this.drawRectBg(env, cell.id, rect, t, cell.active ? rgba(t.accentSoft) : undefined)
+        if (text) {
+          text.drawText(env, cell.label, rect.x + rect.width / 2, rect.y + (ROW_H - FONT_PRESET) / 2, FONT_PRESET, css(cell.active ? t.accent : t.ink2), { align: 'center', maxWidth: rect.width - 8 })
+        }
+        this.rects.set(cell.id, rect)
+      })
+      y += ROW_H + GAP
     }
 
     // ---- 错误条 ----
@@ -1845,6 +1983,76 @@ export class ReaderSettingsPanel {
         states: { ...st(entry.id), selected: this.settings.theme === entry.themeId },
       })
     }
+    // #201b4 更多排版区:标题 + 字距 + 标题位置 + 标题字号 + 对齐/开关。
+    add({ id: 'settings-more-layout-title', role: 'heading', name: '更多排版', bounds: r('settings-more-layout-title') })
+    add({ id: 'settings-letter-spacing-value', role: 'status', name: `字距 ${this.settings.letterSpacing.toFixed(1)}`, bounds: r('settings-letter-spacing-value') })
+    add({
+      id: 'settings-letter-spacing-minus',
+      role: 'button',
+      name: '字距减小',
+      bounds: r('settings-letter-spacing-minus'),
+      states: { ...st('settings-letter-spacing-minus'), disabled: this.isDisabled('settings-letter-spacing-minus') },
+    })
+    add({
+      id: 'settings-letter-spacing-plus',
+      role: 'button',
+      name: '字距增大',
+      bounds: r('settings-letter-spacing-plus'),
+      states: { ...st('settings-letter-spacing-plus'), disabled: this.isDisabled('settings-letter-spacing-plus') },
+    })
+    const titleModeNames = ['标题靠左', '标题居中', '标题隐藏', '标题靠右'] as const
+    titleModeNames.forEach((name, i) => {
+      add({
+        id: `settings-title-mode-${i}`,
+        role: 'button',
+        name,
+        bounds: r(`settings-title-mode-${i}`),
+        states: { ...st(`settings-title-mode-${i}`), selected: this.settings.titleMode === i },
+      })
+    })
+    add({ id: 'settings-title-size-value', role: 'status', name: `标题字号 +${this.settings.titleSize}`, bounds: r('settings-title-size-value') })
+    add({
+      id: 'settings-title-size-minus',
+      role: 'button',
+      name: '标题字号减小',
+      bounds: r('settings-title-size-minus'),
+      states: { ...st('settings-title-size-minus'), disabled: this.isDisabled('settings-title-size-minus') },
+    })
+    add({
+      id: 'settings-title-size-plus',
+      role: 'button',
+      name: '标题字号增大',
+      bounds: r('settings-title-size-plus'),
+      states: { ...st('settings-title-size-plus'), disabled: this.isDisabled('settings-title-size-plus') },
+    })
+    add({
+      id: 'settings-align-left',
+      role: 'button',
+      name: '左对齐',
+      bounds: r('settings-align-left'),
+      states: { ...st('settings-align-left'), selected: this.settings.align === 'left' },
+    })
+    add({
+      id: 'settings-align-justify',
+      role: 'button',
+      name: '两端对齐',
+      bounds: r('settings-align-justify'),
+      states: { ...st('settings-align-justify'), selected: this.settings.align === 'justify' },
+    })
+    add({
+      id: 'settings-compress-punctuation',
+      role: 'button',
+      name: '标点压缩',
+      bounds: r('settings-compress-punctuation'),
+      states: { ...st('settings-compress-punctuation'), checked: this.settings.compressPunctuation },
+    })
+    add({
+      id: 'settings-kinsoku',
+      role: 'button',
+      name: '避头尾',
+      bounds: r('settings-kinsoku'),
+      states: { ...st('settings-kinsoku'), checked: this.settings.kinsoku },
+    })
     if (this.error !== null) {
       add({ id: 'settings-error', role: 'alert', name: this.error, bounds: r('settings-error'), states: { error: true } })
       add({ id: 'settings-retry', role: 'button', name: '重试', bounds: r('settings-retry'), states: st('settings-retry') })

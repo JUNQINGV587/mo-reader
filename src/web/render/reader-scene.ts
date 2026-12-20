@@ -21,7 +21,7 @@ import {
 } from '../../core/reader/scroll-batch'
 import { layoutText } from '../../core/reader/text-layout'
 import type { TextLayoutResult } from '../../core/reader/text-layout'
-import type { ReaderFontMode } from '../../core/reader/settings'
+import type { ReaderAlign, ReaderFontMode } from '../../core/reader/settings'
 import { DEFAULT_TAP_ZONES, sanitizeTapZones, tapZoneIndex } from '../../core/reader/reader-config'
 import { smallScrollStep } from '../../core/reader/scroll-progress'
 import { SCROLL, clampVelocity, dragVelocity, stepInertia } from './ui-scroll'
@@ -153,6 +153,20 @@ export interface ReaderSettings {
   lineHeight: number
   /** 段间距(px)。 */
   paragraphSpacing: number
+  /** #201b4 字距(px,0..4 步 0.5,默认 0;透传 layoutText.letterSpacing)。 */
+  letterSpacing: number
+  /** #201b4 首行缩进(true=缩进;核心 settings 的 0/2 在壳层边界换算)。 */
+  indent: boolean
+  /** #201b4 正文对齐(默认 justify,与核心 ReaderSettings 口径一致)。 */
+  align: ReaderAlign
+  /** #201b4 标题位置(0 靠左/1 居中/2 隐藏/3 靠右)。 */
+  titleMode: number
+  /** #201b4 标题字号增量(0..8,默认 4;标题字号 = 正文字号 + 该值)。 */
+  titleSize: number
+  /** #201b4 标点压缩(默认 true)。 */
+  compressPunctuation: boolean
+  /** #201b4 避头尾(默认 true)。 */
+  kinsoku: boolean
   /** 是否显示拼音(带加高行)。 */
   showPinyin: boolean
   /** 单字 → 拼音映射;null 表示未提供。 */
@@ -214,6 +228,23 @@ export interface ReaderSceneStateView {
   chapterGeometry: Array<{ index: number; title: string; titleTop: number; contentBottom: number }>
   pinyinVisible: boolean
   autoScroll: ReaderAutoScrollStateView
+  /**
+   * #201b4 排版参数视图(副本,不含内部对象引用):当前生效的排版设置 +
+   * 首章布局事实。titleVisible/firstChapterLines 取 orderCache 中第一个存在
+   * layout 的章(通常起始章):titleVisible = 该 layout 有 paragraphIndex===-1
+   * 的标题行;无 layout 时 false/0。
+   */
+  layout: {
+    letterSpacing: number
+    indent: boolean
+    align: ReaderAlign
+    titleMode: number
+    titleSize: number
+    compressPunctuation: boolean
+    kinsoku: boolean
+    titleVisible: boolean
+    firstChapterLines: number
+  }
   /** #200b2 当前净化后的九宫格副本(与传入数组无引用共享)。 */
   tapZones: number[]
   /**
@@ -283,6 +314,14 @@ const DEFAULT_SETTINGS: ReaderSettings = {
   fontSize: 22,
   lineHeight: 34,
   paragraphSpacing: 14,
+  // #201b4 更多排版默认值(与核心 defaultReaderSettings 口径一致)。
+  letterSpacing: 0,
+  indent: false,
+  align: 'justify',
+  titleMode: 0,
+  titleSize: 4,
+  compressPunctuation: true,
+  kinsoku: true,
   showPinyin: false,
   pinyinMap: null,
   pinyinFontSizeRatio: 0.42,
@@ -978,6 +1017,15 @@ export class ReaderScene implements RenderScene {
     const anchor = this.ready ? this.deriveViewportAnchor() : null
     const ay = anchor ? this.anchorContentY(anchor) : null
     const anchorChapter = anchor ? this.chaptersMap.get(anchor.chapterIndex) : undefined
+    // #201b4 首章布局事实:orderCache 中第一个有 layout 的章(通常起始章)。
+    let firstLayout: TextLayoutResult | null = null
+    for (const idx of this.orderCache) {
+      const cs = this.chaptersMap.get(idx)
+      if (cs?.layout) {
+        firstLayout = cs.layout
+        break
+      }
+    }
     return {
       renderer: 'webgl2',
       ready: this.ready,
@@ -1011,6 +1059,17 @@ export class ReaderScene implements RenderScene {
         customId: this.fontCustomId,
         customFamily: this.fonts.getCustomFamily(),
         stack: this.fonts.stack(),
+      },
+      layout: {
+        letterSpacing: this.settings.letterSpacing,
+        indent: this.settings.indent,
+        align: this.settings.align,
+        titleMode: this.settings.titleMode,
+        titleSize: this.settings.titleSize,
+        compressPunctuation: this.settings.compressPunctuation,
+        kinsoku: this.settings.kinsoku,
+        titleVisible: firstLayout ? firstLayout.lines.some((ln) => ln.paragraphIndex === -1) : false,
+        firstChapterLines: firstLayout ? firstLayout.lines.length : 0,
       },
       loadRows: this.ready ? this.loadRowViews() : [],
     }
@@ -1073,9 +1132,14 @@ export class ReaderScene implements RenderScene {
       fontSize: s.fontSize,
       lineHeight: s.lineHeight,
       paragraphSpacing: s.paragraphSpacing,
-      indent: false,
-      align: 'left' as const,
-      titleMode: 0,
+      // #201b4 排版设置全部透传 layoutText(indent 的 0/2 换算已在壳层 onApply 边界完成)。
+      letterSpacing: s.letterSpacing,
+      indent: s.indent,
+      align: s.align,
+      titleMode: s.titleMode,
+      titleSize: s.titleSize,
+      compressPunctuation: s.compressPunctuation,
+      kinsoku: s.kinsoku,
       pinyinMap: this.pinyinMapForLayout(),
       pinyinFontSizeRatio: s.pinyinFontSizeRatio,
       shaper: this.fonts,
@@ -1486,6 +1550,14 @@ export class ReaderScene implements RenderScene {
       s.showPinyin ? 1 : 0,
       s.pinyinFontSizeRatio,
       this.pinyinMapForLayout() ? 'p' : '-',
+      // #201b4 排版字段影响加载行文本排版(都经 baseLayoutOpts),纳入缓存键防错配。
+      s.letterSpacing,
+      s.indent ? 1 : 0,
+      s.align,
+      s.titleMode,
+      s.titleSize,
+      s.compressPunctuation ? 1 : 0,
+      s.kinsoku ? 1 : 0,
     ].join('|')
   }
 

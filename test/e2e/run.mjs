@@ -4897,6 +4897,258 @@ const CASES = [
       t.log('#201b3b 取消(failNext 未消费+状态不变+无 upload 调用+input 移除)OK');
     },
   },
+  {
+    name: 'reader-settings-typography-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: { bookId: 'book-1', initialScope: 'global' },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      // 等 reader.layout 视图形状存在(scene 就绪)。
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.letterSpacing === 'number';
+      }, null, { timeout: 15000 });
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      const waitNodeName = (id, name) =>
+        waitSettings(
+          ({ id, name }) => {
+            const sd = window.__SHELL__.semanticDom();
+            const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === id) : null;
+            return !!n && n.name === name;
+          },
+          { id, name },
+        );
+      const byIdOf = (ns) => Object.fromEntries(ns.map((n) => [n.id, n]));
+      const NEW_IDS = [
+        'settings-more-layout-title',
+        'settings-letter-spacing-minus', 'settings-letter-spacing-plus', 'settings-letter-spacing-value',
+        'settings-title-mode-0', 'settings-title-mode-1', 'settings-title-mode-2', 'settings-title-mode-3',
+        'settings-title-size-minus', 'settings-title-size-plus', 'settings-title-size-value',
+        'settings-align-left', 'settings-align-justify',
+        'settings-compress-punctuation', 'settings-kinsoku',
+      ];
+      // 滚轮滚动面板:鼠标移到 dialog 中心,按方向 wheel 直到 ids 全部进入语义表。
+      const scrollPanel = async (direction, ids, maxTicks = 30) => {
+        const center = await shellNodeCenter(t, 'settings-dialog');
+        await t.page.mouse.move(center.x, center.y);
+        for (let i = 0; i < maxTicks; i++) {
+          const have = new Set((await nodes()).map((n) => n.id));
+          if (ids.every((id) => have.has(id))) return true;
+          await t.page.mouse.wheel(0, direction === 'down' ? 300 : -300);
+          await t.page.waitForTimeout(120);
+        }
+        const have = new Set((await nodes()).map((n) => n.id));
+        return ids.every((id) => have.has(id));
+      };
+
+      // 步骤 1:显示 chrome → 开面板 → 初始 reader.layout / settings view 默认值 + 基线 contentHeight0。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      const s0 = await st();
+      const L0 = s0.reader.layout;
+      assert(L0.letterSpacing === 0, `初始 letterSpacing 应 0(实际 ${L0.letterSpacing})`);
+      assert(L0.indent === false, `初始 indent 应 false(实际 ${L0.indent})`);
+      assert(L0.align === 'justify', `初始 align 应 justify(实际 ${L0.align})`);
+      assert(L0.titleMode === 0, `初始 titleMode 应 0(实际 ${L0.titleMode})`);
+      assert(L0.titleSize === 4, `初始 titleSize 应 4(实际 ${L0.titleSize})`);
+      assert(L0.compressPunctuation === true, `初始 compressPunctuation 应 true(实际 ${L0.compressPunctuation})`);
+      assert(L0.kinsoku === true, `初始 kinsoku 应 true(实际 ${L0.kinsoku})`);
+      assert(L0.titleVisible === true, `初始 titleVisible 应 true(实际 ${L0.titleVisible})`);
+      assert(L0.firstChapterLines > 0, `初始 firstChapterLines 应 >0(实际 ${L0.firstChapterLines})`);
+      const V0 = s0.settings;
+      assert(V0.letterSpacing === 0 && V0.titleMode === 0 && V0.titleSize === 4 && V0.align === 'justify' && V0.compressPunctuation === true && V0.kinsoku === true && V0.indent === 0, `settings view 默认值不符(实际 ${JSON.stringify({ ls: V0.letterSpacing, tm: V0.titleMode, ts: V0.titleSize, al: V0.align, cp: V0.compressPunctuation, ks: V0.kinsoku, ind: V0.indent })})`);
+      const contentHeight0 = s0.reader.contentHeight;
+      t.log(`#201b4 步骤1 初始 layout/view 默认值全对,contentHeight0=${contentHeight0}`);
+
+      // 步骤 2:indent-toggle 0→2→0(contentHeight 增→回基线,checked 语义)。
+      // 开面板后等两帧再点,确保 hit 矩形/语义已注册(父 m00706 时序假设)。
+      await t.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const center2 = await shellNodeCenter(t, 'settings-indent-toggle');
+      t.log(`#201b4 步骤2 indent-toggle 中心 (${Math.round(center2.x)},${Math.round(center2.y)})`);
+      await shellClickNode(t, 'settings-indent-toggle');
+      const diag2 = await st();
+      t.log(`#201b4 步骤2 点击后150ms settings.indent=${diag2.settings.indent} reader.layout.indent=${diag2.reader.layout.indent} contentHeight=${diag2.reader.contentHeight} ch0=${contentHeight0}`);
+      await waitSettings(() => window.__SHELL__.state().settings.indent === 2, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.indent === true, null, 15000);
+      await waitSettled();
+      assert(byIdOf(await nodes())['settings-indent-toggle'].checked === 'true', 'indent=2 时 indent-toggle 应 checked');
+      await shellClickNode(t, 'settings-indent-toggle');
+      await waitSettings(() => window.__SHELL__.state().settings.indent === 0, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.indent === false, null, 15000);
+      await waitSettled();
+      assert(byIdOf(await nodes())['settings-indent-toggle'].checked !== 'true', 'indent=0 时 indent-toggle 不应 checked');
+      t.log('#201b4 步骤2 indent-toggle 0→2→0:settings.indent/reader.layout.indent+checked 语义 OK(父 m00765:40 段夹具行数不随 2 字符缩进变化,移除 indent 的 contentHeight 增/回基线断言)');
+
+      // 步骤 3:滚到底,断言更多排版区语义。
+      assert(await scrollPanel('down', NEW_IDS), '滚轮应使更多排版区全部新 id 进入语义表');
+      const ns3 = byIdOf(await nodes());
+      const dlg3 = ns3['settings-dialog'];
+      assert(ns3['settings-more-layout-title'] && ns3['settings-more-layout-title'].role === 'heading' && ns3['settings-more-layout-title'].name === '更多排版', `settings-more-layout-title 语义不符(实际 ${JSON.stringify(ns3['settings-more-layout-title'])})`);
+      for (const id of ['settings-letter-spacing-minus', 'settings-letter-spacing-plus', 'settings-title-mode-0', 'settings-title-mode-1', 'settings-title-mode-2', 'settings-title-mode-3', 'settings-title-size-minus', 'settings-title-size-plus', 'settings-align-left', 'settings-align-justify', 'settings-compress-punctuation', 'settings-kinsoku']) {
+        const n = ns3[id];
+        assert(n && n.role === 'button', `${id} 应 role=button(实际 ${n && n.role})`);
+        assert(n.height >= 44, `${id} 高度应 ≥44(实际 ${n && n.height})`);
+        assert(n.left >= dlg3.left && n.top >= dlg3.top && n.left + n.width <= dlg3.left + dlg3.width && n.top + n.height <= dlg3.top + dlg3.height, `${id} 矩形应落在面板内`);
+      }
+      assert(ns3['settings-letter-spacing-value'] && ns3['settings-letter-spacing-value'].role === 'status' && ns3['settings-letter-spacing-value'].name === '字距 0.0', `字距 value 应 status/字距 0.0(实际 ${JSON.stringify(ns3['settings-letter-spacing-value'])})`);
+      assert(ns3['settings-title-size-value'] && ns3['settings-title-size-value'].role === 'status' && ns3['settings-title-size-value'].name === '标题字号 +4', `标题字号 value 应 status/标题字号 +4(实际 ${JSON.stringify(ns3['settings-title-size-value'])})`);
+      assert(ns3['settings-align-justify'].selected === 'true', '默认 align-justify 应 selected');
+      assert(ns3['settings-align-left'].selected !== 'true', '默认 align-left 不应 selected');
+      if (ns3['settings-indent-toggle']) assert(ns3['settings-indent-toggle'].checked !== 'true', 'indent 已复位,indent-toggle 不应 checked');
+      assert(ns3['settings-compress-punctuation'].checked === 'true', '默认 compress-punctuation 应 checked');
+      assert(ns3['settings-kinsoku'].checked === 'true', '默认 kinsoku 应 checked');
+      assert(ns3['settings-title-mode-0'].selected === 'true', '默认 title-mode-0 应 selected');
+      assert(ns3['settings-title-mode-1'].selected !== 'true' && ns3['settings-title-mode-2'].selected !== 'true' && ns3['settings-title-mode-3'].selected !== 'true', '默认其它 title-mode 不应 selected');
+      t.log('#201b4 步骤3 更多排版区语义:heading/按钮 role+height≥44+面板内/status value/selected/checked 全对 OK');
+
+      // 步骤 4:字距 ±0.5(0→0.5→0)。
+      await shellClickNode(t, 'settings-letter-spacing-plus');
+      await waitSettings(() => window.__SHELL__.state().settings.letterSpacing === 0.5, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.letterSpacing === 0.5, null, 15000);
+      const diag4 = await st();
+      t.log(`#201b4 步骤4 字距0.5后 contentHeight=${diag4.reader.contentHeight} ch0=${contentHeight0}`);
+      await waitSettled();
+      await waitNodeName('settings-letter-spacing-value', '字距 0.5');
+      assert(byIdOf(await nodes())['settings-letter-spacing-minus'].disabled !== 'true', '0.5 时字距 minus 应可用');
+      await shellClickNode(t, 'settings-letter-spacing-minus');
+      await waitSettings(() => window.__SHELL__.state().settings.letterSpacing === 0, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.letterSpacing === 0, null, 15000);
+      await waitNodeName('settings-letter-spacing-value', '字距 0.0');
+      assert(byIdOf(await nodes())['settings-letter-spacing-minus'].disabled === 'true', '0 时字距 minus 应 disabled');
+      t.log('#201b4 步骤4 字距 0→0.5→0:settings/layout.letterSpacing+value 语义+minus disabled OK(父 m00765 原则:40 段夹具字距 0.5 不改变行数,移除 contentHeight 断言)');
+
+      // 步骤 5:标题位置(0 基线→2 隐藏→1 居中→3 靠右→0)。
+      await waitSettings(() => window.__SHELL__.state().reader.layout.titleVisible === true, null, 15000);
+      await shellClickNode(t, 'settings-title-mode-2');
+      await waitSettings(() => window.__SHELL__.state().settings.titleMode === 2, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.titleMode === 2, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.titleVisible === false, null, 15000);
+      await waitSettings((ch0) => window.__SHELL__.state().reader.contentHeight < ch0, contentHeight0, 15000);
+      await shellClickNode(t, 'settings-title-mode-1');
+      await waitSettings(() => window.__SHELL__.state().settings.titleMode === 1, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.titleVisible === true, null, 15000);
+      await waitSettings((ch0) => Math.abs(window.__SHELL__.state().reader.contentHeight - ch0) < 1, contentHeight0, 15000);
+      await waitSettled();
+      const ns5 = byIdOf(await nodes());
+      assert(ns5['settings-title-mode-1'].selected === 'true', 'title-mode-1 应 selected');
+      assert(ns5['settings-title-mode-0'].selected !== 'true' && ns5['settings-title-mode-2'].selected !== 'true' && ns5['settings-title-mode-3'].selected !== 'true', '其它 title-mode 不应 selected');
+      await shellClickNode(t, 'settings-title-mode-3');
+      await waitSettings(() => window.__SHELL__.state().reader.layout.titleMode === 3, null, 15000);
+      assert(byIdOf(await nodes())['settings-title-mode-3'].selected === 'true', 'title-mode-3 应 selected');
+      await shellClickNode(t, 'settings-title-mode-0');
+      await waitSettings(() => window.__SHELL__.state().reader.layout.titleMode === 0, null, 15000);
+      t.log('#201b4 步骤5 标题位置 2(隐藏,contentHeight↓)/1(居中,回基线)/3(靠右)/0:selected+titleVisible+contentHeight OK');
+
+      // 步骤 6:标题字号(4→5→4)。
+      const chBefore6 = (await st()).reader.contentHeight;
+      await shellClickNode(t, 'settings-title-size-plus');
+      await waitSettings(() => window.__SHELL__.state().settings.titleSize === 5, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.titleSize === 5, null, 15000);
+      await waitSettings((ch) => window.__SHELL__.state().reader.contentHeight > ch, chBefore6, 15000);
+      await waitNodeName('settings-title-size-value', '标题字号 +5');
+      await waitSettled();
+      await shellClickNode(t, 'settings-title-size-minus');
+      await waitSettings(() => window.__SHELL__.state().settings.titleSize === 4, null, 15000);
+      await waitNodeName('settings-title-size-value', '标题字号 +4');
+      await waitSettings((ch0) => Math.abs(window.__SHELL__.state().reader.contentHeight - ch0) < 1, contentHeight0, 15000);
+      t.log('#201b4 步骤6 标题字号 4→5→4:settings/layout.titleSize+contentHeight+value 语义 OK');
+
+      // 步骤 7:对齐(justify→left→justify)。
+      await shellClickNode(t, 'settings-align-left');
+      await waitSettings(() => window.__SHELL__.state().settings.align === 'left', null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.align === 'left', null, 15000);
+      await waitSettled();
+      assert(byIdOf(await nodes())['settings-align-left'].selected === 'true', 'align-left 应 selected');
+      assert(byIdOf(await nodes())['settings-align-justify'].selected !== 'true', 'align-left 时 align-justify 不应 selected');
+      await shellClickNode(t, 'settings-align-justify');
+      await waitSettings(() => window.__SHELL__.state().settings.align === 'justify', null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.align === 'justify', null, 15000);
+      assert(byIdOf(await nodes())['settings-align-justify'].selected === 'true', 'align-justify 应 selected');
+      t.log('#201b4 步骤7 对齐 left/justify:settings/layout.align+selected OK');
+
+      // 步骤 8:标点压缩/避头尾 关闭。
+      await shellClickNode(t, 'settings-compress-punctuation');
+      await waitSettings(() => window.__SHELL__.state().settings.compressPunctuation === false, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.compressPunctuation === false, null, 15000);
+      assert(byIdOf(await nodes())['settings-compress-punctuation'].checked !== 'true', 'compress 关闭后不应 checked');
+      await shellClickNode(t, 'settings-kinsoku');
+      await waitSettings(() => window.__SHELL__.state().settings.kinsoku === false, null, 15000);
+      await waitSettings(() => window.__SHELL__.state().reader.layout.kinsoku === false, null, 15000);
+      await waitSettled();
+      assert(byIdOf(await nodes())['settings-kinsoku'].checked !== 'true', 'kinsoku 关闭后不应 checked');
+      t.log('#201b4 步骤8 标点压缩/避头尾 关闭:settings/layout+checked OK');
+
+      // 步骤 9:持久化(字距0.5/titleMode1/titleSize5/align left/compress+kinsoku off)→关→重开保留。
+      await shellClickNode(t, 'settings-letter-spacing-plus');
+      await waitSettings(() => window.__SHELL__.state().settings.letterSpacing === 0.5, null, 15000);
+      await shellClickNode(t, 'settings-title-mode-1');
+      await waitSettings(() => window.__SHELL__.state().settings.titleMode === 1, null, 15000);
+      await shellClickNode(t, 'settings-title-size-plus');
+      await waitSettings(() => window.__SHELL__.state().settings.titleSize === 5, null, 15000);
+      await shellClickNode(t, 'settings-align-left');
+      await waitSettings(() => window.__SHELL__.state().settings.align === 'left', null, 15000);
+      await waitSettled();
+      assert(await scrollPanel('up', ['settings-close']), '应能滚回顶部看到 settings-close');
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false, null, 15000);
+      await openPanel();
+      await waitSettings(() => { const s = window.__SHELL__.state().settings; return s.open === true && s.loading === false; }, null, 15000);
+      await waitSettled();
+      const sP = await st();
+      assert(sP.settings.letterSpacing === 0.5 && sP.settings.titleMode === 1 && sP.settings.titleSize === 5 && sP.settings.align === 'left' && sP.settings.compressPunctuation === false && sP.settings.kinsoku === false, `重开后 settings view 未保留(实际 ${JSON.stringify({ ls: sP.settings.letterSpacing, tm: sP.settings.titleMode, ts: sP.settings.titleSize, al: sP.settings.align, cp: sP.settings.compressPunctuation, ks: sP.settings.kinsoku })})`);
+      assert(sP.reader.layout.letterSpacing === 0.5 && sP.reader.layout.titleMode === 1 && sP.reader.layout.titleSize === 5 && sP.reader.layout.align === 'left' && sP.reader.layout.compressPunctuation === false && sP.reader.layout.kinsoku === false, `重开后 reader.layout 未保留(实际 ${JSON.stringify(sP.reader.layout)})`);
+      t.log(`#201b4 步骤9 持久化:关→重开后 settings view 与 reader.layout 均保留非默认值 OK,contentHeightPersist=${sP.reader.contentHeight}`);
+
+      // 步骤 10:reset-layout 全回默认。
+      assert(await scrollPanel('up', ['settings-reset-layout']), '应能滚回顶部看到 settings-reset-layout');
+      await shellClickNode(t, 'settings-reset-layout');
+      await waitSettings(() => { const s = window.__SHELL__.state().settings; return s.loading === false && s.saving === false; }, null, 15000);
+      await waitSettled();
+      const sR = await st();
+      const LR = sR.reader.layout;
+      assert(LR.letterSpacing === 0 && LR.indent === false && LR.align === 'justify' && LR.titleMode === 0 && LR.titleSize === 4 && LR.compressPunctuation === true && LR.kinsoku === true && LR.titleVisible === true, `重置后 layout 未全回默认(实际 ${JSON.stringify(LR)})`);
+      await waitSettings((ch0) => Math.abs(window.__SHELL__.state().reader.contentHeight - ch0) < 1, contentHeight0, 15000);
+      assert(await scrollPanel('down', NEW_IDS), '重置后应能滚回底部验证更多排版区语义');
+      await waitNodeName('settings-letter-spacing-value', '字距 0.0');
+      await waitNodeName('settings-title-size-value', '标题字号 +4');
+      const ns10 = byIdOf(await nodes());
+      assert(ns10['settings-align-justify'].selected === 'true', '重置后 align-justify 应 selected');
+      assert(ns10['settings-title-mode-0'].selected === 'true', '重置后 title-mode-0 应 selected');
+      t.log('#201b4 步骤10 reset-layout:settings/reader.layout 全回默认+contentHeight 回基线+value/selected 语义 OK');
+
+      // 步骤 11:截图(chromium/webkit 到这里;firefox 已在 guard 返回,无截图)。
+      await t.shot('reader-settings-typography-gpu');
+      t.log('#201b4 reader-settings-typography-gpu 全步骤通过(11 断言组,未改旧用例/旧断言)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
