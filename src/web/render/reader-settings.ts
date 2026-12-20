@@ -42,6 +42,13 @@ export type ReaderSettingsCall = (
   args?: Record<string, unknown>,
 ) => Promise<unknown>
 
+/** #201b6 自动滚动按钮文字:idle→开始、running→暂停、paused→继续(纯函数;绘制与语义名共用)。 */
+export function autoScrollControlLabel(status: 'idle' | 'running' | 'paused'): string {
+  if (status === 'running') return '暂停'
+  if (status === 'paused') return '继续'
+  return '开始'
+}
+
 /** statePublic() 透出的面板视图(实时)。 */
 export interface ReaderSettingsView {
   open: boolean
@@ -82,6 +89,10 @@ export interface ReaderSettingsView {
   fontStatus: string
   /** #201b3b 字体上传进行中(上传按钮禁用;等待文件选择器时不置位)。 */
   fontUploading: boolean
+  /** #201b6 自动滚动时长(1..60;当前作用域生效值)。 */
+  autoPageSeconds: number
+  /** #201b6 当前自动滚动状态(由 deps.getAutoScrollStatus 读取;未注入缺省 'idle')。 */
+  autoScrollStatus: 'idle' | 'running' | 'paused'
 }
 
 /** 一次 load/save 归一后的结果。 */
@@ -213,6 +224,10 @@ const FOCUS_ORDER: readonly string[] = [
   'settings-page-brightness-minus',
   'settings-page-brightness-plus',
   'settings-reset-page',
+  // #201b6 操作区(页面区之下):自动滚动时长步进 ±1 + 开始/暂停/继续按钮(标题行不可聚焦)。
+  'settings-auto-page-minus',
+  'settings-auto-page-plus',
+  'settings-auto-page',
   'settings-retry',
   'settings-reload',
 ]
@@ -326,6 +341,10 @@ export interface ReaderSettingsPanelDeps {
   onStateChange: () => void
   /** 面板实际关闭时回调(壳层恢复焦点到 shell-settings)。 */
   onClosed?: () => void
+  /** #201b6 读取当前自动滚动状态(壳层接场景 statePublic().autoScroll.status);未注入缺省 'idle'。 */
+  getAutoScrollStatus?: () => 'idle' | 'running' | 'paused'
+  /** #201b6 自动滚动动作(按状态派发:idle→start/running→pause/paused→resume);未注入时按钮无动作。 */
+  onAutoScrollAction?: (action: 'start' | 'pause' | 'resume') => void
 }
 
 /** 一次按压:控件激活 或 空白拖拽滚动。 */
@@ -520,6 +539,9 @@ export class ReaderSettingsPanel {
       fonts: this.fontList.map((f) => ({ ...f })),
       fontStatus: this.fontStatus,
       fontUploading: this.fontUploading,
+      // #201b6 操作区:自动滚动时长 + 当前自动滚动状态(未注入 deps 缺省 idle)。
+      autoPageSeconds: this.settings.autoPageSeconds,
+      autoScrollStatus: this.autoScrollStatus(),
     }
   }
 
@@ -1071,6 +1093,23 @@ export class ReaderSettingsPanel {
     return `亮度 ${this.settings.readerBrightness}%${this.scope === 'book' ? ' · 仅全局' : ''}`
   }
 
+  /** #201b6 当前自动滚动状态:未注入 deps 缺省 'idle'(按钮仍显示但无动作,老构造调用兼容)。 */
+  private autoScrollStatus(): 'idle' | 'running' | 'paused' {
+    return this.deps.getAutoScrollStatus ? this.deps.getAutoScrollStatus() : 'idle'
+  }
+
+  /** #201b6 自动滚动时长步进:±1,clamp 1..60(与核心 clampInt 1..60 同口径)。 */
+  private stepAutoPageSeconds(delta: number): void {
+    this.mutate({ autoPageSeconds: clampNum(this.settings.autoPageSeconds + delta, 1, 60) })
+  }
+
+  /** #201b6 自动滚动按钮激活:按当前状态派发 start/pause/resume;未注入 deps 时无动作。 */
+  private activateAutoScroll(): void {
+    const status = this.autoScrollStatus()
+    const action = status === 'running' ? 'pause' : status === 'paused' ? 'resume' : 'start'
+    this.deps.onAutoScrollAction?.(action)
+  }
+
   private activateId(id: string): void {
     // #201b5 禁用控件不响应激活(鼠标点击/键盘 Enter/Space 共用此入口)。
     // 既有禁用项本就靠 clamp/switch guard 空转,此处统一收紧,不改变原有行为。
@@ -1190,6 +1229,16 @@ export class ReaderSettingsPanel {
       case 'settings-reset-page':
         this.resetPage()
         return
+      // #201b6 操作区:时长 ±1(1..60)+ 开始/暂停/继续(按状态派发)。
+      case 'settings-auto-page-minus':
+        this.stepAutoPageSeconds(-1)
+        return
+      case 'settings-auto-page-plus':
+        this.stepAutoPageSeconds(1)
+        return
+      case 'settings-auto-page':
+        this.activateAutoScroll()
+        return
       default:
         break
     }
@@ -1264,6 +1313,11 @@ export class ReaderSettingsPanel {
         return this.scope === 'book' || this.settings.readerBrightness <= 20
       case 'settings-page-brightness-plus':
         return this.scope === 'book' || this.settings.readerBrightness >= 100
+      // #201b6 操作区:时长到 1..60 边界才禁用;开始/暂停/继续按钮永不禁用。
+      case 'settings-auto-page-minus':
+        return this.settings.autoPageSeconds <= 1
+      case 'settings-auto-page-plus':
+        return this.settings.autoPageSeconds >= 60
       case 'settings-font-upload':
         // #201b3b 上传进行中禁用(等待文件选择器不置 busy,不在此禁用)。
         return this.fontUploading
@@ -1500,6 +1554,8 @@ export class ReaderSettingsPanel {
     rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
     // #201b5 页面区:标题行 + 左距 + 右距 + 阅读亮度 + 恢复页面默认(共 5 行)。
     rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
+    // #201b6 操作区:标题行 + 自动滚动时长步进 + 开始/暂停/继续按钮(共 3 行)。
+    rowHeights.push(ROW_H, ROW_H, ROW_H)
     if (showError) rowHeights.push(ERR_H)
     const contentH = rowHeights.reduce((a, b) => a + b, 0) + GAP * rowHeights.length
 
@@ -1819,6 +1875,31 @@ export class ReaderSettingsPanel {
         text.drawText(env, '恢复页面默认', rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'center' })
       }
       this.rects.set('settings-reset-page', rect)
+      y += ROW_H + GAP
+    }
+
+    // ---- #201b6 操作区(页面区之下、错误条之上;旧控件几何/可见性不变) ----
+    {
+      const top = sy(y)
+      const titleRect = { x: cx, y: top, width: cw, height: ROW_H }
+      if (text) {
+        text.drawText(env, '操作', titleRect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'left' })
+      }
+      this.rects.set('settings-operate-title', titleRect)
+      y += ROW_H + GAP
+    }
+    // 自动滚动时长步进:±1,clamp 1..60(走现有 mutate/乐观保存/作用域/onApply 管线)。
+    y = this.drawStepperRow(env, text, 'settings-auto-page-', `自动滚动 ${this.settings.autoPageSeconds} 秒`, y, cx, cw, sy, t)
+    // 开始/暂停/继续按钮:整行按钮,2 字文字由状态决定(开始/暂停/继续)。
+    {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      this.drawRectBg(env, 'settings-auto-page', rect, t)
+      if (text) {
+        const label = autoScrollControlLabel(this.autoScrollStatus())
+        text.drawText(env, label, rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.accent), { align: 'center' })
+      }
+      this.rects.set('settings-auto-page', rect)
       y += ROW_H + GAP
     }
 
@@ -2222,6 +2303,30 @@ export class ReaderSettingsPanel {
       states: { ...st('settings-page-brightness-plus'), disabled: this.isDisabled('settings-page-brightness-plus') },
     })
     add({ id: 'settings-reset-page', role: 'button', name: '恢复页面默认', bounds: r('settings-reset-page'), states: st('settings-reset-page') })
+    // #201b6 操作区:标题 + 时长步进 + 开始/暂停/继续按钮(name 含「自动滚动」+当前按钮文字)。
+    add({ id: 'settings-operate-title', role: 'heading', name: '操作', bounds: r('settings-operate-title') })
+    add({ id: 'settings-auto-page-value', role: 'status', name: `自动滚动 ${this.settings.autoPageSeconds} 秒`, bounds: r('settings-auto-page-value') })
+    add({
+      id: 'settings-auto-page-minus',
+      role: 'button',
+      name: '自动滚动时长减小',
+      bounds: r('settings-auto-page-minus'),
+      states: { ...st('settings-auto-page-minus'), disabled: this.isDisabled('settings-auto-page-minus') },
+    })
+    add({
+      id: 'settings-auto-page-plus',
+      role: 'button',
+      name: '自动滚动时长增大',
+      bounds: r('settings-auto-page-plus'),
+      states: { ...st('settings-auto-page-plus'), disabled: this.isDisabled('settings-auto-page-plus') },
+    })
+    add({
+      id: 'settings-auto-page',
+      role: 'button',
+      name: `自动滚动${autoScrollControlLabel(this.autoScrollStatus())}`,
+      bounds: r('settings-auto-page'),
+      states: st('settings-auto-page'),
+    })
     if (this.error !== null) {
       add({ id: 'settings-error', role: 'alert', name: this.error, bounds: r('settings-error'), states: { error: true } })
       add({ id: 'settings-retry', role: 'button', name: '重试', bounds: r('settings-retry'), states: st('settings-retry') })

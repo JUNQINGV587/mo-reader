@@ -1539,6 +1539,35 @@
         "maxLongTaskMs": 95,
         "longTaskTotalMs": 792
       }
+    },
+    {
+      "name": "reader-settings-operate-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 14083,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 9063,
+        "frameCount": 393,
+        "avgFrameMs": 23.07,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 50,
+        "longTaskCount": 18,
+        "maxLongTaskMs": 95,
+        "longTaskTotalMs": 1006
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

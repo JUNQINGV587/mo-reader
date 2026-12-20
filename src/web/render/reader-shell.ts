@@ -230,6 +230,8 @@ export class ReaderShell implements RenderScene {
           this.reader.setReaderTheme(themeToSceneTheme(settings.theme, settings.customThemes))
           // #201b3a 字型:sans/serif 基础栈切换(与当前模式相同即 no-op;保锚重排)。
           this.reader.setReaderFontMode(settings.fontMode)
+          // #201b6 自动滚动时长:设置变化即下发生效(运行中重新计时,暂停中改值也即时保存)。
+          this.reader.setAutoScrollSeconds(settings.autoPageSeconds)
         },
         // #201b3a 自定义字体:应用到 GPU 阅读(FontFace 注册 + 保锚重排);false → 面板回退默认并提示。
         onApplyCustomFont: async ({ id, family, dataBase64 }) => this.reader.setReaderCustomFont(id, family, dataBase64),
@@ -237,10 +239,15 @@ export class ReaderShell implements RenderScene {
         onClearCustomFont: () => this.reader.clearReaderCustomFont(),
         onStateChange: () => this.requestFrame(),
         onClosed: () => {
+          // #201b6 关闭面板清除 settings 暂停原因(无其它暂停原因且非 userPaused 时自动恢复)。
+          this.reader.setAutoScrollPause('settings', false)
           // 关闭后恢复壳层焦点到 shell-settings。
           this.focusId = 'shell-settings'
           this.requestFrame()
         },
+        // #201b6 自动滚动接通:面板读场景自动滚动状态;按钮动作由壳层派发(start/resume 先关面板清 settings 暂停原因)。
+        getAutoScrollStatus: () => this.reader.statePublic().autoScroll.status,
+        onAutoScrollAction: (action) => this.handleAutoScrollAction(action),
       })
     }
   }
@@ -376,6 +383,8 @@ export class ReaderShell implements RenderScene {
     if (!this.settingsPanel || this.settingsPanel.isOpen) return
     if (this.moreOpen) this.closeMore()
     if (this.currentMode() === 'bars') this.chromeVisible = true
+    // #201b6 设置面板打开期间暂停自动滚动(settings 为暂停原因之一;关闭时清除后自动恢复)。
+    this.reader.setAutoScrollPause('settings', true)
     this.settingsPanel.open()
     this.requestFrame()
   }
@@ -383,6 +392,32 @@ export class ReaderShell implements RenderScene {
   /** 关闭设置面板(幂等);实际关闭后面板回调恢复壳层焦点。 */
   private closeSettings(): void {
     this.settingsPanel?.close()
+    this.requestFrame()
+  }
+
+  /**
+   * #201b6 自动滚动动作(设置面板「操作」区按钮派发):
+   * - start:以当前生效设置时长启动;先关面板(onClosed 清 settings 暂停原因)再 startAutoScroll;
+   *   bars 模式隐藏壳层使阅读区最大化。
+   * - pause:直接暂停(面板保持打开,settings 暂停原因仍在)。
+   * - resume:先关面板(清 settings 暂停原因)再 resumeAutoScroll。
+   */
+  private handleAutoScrollAction(action: 'start' | 'pause' | 'resume'): void {
+    if (action === 'pause') {
+      this.reader.pauseAutoScroll()
+      this.requestFrame()
+      return
+    }
+    // 以当前生效设置为准(面板乐观值;start/resume 均先关面板——close → onClosed 清 settings 原因)。
+    const seconds = this.settingsPanel ? this.settingsPanel.view().autoPageSeconds : undefined
+    if (this.settingsPanel && this.settingsPanel.isOpen) this.closeSettings()
+    if (action === 'start') {
+      this.reader.startAutoScroll(seconds)
+      // bars 模式隐藏壳层,阅读区最大化(rail 恒显,无需处理)。
+      if (this.currentMode() === 'bars') this.setChromeVisible(false)
+    } else {
+      this.reader.resumeAutoScroll()
+    }
     this.requestFrame()
   }
 

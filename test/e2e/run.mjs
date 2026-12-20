@@ -5473,6 +5473,275 @@ const CASES = [
       t.log('#201b5 reader-settings-page-gpu 全步骤通过(12 断言组,未改旧用例/旧断言)');
     },
   },
+  // #201b6 阅读设置操作区:自动滚动时长与开始/暂停/继续(设置面板与 ReaderScene 自动滚动接通)。
+  {
+    name: 'reader-settings-operate-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: { bookId: 'book-1', initialScope: 'global' },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.contentWidth === 'number';
+      }, null, { timeout: 15000 });
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      const waitNodeName = (id, name) =>
+        waitSettings(
+          ({ id, name }) => {
+            const sd = window.__SHELL__.semanticDom();
+            const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === id) : null;
+            return !!n && n.name === name;
+          },
+          { id, name },
+        );
+      const byIdOf = (ns) => Object.fromEntries(ns.map((n) => [n.id, n]));
+      const OPERATE_IDS = [
+        'settings-operate-title',
+        'settings-auto-page-minus', 'settings-auto-page-plus', 'settings-auto-page-value',
+        'settings-auto-page',
+      ];
+      // 滚轮滚动面板:鼠标移到 dialog 中心,按方向 wheel 直到 ids 全部进入语义表。
+      const scrollPanel = async (direction, ids, maxTicks = 30) => {
+        const center = await shellNodeCenter(t, 'settings-dialog');
+        await t.page.mouse.move(center.x, center.y);
+        for (let i = 0; i < maxTicks; i++) {
+          const have = new Set((await nodes()).map((n) => n.id));
+          if (ids.every((id) => have.has(id))) return true;
+          await t.page.mouse.wheel(0, direction === 'down' ? 300 : -300);
+          await t.page.waitForTimeout(120);
+        }
+        const have = new Set((await nodes()).map((n) => n.id));
+        return ids.every((id) => have.has(id));
+      };
+      /** 连点步进按钮(每点一次等一帧落语义)。 */
+      const clickStepper = async (id, times) => {
+        for (let i = 0; i < times; i++) await shellClickNode(t, id);
+        await t.page.waitForTimeout(150);
+      };
+      /** 当前聚焦语义节点 id(无焦点 null)。 */
+      const focusedId = async () => {
+        const ns = await nodes();
+        const f = ns.find((n) => n.focused === 'true');
+        return f ? f.id : null;
+      };
+      const rawJson = (key) => t.page.evaluate((k) => {
+        try { return JSON.parse(window.localStorage.getItem(k) || 'null'); } catch { return null; }
+      }, key);
+      const waitScope = (scope) => waitSettings((scope) => {
+        const s = window.__SHELL__.state().settings;
+        return !!s && s.scope === scope && s.loading === false && s.saving === false;
+      }, scope);
+
+      // 步骤 1:显 chrome → 开面板 → 滚到操作区 → 标题/时长/步进/按钮语义(idle 显开始)。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      assert(await scrollPanel('down', OPERATE_IDS), '操作区应能滚进语义表');
+      const ns1 = byIdOf(await nodes());
+      assert(ns1['settings-operate-title'] && ns1['settings-operate-title'].role === 'heading' && ns1['settings-operate-title'].name === '操作',
+        `操作标题应为 heading「操作」(实际 ${ns1['settings-operate-title'] && ns1['settings-operate-title'].role}/${ns1['settings-operate-title'] && ns1['settings-operate-title'].name})`);
+      assert(ns1['settings-auto-page-value'] && ns1['settings-auto-page-value'].role === 'status' && ns1['settings-auto-page-value'].name === '自动滚动 10 秒',
+        `时长值应为 status「自动滚动 10 秒」(实际 ${ns1['settings-auto-page-value'] && ns1['settings-auto-page-value'].name})`);
+      const dlg1 = ns1['settings-dialog'];
+      const btn1 = ns1['settings-auto-page'];
+      assert(btn1 && btn1.role === 'button', `settings-auto-page 应为 button(实际 ${btn1 && btn1.role})`);
+      assert(btn1 && btn1.name.includes('自动滚动') && btn1.name.includes('开始'),
+        `按钮 name 应含「自动滚动」与「开始」(实际 ${btn1 && btn1.name})`);
+      assert(btn1 && btn1.height >= 44, `按钮触控目标应 ≥44(实际 ${btn1 && btn1.height})`);
+      assert(btn1 && dlg1 && btn1.left >= dlg1.left && btn1.top >= dlg1.top
+        && btn1.left + btn1.width <= dlg1.left + dlg1.width && btn1.top + btn1.height <= dlg1.top + dlg1.height,
+        'settings-auto-page 应在 dialog 裁剪范围内');
+      for (const id of ['settings-auto-page-minus', 'settings-auto-page-plus']) {
+        assert(ns1[id] && ns1[id].role === 'button' && ns1[id].height >= 44,
+          `${id} 应为 button 且 ≥44(实际 ${ns1[id] && ns1[id].role}/${ns1[id] && ns1[id].height})`);
+      }
+      t.log('#201b6 步骤1:操作区语义(标题/时长/±/按钮 idle 显开始)OK');
+
+      // 步骤 2:Tab 焦点 — 从面板初始焦点逐级 Tab 到 settings-auto-page(纳入现有键盘焦点顺序)。
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      let focused2 = null;
+      for (let i = 0; i < 100; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(60);
+        focused2 = await focusedId();
+        if (focused2 === 'settings-auto-page') break;
+      }
+      assert(focused2 === 'settings-auto-page', `Tab 应能聚焦 settings-auto-page(实际 ${focused2})`);
+      await t.page.keyboard.press('Tab'); // 移开焦点,避免后续步骤误触 Enter
+      t.log('#201b6 步骤2:settings-auto-page Tab 可达 OK');
+
+      // 步骤 3:全局时长 +1 → 11 秒(视图同步 + localStorage 全局 raw 值)。
+      assert(await scrollPanel('down', OPERATE_IDS), '步进前应滚回操作区');
+      await clickStepper('settings-auto-page-plus', 1);
+      await waitNodeName('settings-auto-page-value', '自动滚动 11 秒');
+      await waitSettled();
+      const s3 = await st();
+      assert(s3.settings.autoPageSeconds === 11, `加 1 后全局时长应 11(实际 ${s3.settings.autoPageSeconds})`);
+      const g3 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g3 && g3.autoPageSeconds === 11, `localStorage 全局 raw 应 11(实际 ${g3 && g3.autoPageSeconds})`);
+      t.log('#201b6 步骤3:全局时长步进 11 + 保存 OK');
+
+      // 步骤 4:本书作用域 → +1 → 12 秒(bookOverridden + 本书 raw 值)。
+      assert(await scrollPanel('up', ['settings-close']), '切作用域前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-book');
+      await waitScope('book');
+      assert(await scrollPanel('down', OPERATE_IDS), '本书步进前操作区应可滚到');
+      await clickStepper('settings-auto-page-plus', 1);
+      await waitNodeName('settings-auto-page-value', '自动滚动 12 秒');
+      await waitSettled();
+      const s4 = await st();
+      assert(s4.settings.bookOverridden === true, `本书覆盖应置 bookOverridden(实际 ${s4.settings.bookOverridden})`);
+      assert(s4.settings.autoPageSeconds === 12, `本书时长应 12(实际 ${s4.settings.autoPageSeconds})`);
+      const b4 = await rawJson('mo-e2e-fake-settings-book-book-1');
+      assert(b4 && b4.autoPageSeconds === 12, `localStorage 本书 raw 应 12(实际 ${b4 && b4.autoPageSeconds})`);
+      t.log('#201b6 步骤4:本书作用域覆盖 12 秒 OK');
+
+      // 步骤 5:重载 shell — 全局 11 保持;本书 12 保持;切回全局为 11。
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await t.page.waitForFunction('window.__SHELL__ && typeof window.__SHELL__.open === "function"', null, { timeout: 15000 });
+      await shellOpen(t, opts);
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.contentWidth === 'number';
+      }, null, { timeout: 15000 });
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      let s5 = await st();
+      assert(s5.settings.scope === 'global' && s5.settings.autoPageSeconds === 11,
+        `重载后全局应仍 11(实际 scope ${s5.settings.scope}, 时长 ${s5.settings.autoPageSeconds})`);
+      assert(await scrollPanel('up', ['settings-scope-book']), '切本书前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-book');
+      await waitScope('book');
+      s5 = await st();
+      assert(s5.settings.autoPageSeconds === 12 && s5.settings.bookOverridden === true,
+        `重载后本书应仍 12 且覆盖(实际 ${s5.settings.autoPageSeconds}/${s5.settings.bookOverridden})`);
+      assert(await scrollPanel('up', ['settings-scope-global']), '切回全局前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-global');
+      await waitScope('global');
+      s5 = await st();
+      assert(s5.settings.autoPageSeconds === 11, `切回全局应为 11(实际 ${s5.settings.autoPageSeconds})`);
+      t.log('#201b6 步骤5:重载持久化(全局 11/本书 12)+ 作用域往返 OK');
+
+      // 步骤 6:切到本书(12)→ 点击开始:面板关闭、running、seconds=12、bars 壳层隐藏。
+      assert(await scrollPanel('up', ['settings-scope-book']), '切本书前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-book');
+      await waitScope('book');
+      assert(await scrollPanel('down', OPERATE_IDS), '点击开始前操作区应可滚到');
+      await shellClickNode(t, 'settings-auto-page');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      const s6 = await st();
+      assert(s6.reader.autoScroll.status === 'running', `开始后应 running(实际 ${s6.reader.autoScroll.status})`);
+      assert(s6.reader.autoScroll.seconds === 12, `开始后 seconds 应 12(实际 ${s6.reader.autoScroll.seconds})`);
+      assert(s6.chromeVisible === false, `bars 模式开始后壳层应隐藏(实际 ${s6.chromeVisible})`);
+      t.log('#201b6 步骤6:开始 → 面板关闭/running/seconds 12/壳层隐藏 OK');
+
+      // 步骤 7:点画布中央重显 chrome → 开面板:paused + settings 原因 + 按钮显继续。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      const s7 = await st();
+      assert(s7.reader.autoScroll.status === 'paused', `打开设置面板应暂停自动滚动(实际 ${s7.reader.autoScroll.status})`);
+      assert(s7.reader.autoScroll.pausedReasons.includes('settings'), `pausedReasons 应含 settings(实际 ${JSON.stringify(s7.reader.autoScroll.pausedReasons)})`);
+      assert(s7.settings.autoScrollStatus === 'paused', `面板视图状态应 paused(实际 ${s7.settings.autoScrollStatus})`);
+      assert(await scrollPanel('down', OPERATE_IDS), '重开后操作区应可滚到语义表');
+      const ns7 = byIdOf(await nodes());
+      assert(ns7['settings-auto-page'] && ns7['settings-auto-page'].name === '自动滚动继续',
+        `暂停态按钮应显「自动滚动继续」(实际 ${ns7['settings-auto-page'] && ns7['settings-auto-page'].name})`);
+      t.log('#201b6 步骤7:设置打开暂停(settings 原因)+ 按钮显继续 OK');
+
+      // 步骤 8:Escape 关面板 → settings 原因清除 → 自动滚动自动恢复 running。
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      await t.page.keyboard.press('Escape');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      const s8 = await st();
+      assert(s8.reader.autoScroll.status === 'running', `Escape 关闭后应自动恢复 running(实际 ${s8.reader.autoScroll.status})`);
+      assert(!s8.reader.autoScroll.pausedReasons.includes('settings'), `settings 暂停原因应清除(实际 ${JSON.stringify(s8.reader.autoScroll.pausedReasons)})`);
+      t.log('#201b6 步骤8:Escape → settings 原因清除 → 自动恢复 OK');
+
+      // 步骤 9:重开面板 → 点击继续:面板关闭、running。
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      assert(await scrollPanel('down', OPERATE_IDS), '点击继续前操作区应可滚到');
+      await shellClickNode(t, 'settings-auto-page');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      const s9 = await st();
+      assert(s9.reader.autoScroll.status === 'running', `继续后应 running(实际 ${s9.reader.autoScroll.status})`);
+      assert(!s9.reader.autoScroll.pausedReasons.includes('settings'), `继续后不应残留 settings 原因(实际 ${JSON.stringify(s9.reader.autoScroll.pausedReasons)})`);
+      t.log('#201b6 步骤9:点击继续 → 面板关闭/running OK');
+
+      // 步骤 10:运行中改时长 12→13 → 关闭后面板视图与场景 seconds 都应为 13 且 running。
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      assert(await scrollPanel('down', OPERATE_IDS), '改时长前操作区应可滚到');
+      await clickStepper('settings-auto-page-plus', 1);
+      await waitNodeName('settings-auto-page-value', '自动滚动 13 秒');
+      await waitSettled();
+      const s10 = await st();
+      assert(s10.settings.autoPageSeconds === 13, `时长应为 13(实际 ${s10.settings.autoPageSeconds})`);
+      await t.page.keyboard.press('Escape');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      const s11 = await st();
+      assert(s11.reader.autoScroll.status === 'running', `改时长后应仍 running(实际 ${s11.reader.autoScroll.status})`);
+      assert(s11.reader.autoScroll.seconds === 13, `改时长后自动滚动 seconds 应 13(实际 ${s11.reader.autoScroll.seconds})`);
+      t.log('#201b6 步骤10:运行中改时长 12→13 即时生效 OK');
+
+      // 步骤 11:键盘 — Tab 到 settings-auto-page 按 Enter → resume 且面板关闭(Enter 激活路径)。
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      let focused11 = null;
+      for (let i = 0; i < 100; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(60);
+        focused11 = await focusedId();
+        if (focused11 === 'settings-auto-page') break;
+      }
+      assert(focused11 === 'settings-auto-page', `Tab 应再次聚焦 settings-auto-page(实际 ${focused11})`);
+      await t.page.keyboard.press('Enter');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      const s12 = await st();
+      assert(s12.reader.autoScroll.status === 'running', `Enter 应激活继续并恢复 running(实际 ${s12.reader.autoScroll.status})`);
+      t.log('#201b6 步骤11:Tab+Enter 键盘激活继续 OK');
+
+      // 步骤 12:截图 — 操作区可见(暂停态,按钮显继续)。
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      assert(await scrollPanel('down', OPERATE_IDS), '截图前操作区应可滚到');
+      await t.page.waitForTimeout(400);
+      await t.shot('reader-settings-operate-gpu');
+      t.log('#201b6 reader-settings-operate-gpu 全步骤通过(12 断言组,未改旧用例/旧断言)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
