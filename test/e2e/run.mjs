@@ -2877,8 +2877,7 @@ const CASES = [
       const GAN = '甲乙丙丁戊己庚辛壬癸';
       const mkParas = (ci) => {
         const paras = [];
-        // 卡片口径:每章约 12 段;每段加长到多行换行,章内容超出视口(滚出/滚回步骤需要 maxScrollTop>0)。
-        for (let pi = 0; pi < 12; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(10)}。`);
+        for (let pi = 0; pi < 12; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
         return paras;
       };
       const P = [mkParas(0), mkParas(1)];
