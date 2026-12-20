@@ -13,7 +13,7 @@
  */
 
 import { ReaderScene } from './reader-scene'
-import type { ReaderSceneOptions, ReaderSceneStateView } from './reader-scene'
+import type { ReaderSceneOptions, ReaderSceneStateView, ReaderSelectionView } from './reader-scene'
 import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
 import { SemanticRegistry } from './ui-semantic'
 import type { SemanticNode, SemanticRect } from './ui-semantic'
@@ -54,6 +54,23 @@ const FONT_TITLE = 16
 const FONT_PROGRESS = 12
 const FONT_ENTRY = 15
 
+// ---------- #t202b 选区动作条布局常量(逻辑 CSS px) ----------
+
+/** 动作条按钮高(44px 最小触点基准)。 */
+const SEL_BTN_H = 44
+/** 动作条按钮最小宽(卡片要求 ≥56)。 */
+const SEL_BTN_MIN_W = 56
+/** 动作条上下内边距(条高 = 44 + 6×2 = 56)。 */
+const SEL_BAR_PAD_Y = 6
+/** 动作条左右内边距。 */
+const SEL_BAR_PAD_X = 8
+/** 动作条按钮之间 / notice 与按钮之间的间距。 */
+const SEL_BTN_GAP = 8
+/** 动作条与选区/视口边缘的最小间距(视口夹紧用)。 */
+const SEL_VIEW_PAD = 8
+/** 动作条文字字号(与 FONT_ENTRY 同口径)。 */
+const FONT_SEL = 15
+
 // ---------- 颜色工具(与 ui-controls 同口径,未导出故本地重写) ----------
 
 function css(rgb: UiRgb): string {
@@ -61,6 +78,62 @@ function css(rgb: UiRgb): string {
 }
 function rgba(rgb: UiRgb, a = 255): RGBA {
   return [rgb[0], rgb[1], rgb[2], a]
+}
+
+// ---------- #t202b 剪贴板与选区工具 ----------
+
+/**
+ * #t202b 默认剪贴板:优先 navigator.clipboard.writeText;抛错/不可用时回退
+ * 临时 textarea + document.execCommand('copy');两路都失败才 reject。
+ * 调用方(activateSelectionCopy)统一 catch,不产生未处理 Promise rejection。
+ */
+function defaultClipboardWrite(text: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const nav = typeof navigator !== 'undefined' ? navigator : undefined
+    const clip = nav ? nav.clipboard : undefined
+    if (clip && typeof clip.writeText === 'function') {
+      clip
+        .writeText(text)
+        .then(
+          () => resolve(),
+          () => fallbackClipboardCopy(text, resolve, reject),
+        )
+      return
+    }
+    fallbackClipboardCopy(text, resolve, reject)
+  })
+}
+
+/** 回退剪贴板:临时 textarea + execCommand('copy');返回 false/抛错均按失败。 */
+function fallbackClipboardCopy(text: string, resolve: () => void, reject: (e: Error) => void): void {
+  if (typeof document === 'undefined') {
+    reject(new Error('clipboard unavailable'))
+    return
+  }
+  let ta: HTMLTextAreaElement | null = null
+  try {
+    ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    if (document.execCommand('copy') === true) resolve()
+    else reject(new Error('execCommand copy failed'))
+  } catch {
+    reject(new Error('clipboard unavailable'))
+  } finally {
+    if (ta && ta.parentNode) ta.parentNode.removeChild(ta)
+  }
+}
+
+/**
+ * #t202b 选区签名:归一化端点 + 覆盖文本;用于判定「同一选区」
+ * (notice 保留 / 在飞复制结果有效性)。选区变化或清除 → 签名变化。
+ */
+function selectionSignature(sv: ReaderSelectionView): string {
+  return JSON.stringify([sv.start, sv.end, sv.text])
 }
 
 // ---------- 对外类型 ----------
@@ -109,6 +182,12 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
     /** #t201b9 原生输入叠层宿主(如 #shell-host,position:relative);透传给设置面板。未注入时无原生字段。 */
     nativeHost?: HTMLElement
   }
+  /**
+   * #t202b 动作条剪贴板:注入后复制按钮走该实现(同步抛错或 rejected Promise
+   * 统一按失败处理);未注入用 defaultClipboardWrite(navigator.clipboard.writeText,
+   * 失败/不可用回退 textarea + execCommand('copy'))。
+   */
+  clipboard?: (text: string) => Promise<void> | void
 }
 
 /** statePublic() 返回形状;reader 为内层 ReaderScene 的状态原样透出。 */
@@ -123,6 +202,8 @@ export interface ReaderShellStateView {
   moreEntries: ReaderMoreEntry[]
   /** 设置面板视图(实时);无 settingsBridge 为 null。 */
   settings: ReaderSettingsView | null
+  /** #t202b 选区动作条视图(实时);隐藏 = null。 */
+  selectionBar: ReaderSelectionBarView | null
   reader: ReaderSceneStateView
 }
 
@@ -135,6 +216,36 @@ type ShellButtonId =
   | 'shell-settings'
   | 'shell-night'
   | 'shell-fullscreen'
+
+// ---------- #t202b 选区动作条类型 ----------
+
+/** 动作条按钮 id(语义节点同名)。 */
+export type ReaderSelectionBarButtonId = 'selection-copy' | 'selection-close'
+
+/** 动作条单按钮:几何与状态同绘制/命中/语义共用。 */
+export interface ReaderSelectionBarButton {
+  id: ReaderSelectionBarButtonId
+  /** 按钮名(复制/取消)。 */
+  name: string
+  bounds: SemanticRect
+  /** 禁用:复制在飞期间复制按钮禁用;disabled 按钮不进 Tab 循环。 */
+  disabled: boolean
+  /** 忙碌:复制在飞期间复制按钮 busy。 */
+  busy: boolean
+  /** 聚焦。 */
+  focused: boolean
+}
+
+/** 选区动作条视图:null = 隐藏(无选区/面板打开/滚出视口/未挂载)。 */
+export interface ReaderSelectionBarView {
+  bounds: SemanticRect
+  /** 固定顺序:复制、取消。 */
+  buttons: [ReaderSelectionBarButton, ReaderSelectionBarButton]
+  /** 条上状态文字(已复制/复制失败);null = 无状态。 */
+  notice: string | null
+  /** 复制在飞。 */
+  copying: boolean
+}
 
 /** 一次按压的跟踪(同一控件按下→释放才触发)。 */
 interface ShellPress {
@@ -181,6 +292,21 @@ export class ReaderShell implements RenderScene {
 
   /** 设置面板(给了 settingsBridge 才创建)。 */
   private settingsPanel: ReaderSettingsPanel | null = null
+
+  // ---------- #t202b 选区动作条状态 ----------
+
+  /** 复制在飞(重复触发忽略;settle 或选区变化时释放)。 */
+  private selectionCopying = false
+  /** 条上状态文字(已复制/复制失败);选区变化/清除时清空。 */
+  private selectionNotice: string | null = null
+  /** 复制代计数:选区变化/新激活时递增,旧在飞结果按代不符作废。 */
+  private selectionCopyGen = 0
+  /** 上一帧见过的选区签名(判定选区是否变化)。 */
+  private selectionSigSeen: string | null = null
+  /** 本帧动作条布局:条/按钮/notice 语义边界,与命中/语义共用。 */
+  private layoutSelectionBar: SemanticRect | null = null
+  private layoutSelectionButtons = new Map<string, SemanticRect>()
+  private layoutSelectionNotice: SemanticRect | null = null
 
   constructor(options: ReaderShellOptions) {
     this.options = options
@@ -289,6 +415,14 @@ export class ReaderShell implements RenderScene {
     this.layoutPanel = null
     this.layoutTitle = null
     this.layoutProgress = null
+    // #t202b 动作条状态复位(在飞结果按代不符作废)。
+    this.layoutSelectionBar = null
+    this.layoutSelectionButtons.clear()
+    this.layoutSelectionNotice = null
+    this.selectionCopying = false
+    this.selectionNotice = null
+    this.selectionCopyGen++
+    this.selectionSigSeen = null
     this.env = null
     this.text = null
     this.fonts = null
@@ -323,6 +457,8 @@ export class ReaderShell implements RenderScene {
       nightActive: this.nightActive,
       moreEntries: this.moreEntries(),
       settings: this.settingsPanel ? this.settingsPanel.view() : null,
+      // #t202b 动作条实时视图(隐藏 = null)。
+      selectionBar: this.selectionBarView(),
       reader: rs,
     }
   }
@@ -452,6 +588,8 @@ export class ReaderShell implements RenderScene {
         this.onPointerUp(ev)
         return
       case 'wheel':
+        // #t202b 动作条命中优先于 chrome:吞掉(不滚动、不给 ReaderScene)。
+        if (this.selectionBarVisible() && this.hitSelectionBar(ev.x, ev.y)) return
         if (this.moreOpen || (this.chromeVisibleNow() && this.hitChromeBackdrop(ev.x, ev.y))) return
         this.reader.onInput(ev)
         return
@@ -459,6 +597,8 @@ export class ReaderShell implements RenderScene {
       case 'touchmove':
       case 'touchend':
         // 触摸只做「命中壳层则吞掉」;激活走 pointer 事件,避免双触发。
+        // #t202b 动作条命中同样吞掉(动作条优先于 chrome)。
+        if (this.selectionBarVisible() && this.hitSelectionBar(ev.x, ev.y)) return
         if (this.moreOpen || (this.chromeVisibleNow() && this.hitChromeBackdrop(ev.x, ev.y))) return
         this.reader.onInput(ev)
         return
@@ -481,6 +621,8 @@ export class ReaderShell implements RenderScene {
       return this.reader.onInputPrevent?.(ev) ?? false
     }
     if (this.moreOpen) return true
+    // #t202b 动作条命中:吞掉 pointer/wheel/touch(避免宿主默认如拖动选中文本干扰)。
+    if (this.selectionBarVisible() && this.hitSelectionBar(ev.x, ev.y)) return true
     if (this.chromeVisibleNow() && this.hitChromeBackdrop(ev.x, ev.y)) return true
     return this.reader.onInputPrevent?.(ev) ?? false
   }
@@ -502,6 +644,15 @@ export class ReaderShell implements RenderScene {
       // 面板打开时点击面板外 = 关面板;事件一律吞掉。
       this.closeMore()
       return
+    }
+    // #t202b 动作条命中(优先级 chrome/背景之上):按钮 → press 跟踪(同按钮释放才激活);
+    // 条背景 → 吞掉事件且不清选区。不透传 ReaderScene(避免 tap 清选区)。
+    if (this.selectionBarVisible()) {
+      const selHit = this.hitSelectionBar(x, y)
+      if (selHit) {
+        this.press = selHit === 'selection-bar' ? null : { id: selHit, x0: x, y0: y, moved: false }
+        return
+      }
     }
     if (!this.chromeVisibleNow()) {
       this.press = null
@@ -538,6 +689,8 @@ export class ReaderShell implements RenderScene {
     if (!press) {
       // 未按在壳层控件上:保持转发语义(pointerup 也转发,ReaderScene 自己判 tap)。
       if (this.moreOpen) return
+      // #t202b pointerup 落在动作条(背景或按钮)上:吞掉,不走 tap 清选区。
+      if (this.selectionBarVisible() && this.hitSelectionBar(ev.x, ev.y)) return
       if (this.chromeVisibleNow() && this.hitChromeBackdrop(ev.x, ev.y)) return
       this.reader.onInput(ev)
       return
@@ -603,6 +756,14 @@ export class ReaderShell implements RenderScene {
         if (this.moreOpen) this.closeMore()
         else this.openMore()
         return
+      case 'selection-copy':
+        // #t202b 复制:文本取激活瞬间的选区;在飞时重复触发忽略。
+        this.activateSelectionCopy()
+        return
+      case 'selection-close':
+        // #t202b 取消:清选区并复位动作条状态与焦点。
+        this.activateSelectionClose()
+        return
       default:
         break
     }
@@ -623,7 +784,7 @@ export class ReaderShell implements RenderScene {
   // ---------- 命中测试(与绘制共用同一布局) ----------
 
   private hitAt(id: string, x: number, y: number): string | null {
-    const rect = this.layoutButtons.get(id) ?? this.layoutEntries.get(id)
+    const rect = this.layoutButtons.get(id) ?? this.layoutEntries.get(id) ?? this.layoutSelectionButtons.get(id)
     if (rect && x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) return id
     return null
   }
@@ -640,6 +801,15 @@ export class ReaderShell implements RenderScene {
       if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) return id
     }
     return null
+  }
+
+  /** #t202b 动作条命中:按钮 id / 条背景('selection-bar')/ null(未命中或隐藏)。 */
+  private hitSelectionBar(x: number, y: number): string | null {
+    if (!this.layoutSelectionBar || !this.rectHit(this.layoutSelectionBar, x, y)) return null
+    for (const [id, rect] of this.layoutSelectionButtons) {
+      if (this.rectHit(rect, x, y)) return id
+    }
+    return 'selection-bar'
   }
 
   /** 条/rail/面板底色区(命中即吞,不触发九宫格)。 */
@@ -663,12 +833,26 @@ export class ReaderShell implements RenderScene {
     return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
   }
 
-  /** Tab 循环集:当前可见且未禁用的壳层按钮(按卡片固定顺序)。 */
+  /**
+   * Tab 循环集:当前可见且未禁用的壳层按钮 + 动作条按钮(按卡片固定顺序)。
+   * chrome 隐藏时列表只剩动作条按钮(第一个 = selection-copy);
+   * 复制在飞(disabled)时复制按钮不进循环。
+   */
   private focusableButtons(): string[] {
-    if (!this.chromeVisibleNow()) return []
-    return this.currentMode() === 'bars'
-      ? ['shell-back', 'shell-search', 'shell-more', 'shell-toc', 'shell-settings']
-      : ['shell-back', 'shell-toc', 'shell-search', 'shell-settings', 'shell-night', 'shell-fullscreen', 'shell-more']
+    const list: string[] = []
+    if (this.chromeVisibleNow()) {
+      list.push(
+        ...(this.currentMode() === 'bars'
+          ? ['shell-back', 'shell-search', 'shell-more', 'shell-toc', 'shell-settings']
+          : ['shell-back', 'shell-toc', 'shell-search', 'shell-settings', 'shell-night', 'shell-fullscreen', 'shell-more']),
+      )
+    }
+    // #t202b 动作条按钮:可见且未禁用才进循环。
+    if (this.selectionBarVisible()) {
+      if (!this.selectionCopying) list.push('selection-copy')
+      list.push('selection-close')
+    }
+    return list
   }
 
   // ---------- 绘制 ----------
@@ -710,6 +894,12 @@ export class ReaderShell implements RenderScene {
     this.layoutPanel = null
     this.layoutTitle = null
     this.layoutProgress = null
+    this.layoutSelectionBar = null
+    this.layoutSelectionButtons.clear()
+    this.layoutSelectionNotice = null
+
+    // #t202b 选区变化检测:变化/清除时清 notice、作废在飞结果(选区身份按端点+文本)。
+    this.syncSelectionChange()
 
     if (this.chromeVisibleNow()) {
       this.drawChrome(env, mode)
@@ -721,7 +911,11 @@ export class ReaderShell implements RenderScene {
     if (this.settingsPanel && this.settingsPanel.isOpen) {
       this.settingsPanel.draw(env, this.tokens, this.text)
     }
+    // #t202b 选区动作条:画在正文/选区高亮之上;设置/more 面板打开时隐藏。
+    this.drawSelectionBar(env)
     this.text?.flushQuads(env)
+    // #t202b 焦点清理:原控件消失(隐藏/禁用)时清 focusId,不残留 selection-* 焦点。
+    this.syncSelectionFocus()
     this.syncSemantics(mode)
   }
 
@@ -890,6 +1084,198 @@ export class ReaderShell implements RenderScene {
     })
   }
 
+  // ---------- #t202b 选区动作条 ----------
+
+  /** 动作条可见性:选区非空且有可见矩形,且设置/more 面板未打开。 */
+  private selectionBarVisible(): boolean {
+    if (this.settingsPanel && this.settingsPanel.isOpen) return false
+    if (this.moreOpen) return false
+    const sv = this.reader.selectionView()
+    return sv !== null && sv.rects.length > 0
+  }
+
+  /**
+   * 动作条布局几何(纯函数:statePublic/语义/绘制缓存同源)。
+   * 位置:选区上方优先、水平居中;空间不足放选区下方;最终 clamp 视口内(8px 边距)。
+   * 多行选区用可见矩形包围盒;notice 非空时按钮左侧加状态文字区。
+   */
+  private computeSelectionBarLayout(): {
+    rect: SemanticRect
+    buttons: Array<{ id: ReaderSelectionBarButtonId; name: string; rect: SemanticRect }>
+    notice: string | null
+    noticeRect: SemanticRect | null
+  } | null {
+    if (!this.selectionBarVisible()) return null
+    const sv = this.reader.selectionView()
+    if (!sv || sv.rects.length === 0) return null
+    const W = this.envWidth()
+    const H = this.envHeight()
+    if (W <= 0 || H <= 0) return null
+    const text = this.text
+    const measure = (s: string): number => (text ? text.measure(s, FONT_SEL) : s.length * FONT_SEL)
+    const copyLabel = '复制'
+    const closeLabel = '取消'
+    const copyW = Math.max(SEL_BTN_MIN_W, Math.ceil(measure(copyLabel)) + 24)
+    const closeW = Math.max(SEL_BTN_MIN_W, Math.ceil(measure(closeLabel)) + 24)
+    const notice = this.selectionNotice
+    const noticeW = notice ? Math.ceil(measure(notice)) + 16 : 0
+    const barH = SEL_BTN_H + SEL_BAR_PAD_Y * 2
+    const barW = SEL_BAR_PAD_X * 2 + copyW + SEL_BTN_GAP + closeW + (notice ? noticeW + SEL_BTN_GAP : 0)
+    // 选区可见矩形包围盒(视口坐标)。
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const r of sv.rects) {
+      if (r.x < minX) minX = r.x
+      if (r.y < minY) minY = r.y
+      if (r.x + r.w > maxX) maxX = r.x + r.w
+      if (r.y + r.h > maxY) maxY = r.y + r.h
+    }
+    if (!Number.isFinite(minX)) return null
+    // 上方优先;y 不足 8px 边距改放选区下方;最终夹紧视口(极端铺满也可在视口内)。
+    let y = minY - SEL_VIEW_PAD - barH
+    if (y < SEL_VIEW_PAD) y = maxY + SEL_VIEW_PAD
+    y = Math.round(Math.min(Math.max(y, SEL_VIEW_PAD), Math.max(SEL_VIEW_PAD, H - barH - SEL_VIEW_PAD)))
+    let x = Math.round((minX + maxX) / 2 - barW / 2)
+    x = Math.min(Math.max(x, SEL_VIEW_PAD), Math.max(SEL_VIEW_PAD, W - barW - SEL_VIEW_PAD))
+    const rect: SemanticRect = { x, y, width: barW, height: barH }
+    const btnY = y + SEL_BAR_PAD_Y
+    const buttons: Array<{ id: ReaderSelectionBarButtonId; name: string; rect: SemanticRect }> = []
+    let bx = notice ? x + SEL_BAR_PAD_X + noticeW + SEL_BTN_GAP : x + SEL_BAR_PAD_X
+    buttons.push({ id: 'selection-copy', name: copyLabel, rect: { x: bx, y: btnY, width: copyW, height: SEL_BTN_H } })
+    bx += copyW + SEL_BTN_GAP
+    buttons.push({ id: 'selection-close', name: closeLabel, rect: { x: bx, y: btnY, width: closeW, height: SEL_BTN_H } })
+    const noticeRect = notice ? { x: x + SEL_BAR_PAD_X, y: btnY, width: noticeW, height: SEL_BTN_H } : null
+    return { rect, buttons, notice, noticeRect }
+  }
+
+  /** 动作条实时视图(statePublic/语义共用);隐藏 = null。 */
+  private selectionBarView(): ReaderSelectionBarView | null {
+    const layout = this.computeSelectionBarLayout()
+    if (!layout) return null
+    const copying = this.selectionCopying
+    const buttons: [ReaderSelectionBarButton, ReaderSelectionBarButton] = layout.buttons.map((b) => ({
+      id: b.id,
+      name: b.name,
+      bounds: b.rect,
+      // 复制在飞:复制按钮 disabled/busy;disabled 按钮不报聚焦。
+      disabled: b.id === 'selection-copy' && copying,
+      busy: b.id === 'selection-copy' && copying,
+      focused: this.focusId === b.id && !(b.id === 'selection-copy' && copying),
+    })) as [ReaderSelectionBarButton, ReaderSelectionBarButton]
+    return { bounds: layout.rect, buttons, notice: layout.notice, copying }
+  }
+
+  /**
+   * 选区变化检测:选区身份(端点+文本)变化或清除 → 清 notice、按代作废在飞结果、
+   * 释放在飞锁(新选区可立即复制)。滚出视口不算变化(rects 空但身份仍在,notice 保留)。
+   */
+  private syncSelectionChange(): void {
+    const sv = this.reader.selectionView()
+    const sig = sv !== null ? selectionSignature(sv) : null
+    if (sig === this.selectionSigSeen) return
+    this.selectionSigSeen = sig
+    this.selectionNotice = null
+    this.selectionCopyGen++
+    this.selectionCopying = false
+  }
+
+  /** 复制激活:文本与选区签名取激活瞬间;在飞时重复触发忽略。 */
+  private activateSelectionCopy(): void {
+    if (this.selectionCopying) return // 复制在飞:重复触发忽略。
+    const sv = this.reader.selectionView()
+    if (!sv || sv.rects.length === 0) return
+    const text = sv.text
+    const sig = selectionSignature(sv)
+    this.selectionCopying = true
+    this.selectionNotice = null
+    this.selectionSigSeen = sig // 激活即领受当前选区,防下一帧变化检测误作废本次结果。
+    const gen = ++this.selectionCopyGen
+    let result: Promise<void> | void
+    try {
+      result = this.options.clipboard ? this.options.clipboard(text) : defaultClipboardWrite(text)
+    } catch {
+      // 注入实现同步抛错:统一按失败处理。
+      this.settleSelectionCopy(gen, sig, false)
+      return
+    }
+    Promise.resolve(result).then(
+      () => this.settleSelectionCopy(gen, sig, true),
+      () => this.settleSelectionCopy(gen, sig, false),
+    )
+    this.requestFrame()
+  }
+
+  /** 复制 settle:代不符(选区已变化)→ 整体忽略;代符 → 释放在飞,选区签名仍符才写 notice。 */
+  private settleSelectionCopy(gen: number, sig: string, ok: boolean): void {
+    if (gen !== this.selectionCopyGen) return // 旧调用:选区已变化,结果必须忽略。
+    this.selectionCopying = false
+    const sv = this.reader.selectionView()
+    if (!sv || selectionSignature(sv) !== sig) return // 选区已变化/清除:不给新选区/空状态写 notice。
+    this.selectionNotice = ok ? '已复制' : '复制失败'
+    this.requestFrame()
+  }
+
+  /** 取消激活:清选区并复位动作条状态与焦点。 */
+  private activateSelectionClose(): void {
+    this.reader.clearSelection()
+    this.selectionNotice = null
+    this.selectionCopyGen++
+    this.selectionCopying = false
+    if (this.focusId === 'selection-copy' || this.focusId === 'selection-close') this.focusId = null
+    this.requestFrame()
+  }
+
+  /** 焦点清理:焦点在动作条按钮上而按钮隐藏/禁用时清 focusId(不残留 selection-* 焦点)。 */
+  private syncSelectionFocus(): void {
+    if (this.focusId !== 'selection-copy' && this.focusId !== 'selection-close') return
+    if (!this.selectionBarVisible()) {
+      this.focusId = null
+      return
+    }
+    if (this.focusId === 'selection-copy' && this.selectionCopying) this.focusId = null
+  }
+
+  /** 动作条绘制:深色 pill 底 + 状态文字 + 两按钮(焦点环与壳层按钮同口径)。 */
+  private drawSelectionBar(env: SceneEnv): void {
+    const layout = this.computeSelectionBarLayout()
+    if (!layout) return
+    this.layoutSelectionBar = layout.rect
+    for (const b of layout.buttons) this.layoutSelectionButtons.set(b.id, b.rect)
+    this.layoutSelectionNotice = layout.noticeRect
+    const tokens = this.tokens
+    const d = env.draw
+    const { rect } = layout
+    // 底:外描边 + 内深色底(与 more 面板同口径;dark 主题自动反转)。
+    d.roundRect(rect.x, rect.y, rect.width, rect.height, 10, rgba(tokens.line))
+    d.roundRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2, 9, rgba(tokens.ink, 244))
+    const text = this.text
+    const btnY = rect.y + SEL_BAR_PAD_Y
+    const yTop = btnY + (SEL_BTN_H - FONT_SEL) / 2
+    // 状态文字(按钮左侧)。
+    if (layout.notice && text && layout.noticeRect) {
+      text.drawText(env, layout.notice, layout.noticeRect.x, yTop, FONT_SEL, css(tokens.paper), {
+        align: 'left',
+        maxWidth: layout.noticeRect.width,
+      })
+    }
+    // 按钮(文字居中;disabled 弱化色)。
+    for (const b of layout.buttons) {
+      const disabled = b.id === 'selection-copy' && this.selectionCopying
+      if (this.focusId === b.id && !disabled) {
+        d.roundRect(b.rect.x, b.rect.y, b.rect.width, b.rect.height, 8, rgba(tokens.accentSoft))
+        d.roundRect(b.rect.x + 1, b.rect.y + 1, b.rect.width - 2, b.rect.height - 2, 7, rgba(tokens.ink, 244))
+      }
+      if (!text) continue
+      const color = disabled ? css(tokens.ink3) : css(tokens.paper)
+      text.drawText(env, b.name, b.rect.x + b.rect.width / 2, yTop, FONT_SEL, color, {
+        align: 'center',
+        maxWidth: b.rect.width - 8,
+      })
+    }
+  }
+
   // ---------- 语义节点 ----------
 
   private currentTitle(): string {
@@ -974,6 +1360,8 @@ export class ReaderShell implements RenderScene {
         // 面板节点同样全量重建:状态行/错误条等节点随状态出现或消失,
         // 只 upsert 不删除会让上一状态的 settings-* 节点永久残留。
         this.registry.removePrefix('settings-')
+        // #t202b 设置面板打开:动作条语义节点不得残留(只留 settings-*)。
+        this.registry.removePrefix('selection-')
         for (const node of nodes) this.registry.upsert(node)
       })
       return
@@ -995,15 +1383,48 @@ export class ReaderShell implements RenderScene {
       rectSig(this.layoutPanel),
       rectSig(this.layoutTitle),
       rectSig(this.layoutProgress),
+      // #t202b 动作条签名:可见性/几何/notice/在飞变化都触发重建。
+      rectSig(this.layoutSelectionBar),
+      mapSig(this.layoutSelectionButtons),
+      rectSig(this.layoutSelectionNotice),
+      this.selectionNotice,
+      this.selectionCopying,
     ])
     if (sig === this.semSig) return
     this.semSig = sig
 
     const nodes: SemanticNode[] = []
+    // #t202b 动作条节点:独立于 chrome 可见性(chrome 隐藏时动作条语义仍存在)。
+    const selNodes: SemanticNode[] = []
+    if (this.layoutSelectionBar) {
+      for (const b of this.selectionBarView()?.buttons ?? []) {
+        selNodes.push({
+          id: b.id,
+          role: 'button',
+          name: b.name,
+          bounds: b.bounds,
+          states: {
+            focused: b.focused,
+            ...(b.disabled ? { disabled: true, busy: true } : {}),
+          },
+        })
+      }
+      if (this.selectionNotice && this.layoutSelectionNotice) {
+        selNodes.push({
+          id: 'selection-copy-status',
+          role: 'status',
+          name: this.selectionNotice,
+          bounds: this.layoutSelectionNotice,
+        })
+      }
+    }
     if (!visible) {
       this.registry.batch(() => {
         this.registry.removePrefix('shell-')
         this.registry.removePrefix('settings-')
+        // #t202b chrome 隐藏时动作条节点仍按自身可见性重建。
+        this.registry.removePrefix('selection-')
+        for (const node of selNodes) this.registry.upsert(node)
       })
       return
     }
@@ -1067,7 +1488,9 @@ export class ReaderShell implements RenderScene {
       this.registry.removePrefix('shell-')
       // 面板已关:上一轮打开时的 settings-* 节点不得残留。
       this.registry.removePrefix('settings-')
-      for (const node of nodes) this.registry.upsert(node)
+      // #t202b 动作条节点全量重建(选区消失即移除,不残留 focused/busy)。
+      this.registry.removePrefix('selection-')
+      for (const node of [...selNodes, ...nodes]) this.registry.upsert(node)
     })
   }
 }

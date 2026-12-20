@@ -1684,6 +1684,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "reader-selection-bar-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 251,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 233,
+        "frameCount": 12,
+        "avgFrameMs": 19.03,
+        "p50FrameMs": 17.11999999999999,
+        "p95FrameMs": 33.3,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:58:59.747Z"

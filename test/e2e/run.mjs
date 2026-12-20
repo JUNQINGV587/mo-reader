@@ -2877,7 +2877,8 @@ const CASES = [
       const GAN = '甲乙丙丁戊己庚辛壬癸';
       const mkParas = (ci) => {
         const paras = [];
-        for (let pi = 0; pi < 12; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        // 卡片口径:每章约 12 段;每段加长到多行换行,章内容超出视口(滚出/滚回步骤需要 maxScrollTop>0)。
+        for (let pi = 0; pi < 12; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(10)}。`);
         return paras;
       };
       const P = [mkParas(0), mkParas(1)];
@@ -3046,6 +3047,315 @@ const CASES = [
       await t.page.evaluate(() => window.__READER__.clearSelection());
       await t.page.waitForFunction(() => window.__READER__.state().selection === null, null, { timeout: 5000 });
       t.log('选区验收通过:拖选跨行跨段/像素高亮/反向归一/点击清除/Esc/重排重算 全部符合预期');
+    },
+  },
+
+  // ---------- #t202b 选区动作条与复制(卡片 t202b,base b47225b) ----------
+  // 覆盖:真实拖选后动作条出现(按钮≥44、视口夹紧、空间足够时不遮选区)、chrome 隐藏时 Tab/Enter 键盘复制、
+  // 假剪贴板失败→notice「复制失败」+重试成功、在飞忽略重复点击与 stale 结果丢弃(完成前 Esc)、
+  // 取消按钮、Esc 清除与焦点清理、滚出视口隐藏/滚回恢复、resize/主题切换、语义 DOM bounds/focused/busy/disabled 同步。
+  // firefox 无 WebGL2 走错误页 guard 分支如实 pass 不出图;chromium/webkit 各追加一张截图(仅键盘复制步骤拍一次)。
+  {
+    name: 'reader-selection-bar-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 12; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1)];
+      const chapters = [
+        { index: 0, title: '第一章 选区之上', text: P[0].join('\n') },
+        { index: 1, title: '第二章 动作之间', text: P[1].join('\n') },
+      ];
+      await shellOpen(t, {
+        order: [0, 1],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 2,
+        tapZones: [-1, -1, -1, -1, -1, -1, -1, -1, -1],
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      });
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      const st0 = await shellState(t);
+      // 拖选跨段:第 1 段 offset 8 起 → 第 2 段 offset 8 止(与 reader-selection-gpu 同口径)。
+      const expectedText = `${P[0][0].slice(8)}\n${P[0][1].slice(0, 8)}`;
+      const ptA = { chapterIndex: 0, paragraphIndex: 0, offset: 8 };
+      const ptB = { chapterIndex: 0, paragraphIndex: 1, offset: 8 };
+
+      /** 真实拖选:两段取字符中心点按下→12 步移动→释放,等动作条出现。 */
+      const dragSel = async () => {
+        const rectA = await t.page.evaluate((p) => window.__SHELL__.readerSelectionPoint(p), ptA);
+        const rectB = await t.page.evaluate((p) => window.__SHELL__.readerSelectionPoint(p), ptB);
+        assert(rectA && rectB, '选区点应已排版(返回非 null)');
+        await t.page.mouse.move(rectA.x + rectA.w / 2, rectA.y + rectA.h / 2);
+        await t.page.mouse.down();
+        await t.page.mouse.move(rectB.x + rectB.w / 2, rectB.y + rectB.h / 2, { steps: 12 });
+        await t.page.waitForTimeout(16 * 12);
+        await t.page.mouse.up();
+        await t.page.waitForFunction(
+          () => window.__SHELL__.state().selectionBar !== null,
+          null,
+          { timeout: 5000, polling: 100 },
+        );
+      };
+      /** 动作条几何/状态/语义一致性断言(视口尺寸可参数化;语义恰两个按钮节点且与 state 同步)。 */
+      const assertBarSane = async (vw, vh) => {
+        // 语义随帧同步:先等复制按钮节点落 DOM(已存在时立即通过)。
+        await shellWaitNode(t, 'selection-copy');
+        const st = await shellState(t);
+        const bar = st.selectionBar;
+        assert(bar, '动作条视图应非 null');
+        const inView = (r) => r.x >= -1 && r.y >= -1 && r.x + r.width <= vw + 1 && r.y + r.height <= vh + 1;
+        assert(inView(bar.bounds), `动作条应夹紧在视口 ${vw}×${vh} 内(实际 ${JSON.stringify(bar.bounds)})`);
+        assert(
+          bar.buttons.length === 2 && bar.buttons[0].id === 'selection-copy' && bar.buttons[1].id === 'selection-close',
+          '按钮应固定顺序:复制、取消',
+        );
+        for (const b of bar.buttons) {
+          assert(b.bounds.width >= 44 && b.bounds.height >= 44, `${b.id} 按钮应 ≥44(实际 ${b.bounds.width}×${b.bounds.height})`);
+          assert(inView(b.bounds), `${b.id} 按钮应在视口内`);
+        }
+        const sd = await shellSemantic(t);
+        const nodes = sd.container.nodes;
+        const btnNodes = nodes.filter((n) => n.id.startsWith('selection-') && n.role === 'button');
+        assert(btnNodes.length === 2, `语义 DOM 应恰有两个按钮节点(实际 ${btnNodes.length})`);
+        for (const b of bar.buttons) {
+          const n = btnNodes.find((x) => x.id === b.id);
+          assert(n, `语义节点 ${b.id} 应存在`);
+          assert(n.name === b.name, `${b.id} 语义 name 应为 ${b.name}(实际 ${n.name})`);
+          assert(
+            Math.abs(n.left - b.bounds.x) < 2 && Math.abs(n.top - b.bounds.y) < 2 &&
+              Math.abs(n.width - b.bounds.width) < 2 && Math.abs(n.height - b.bounds.height) < 2,
+            `${b.id} 语义 bounds 应与 state 一致(节点 ${n.left},${n.top},${n.width},${n.height} vs ${JSON.stringify(b.bounds)})`,
+          );
+          assert((n.focused === 'true') === b.focused, `${b.id} data-focused 应与 state.focused 同步`);
+          assert((n.disabled === 'true') === b.disabled, `${b.id} aria-disabled 应与 state.disabled 同步`);
+          assert((n.busy === 'true') === b.busy, `${b.id} aria-busy 应与 state.busy 同步`);
+        }
+        return st;
+      };
+      /** 假剪贴板调用记录断言:每条 text 都是激活瞬间的选区文本。 */
+      const assertCallsText = async (count) => {
+        const calls = await t.page.evaluate(() => window.__SHELL__.clipboardCalls());
+        assert(calls.length === count, `剪贴板调用次数应为 ${count}(实际 ${calls.length})`);
+        for (const c of calls) assert(c.text === expectedText, `复制文本应取激活瞬间选区(实际 ${JSON.stringify(c.text)})`);
+        return calls;
+      };
+
+      // 1) 初始:无选区、无动作条、无 selection-* 语义节点。
+      assert(st0.reader.selection === null, '初始选区应为 null');
+      assert(st0.selectionBar === null, '初始动作条视图应为 null');
+      const selIds0 = (await shellSemantic(t)).container.nodes.filter((n) => n.id.startsWith('selection-')).map((n) => n.id);
+      assert(selIds0.length === 0, `初始不应有 selection-* 节点(实际 ${JSON.stringify(selIds0)})`);
+      t.log('初始无选区/动作条/语义节点 OK');
+
+      // 2) 真实拖选 → 动作条出现:text 含两段+\n、夹紧视口、按钮≥44、状态全 false、不遮选区、语义同步。
+      await dragSel();
+      let st = await assertBarSane(1280, 800);
+      const selView = st.reader.selection;
+      assert(selView && selView.text === expectedText, `选区 text 应含两段+\\n(实际 ${JSON.stringify(selView && selView.text)})`);
+      assert(selView.rects.length > 0, '选区应有可见矩形');
+      assert(st.selectionBar.notice === null, '初始 notice 应为 null');
+      for (const b of st.selectionBar.buttons) {
+        assert(b.focused === false && b.disabled === false && b.busy === false, `${b.id} 初始 focused/disabled/busy 应全 false`);
+      }
+      // 空间足够(本用例选区在视口顶部、动作条放选区下方):动作条不得与任一选区矩形相交。
+      for (const r of selView.rects) {
+        const bb = st.selectionBar.bounds;
+        const overlap = bb.x < r.x + r.w && bb.x + bb.width > r.x && bb.y < r.y + r.h && bb.y + bb.height > r.y;
+        assert(!overlap, `动作条不应遮住选区矩形(${JSON.stringify(r)} vs ${JSON.stringify(bb)})`);
+      }
+      t.log('拖选后动作条几何/状态/语义/不遮选区 OK');
+
+      // 3) chrome 隐藏键盘复制:Tab 聚焦复制、Enter 触发;假剪贴板恰 1 次且 text===拖选文本;
+      //    copying 落定后 notice=已复制、status 节点在、截图一次。
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForFunction(
+        () => {
+          const sd = window.__SHELL__.semanticDom();
+          const n = sd.container.nodes.find((x) => x.id === 'selection-copy');
+          return !!n && n.focused === 'true';
+        },
+        null,
+        { timeout: 5000, polling: 100 },
+      );
+      st = await shellState(t);
+      assert(st.selectionBar.buttons[0].focused === true, 'Tab 后复制按钮应聚焦(chrome 隐藏时动作条是首个焦点)');
+      await t.page.keyboard.press('Enter');
+      await t.page.waitForFunction(() => window.__SHELL__.clipboardCalls().length === 1, null, { timeout: 5000, polling: 100 });
+      await assertCallsText(1);
+      await t.page.waitForFunction(() => window.__SHELL__.state().selectionBar.notice === '已复制', null, { timeout: 5000, polling: 100 });
+      st = await shellState(t);
+      assert(st.selectionBar.copying === false, '复制完成后 copying 应为 false');
+      assert(st.selectionBar.buttons[0].disabled === false && st.selectionBar.buttons[0].busy === false, '复制完成后按钮应恢复可用');
+      await shellWaitNode(t, 'selection-copy-status');
+      const sdStat = await shellSemantic(t);
+      const statusNode = sdStat.container.nodes.find((n) => n.id === 'selection-copy-status');
+      assert(statusNode && statusNode.role === 'status', '状态节点应为 role=status');
+      assert(statusNode.name === '已复制', `状态节点 name 应为 已复制(实际 ${statusNode && statusNode.name})`);
+      await t.shot('reader-selection-bar-gpu');
+      t.log('键盘 Tab/Enter 复制 + 已复制状态 + 截图 OK');
+
+      // 4) 注入失败 → notice=复制失败、选区/动作条仍在;再点 → 已复制(共 3 次调用,末次 ok)。
+      await t.page.evaluate(() => window.__SHELL__.setClipboardFailNext(true));
+      await shellClickNode(t, 'selection-copy');
+      await t.page.waitForFunction(() => window.__SHELL__.state().selectionBar.notice === '复制失败', null, { timeout: 5000, polling: 100 });
+      st = await shellState(t);
+      assert(st.reader.selection !== null && st.reader.selection.text === expectedText, '失败后选区应保持');
+      assert(st.selectionBar !== null, '失败后动作条应保持');
+      let calls = await assertCallsText(2);
+      assert(calls[1].ok === false, '第 2 次调用应为失败注入');
+      const sdFail = await shellSemantic(t);
+      const failStatus = sdFail.container.nodes.find((n) => n.id === 'selection-copy-status');
+      assert(failStatus && failStatus.name === '复制失败', `失败状态节点 name 应为 复制失败(实际 ${failStatus && failStatus.name})`);
+      await shellClickNode(t, 'selection-copy');
+      await t.page.waitForFunction(() => window.__SHELL__.state().selectionBar.notice === '已复制', null, { timeout: 5000, polling: 100 });
+      calls = await assertCallsText(3);
+      assert(calls[2].ok === true, '第 3 次调用应成功');
+      t.log('复制失败→notice/选区保持/重试成功 OK');
+
+      // 5) 在飞竞态:延迟 250ms 点复制 → 立即 copying/aria-disabled/aria-busy;在飞重复点击忽略(若误触发,
+      //    最终调用数会暴露);完成前 Escape → 选区清除、节点全消失;等 400ms 状态稳定无泄漏;重新拖选复制成功。
+      await t.page.evaluate(() => window.__SHELL__.setClipboardDelayNext(250));
+      const copyCenter = await shellNodeCenter(t, 'selection-copy');
+      await t.page.mouse.click(copyCenter.x, copyCenter.y);
+      // 等 state 与语义 DOM 同帧就绪(语义随 draw 同步,可能晚一帧),再单次读取断言。
+      await t.page.waitForFunction(() => {
+        const bar = window.__SHELL__.state().selectionBar;
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'selection-copy') : null;
+        return !!bar && bar.copying === true && !!n && n.disabled === 'true' && n.busy === 'true';
+      }, null, { timeout: 2000, polling: 50 });
+      const busy = await t.page.evaluate(() => {
+        const bar = window.__SHELL__.state().selectionBar;
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd.container.nodes.find((x) => x.id === 'selection-copy');
+        return {
+          copying: bar.copying,
+          disabled: bar.buttons[0].disabled,
+          busy: bar.buttons[0].busy,
+          semDisabled: n.disabled,
+          semBusy: n.busy,
+        };
+      });
+      assert(busy.copying === true && busy.disabled === true && busy.busy === true, `在飞复制按钮应 disabled/busy(实际 ${JSON.stringify(busy)})`);
+      assert(busy.semDisabled === 'true' && busy.semBusy === 'true', `在飞复制按钮语义应 aria-disabled/aria-busy=true(实际 ${JSON.stringify(busy)})`);
+      // 在飞重复点击:忽略(误触发会让最终调用数变 6,由末尾 assertCallsText(5) 暴露)。
+      await t.page.mouse.click(copyCenter.x, copyCenter.y);
+      // 完成前 Escape:选区清除 → 在飞结果按代作废。
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForFunction(() => window.__SHELL__.state().reader.selection === null, null, { timeout: 5000, polling: 100 });
+      await shellWaitNode(t, 'selection-copy', false);
+      st = await shellState(t);
+      assert(st.selectionBar === null, 'Esc 后动作条视图应为 null');
+      // 等在飞 settle 越过后状态仍稳定(无 copying 泄漏、无 stale notice)。
+      await t.page.waitForTimeout(400);
+      st = await shellState(t);
+      assert(st.selectionBar === null && st.reader.selection === null, 'settle 越过后应保持清除态(无 copying 泄漏)');
+      const sdAfterEsc = await shellSemantic(t);
+      assert(
+        !sdAfterEsc.container.nodes.some((n) => n.id.startsWith('selection-')),
+        'Esc 后不应残留 selection-* 语义节点',
+      );
+      // 重新拖选复制成功:状态机可恢复。
+      await dragSel();
+      await shellClickNode(t, 'selection-copy');
+      await t.page.waitForFunction(() => window.__SHELL__.state().selectionBar.notice === '已复制', null, { timeout: 5000, polling: 100 });
+      await assertCallsText(5);
+      t.log('在飞重复忽略/完成前 Esc 作废/恢复复制 OK');
+
+      // 6) 取消按钮:重新拖选后点 selection-close → 选区/动作条清除、无 selection-*、无残留焦点。
+      await dragSel();
+      await shellClickNode(t, 'selection-close');
+      await t.page.waitForFunction(() => window.__SHELL__.state().reader.selection === null, null, { timeout: 5000, polling: 100 });
+      st = await shellState(t);
+      assert(st.selectionBar === null, '取消后动作条视图应为 null');
+      const sdClose = await shellSemantic(t);
+      assert(
+        !sdClose.container.nodes.some((n) => n.id.startsWith('selection-')),
+        '取消后不应有 selection-* 语义节点',
+      );
+      assert(
+        !sdClose.container.nodes.some((n) => n.focused === 'true'),
+        '取消后不应残留聚焦节点',
+      );
+      t.log('取消按钮清除选区/动作条/焦点 OK');
+
+      // 7) Esc 与焦点清理:拖选 → Tab 聚焦复制 → Esc 清除;后续按键不报错。
+      await dragSel();
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForFunction(
+        () => {
+          const sd = window.__SHELL__.semanticDom();
+          const n = sd.container.nodes.find((x) => x.id === 'selection-copy');
+          return !!n && n.focused === 'true';
+        },
+        null,
+        { timeout: 5000, polling: 100 },
+      );
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForFunction(() => window.__SHELL__.state().reader.selection === null, null, { timeout: 5000, polling: 100 });
+      await shellWaitNode(t, 'selection-copy', false);
+      st = await shellState(t);
+      assert(st.selectionBar === null, 'Esc 后动作条应为 null');
+      const sdEsc = await shellSemantic(t);
+      assert(
+        !sdEsc.container.nodes.some((n) => n.focused === 'true'),
+        'Esc 清选区后不应残留 selection-* 焦点(焦点清理)',
+      );
+      // 后续按键:无选区/无 chrome 时 Tab/Enter 转发 reader,不得报错。
+      await t.page.keyboard.press('Tab');
+      await t.page.keyboard.press('Enter');
+      await t.page.waitForTimeout(150);
+      const openErr = await t.page.evaluate(() => window.__SHELL__.openError);
+      assert(openErr === null, `后续按键不应产生未捕获错误(实际 ${JSON.stringify(openErr)})`);
+      t.log('Esc 清除与焦点清理、后续按键安全 OK');
+
+      // 8) 滚动:拖选后滚出视口 → 选区仍在、动作条隐藏、无 selection-*;滚回 → 动作条恢复且可复制。
+      await dragSel();
+      // 多次小 delta(避免单次大 delta 被钳/直达章尾触发下一章加载)。
+      for (let i = 0; i < 3; i++) { await t.page.mouse.wheel(0, 300); await t.page.waitForTimeout(60); }
+      await t.page.waitForFunction(() => window.__SHELL__.state().selectionBar === null, null, { timeout: 5000, polling: 100 });
+      st = await shellState(t);
+      assert(st.reader.selection !== null, '滚出视口后选区本身应保留');
+      const sdScroll = await shellSemantic(t);
+      assert(
+        !sdScroll.container.nodes.some((n) => n.id.startsWith('selection-')),
+        '滚出视口后不应有 selection-* 语义节点',
+      );
+      for (let i = 0; i < 3; i++) { await t.page.mouse.wheel(0, -300); await t.page.waitForTimeout(60); }
+      await t.page.waitForFunction(() => window.__SHELL__.state().selectionBar !== null, null, { timeout: 5000, polling: 100 });
+      await assertBarSane(1280, 800);
+      await shellClickNode(t, 'selection-copy');
+      await t.page.waitForFunction(() => window.__SHELL__.state().selectionBar.notice === '已复制', null, { timeout: 5000, polling: 100 });
+      t.log('滚出隐藏/滚回恢复/再复制 OK');
+
+      // 9) resize + 主题:900×500 下动作条夹紧且语义同步、选区仍在;dark 主题下仍显示;恢复 1280×800。
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(900, 500));
+      await t.page.waitForFunction(() => window.__SHELL__.state().selectionBar !== null, null, { timeout: 5000, polling: 100 });
+      await assertBarSane(900, 500);
+      st = await shellState(t);
+      assert(st.reader.selection !== null && st.reader.selection.text === expectedText, 'resize 后选区应保留');
+      await t.page.evaluate(() => window.__SHELL__.setUiTheme('dark'));
+      await t.page.waitForTimeout(200);
+      await assertBarSane(900, 500);
+      st = await shellState(t);
+      assert(st.selectionBar !== null, 'dark 主题下动作条应仍显示');
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await t.page.waitForFunction(() => window.__SHELL__.state().selectionBar !== null, null, { timeout: 5000, polling: 100 });
+      await assertBarSane(1280, 800);
+      t.log('resize 夹紧/主题切换/恢复 OK');
+
+      t.log('选区动作条验收通过:拖选出条/键盘复制/失败重试/在飞竞态/取消/Esc/滚动/resize/主题 全部符合预期');
     },
   },
 

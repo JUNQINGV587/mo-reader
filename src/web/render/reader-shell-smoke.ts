@@ -119,6 +119,57 @@ function fakeSettingsCall(method: string, args: Record<string, unknown> = {}): P
   })
 }
 
+// ---- #t202b 假剪贴板:记录每次 writeText 的文本与成败;注入(失败/延迟)只作用一次,与假存储同款风格。----
+/** 一次假剪贴板调用的记录:text 为调用瞬间传入的文本(复制文本取激活瞬间,记录即该瞬间的实参)。 */
+export interface FakeClipboardCall {
+  text: string
+  ok: boolean
+}
+const clipboardCallLog: FakeClipboardCall[] = []
+/** #t202b 注入:下一次剪贴板写入失败一次(命中即清除)。 */
+let clipboardFailNext = false
+/** #t202b 注入:下一次剪贴板写入延迟 ms 后返回(只作用一次,命中即清除;null 清除注入)。 */
+let clipboardDelayNextMs: number | null = null
+
+function fakeClipboardWrite(text: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const delayMs = clipboardDelayNextMs !== null ? Math.max(0, clipboardDelayNextMs) : 0
+    clipboardDelayNextMs = null
+    setTimeout(() => {
+      if (clipboardFailNext) {
+        clipboardFailNext = false
+        clipboardCallLog.push({ text, ok: false })
+        reject(new Error('剪贴板写入失败（E2E 注入）'))
+        return
+      }
+      clipboardCallLog.push({ text, ok: true })
+      resolve()
+    }, delayMs)
+  })
+}
+
+/** #t202b 返回假剪贴板调用记录副本(调用顺序;text 为各次调用瞬间的实参)。 */
+function clipboardCalls(): FakeClipboardCall[] {
+  return clipboardCallLog.map((c) => ({ ...c }))
+}
+
+/** #t202b 注入:下一次剪贴板写入失败一次。 */
+function setClipboardFailNext(fail: boolean): void {
+  clipboardFailNext = !!fail
+}
+
+/** #t202b 注入:下一次剪贴板写入延迟 ms 毫秒后返回;传 null 清除注入。 */
+function setClipboardDelayNext(ms: number | null): void {
+  clipboardDelayNextMs = ms === null ? null : Number.isFinite(ms) ? Math.max(0, Math.floor(Number(ms))) : 0
+}
+
+/** #t202b 返回段落内某 offset 处字符中心的视口坐标矩形(未排版/不在视口返回 null);供 E2E 真实拖选。 */
+function readerSelectionPoint(point: { chapterIndex: number; paragraphIndex: number; offset: number }): { x: number; y: number; w: number; h: number } | null {
+  if (!shell) return null
+  const rect = shell.reader.selectionPoint(point)
+  return rect ? { x: rect.x, y: rect.y, w: rect.w, h: rect.h } : null
+}
+
 // ---- #201b3a 自定义字体假 API(镜像 src/server/service.ts 的 listFonts/getFont/deleteFont 契约)----
 /** 模块级字体列表:删除从中移除;每个 E2E 用例独立 page(goto 重载文档),天然隔离。 */
 let fakeFonts: Array<{ id: string; name: string; fileName: string; size: number }> = [
@@ -294,6 +345,10 @@ async function open(options: ShellOpenOptions): Promise<void> {
   host.innerHTML = ''
   eventLog = []
   openError = null
+  // #t202b 假剪贴板记录与注入随 open 重置(同页重复 open 也各自独立)。
+  clipboardCallLog.length = 0
+  clipboardFailNext = false
+  clipboardDelayNextMs = null
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const loadDelayMs = Number.isFinite(options.loadDelayMs) ? (options.loadDelayMs as number) : 0
@@ -319,6 +374,8 @@ async function open(options: ShellOpenOptions): Promise<void> {
     nightActive: options.nightActive,
     moreState: options.moreState,
     uiTheme: options.uiTheme,
+    // #t202b 剪贴板注入点:不注入真实 navigator.clipboard,复制只落假记录。
+    clipboard: fakeClipboardWrite,
     // 回调全部进事件日志;动作码 0 由 ReaderShell 吞掉,不会出现在这里。
     onBack: () => eventLog.push({ type: 'back' }),
     onSearch: () => eventLog.push({ type: 'search' }),
@@ -518,6 +575,10 @@ const api = {
   setUiTheme,
   setSettingsFailNext,
   setSettingsDelayNext,
+  readerSelectionPoint,
+  clipboardCalls,
+  setClipboardFailNext,
+  setClipboardDelayNext,
   flush,
   openMore,
   closeMore,
