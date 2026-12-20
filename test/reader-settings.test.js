@@ -217,6 +217,13 @@ test('保存九宫格接受正文编辑/替换/搜索，只拒绝同步进度与
   assert.deepEqual(normalizeReaderSettingsPatch({ tapZones: [9, 11, 12, 2, 0, 1, 2, 1, 2] }), {})
 })
 
+test('readerBrightness 在补丁白名单内：数值按 20..100 钳制写入，非法值不覆盖旧值', () => {
+  assert.equal(normalizeReaderSettingsPatch({ readerBrightness: 50 }).readerBrightness, 50)
+  assert.equal(normalizeReaderSettingsPatch({ readerBrightness: 1 }).readerBrightness, 20)
+  assert.equal(normalizeReaderSettingsPatch({ readerBrightness: 999 }).readerBrightness, 100)
+  assert.equal('readerBrightness' in normalizeReaderSettingsPatch({ readerBrightness: 'x' }), false)
+})
+
 test('旧本书覆盖里的同步进度动作读取时收敛为无动作', () => {
   const overrides = normalizeBookOverrides({
     id: 'b1',

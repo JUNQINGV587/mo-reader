@@ -564,7 +564,7 @@ const BOOLEAN_SETTING_FIELDS = [
 const NUMBER_SETTING_FIELDS = [
   'fontSize', 'letterSpacing', 'lineSpacing', 'paragraphSpacing', 'indent', 'titleMode',
   'titleSize', 'headerMode', 'footerMode', 'autoPageSeconds', 'ttsRate', 'mediaQuotaBytes',
-  'comicBrightness', 'comicContrast',
+  'comicBrightness', 'comicContrast', 'readerBrightness',
 ]
 const ENUM_SETTING_FIELDS: Record<string, readonly string[]> = {
   align: READER_ALIGNS,
