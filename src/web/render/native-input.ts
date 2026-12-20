@@ -158,6 +158,54 @@ export function diffNativeFields(
   }
 }
 
+/* ---------- #201b3b 原生文件选择(字体上传) ---------- */
+
+/**
+ * #201b3b 弹出原生文件选择器:临时 input[type=file] 设 accept、挂到 document.body、click。
+ * change 时取第一个文件,否则 null;监听 cancel(用户取消选择)同样返回 null。
+ * 无论结果如何,最终都移除临时 input 并释放引用;不进语义层(无 ghost 节点)。
+ * 仅供宿主(阅读设置面板字体上传)调用,不参与 NativeInputLayer 字段管理。
+ */
+export function pickNativeFile(accept: string): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = accept
+    // 不进语义层/不参与布局:透明、零尺寸、绝对定位,避免视觉与语义副作用。
+    input.setAttribute('aria-hidden', 'true')
+    input.style.position = 'fixed'
+    input.style.left = '0'
+    input.style.top = '0'
+    input.style.width = '1px'
+    input.style.height = '1px'
+    input.style.opacity = '0'
+    input.style.pointerEvents = 'none'
+    let settled = false
+    const settle = (file: File | null): void => {
+      if (settled) return
+      settled = true
+      resolve(file)
+    }
+    input.addEventListener('change', () => {
+      const file = input.files && input.files.length > 0 ? input.files[0] : null
+      input.remove()
+      settle(file)
+    })
+    input.addEventListener('cancel', () => {
+      input.remove()
+      settle(null)
+    })
+    document.body.appendChild(input)
+    try {
+      input.click()
+    } catch (e) {
+      // 极端环境 click 抛错(如沙箱限制):移除临时 input 并按取消处理。
+      input.remove()
+      settle(null)
+    }
+  })
+}
+
 /* ---------- NativeInputLayer ---------- */
 
 interface FieldEntry {

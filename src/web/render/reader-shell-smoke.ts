@@ -131,6 +131,20 @@ function fakeFontData(): Promise<{ dataBase64?: string } | null> {
   return fakeFontDataPromise
 }
 
+// ---- #201b3b 上传字体假 API(镜像 src/server/service.ts uploadFont/getFont/deleteFont 契约)----
+/** 上传字体数据:id → dataBase64(getFont 对上传字体返回真实保存的 base64;删除时清理)。 */
+const fakeUploadedFontData = new Map<string, string>()
+
+/** #201b3b 按内容生成确定性 id(FNV-1a over dataBase64):同一文件重复上传得同一 id(去重)。 */
+function fakeFontIdFromContent(dataBase64: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < dataBase64.length; i++) {
+    h ^= dataBase64.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return `font-upload-${(h >>> 0).toString(16)}`
+}
+
 /** 异步分发:getFont 需 fetch,返回 Promise 由 fakeSettingsCall 的 resolve() 采纳;
  *  同步抛错也经 Promise 采纳转为 reject,失败注入(failNextMethod)语义不变。 */
 async function fakeDispatch(method: string, args: Record<string, unknown>): Promise<unknown> {
@@ -204,24 +218,52 @@ async function fakeDispatch(method: string, args: Record<string, unknown>): Prom
       bookOverrides: overrides,
     }
   }
+  // #201b3b uploadFont:校验 fileName/dataBase64 非空、解码字节 ≤20MB;按内容生成确定性 id,
+  // 同内容重复上传 created:false(列表不重复);新内容 created:true 入列表并存真实 base64。
+  if (method === 'uploadFont') {
+    const fileName = typeof args.fileName === 'string' ? args.fileName : ''
+    const dataBase64 = typeof args.dataBase64 === 'string' ? args.dataBase64 : ''
+    if (!fileName) throw new Error('uploadFont 需要 fileName')
+    if (!dataBase64) throw new Error('uploadFont 需要 dataBase64')
+    let byteLength = 0
+    try {
+      byteLength = atob(dataBase64).length
+    } catch {
+      throw new Error('uploadFont dataBase64 不是合法 base64')
+    }
+    if (byteLength > 20 * 1024 * 1024) throw new Error('字体文件不能超过 20MB')
+    if (byteLength === 0) throw new Error('字体文件为空')
+    const id = fakeFontIdFromContent(dataBase64)
+    const existing = fakeFonts.find((f) => f.id === id)
+    const name = fileName.replace(/\.[^.]+$/, '') || fileName
+    fakeUploadedFontData.set(id, dataBase64)
+    if (existing) return { font: { ...existing }, created: false }
+    const font = { id, name, fileName, size: byteLength }
+    fakeFonts = [...fakeFonts, font]
+    return { font: { ...font }, created: true }
+  }
   // #201b3a listFonts:模块级列表(删除从中移除);至少含 font-e2e 一条。
   if (method === 'listFonts') {
     return { fonts: fakeFonts.map((f) => ({ ...f })) }
   }
   // #201b3a getFont:/host/font-data.json 取真 TTF base64(缺失/为空时抛错);返回 font/mime/dataBase64。
+  // #201b3b 上传过的字体直接返回保存的真实 base64(不依赖 host 字体文件)。
   if (method === 'getFont') {
     const id = typeof args.id === 'string' ? args.id : ''
     const entry = fakeFonts.find((f) => f.id === id)
     if (!entry) throw new Error(`字体不存在: ${id}`)
+    const uploaded = fakeUploadedFontData.get(id)
+    if (uploaded !== undefined) return { font: { ...entry }, mime: 'font/ttf', dataBase64: uploaded }
     const data = await fakeFontData()
     const dataBase64 = data && typeof data.dataBase64 === 'string' ? data.dataBase64 : ''
     if (dataBase64 === '') throw new Error('E2E 环境缺少字体文件(/host/font-data.json)')
     return { font: { ...entry }, mime: 'font/ttf', dataBase64 }
   }
-  // #201b3a deleteFont:从列表移除并返回 deleted。
+  // #201b3a deleteFont:从列表移除并返回 deleted;#201b3b 同时清理上传字体数据。
   if (method === 'deleteFont') {
     const id = typeof args.id === 'string' ? args.id : ''
     fakeFonts = fakeFonts.filter((f) => f.id !== id)
+    fakeUploadedFontData.delete(id)
     return { deleted: true }
   }
   throw new Error(`未知设置方法: ${method}`)

@@ -26,6 +26,7 @@ import type { ReaderFontMode, ReaderPreset, ReaderSettings, SettingsGroupKey } f
 import { BUILTIN_THEME_NAMES, BUILTIN_THEMES, resolveThemeColors } from '../../core/reader/theme'
 import type { CustomTheme } from '../../core/reader/theme'
 import { readerFontFamily } from './text-fonts'
+import { pickNativeFile } from './native-input'
 
 // #201b3a 自定义字体家族名口径(面板/探针/场景共用);从 text-fonts 重新导出。
 export { readerFontFamily }
@@ -63,6 +64,8 @@ export interface ReaderSettingsView {
   fonts: Array<{ id: string; name: string; fileName: string; size: number }>
   /** #201b3a 字体区状态提示(加载失败/已删除/列表加载失败;''=无提示)。 */
   fontStatus: string
+  /** #201b3b 字体上传进行中(上传按钮禁用;等待文件选择器时不置位)。 */
+  fontUploading: boolean
 }
 
 /** 一次 load/save 归一后的结果。 */
@@ -143,6 +146,9 @@ const FONT_BODY = 14
 const FONT_PRESET = 13
 const FONT_SMALL = 12
 const SCOPE_KEY_DEFAULT = 'mo-reader-settings-scope'
+// #201b3b 字体上传:客户端大小上限(20MB,与服务端 28MB base64 口径一致的明文字节流)与原生选择器 accept。
+const FONT_MAX_BYTES = 20 * 1024 * 1024
+const FONT_UPLOAD_ACCEPT = '.ttf,.otf,.woff,.woff2'
 
 /** Tab 循环顺序(仅注册且未禁用的节点可聚焦)。 */
 const FOCUS_ORDER: readonly string[] = [
@@ -166,6 +172,7 @@ const FOCUS_ORDER: readonly string[] = [
   'settings-reset-layout',
   'settings-font-sans',
   'settings-font-serif',
+  'settings-font-upload',
   'settings-theme-light',
   'settings-theme-sepia',
   'settings-theme-dark',
@@ -184,6 +191,24 @@ function rgba(rgb: UiRgb, a = 255): RGBA {
 function errorMessage(e: unknown): string {
   if (e instanceof Error && e.message) return e.message
   return String(e)
+}
+
+/**
+ * #201b3b 字节转 base64:分块(每 0x8000 字节)拼二进制串再 btoa,避免一次性
+ * String.fromCharCode(...bytes) 展开大数组爆栈。浏览器与 Node(≥16)均有全局 btoa。
+ */
+function bytesToBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000
+  let out = ''
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const end = Math.min(i + CHUNK, bytes.length)
+    let chunk = ''
+    for (let j = i; j < end; j += 4096) {
+      chunk += String.fromCharCode(...bytes.subarray(j, Math.min(j + 4096, end)))
+    }
+    out += chunk
+  }
+  return btoa(out)
 }
 
 function clampNum(v: number, lo: number, hi: number): number {
@@ -234,6 +259,13 @@ const THEME_PER_ROW = 3
 
 // ---------- 面板 ----------
 
+/** #201b3b 字体上传所需的最小文件句柄(File 接口的子集,便于测试注入桩)。 */
+export interface FontFilePick {
+  name: string
+  size: number
+  arrayBuffer(): Promise<ArrayBuffer>
+}
+
 export interface ReaderSettingsPanelDeps {
   /** 持久化调用(注入)。 */
   call: ReaderSettingsCall
@@ -251,6 +283,8 @@ export interface ReaderSettingsPanelDeps {
   onApplyCustomFont?: (input: { id: string; family: string; dataBase64: string }) => Promise<boolean> | boolean
   /** #201b3a 清除自定义字体(场景回落基础栈);切字型/加载失败/删除当前字体/设置清空 fontId 时调用。 */
   onClearCustomFont?: () => void
+  /** #201b3b 字体文件选择器(注入;缺省用原生 pickNativeFile)。返回 null 表示用户取消。 */
+  pickFontFile?: () => Promise<FontFilePick | null>
   /** 任何影响视图的状态变化(壳层 requestFrame)。 */
   onStateChange: () => void
   /** 面板实际关闭时回调(壳层恢复焦点到 shell-settings)。 */
@@ -319,6 +353,12 @@ export class ReaderSettingsPanel {
   private fontStatus = ''
   /** #201b3a 字体请求序号:关闭/切字型/删除/新选择使旧 getFont/listFonts 结果作废。 */
   private fontReqSeq = 0
+  /** #201b3b 字体上传进行中(上传阶段为 true;等待文件选择器不置位)。 */
+  private fontUploading = false
+  /** #201b3b 文件选择器在飞(防重复弹选择器)。 */
+  private fontPickInFlight = false
+  /** #201b3b 上传世代:关闭/切作用域/重置/切字型/删除时 +1,在飞 picker/upload 结果按它丢弃。 */
+  private uploadSeq = 0
   private press: PanelPress | null = null
   private scrollTop = 0
   private maxScroll = 0
@@ -409,6 +449,8 @@ export class ReaderSettingsPanel {
     this.fontReqSeq++
     this.fontList = []
     this.fontStatus = ''
+    // #201b3b 作废在飞字体上传并复位 busy(在飞 picker/upload 按 epoch+uploadSeq 丢弃)。
+    this.cancelFontUpload()
     this.rects.clear()
     this.rowBounds.clear()
     this.dialogRect = null
@@ -431,6 +473,7 @@ export class ReaderSettingsPanel {
       fontId: this.settings.fontId,
       fonts: this.fontList.map((f) => ({ ...f })),
       fontStatus: this.fontStatus,
+      fontUploading: this.fontUploading,
     }
   }
 
@@ -571,6 +614,7 @@ export class ReaderSettingsPanel {
   /** #201b3a 删除自定义字体:成功重拉列表;删的是当前 fontId → 清空选择并回退;失败不改列表/设置。 */
   private async deleteCustomFont(id: string, seq: number): Promise<void> {
     const epoch = this.epoch
+    this.cancelFontUpload() // #201b3b 删除字体作废在飞上传并复位 busy(避免上传/删除竞态)。
     try {
       await this.deps.call('deleteFont', { id })
     } catch (e) {
@@ -598,9 +642,132 @@ export class ReaderSettingsPanel {
   /** #201b3a 字型切换:设置模式并清空自定义字体(与旧 App 一致)+ 场景清除 + 清状态 + 作废在飞字体请求。 */
   private setFontMode(mode: ReaderFontMode): void {
     this.fontReqSeq++
+    this.cancelFontUpload()
     this.mutate({ fontMode: mode, fontId: '' })
     this.deps.onClearCustomFont?.()
     this.fontStatus = ''
+    this.deps.onStateChange()
+  }
+
+  // ---------- #201b3b 字体上传 ----------
+
+  /**
+   * #201b3b 作废在飞字体上传/选择:上传世代 +1、busy 与 picker 标志复位。
+   * 关闭/切作用域/还原/重置/切字型/删除等路径都会调用,保证 busy 不卡死、过期结果不落地;
+   * picker 标志复位后,旧 picker 晚到不会阻塞新会话(其返回按世代丢弃,也不清新会话标志)。
+   */
+  private cancelFontUpload(): void {
+    this.uploadSeq++
+    this.fontUploading = false
+    this.fontPickInFlight = false
+  }
+
+  /**
+   * #201b3b 字体上传入口(点击「上传字体」):弹原生文件选择器 → 校验大小 → 读字节转 base64
+   * → uploadFont → 刷新列表、选中新字体 id 并应用到 GPU 场景。
+   * 等待选择器期间不置 busy(此时用户无法操作面板);取消/无文件 → 不改任何状态;
+   * 超限 → 提示且不调 uploadFont;上传中按钮禁用并防重入。
+   */
+  private async startFontUpload(): Promise<void> {
+    if (this.fontUploading || this.fontPickInFlight) return
+    this.fontPickInFlight = true
+    const epoch = this.epoch
+    const seq = this.uploadSeq
+    let file: FontFilePick | null = null
+    try {
+      const pick = this.deps.pickFontFile ?? (() => pickNativeFile(FONT_UPLOAD_ACCEPT))
+      file = await pick()
+    } catch {
+      file = null
+    }
+    // 选择器等待期间面板已关闭/切作用域/被重置:cancelFontUpload 已复位 picker 标志并提高世代,
+    // 此处只在世代未变时清标志(旧 picker 晚到不得清新会话标志);世代已变则结果整体丢弃。
+    if (seq === this.uploadSeq) this.fontPickInFlight = false
+    if (epoch !== this.epoch || seq !== this.uploadSeq) return
+    if (!file) return // 用户取消:不改 fontStatus/fontId/列表,fontUploading 保持 false。
+    if (file.size > FONT_MAX_BYTES) {
+      this.fontStatus = '字体文件不能超过 20MB'
+      this.deps.onStateChange()
+      return
+    }
+    // 大小检查通过、世代有效:先置 busy 并通知(防重入并发上传),再进入异步读字节/上传;
+    // 成功/失败路径在 runFontUpload 内复位 busy,过期路径由 cancelFontUpload 复位。
+    this.fontUploading = true
+    this.deps.onStateChange()
+    void this.runFontUpload(file, epoch, seq)
+  }
+
+  /**
+   * #201b3b 上传执行:读字节(base64 分块编码)→ uploadFont → 刷新列表(listFonts 失败则合并
+   * 本次字体,不把成功上传变失败)→ mutate({fontId}) 选中 → 用刚读的 base64 应用到场景。
+   * 场景应用失败按 t201b3a 口径:回退默认字体 + 提示,保留已保存的 fontId 选择;成功后清旧错误。
+   * 所有落地步骤都先按 epoch+uploadSeq 校验世代,过期结果静默丢弃(不碰 busy/状态/列表)。
+   */
+  private async runFontUpload(file: FontFilePick, epoch: number, seq: number): Promise<void> {
+    const stale = (): boolean => epoch !== this.epoch || seq !== this.uploadSeq
+    let dataBase64: string
+    try {
+      const buf = await file.arrayBuffer()
+      dataBase64 = bytesToBase64(new Uint8Array(buf))
+    } catch (e) {
+      if (stale()) return
+      this.fontUploading = false
+      this.fontStatus = `字体上传失败：${errorMessage(e)}`
+      this.deps.onStateChange()
+      return
+    }
+    if (stale()) return
+    // busy(fontUploading) 已由 startFontUpload 在大小检查后置位,此处不重复置位;
+    // 失败路径复位 busy,过期路径由 cancelFontUpload 复位。
+    let font: { id: string; name: string; fileName: string; size: number }
+    let created: boolean
+    try {
+      const raw = (await this.deps.call('uploadFont', { fileName: file.name, dataBase64 })) as {
+        font?: unknown
+        created?: unknown
+      }
+      // 返回的 font 按 normalizeFontList 同口径校验(id/name 必填)。
+      const normalized = this.normalizeFontList({ fonts: [raw.font] })[0]
+      if (!normalized) throw new Error('服务端返回的字体信息无效')
+      font = normalized
+      created = raw.created === true
+    } catch (e) {
+      if (stale()) return
+      this.fontUploading = false
+      this.fontStatus = `字体上传失败：${errorMessage(e)}`
+      this.deps.onStateChange()
+      return
+    }
+    if (stale()) return
+    // 刷新字体列表:成功上传后以服务端列表为准;listFonts 失败则把本次字体并入旧列表(不失败化)。
+    try {
+      const raw = await this.deps.call('listFonts')
+      if (stale()) return
+      this.fontList = this.normalizeFontList(raw)
+      if (!this.fontList.some((f) => f.id === font.id)) this.fontList = [...this.fontList, font]
+    } catch {
+      if (stale()) return
+      if (!this.fontList.some((f) => f.id === font.id)) this.fontList = [...this.fontList, font]
+    }
+    if (stale()) return
+    // 选中新字体(乐观修改 + 持久化管线),并用刚读的 base64 应用到 GPU 场景。
+    this.mutate({ fontId: font.id })
+    let applied = false
+    try {
+      applied =
+        (await this.deps.onApplyCustomFont?.({ id: font.id, family: readerFontFamily(font.id), dataBase64 })) === true
+    } catch {
+      applied = false
+    }
+    if (stale()) return
+    this.fontUploading = false
+    if (!applied) {
+      // t201b3a 失败口径:场景回退默认字体 + 提示;保留已保存的 fontId 选择(不额外改写)。
+      this.fontStatus = '字体加载失败，已回退默认字体'
+      this.deps.onClearCustomFont?.()
+    } else {
+      this.fontStatus = created ? `已上传并应用「${font.name}」` : `字体已存在，直接应用「${font.name}」`
+    }
     this.deps.onStateChange()
   }
 
@@ -710,6 +877,7 @@ export class ReaderSettingsPanel {
     this.saveGeneration++
     this.saveQueued = false
     this.saving = false // #t201b1-fix: 作废在飞/排队保存后, saving 复位。
+    this.cancelFontUpload() // #201b3b 还原作废在飞字体上传并复位 busy。
     this.error = null
     this.failedPatch = null
     this.enqueueLoad()
@@ -720,6 +888,7 @@ export class ReaderSettingsPanel {
     this.saveGeneration++
     this.saveQueued = false
     this.saving = false // #t201b1-fix: 作废在飞/排队保存后, saving 复位。
+    this.cancelFontUpload() // #201b3b 重置作废在飞字体上传并复位 busy。
     this.loading = true
     const epoch = this.epoch
     this.deps.onStateChange()
@@ -732,6 +901,7 @@ export class ReaderSettingsPanel {
     this.saveGeneration++
     this.saveQueued = false
     this.saving = false // #t201b1-fix: 作废在飞/排队保存后, saving 复位。
+    this.cancelFontUpload() // #201b3b 恢复全局作废在飞字体上传并复位 busy。
     this.loading = true
     const epoch = this.epoch
     this.deps.onStateChange()
@@ -784,6 +954,8 @@ export class ReaderSettingsPanel {
     this.fontReqSeq++
     this.fontList = []
     this.fontStatus = ''
+    // #201b3b 切作用域作废在飞字体上传并复位 busy。
+    this.cancelFontUpload()
     try {
       globalThis.localStorage?.setItem(this.scopeKey, next)
     } catch {
@@ -858,6 +1030,10 @@ export class ReaderSettingsPanel {
       case 'settings-font-serif':
         this.setFontMode(id === 'settings-font-sans' ? 'sans' : 'serif')
         return
+      // #201b3b 上传字体:弹原生文件选择器;上传中按钮禁用,activateId 重入被 startFontUpload 防住。
+      case 'settings-font-upload':
+        void this.startFontUpload()
+        return
       // #201b2 内置主题:只改 theme 字段(乐观保存管线;本书作用域 theme 在 BOOK_OVERRIDE_FIELDS)。
       case 'settings-theme-light':
       case 'settings-theme-sepia':
@@ -915,6 +1091,9 @@ export class ReaderSettingsPanel {
         return this.settings.paragraphSpacing <= 0
       case 'settings-paragraph-spacing-plus':
         return this.settings.paragraphSpacing >= 24
+      case 'settings-font-upload':
+        // #201b3b 上传进行中禁用(等待文件选择器不置 busy,不在此禁用)。
+        return this.fontUploading
       default:
         return false
     }
@@ -1134,7 +1313,7 @@ export class ReaderSettingsPanel {
     rowHeights.push(ROW_H, ROW_H, ROW_H)
     rowHeights.push(ROW_H)
     rowHeights.push(ROW_H)
-    // #201b3a 字体区:标题行 + 黑体/宋体行 + 每自定义字体一行 + 状态行(仅有提示时)。
+    // #201b3a 字体区:标题行(含 #201b3b 上传按钮,不新增行)+ 黑体/宋体行 + 每自定义字体一行 + 状态行(仅有提示时)。
     rowHeights.push(ROW_H, ROW_H)
     for (let i = 0; i < this.fontList.length; i++) rowHeights.push(ROW_H)
     if (this.fontStatus !== '') rowHeights.push(ROW_H)
@@ -1286,14 +1465,32 @@ export class ReaderSettingsPanel {
       y += ROW_H + GAP
     }
 
-    // ---- #201b3a 字体区:标题 + 黑体/宋体 + 自定义字体列表(选择/删除)+ 状态 ----
+    // ---- #201b3a 字体区:标题(右侧 #201b3b 上传字体按钮)+ 黑体/宋体 + 自定义字体列表(选择/删除)+ 状态 ----
     {
       const top = sy(y)
-      const titleRect = { x: cx, y: top, width: cw, height: ROW_H }
+      // #201b3b 上传按钮放在标题行右侧:不新增行,面板内容总高度与旧版一致,
+      // 主题区各行在 scrollTop=0 的可见性保持不变(旧主题用例不滚动直接点按)。
+      const upW = 120
+      const titleRect = { x: cx, y: top, width: Math.max(0, cw - upW - GAP), height: ROW_H }
       if (text) {
         text.drawText(env, '字体', titleRect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'left' })
       }
       this.rects.set('settings-font-title', titleRect)
+      // 上传字体按钮:整按钮可点;上传中文字置灰(语义名恒为「上传字体」,禁用态走 isDisabled)。
+      const upRect = { x: cx + cw - upW, y: top, width: upW, height: ROW_H }
+      this.drawRectBg(env, 'settings-font-upload', upRect, t)
+      if (text) {
+        text.drawText(
+          env,
+          this.fontUploading ? '上传中…' : '上传字体',
+          upRect.x + upRect.width / 2,
+          top + (ROW_H - FONT_TAB) / 2,
+          FONT_TAB,
+          css(this.fontUploading ? t.ink3 : t.ink2),
+          { align: 'center' },
+        )
+      }
+      this.rects.set('settings-font-upload', upRect)
       y += ROW_H + GAP
     }
     {
@@ -1594,7 +1791,7 @@ export class ReaderSettingsPanel {
       states: { ...st('settings-indent-toggle'), checked: this.settings.indent > 0 },
     })
     add({ id: 'settings-reset-layout', role: 'button', name: '恢复本节默认', bounds: r('settings-reset-layout'), states: st('settings-reset-layout') })
-    // #201b3a 字体区:标题 + 黑体/宋体 + 自定义字体(选择/删除)+ 状态(仅有提示时注册)。
+    // #201b3a 字体区:标题 + 黑体/宋体 + 上传字体(#201b3b) + 自定义字体(选择/删除)+ 状态(仅有提示时注册)。
     add({ id: 'settings-font-title', role: 'heading', name: '字体', bounds: r('settings-font-title') })
     add({
       id: 'settings-font-sans',
@@ -1609,6 +1806,14 @@ export class ReaderSettingsPanel {
       name: '宋体',
       bounds: r('settings-font-serif'),
       states: { ...st('settings-font-serif'), selected: this.settings.fontId === '' && this.settings.fontMode === 'serif' },
+    })
+    // #201b3b 上传字体按钮(上传中禁用并跳过焦点)。
+    add({
+      id: 'settings-font-upload',
+      role: 'button',
+      name: '上传字体',
+      bounds: r('settings-font-upload'),
+      states: { ...st('settings-font-upload'), disabled: this.fontUploading },
     })
     for (const font of this.fontList) {
       add({

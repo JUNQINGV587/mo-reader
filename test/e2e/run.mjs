@@ -4675,6 +4675,219 @@ const CASES = [
       t.log('#201b3a 删除自定义字体(列表刷新+场景回落+fontId 清空持久+提示)OK');
     },
   },
+  {
+    // #201b3b 上传字体:真实 filechooser 上传 cjk-subset.otf → 面板读字节 → uploadFont → listFonts →
+    // onApplyCustomFont 应用到 GPU 阅读场景(保锚重排)+ 持久化 fontId;重复/失败/取消同路。
+    // firefox 无 WebGL2 → shellNoWebgl2Guard 如实 return(与 font-gpu 同口径),不截图。
+    name: 'reader-settings-font-upload',
+    async run(t) {
+      await openShellSmoke(t);
+      // 清掉前例遗留(本书覆盖与作用域 key),保证上传断言从干净的全局状态开始。
+      await t.page.evaluate(() => {
+        window.localStorage.removeItem('mo-e2e-fake-settings-book-book-1');
+        window.localStorage.removeItem('mo-reader-settings-scope');
+      });
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: { bookId: 'book-1', initialScope: 'global' },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      // 显示 chrome → 打开设置面板 → 等字体区就绪。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      await shellWaitNode(t, 'settings-font-upload');
+      // 步骤 2:上传按钮语义(button/上传字体/≥44/在 dialog 内),初始 fontUploading===false 且未 disabled。
+      let ns = await nodes();
+      let byId = Object.fromEntries(ns.map((n) => [n.id, n]));
+      const dlg = byId['settings-dialog'];
+      assert(dlg, 'settings-dialog 应存在');
+      const up0 = byId['settings-font-upload'];
+      assert(up0 && up0.role === 'button' && up0.name === '上传字体', `settings-font-upload 语义不符(实际 ${JSON.stringify(up0)})`);
+      assert(up0.height >= 44, `settings-font-upload 高度应 ≥44(实际 ${up0.height})`);
+      assert(
+        up0.left >= dlg.left && up0.top >= dlg.top && up0.left + up0.width <= dlg.left + dlg.width && up0.top + up0.height <= dlg.top + dlg.height,
+        'settings-font-upload 矩形应落在面板内',
+      );
+      assert((await st()).settings.fontUploading === false, '初始 fontUploading 应为 false');
+      assert(up0.disabled !== 'true', '初始上传按钮不应 disabled');
+      t.log('#201b3b 上传按钮语义(button/上传字体/≥44/面板内/未禁用)OK');
+      // Tab 聚焦:上传按钮可键盘到达(每次 Tab 恰一个聚焦节点)。
+      await t.page.locator('canvas').focus();
+      let tabbedUpload = false;
+      for (let i = 0; i < 40 && !tabbedUpload; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(100);
+        const foc = (await nodes()).filter((n) => n.focused === 'true');
+        assert(foc.length === 1, `Tab 后应恰有一个聚焦节点(实际 ${JSON.stringify(foc.map((n) => n.id))})`);
+        if (foc[0].id === 'settings-font-upload') tabbedUpload = true;
+      }
+      assert(tabbedUpload, 'Tab 循环应能到达 settings-font-upload');
+      t.log('#201b3b Tab 聚焦到达上传按钮 OK');
+      // 步骤 3/5/6:真实上传(真实 filechooser + setFiles(cjk-subset.otf))。
+      const fixturePath = join(REPO_ROOT, 'test', 'fixtures', 'cjk-subset.otf');
+      const doUpload = async () => {
+        const [chooser] = await Promise.all([
+          t.page.waitForEvent('filechooser', { timeout: 10000 }),
+          shellClickNode(t, 'settings-font-upload'),
+        ]);
+        await chooser.setFiles(fixturePath);
+      };
+      // 步骤 3:首次上传 → 已上传并应用;fontId 新 id、fonts 含 cjk-subset、场景栈首、fake 全局持久、按钮 selected、临时 input 清理。
+      await doUpload();
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.fontUploading === false && typeof s.fontStatus === 'string' && s.fontStatus.includes('已上传并应用');
+      });
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        const f = window.__SHELL__.state().reader.font;
+        return (
+          s.fontId !== '' &&
+          s.fonts.some((x) => x.id === s.fontId && x.name === 'cjk-subset') &&
+          !!f &&
+          f.customId === s.fontId &&
+          f.customFamily === `MoReaderFont_${String(s.fontId).replace(/[^a-zA-Z0-9]/g, '')}` &&
+          f.stack[0] === f.customFamily
+        );
+      });
+      await waitSettled();
+      const fontId = (await st()).settings.fontId;
+      assert(typeof fontId === 'string' && fontId !== '', '上传后 fontId 应为新 id');
+      await t.page.waitForFunction(
+        (id) => {
+          try {
+            const g = JSON.parse(window.localStorage.getItem('mo-e2e-fake-settings-global') || 'null');
+            return !!g && g.fontId === id;
+          } catch {
+            return false;
+          }
+        },
+        fontId,
+        { timeout: 15000 },
+      );
+      ns = await nodes();
+      byId = Object.fromEntries(ns.map((n) => [n.id, n]));
+      const customBtn = byId[`settings-font-custom-${fontId}`];
+      assert(customBtn && customBtn.selected === 'true', `上传后自定义字体按钮应 selected(实际 ${JSON.stringify(customBtn)})`);
+      const inputsAfterUpload = await t.page.evaluate(() => document.querySelectorAll('input[type=file]').length);
+      assert(inputsAfterUpload === 0, `上传后临时 input 应已清理(实际 ${inputsAfterUpload})`);
+      await t.shot('reader-settings-font-upload');
+      t.log(`#201b3b 真实上传成功(fontId=${fontId}:已上传并应用+场景栈首+fake 全局持久+selected)OK`);
+      // 步骤 4:重开持久:fontId 不变、自定义按钮 selected、场景 customId 不变、fontUploading===false。
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await openPanel();
+      await waitSettings((id) => {
+        const s = window.__SHELL__.state().settings;
+        const f = window.__SHELL__.state().reader.font;
+        return s.fontId === id && s.fontUploading === false && !!f && f.customId === id;
+      }, fontId);
+      await waitSettled();
+      ns = await nodes();
+      assert(
+        ns.some((n) => n.id === `settings-font-custom-${fontId}` && n.selected === 'true'),
+        '重开后自定义字体应仍 selected',
+      );
+      t.log('#201b3b 重开持久(fontId 不变+selected+fontUploading=false)OK');
+      // 步骤 5:重复上传同一文件 → 「字体已存在,直接应用」;fonts 中该字体只出现一次。
+      await doUpload();
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.fontUploading === false && typeof s.fontStatus === 'string' && s.fontStatus.includes('字体已存在，直接应用');
+      });
+      await waitSettled();
+      const stDup = await st();
+      assert(stDup.settings.fontId === fontId, '重复上传不应改变 fontId');
+      assert(stDup.settings.fonts.filter((x) => x.id === fontId).length === 1, 'fonts 中该字体应只出现一次');
+      t.log('#201b3b 重复上传(已存在直接应用+列表不重复)OK');
+      // 步骤 6:上传失败(注入 uploadFont 失败)→「字体上传失败:…」且 fontId/fonts/场景保持失败前值;随后正常上传可恢复。
+      const beforeFail = {
+        fontId: stDup.settings.fontId,
+        fonts: JSON.stringify(stDup.settings.fonts),
+        customId: stDup.reader.font.customId,
+        customFamily: stDup.reader.font.customFamily,
+      };
+      await t.page.evaluate(() => window.__SHELL__.setSettingsFailNext('uploadFont'));
+      await doUpload();
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.fontUploading === false && typeof s.fontStatus === 'string' && s.fontStatus.startsWith('字体上传失败');
+      });
+      await waitSettled();
+      const stFail = await st();
+      assert(stFail.settings.fontStatus.startsWith('字体上传失败'), `失败提示应以「字体上传失败」开头(实际 ${stFail.settings.fontStatus})`);
+      assert(
+        stFail.settings.fontId === beforeFail.fontId && JSON.stringify(stFail.settings.fonts) === beforeFail.fonts,
+        '失败后 fontId/fonts 应保持失败前值',
+      );
+      assert(
+        stFail.reader.font.customId === beforeFail.customId && stFail.reader.font.customFamily === beforeFail.customFamily,
+        '失败后 reader.font 应保持失败前值',
+      );
+      t.log('#201b3b 上传失败(提示+fontId/fonts/场景保持)OK');
+      // 恢复:再次正常上传同一文件 → 已存在直接应用(失败注入只消费一次)。
+      await doUpload();
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.fontUploading === false && typeof s.fontStatus === 'string' && s.fontStatus.includes('字体已存在，直接应用');
+      });
+      await waitSettled();
+      t.log('#201b3b 失败后正常上传可恢复 OK');
+      // 步骤 7:取消 — 点击上传后对临时 input 派发 cancel 事件 → 无 upload 调用、状态不变、fontUploading=false、input 移除。
+      const beforeCancel = await st();
+      const chooserPromise = t.page.waitForEvent('filechooser', { timeout: 10000 });
+      await shellClickNode(t, 'settings-font-upload');
+      await chooserPromise;
+      const hadInput = await t.page.evaluate(() => {
+        const input = document.querySelector('input[type=file]');
+        if (!input) return false;
+        input.dispatchEvent(new Event('cancel'));
+        return true;
+      });
+      assert(hadInput, '点击上传后应存在临时 input[type=file]');
+      await t.page.waitForTimeout(300);
+      const stCancel = await st();
+      assert(stCancel.settings.fontUploading === false, '取消后 fontUploading 应为 false');
+      assert(stCancel.settings.fontId === beforeCancel.settings.fontId, '取消后 fontId 应不变');
+      assert(JSON.stringify(stCancel.settings.fonts) === JSON.stringify(beforeCancel.settings.fonts), '取消后 fonts 应不变');
+      assert(stCancel.settings.fontStatus === beforeCancel.settings.fontStatus, '取消后提示应不变');
+      assert(
+        stCancel.reader.font.customId === beforeCancel.reader.font.customId &&
+          stCancel.reader.font.customFamily === beforeCancel.reader.font.customFamily &&
+          JSON.stringify(stCancel.reader.font.stack) === JSON.stringify(beforeCancel.reader.font.stack),
+        '取消后场景字体应不变',
+      );
+      const inputsAfterCancel = await t.page.evaluate(() => document.querySelectorAll('input[type=file]').length);
+      assert(inputsAfterCancel === 0, `取消后临时 input 应已移除(实际 ${inputsAfterCancel})`);
+      t.log('#201b3b 取消(无 upload 调用+状态不变+input 移除)OK');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
