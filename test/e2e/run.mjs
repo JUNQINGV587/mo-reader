@@ -6095,6 +6095,457 @@ const CASES = [
       t.log('#201b7 reader-settings-speak-gpu 全步骤通过(11 断言组,未改旧用例/旧断言)');
     },
   },
+  {
+    name: 'reader-settings-replace-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      // 用例隔离:清本书键 + 全局键注入两条替换规则(r1 正文/普通/启用,r2 标题/正则/关)。
+      // 开壳前 fake store getSettings 只读不写回,raw 保持注入原样直到首次保存。
+      await t.page.evaluate(() => {
+        window.localStorage.removeItem('mo-e2e-fake-settings-book-book-1');
+        window.localStorage.setItem('mo-e2e-fake-settings-global', JSON.stringify({
+          replaceEnabled: true,
+          replaceRules: [
+            { id: 'r1', pattern: '风雷', replacement: '风雨', regex: false, enabled: true, scope: 'content' },
+            { id: 'r2', pattern: '壳层', replacement: '壳', regex: true, enabled: false, scope: 'title' },
+          ],
+        }));
+      });
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: {
+          bookId: 'book-1',
+          initialScope: 'global',
+        },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.contentWidth === 'number';
+      }, null, { timeout: 15000 });
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      const waitNodeName = (id, name) =>
+        waitSettings(
+          ({ id, name }) => {
+            const sd = window.__SHELL__.semanticDom();
+            const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === id) : null;
+            return !!n && n.name === name;
+          },
+          { id, name },
+        );
+      const byIdOf = (ns) => Object.fromEntries(ns.map((n) => [n.id, n]));
+      const SPEAK_IDS = [
+        'settings-speak-title',
+        'settings-tts-engine-system-default', 'settings-tts-engine-system', 'settings-tts-engine-http',
+        'settings-tts-voice',
+        'settings-tts-rate-minus', 'settings-tts-rate-plus', 'settings-tts-rate-value',
+        'settings-tts-continuous',
+        'settings-reset-speak',
+      ];
+      const REPLACE_IDS = [
+        'settings-replace-title',
+        'settings-replace-enabled',
+        'settings-replace-add',
+        'settings-replace-summary-r1', 'settings-replace-scope-r1', 'settings-replace-regex-r1',
+        'settings-replace-rule-enabled-r1', 'settings-replace-up-r1', 'settings-replace-down-r1',
+        'settings-replace-delete-r1',
+        'settings-replace-summary-r2', 'settings-replace-scope-r2', 'settings-replace-regex-r2',
+        'settings-replace-rule-enabled-r2', 'settings-replace-up-r2', 'settings-replace-down-r2',
+        'settings-replace-delete-r2',
+        'settings-reset-replace',
+      ];
+      // r1 控件恒在(各作用域),用于滚动态稳定的锚点集合。
+      const STABLE_IDS = [
+        'settings-replace-title', 'settings-replace-enabled', 'settings-replace-add',
+        'settings-replace-summary-r1', 'settings-replace-scope-r1', 'settings-replace-regex-r1',
+        'settings-replace-rule-enabled-r1', 'settings-replace-up-r1', 'settings-replace-down-r1',
+        'settings-replace-delete-r1', 'settings-reset-replace',
+      ];
+      // 滚轮滚动面板:鼠标移到 dialog 中心,按方向 wheel 直到 ids 全部进入语义表。
+      const scrollPanel = async (direction, ids, maxTicks = 30) => {
+        const center = await shellNodeCenter(t, 'settings-dialog');
+        await t.page.mouse.move(center.x, center.y);
+        for (let i = 0; i < maxTicks; i++) {
+          const have = new Set((await nodes()).map((n) => n.id));
+          if (ids.every((id) => have.has(id))) return true;
+          await t.page.mouse.wheel(0, direction === 'down' ? 300 : -300);
+          await t.page.waitForTimeout(120);
+        }
+        const have = new Set((await nodes()).map((n) => n.id));
+        return ids.every((id) => have.has(id));
+      };
+      /** 当前聚焦语义节点 id(无焦点 null)。 */
+      const focusedId = async () => {
+        const ns = await nodes();
+        const f = ns.find((n) => n.focused === 'true');
+        return f ? f.id : null;
+      };
+      const rawJson = (key) => t.page.evaluate((k) => {
+        try { return JSON.parse(window.localStorage.getItem(k) || 'null'); } catch { return null; }
+      }, key);
+      const waitScope = (scope) => waitSettings((scope) => {
+        const s = window.__SHELL__.state().settings;
+        return !!s && s.scope === scope && s.loading === false && s.saving === false;
+      }, scope);
+      /** 等语义表里替换规则摘要行数 === n(摘要行只在规则可见时注册)。 */
+      const waitRuleCount = (n) => waitSettings((n) => {
+        const sd = window.__SHELL__.semanticDom();
+        const count = sd && sd.container ? sd.container.nodes.filter((x) => x.id.indexOf('settings-replace-summary-') === 0).length : -1;
+        return count === n;
+      }, n);
+
+      // 步骤 1:显 chrome → 开面板 → 滚到替换区 → 标题/启用替换/加规则/恢复替换默认语义 +
+      // 恢复朗读默认仍在替换区之上(旧控件回归)+ 全部新控件 dialog/画布内且 ≥44。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      assert(await scrollPanel('down', REPLACE_IDS), '替换区应能滚进语义表');
+      const ns1 = byIdOf(await nodes());
+      const host1 = await shellState(t);
+      assert(ns1['settings-replace-title'] && ns1['settings-replace-title'].role === 'heading' && ns1['settings-replace-title'].name === '替换',
+        `替换标题应为 heading「替换」(实际 ${ns1['settings-replace-title'] && ns1['settings-replace-title'].role}/${ns1['settings-replace-title'] && ns1['settings-replace-title'].name})`);
+      assert(ns1['settings-replace-enabled'] && ns1['settings-replace-enabled'].role === 'button' && ns1['settings-replace-enabled'].name === '启用替换'
+        && ns1['settings-replace-enabled'].checked === 'true',
+        `启用替换应为 button「启用替换」且 checked(实际 ${ns1['settings-replace-enabled'] && ns1['settings-replace-enabled'].name}/${ns1['settings-replace-enabled'] && ns1['settings-replace-enabled'].checked})`);
+      assert(ns1['settings-replace-add'] && ns1['settings-replace-add'].role === 'button' && ns1['settings-replace-add'].name === '加规则'
+        && ns1['settings-replace-add'].disabled == null,
+        `加规则应为启用 button「加规则」(实际 ${ns1['settings-replace-add'] && ns1['settings-replace-add'].name}/${ns1['settings-replace-add'] && ns1['settings-replace-add'].disabled})`);
+      assert(ns1['settings-reset-replace'] && ns1['settings-reset-replace'].role === 'button' && ns1['settings-reset-replace'].name === '恢复替换默认',
+        `恢复默认按钮应为「恢复替换默认」(实际 ${ns1['settings-reset-replace'] && ns1['settings-reset-replace'].name})`);
+      assert(ns1['settings-reset-speak'] && ns1['settings-reset-speak'].top < ns1['settings-replace-title'].top,
+        `恢复朗读默认应仍在替换区之上(实际 ${ns1['settings-reset-speak'] && ns1['settings-reset-speak'].top} vs ${ns1['settings-replace-title'] && ns1['settings-replace-title'].top})`);
+      const dlg1 = ns1['settings-dialog'];
+      for (const id of REPLACE_IDS) {
+        const n = ns1[id];
+        assert(n && dlg1 && n.left >= dlg1.left && n.top >= dlg1.top
+          && n.left + n.width <= dlg1.left + dlg1.width && n.top + n.height <= dlg1.top + dlg1.height,
+          `${id} 应在 dialog 裁剪范围内`);
+        assert(n && n.left >= 0 && n.top >= 0 && n.left <= host1.hostWidth && n.top <= host1.hostHeight && n.height >= 44,
+          `${id} 应在画布内且触控目标 ≥44(实际 ${n && n.height})`);
+      }
+      t.log('#t201b8 步骤1:替换区语义(标题/启用/加规则/恢复默认)+ 恢复朗读默认仍在 + 几何 OK');
+
+      // 步骤 2:r1/r2 初始语义 — 摘要文本、作用域名、正则/启用 checked、上移/下移边界禁用。
+      const ns2 = byIdOf(await nodes());
+      assert(ns2['settings-replace-summary-r1'] && ns2['settings-replace-summary-r1'].role === 'status' && ns2['settings-replace-summary-r1'].name === '1. 风雷 → 风雨',
+        `r1 摘要应为「1. 风雷 → 风雨」(实际 ${ns2['settings-replace-summary-r1'] && ns2['settings-replace-summary-r1'].name})`);
+      assert(ns2['settings-replace-summary-r2'] && ns2['settings-replace-summary-r2'].name === '2. 壳层 → 壳',
+        `r2 摘要应为「2. 壳层 → 壳」(实际 ${ns2['settings-replace-summary-r2'] && ns2['settings-replace-summary-r2'].name})`);
+      assert(ns2['settings-replace-scope-r1'] && ns2['settings-replace-scope-r1'].role === 'button' && ns2['settings-replace-scope-r1'].name === '作用域 正文',
+        `r1 作用域应为「作用域 正文」(实际 ${ns2['settings-replace-scope-r1'] && ns2['settings-replace-scope-r1'].name})`);
+      assert(ns2['settings-replace-scope-r2'] && ns2['settings-replace-scope-r2'].name === '作用域 标题',
+        `r2 作用域应为「作用域 标题」(实际 ${ns2['settings-replace-scope-r2'] && ns2['settings-replace-scope-r2'].name})`);
+      assert(ns2['settings-replace-regex-r1'] && ns2['settings-replace-regex-r1'].role === 'button' && ns2['settings-replace-regex-r1'].name === '正则'
+        && ns2['settings-replace-regex-r1'].checked == null,
+        `r1 正则应关(实际 ${ns2['settings-replace-regex-r1'] && ns2['settings-replace-regex-r1'].checked})`);
+      assert(ns2['settings-replace-regex-r2'] && ns2['settings-replace-regex-r2'].checked === 'true',
+        `r2 正则应开(实际 ${ns2['settings-replace-regex-r2'] && ns2['settings-replace-regex-r2'].checked})`);
+      assert(ns2['settings-replace-rule-enabled-r1'] && ns2['settings-replace-rule-enabled-r1'].role === 'button' && ns2['settings-replace-rule-enabled-r1'].name === '启用'
+        && ns2['settings-replace-rule-enabled-r1'].checked === 'true',
+        `r1 启用应开(实际 ${ns2['settings-replace-rule-enabled-r1'] && ns2['settings-replace-rule-enabled-r1'].checked})`);
+      assert(ns2['settings-replace-rule-enabled-r2'] && ns2['settings-replace-rule-enabled-r2'].checked == null,
+        `r2 启用应关(实际 ${ns2['settings-replace-rule-enabled-r2'] && ns2['settings-replace-rule-enabled-r2'].checked})`);
+      assert(ns2['settings-replace-up-r1'] && ns2['settings-replace-up-r1'].name === '上移' && ns2['settings-replace-up-r1'].disabled === 'true',
+        `r1 上移应禁用(实际 ${ns2['settings-replace-up-r1'] && ns2['settings-replace-up-r1'].disabled})`);
+      assert(ns2['settings-replace-down-r1'] && ns2['settings-replace-down-r1'].name === '下移' && ns2['settings-replace-down-r1'].disabled == null,
+        `r1 下移应可用(实际 ${ns2['settings-replace-down-r1'] && ns2['settings-replace-down-r1'].disabled})`);
+      assert(ns2['settings-replace-up-r2'] && ns2['settings-replace-up-r2'].name === '上移' && ns2['settings-replace-up-r2'].disabled == null,
+        `r2 上移应可用(实际 ${ns2['settings-replace-up-r2'] && ns2['settings-replace-up-r2'].disabled})`);
+      assert(ns2['settings-replace-down-r2'] && ns2['settings-replace-down-r2'].name === '下移' && ns2['settings-replace-down-r2'].disabled === 'true',
+        `r2 下移应禁用(实际 ${ns2['settings-replace-down-r2'] && ns2['settings-replace-down-r2'].name}/${ns2['settings-replace-down-r2'] && ns2['settings-replace-down-r2'].disabled})`);
+      assert(ns2['settings-replace-delete-r2'] && ns2['settings-replace-delete-r2'].name === '删除' && ns2['settings-replace-delete-r2'].disabled == null,
+        `r2 删除应可用(实际 ${ns2['settings-replace-delete-r2'] && ns2['settings-replace-delete-r2'].disabled})`);
+      t.log('#t201b8 步骤2:r1/r2 初始语义(摘要/作用域/正则/启用/移动边界)OK');
+
+      // 步骤 3:截图 — 替换区可见(初始两条规则态),文字清晰。
+      assert(await scrollPanel('down', REPLACE_IDS), '截图前替换区应能滚到');
+      await t.page.waitForTimeout(400);
+      await t.shot('reader-settings-replace-gpu');
+      t.log('#t201b8 步骤3:截图 OK');
+
+      // 步骤 4:启用替换开关(开 → 关 → 开;checked + 全局 raw 同步)。
+      await shellClickNode(t, 'settings-replace-enabled');
+      await waitSettled();
+      const ns4 = byIdOf(await nodes());
+      assert(ns4['settings-replace-enabled'] && ns4['settings-replace-enabled'].checked == null,
+        `关掉后 checked 应移除(实际 ${ns4['settings-replace-enabled'] && ns4['settings-replace-enabled'].checked})`);
+      let g4 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g4 && g4.replaceEnabled === false, `关掉后全局 raw 应 false(实际 ${g4 && g4.replaceEnabled})`);
+      await shellClickNode(t, 'settings-replace-enabled');
+      await waitSettled();
+      const ns4b = byIdOf(await nodes());
+      assert(ns4b['settings-replace-enabled'] && ns4b['settings-replace-enabled'].checked === 'true',
+        `开回后 checked 应 true(实际 ${ns4b['settings-replace-enabled'] && ns4b['settings-replace-enabled'].checked})`);
+      g4 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g4 && g4.replaceEnabled === true, `开回后全局 raw 应 true(实际 ${g4 && g4.replaceEnabled})`);
+      t.log('#t201b8 步骤4:启用替换 开/关 OK');
+
+      // 步骤 5:r1 正则开关(关 → 开)。
+      await shellClickNode(t, 'settings-replace-regex-r1');
+      await waitSettled();
+      let g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules[0].id === 'r1' && g5.replaceRules[0].regex === true,
+        `r1 raw 正则应 true(实际 ${g5 && JSON.stringify(g5.replaceRules[0])})`);
+      const ns5 = byIdOf(await nodes());
+      assert(ns5['settings-replace-regex-r1'] && ns5['settings-replace-regex-r1'].checked === 'true',
+        `r1 语义正则应开(实际 ${ns5['settings-replace-regex-r1'] && ns5['settings-replace-regex-r1'].checked})`);
+      t.log('#t201b8 步骤5:r1 正则开 OK');
+
+      // 步骤 6:r2 启用开关(关 → 开)。
+      await shellClickNode(t, 'settings-replace-rule-enabled-r2');
+      await waitSettled();
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules[1].id === 'r2' && g5.replaceRules[1].enabled === true,
+        `r2 raw 启用应 true(实际 ${g5 && JSON.stringify(g5.replaceRules[1])})`);
+      const ns6 = byIdOf(await nodes());
+      assert(ns6['settings-replace-rule-enabled-r2'] && ns6['settings-replace-rule-enabled-r2'].checked === 'true',
+        `r2 语义启用应开(实际 ${ns6['settings-replace-rule-enabled-r2'] && ns6['settings-replace-rule-enabled-r2'].checked})`);
+      t.log('#t201b8 步骤6:r2 启用开 OK');
+
+      // 步骤 7:r1 作用域循环 content → title → both → content(raw 依次变化、语义名同步)。
+      await shellClickNode(t, 'settings-replace-scope-r1');
+      await waitSettled();
+      await waitNodeName('settings-replace-scope-r1', '作用域 标题');
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules[0].scope === 'title', `第一次循环后 raw 应 title(实际 ${g5 && g5.replaceRules[0].scope})`);
+      await shellClickNode(t, 'settings-replace-scope-r1');
+      await waitSettled();
+      await waitNodeName('settings-replace-scope-r1', '作用域 正文与标题');
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules[0].scope === 'both', `第二次循环后 raw 应 both(实际 ${g5 && g5.replaceRules[0].scope})`);
+      await shellClickNode(t, 'settings-replace-scope-r1');
+      await waitSettled();
+      await waitNodeName('settings-replace-scope-r1', '作用域 正文');
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules[0].scope === 'content', `第三次循环后 raw 应 content(实际 ${g5 && g5.replaceRules[0].scope})`);
+      t.log('#t201b8 步骤7:r1 作用域循环 title/both/content OK');
+
+      // 步骤 8:r2 上移 → 顺序 [r2, r1];新首部上移禁用、新尾部下移禁用;摘要序号更新。
+      await shellClickNode(t, 'settings-replace-up-r2');
+      await waitSettled();
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules.length === 2 && g5.replaceRules[0].id === 'r2' && g5.replaceRules[1].id === 'r1',
+        `上移后 raw 顺序应 [r2, r1](实际 ${g5 && JSON.stringify(g5.replaceRules.map((r) => r.id))})`);
+      const ns8 = byIdOf(await nodes());
+      assert(ns8['settings-replace-up-r2'] && ns8['settings-replace-up-r2'].disabled === 'true',
+        `r2 成为首部后上移应禁用(实际 ${ns8['settings-replace-up-r2'] && ns8['settings-replace-up-r2'].disabled})`);
+      assert(ns8['settings-replace-down-r1'] && ns8['settings-replace-down-r1'].disabled === 'true',
+        `r1 成为尾部后下移应禁用(实际 ${ns8['settings-replace-down-r1'] && ns8['settings-replace-down-r1'].disabled})`);
+      assert(ns8['settings-replace-down-r2'] && ns8['settings-replace-down-r2'].disabled == null,
+        `r2 上移后下移应可用(实际 ${ns8['settings-replace-down-r2'] && ns8['settings-replace-down-r2'].disabled})`);
+      assert(ns8['settings-replace-summary-r2'] && ns8['settings-replace-summary-r2'].name.indexOf('1. ') === 0,
+        `r2 摘要序号应更新为 1(实际 ${ns8['settings-replace-summary-r2'] && ns8['settings-replace-summary-r2'].name})`);
+      assert(ns8['settings-replace-summary-r1'] && ns8['settings-replace-summary-r1'].name.indexOf('2. ') === 0,
+        `r1 摘要序号应更新为 2(实际 ${ns8['settings-replace-summary-r1'] && ns8['settings-replace-summary-r1'].name})`);
+      t.log('#t201b8 步骤8:r2 上移 + 移动边界禁用 OK');
+
+      // 步骤 9:r1 上移恢复 [r1, r2];首尾边界复位。
+      await shellClickNode(t, 'settings-replace-up-r1');
+      await waitSettled();
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules[0].id === 'r1' && g5.replaceRules[1].id === 'r2',
+        `恢复后 raw 顺序应 [r1, r2](实际 ${g5 && JSON.stringify(g5.replaceRules.map((r) => r.id))})`);
+      const ns9 = byIdOf(await nodes());
+      assert(ns9['settings-replace-up-r1'] && ns9['settings-replace-up-r1'].disabled === 'true'
+        && ns9['settings-replace-down-r2'] && ns9['settings-replace-down-r2'].disabled === 'true',
+        '恢复后 r1 上移/r2 下移应禁用');
+      t.log('#t201b8 步骤9:r1 上移恢复原顺序 OK');
+
+      // 步骤 10:删除 r2 → 仅剩 r1;r2 七个控件消失;单规则上下移均禁用。
+      await shellClickNode(t, 'settings-replace-delete-r2');
+      await waitSettled();
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules.length === 1 && g5.replaceRules[0].id === 'r1',
+        `删除后 raw 应仅剩 r1(实际 ${g5 && JSON.stringify(g5.replaceRules.map((r) => r.id))})`);
+      await waitRuleCount(1);
+      const ns10 = byIdOf(await nodes());
+      for (const suffix of ['summary', 'scope', 'regex', 'rule-enabled', 'up', 'down', 'delete']) {
+        assert(ns10[`settings-replace-${suffix}-r2`] === undefined, `r2 的 ${suffix} 控件应消失`);
+      }
+      assert(ns10['settings-replace-up-r1'] && ns10['settings-replace-up-r1'].disabled === 'true'
+        && ns10['settings-replace-down-r1'] && ns10['settings-replace-down-r1'].disabled === 'true',
+        '单规则时上下移均应禁用');
+      t.log('#t201b8 步骤10:删除 r2 + 单规则移动边界 OK');
+
+      // 步骤 11:加规则 → 末尾追加默认规则(空 pattern/replacement、非正则、启用、content、唯一 id)。
+      await shellClickNode(t, 'settings-replace-add');
+      await waitSettled();
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules.length === 2, `加规则后 raw 应长度 2(实际 ${g5 && g5.replaceRules && g5.replaceRules.length})`);
+      const newRule = g5 && g5.replaceRules[1];
+      assert(newRule && typeof newRule.id === 'string' && /^[A-Za-z0-9_-]+$/.test(newRule.id) && newRule.id !== 'r1',
+        `新规则 id 应非空唯一且安全字符(实际 ${newRule && newRule.id})`);
+      assert(newRule && newRule.pattern === '' && newRule.replacement === '' && newRule.regex === false
+        && newRule.enabled === true && newRule.scope === 'content',
+        `新规则应字段默认(实际 ${JSON.stringify(newRule)})`);
+      // 加规则后区增高,新规则行滚出视口——先滚到再断言语义。
+      assert(await scrollPanel('down', [`settings-replace-summary-${newRule.id}`, `settings-replace-scope-${newRule.id}`, 'settings-reset-replace']),
+        '新规则行与恢复默认应能滚到');
+      const ns11 = byIdOf(await nodes());
+      assert(ns11[`settings-replace-summary-${newRule.id}`] && ns11[`settings-replace-summary-${newRule.id}`].name === '2. 空 → 空',
+        `新规则摘要应为「2. 空 → 空」(实际 ${ns11[`settings-replace-summary-${newRule.id}`] && ns11[`settings-replace-summary-${newRule.id}`].name})`);
+      assert(ns11[`settings-replace-scope-${newRule.id}`] && ns11[`settings-replace-scope-${newRule.id}`].name === '作用域 正文',
+        `新规则作用域应为「作用域 正文」(实际 ${ns11[`settings-replace-scope-${newRule.id}`] && ns11[`settings-replace-scope-${newRule.id}`].name})`);
+      assert(ns11['settings-replace-up-r1'] && ns11['settings-replace-up-r1'].disabled === 'true',
+        `r1 仍首部,上移应禁用(实际 ${ns11['settings-replace-up-r1'] && ns11['settings-replace-up-r1'].disabled})`);
+      assert(ns11[`settings-replace-down-${newRule.id}`] && ns11[`settings-replace-down-${newRule.id}`].disabled === 'true',
+        `新规则在尾部,下移应禁用(实际 ${ns11[`settings-replace-down-${newRule.id}`] && ns11[`settings-replace-down-${newRule.id}`].disabled})`);
+      t.log('#t201b8 步骤11:加规则默认值 + 唯一 id OK');
+
+      // 步骤 12:键盘 — Tab 聚焦加规则按 Enter 再追加一条(语义焦点路径)。
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      let focused12 = null;
+      for (let i = 0; i < 160; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(50);
+        focused12 = await focusedId();
+        if (focused12 === 'settings-replace-add') break;
+      }
+      assert(focused12 === 'settings-replace-add', `Tab 应聚焦 settings-replace-add(实际 ${focused12})`);
+      await t.page.keyboard.press('Enter');
+      await waitSettled();
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.replaceRules.length === 3, `Enter 应追加第三条(实际 ${g5 && g5.replaceRules && g5.replaceRules.length})`);
+      const third = g5 && g5.replaceRules[2];
+      assert(third && /^[A-Za-z0-9_-]+$/.test(third.id) && third.id !== 'r1' && third.id !== g5.replaceRules[1].id,
+        `第三条 id 应唯一(实际 ${third && third.id})`);
+      assert(third && third.pattern === '' && third.replacement === '' && third.regex === false
+        && third.enabled === true && third.scope === 'content',
+        `第三条应字段默认(实际 ${JSON.stringify(third)})`);
+      assert(await scrollPanel('down', [`settings-replace-summary-${third.id}`, 'settings-reset-replace']), '第三条规则行应能滚到');
+      const ns12 = byIdOf(await nodes());
+      assert(ns12[`settings-replace-summary-${third.id}`] && ns12[`settings-replace-summary-${third.id}`].name === '3. 空 → 空',
+        `第三条摘要应为「3. 空 → 空」(实际 ${ns12[`settings-replace-summary-${third.id}`] && ns12[`settings-replace-summary-${third.id}`].name})`);
+      t.log('#t201b8 步骤12:Tab+Enter 键盘加规则 OK');
+
+      // 步骤 13:重载 shell(保留 localStorage)→ 全局规则与开关状态持久一致。
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await t.page.waitForFunction('window.__SHELL__ && typeof window.__SHELL__.open === "function"', null, { timeout: 15000 });
+      await shellOpen(t, opts);
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.contentWidth === 'number';
+      }, null, { timeout: 15000 });
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      const s13 = await st();
+      assert(s13.settings.scope === 'global' && s13.settings.replaceEnabled === true,
+        `重载后应 global 且启用(实际 ${s13.settings.scope}/${s13.settings.replaceEnabled})`);
+      assert(s13.settings.replaceRules.length === 3, `重载后规则应 3 条(实际 ${s13.settings.replaceRules.length})`);
+      assert(s13.settings.replaceRules[0].id === 'r1' && s13.settings.replaceRules[0].regex === true
+        && s13.settings.replaceRules[0].enabled === true && s13.settings.replaceRules[0].scope === 'content',
+        `重载后 r1 应 regex/enabled/content(实际 ${JSON.stringify(s13.settings.replaceRules[0])})`);
+      assert(await scrollPanel('down', STABLE_IDS), '重载后替换区应能滚到');
+      const ns13 = byIdOf(await nodes());
+      assert(ns13['settings-replace-enabled'] && ns13['settings-replace-enabled'].checked === 'true',
+        `重载后启用替换 checked 应 true(实际 ${ns13['settings-replace-enabled'] && ns13['settings-replace-enabled'].checked})`);
+      assert(ns13['settings-replace-regex-r1'] && ns13['settings-replace-regex-r1'].checked === 'true',
+        `重载后 r1 正则 checked 应 true(实际 ${ns13['settings-replace-regex-r1'] && ns13['settings-replace-regex-r1'].checked})`);
+      assert(ns13['settings-replace-scope-r1'] && ns13['settings-replace-scope-r1'].name === '作用域 正文',
+        `重载后 r1 作用域名应「作用域 正文」(实际 ${ns13['settings-replace-scope-r1'] && ns13['settings-replace-scope-r1'].name})`);
+      t.log('#t201b8 步骤13:重载持久化(3 条/r1 正则/正文作用域)OK');
+
+      // 步骤 14:本书作用域 — 关启用 + 加规则 + 改作用域:本书覆盖键写入,全局 raw 逐字不变。
+      const gBefore = JSON.stringify(await rawJson('mo-e2e-fake-settings-global'));
+      assert(await scrollPanel('up', ['settings-scope-book']), '切作用域前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-book');
+      await waitScope('book');
+      assert(await scrollPanel('down', STABLE_IDS), '本书作用域替换区应能滚到');
+      await shellClickNode(t, 'settings-replace-enabled');
+      await waitSettled();
+      await shellClickNode(t, 'settings-replace-add');
+      await waitSettled();
+      const s14 = await st();
+      assert(s14.settings.bookOverridden === true, `本书覆盖应置 bookOverridden(实际 ${s14.settings.bookOverridden})`);
+      let b14 = await rawJson('mo-e2e-fake-settings-book-book-1');
+      assert(b14 && b14.replaceEnabled === false && Array.isArray(b14.replaceRules) && b14.replaceRules.length === 4,
+        `本书 raw 应 replaceEnabled=false + 4 条规则(实际 ${JSON.stringify(b14)})`);
+      assert(JSON.stringify(await rawJson('mo-e2e-fake-settings-global')) === gBefore, '本书改启用/加规则后全局 raw 应不变');
+      await shellClickNode(t, 'settings-replace-scope-r1');
+      await waitSettled();
+      b14 = await rawJson('mo-e2e-fake-settings-book-book-1');
+      assert(b14 && b14.replaceRules[0].id === 'r1' && b14.replaceRules[0].scope === 'title',
+        `本书 r1 作用域应 title(实际 ${b14 && JSON.stringify(b14.replaceRules[0])})`);
+      assert(JSON.stringify(await rawJson('mo-e2e-fake-settings-global')) === gBefore, '本书改作用域后全局 raw 仍应不变');
+      t.log('#t201b8 步骤14:本书替换覆盖(启用/加规则/作用域)+ 全局不变 OK');
+
+      // 步骤 15:本书点「恢复替换默认」→ 本书 replace 覆盖删除(键删除),视图回落全局;全局 raw 仍不变。
+      // 本书 4 规则时替换区(16 行×52px=832px)高于面板可视高(≤776px),title 行在最大滚动下仍被裁出;
+      // 只需滚到「恢复替换默认」按钮(末行,最大滚动必达),不要求整区同屏。
+      assert(await scrollPanel('down', ['settings-reset-replace']), '恢复默认前应能滚到恢复替换默认按钮');
+      await shellClickNode(t, 'settings-reset-replace');
+      await waitSettled();
+      const s15 = await st();
+      assert(s15.settings.bookOverridden === false, `恢复后本书覆盖应清空(实际 ${s15.settings.bookOverridden})`);
+      assert(s15.settings.replaceEnabled === true && s15.settings.replaceRules.length === 3,
+        `恢复后应回落全局(实际 ${s15.settings.replaceEnabled}/${s15.settings.replaceRules.length})`);
+      const b15 = await rawJson('mo-e2e-fake-settings-book-book-1');
+      assert(b15 === null || (b15.replaceEnabled === undefined && b15.replaceRules === undefined),
+        `本书 raw replace 字段应被删除(实际 ${JSON.stringify(b15)})`);
+      assert(JSON.stringify(await rawJson('mo-e2e-fake-settings-global')) === gBefore, '本书恢复默认后全局 raw 仍应不变');
+      t.log('#t201b8 步骤15:本书恢复替换默认 + 回落全局 + 全局不变 OK');
+
+      // 步骤 16:切回全局 → 恢复替换默认 → 全局规则清空(空数组)、启用回 true、视图 0 规则。
+      assert(await scrollPanel('up', ['settings-scope-global']), '切回全局前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-global');
+      await waitScope('global');
+      assert(await scrollPanel('down', STABLE_IDS), '全局作用域替换区应能滚到');
+      await shellClickNode(t, 'settings-reset-replace');
+      await waitSettled();
+      const s16 = await st();
+      assert(s16.settings.replaceEnabled === true && s16.settings.replaceRules.length === 0,
+        `全局恢复后应启用 + 0 规则(实际 ${s16.settings.replaceEnabled}/${s16.settings.replaceRules.length})`);
+      const g16 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g16 && g16.replaceEnabled === true && Array.isArray(g16.replaceRules) && g16.replaceRules.length === 0,
+        `全局 raw 应 replaceEnabled=true + replaceRules=[](实际 ${JSON.stringify(g16)})`);
+      await waitRuleCount(0);
+      const ns16 = byIdOf(await nodes());
+      assert(ns16['settings-replace-summary-r1'] === undefined && ns16['settings-replace-scope-r1'] === undefined
+        && ns16['settings-replace-up-r1'] === undefined && ns16['settings-replace-delete-r1'] === undefined,
+        '规则控件应全部消失');
+      assert(ns16['settings-replace-add'] && ns16['settings-replace-add'].disabled == null, '加规则应仍启用');
+      t.log('#t201b8 步骤16:全局恢复替换默认清空规则 OK');
+
+      // 步骤 17:旧控件行为回归 — 连续朗读关 → 恢复朗读默认回默认值(替换区不影响朗读区)。
+      assert(await scrollPanel('up', SPEAK_IDS), '朗读区应能滚到');
+      await shellClickNode(t, 'settings-tts-continuous');
+      await waitSettled();
+      const s17 = await st();
+      assert(s17.settings.ttsContinuous === false, `关连续朗读应生效(实际 ${s17.settings.ttsContinuous})`);
+      await shellClickNode(t, 'settings-reset-speak');
+      await waitSettled();
+      const s17b = await st();
+      assert(s17b.settings.ttsEngine === 'system-default' && s17b.settings.ttsVoice === '' && s17b.settings.ttsRate === 1 && s17b.settings.ttsContinuous === true,
+        `恢复朗读默认应回 system-default/''/1/true(实际 ${s17b.settings.ttsEngine}/${JSON.stringify(s17b.settings.ttsVoice)}/${s17b.settings.ttsRate}/${s17b.settings.ttsContinuous})`);
+      t.log('#t201b8 reader-settings-replace-gpu 全步骤通过(17 断言组,未改旧用例/旧断言)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

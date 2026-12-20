@@ -22,7 +22,7 @@ import {
   presetSettingsPatch,
   READER_PRESETS,
 } from '../../core/reader/settings'
-import type { ReaderAlign, ReaderFontMode, ReaderPreset, ReaderSettings, SettingsGroupKey } from '../../core/reader/settings'
+import type { ReaderAlign, ReaderFontMode, ReaderPreset, ReaderReplaceRule, ReaderSettings, SettingsGroupKey } from '../../core/reader/settings'
 import { TTS_ENGINES, TTS_ENGINE_LABELS, TTS_RATE_MAX, TTS_RATE_MIN, TTS_RATE_STEP } from '../../core/reader/tts'
 import type { TtsEngine } from '../../core/reader/tts'
 import { BUILTIN_THEME_NAMES, BUILTIN_THEMES, resolveThemeColors } from '../../core/reader/theme'
@@ -49,6 +49,13 @@ export function autoScrollControlLabel(status: 'idle' | 'running' | 'paused'): s
   if (status === 'running') return '暂停'
   if (status === 'paused') return '继续'
   return '开始'
+}
+
+/** #t201b8 替换作用域语义标签:content→正文 / title→标题 / both→正文与标题(缺失按 content)。 */
+function replaceScopeLabel(scope: ReaderReplaceRule['scope']): string {
+  if (scope === 'title') return '标题'
+  if (scope === 'both') return '正文与标题'
+  return '正文'
 }
 
 /** statePublic() 透出的面板视图(实时)。 */
@@ -107,6 +114,10 @@ export interface ReaderSettingsView {
   ttsContinuous: boolean
   /** #201b7 注入的音色列表(deps.getTtsVoices;缺省 [])。 */
   ttsVoices: Array<{ voiceURI: string; name: string; lang: string }>
+  /** #t201b8 是否启用替换(当前作用域生效值)。 */
+  replaceEnabled: boolean
+  /** #t201b8 替换规则列表(当前作用域的归一副本;不暴露可变内部引用)。 */
+  replaceRules: ReaderReplaceRule[]
 }
 
 /** 一次 load/save 归一后的结果。 */
@@ -252,6 +263,11 @@ const FOCUS_ORDER: readonly string[] = [
   'settings-tts-rate-plus',
   'settings-tts-continuous',
   'settings-reset-speak',
+  // #t201b8 替换区(朗读区之下):启用替换 + 加规则 + 每条规则 6 控件(focusOrder 按 settings.replaceRules
+  // 顺序插在「加规则」之后)+ 恢复替换默认(标题/摘要行不可聚焦)。
+  'settings-replace-enabled',
+  'settings-replace-add',
+  'settings-reset-replace',
   'settings-retry',
   'settings-reload',
 ]
@@ -332,6 +348,9 @@ function parseColorToRGBA(input: string): RGBA {
 
 /** #201b2 主题区每行按钮数(与预设区同款网格口径)。 */
 const THEME_PER_ROW = 3
+
+/** #t201b8 替换规则上限(与 core normalizeReplaceRules 的 slice(0, 500) 同口径)。 */
+const REPLACE_MAX_RULES = 500
 
 // ---------- 面板 ----------
 
@@ -575,6 +594,9 @@ export class ReaderSettingsPanel {
       ttsRate: this.settings.ttsRate,
       ttsContinuous: this.settings.ttsContinuous,
       ttsVoices: this.deps.getTtsVoices ? this.deps.getTtsVoices().map((v) => ({ ...v })) : [],
+      // #t201b8 替换区:开关 + 规则列表(每条按值拷贝,视图不暴露可变内部引用)。
+      replaceEnabled: this.settings.replaceEnabled,
+      replaceRules: this.settings.replaceRules.map((rule) => ({ ...rule })),
     }
   }
 
@@ -1020,6 +1042,18 @@ export class ReaderSettingsPanel {
     this.enqueue(() => this.runReset(epoch, 'speak'))
   }
 
+  /** #t201b8 恢复替换默认:resetGroup(当前作用域,'replace') 后加载应用(本书只清本书 replace 覆盖,不动全局)。 */
+  private resetReplace(): void {
+    this.saveGeneration++
+    this.saveQueued = false
+    this.saving = false // 作废在飞/排队保存后, saving 复位(与 resetSpeak 同口径)。
+    this.cancelFontUpload() // 重置作废在飞字体上传并复位 busy。
+    this.loading = true
+    const epoch = this.epoch
+    this.deps.onStateChange()
+    this.enqueue(() => this.runReset(epoch, 'replace'))
+  }
+
   /** 恢复全局(仅本书作用域):resetBook 后加载应用,回到跟随全局。 */
   private restoreBook(): void {
     if (!this.bookId || this.scope !== 'book') return
@@ -1033,7 +1067,7 @@ export class ReaderSettingsPanel {
     this.enqueue(() => this.runReset(epoch, 'book'))
   }
 
-  private async runReset(epoch: number, kind: 'layout' | 'page' | 'book' | 'speak'): Promise<void> {
+  private async runReset(epoch: number, kind: 'layout' | 'page' | 'book' | 'speak' | 'replace'): Promise<void> {
     if (epoch !== this.epoch) return
     try {
       const result =
@@ -1043,6 +1077,8 @@ export class ReaderSettingsPanel {
             ? await this.store.resetGroup(this.scope, 'page')
             : kind === 'speak'
               ? await this.store.resetGroup(this.scope, 'speak')
+            : kind === 'replace'
+              ? await this.store.resetGroup(this.scope, 'replace')
             : await this.store.resetGroup(this.scope, 'layout')
       if (epoch !== this.epoch) return
       this.settings = result.settings
@@ -1203,6 +1239,77 @@ export class ReaderSettingsPanel {
     this.mutate({ ttsRate: clampNum(next, TTS_RATE_MIN, TTS_RATE_MAX) })
   }
 
+  // ---------- #t201b8 替换区:规则列表操作(全部经 mutate 写新数组,不原地改 settings) ----------
+
+  /** 替换规则只读摘要文本:序号 + pattern → replacement(空值显「空」)。 */
+  private replaceRuleSummary(index: number, rule: ReaderReplaceRule): string {
+    const pattern = rule.pattern === '' ? '空' : rule.pattern
+    const replacement = rule.replacement === '' ? '空' : rule.replacement
+    return `${index + 1}. ${pattern} → ${replacement}`
+  }
+
+  private replaceRuleIndex(ruleId: string): number {
+    return this.settings.replaceRules.findIndex((r) => r.id === ruleId)
+  }
+
+  /** 作用域循环:content→title→both→content(写回 scope;缺失按 content)。 */
+  private cycleReplaceRuleScope(ruleId: string): void {
+    const rules = this.settings.replaceRules
+    const i = this.replaceRuleIndex(ruleId)
+    if (i < 0) return
+    const cycle = ['content', 'title', 'both'] as const
+    const current = rules[i].scope ?? 'content'
+    const next = cycle[(cycle.indexOf(current) + 1) % cycle.length]
+    this.mutate({ replaceRules: rules.map((r, j) => (j === i ? { ...r, scope: next } : r)) })
+  }
+
+  /** 切换规则布尔字段(regex/enabled):写新数组。 */
+  private toggleReplaceRuleFlag(ruleId: string, field: 'regex' | 'enabled'): void {
+    const rules = this.settings.replaceRules
+    const i = this.replaceRuleIndex(ruleId)
+    if (i < 0) return
+    this.mutate({
+      replaceRules: rules.map((r, j) => {
+        if (j !== i) return r
+        return field === 'regex' ? { ...r, regex: !r.regex } : { ...r, enabled: !r.enabled }
+      }),
+    })
+  }
+
+  /** 规则上移/下移一位(边界 no-op——边界按钮已 disabled,此处兜底)。 */
+  private moveReplaceRule(ruleId: string, delta: -1 | 1): void {
+    const rules = this.settings.replaceRules
+    const i = this.replaceRuleIndex(ruleId)
+    const j = i + delta
+    if (i < 0 || j < 0 || j >= rules.length) return
+    const next = rules.slice()
+    const [moved] = next.splice(i, 1)
+    next.splice(j, 0, moved)
+    this.mutate({ replaceRules: next })
+  }
+
+  /** 删除规则(写新数组)。 */
+  private deleteReplaceRule(ruleId: string): void {
+    const rules = this.settings.replaceRules
+    if (!rules.some((r) => r.id === ruleId)) return
+    this.mutate({ replaceRules: rules.filter((r) => r.id !== ruleId) })
+  }
+
+  /** 加规则:末尾追加(唯一非空 id:纯数字/安全字符;默认 pattern/replacement 空、regex=false、enabled=true、scope='content')。 */
+  private addReplaceRule(): void {
+    if (this.settings.replaceRules.length >= REPLACE_MAX_RULES) return
+    const existing = new Set(this.settings.replaceRules.map((r) => r.id))
+    let n = 1
+    let id = `r${n}`
+    while (existing.has(id)) id = `r${++n}`
+    this.mutate({
+      replaceRules: [
+        ...this.settings.replaceRules,
+        { id, pattern: '', replacement: '', regex: false, enabled: true, scope: 'content' },
+      ],
+    })
+  }
+
   private activateId(id: string): void {
     // #201b5 禁用控件不响应激活(鼠标点击/键盘 Enter/Space 共用此入口)。
     // 既有禁用项本就靠 clamp/switch guard 空转,此处统一收紧,不改变原有行为。
@@ -1360,6 +1467,16 @@ export class ReaderSettingsPanel {
       case 'settings-reset-speak':
         this.resetSpeak()
         return
+      // #t201b8 替换区:启用替换 / 加规则 / 恢复替换默认。
+      case 'settings-replace-enabled':
+        this.mutate({ replaceEnabled: !this.settings.replaceEnabled })
+        return
+      case 'settings-replace-add':
+        this.addReplaceRule()
+        return
+      case 'settings-reset-replace':
+        this.resetReplace()
+        return
       default:
         break
     }
@@ -1391,11 +1508,44 @@ export class ReaderSettingsPanel {
     if (id.startsWith('settings-font-delete-')) {
       void this.deleteCustomFont(id.slice('settings-font-delete-'.length), ++this.fontReqSeq)
     }
+    // #t201b8 替换区每条规则控件:作用域循环 / 正则切换 / 启用切换 / 上移 / 下移 / 删除。
+    if (id.startsWith('settings-replace-scope-')) {
+      this.cycleReplaceRuleScope(id.slice('settings-replace-scope-'.length))
+      return
+    }
+    if (id.startsWith('settings-replace-regex-')) {
+      this.toggleReplaceRuleFlag(id.slice('settings-replace-regex-'.length), 'regex')
+      return
+    }
+    if (id.startsWith('settings-replace-rule-enabled-')) {
+      this.toggleReplaceRuleFlag(id.slice('settings-replace-rule-enabled-'.length), 'enabled')
+      return
+    }
+    if (id.startsWith('settings-replace-up-')) {
+      this.moveReplaceRule(id.slice('settings-replace-up-'.length), -1)
+      return
+    }
+    if (id.startsWith('settings-replace-down-')) {
+      this.moveReplaceRule(id.slice('settings-replace-down-'.length), 1)
+      return
+    }
+    if (id.startsWith('settings-replace-delete-')) {
+      this.deleteReplaceRule(id.slice('settings-replace-delete-'.length))
+    }
   }
 
   // ---------- 焦点 ----------
 
   private isDisabled(id: string): boolean {
+    // #t201b8 替换区动态控件:首条规则的上移、末条规则的下移禁用。
+    if (id.startsWith('settings-replace-up-')) {
+      const rules = this.settings.replaceRules
+      return rules.length > 0 && rules[0].id === id.slice('settings-replace-up-'.length)
+    }
+    if (id.startsWith('settings-replace-down-')) {
+      const rules = this.settings.replaceRules
+      return rules.length > 0 && rules[rules.length - 1].id === id.slice('settings-replace-down-'.length)
+    }
     switch (id) {
       case 'settings-scope-book':
         return !this.bookId
@@ -1449,6 +1599,9 @@ export class ReaderSettingsPanel {
       case 'settings-font-upload':
         // #201b3b 上传进行中禁用(等待文件选择器不置 busy,不在此禁用)。
         return this.fontUploading
+      // #t201b8 替换区:规则数到 500 上限禁用「加规则」。
+      case 'settings-replace-add':
+        return this.settings.replaceRules.length >= REPLACE_MAX_RULES
       default:
         return false
     }
@@ -1472,6 +1625,20 @@ export class ReaderSettingsPanel {
     for (const id of FOCUS_ORDER) {
       if (id === 'settings-theme-light') order.push(...fontIds)
       if (id === 'settings-theme-dark') order.push(...customs)
+      // #t201b8 替换区:每条规则 6 控件(作用域/正则/启用/上移/下移/删除)按 settings.replaceRules
+      // 顺序插在「加规则」之后、「恢复替换默认」之前。
+      if (id === 'settings-replace-add') {
+        for (const rule of this.settings.replaceRules) {
+          order.push(
+            `settings-replace-scope-${rule.id}`,
+            `settings-replace-regex-${rule.id}`,
+            `settings-replace-rule-enabled-${rule.id}`,
+            `settings-replace-up-${rule.id}`,
+            `settings-replace-down-${rule.id}`,
+            `settings-replace-delete-${rule.id}`,
+          )
+        }
+      }
       order.push(id)
     }
     return order
@@ -1686,6 +1853,10 @@ export class ReaderSettingsPanel {
     rowHeights.push(ROW_H, ROW_H, ROW_H)
     // #201b7 朗读区:标题行 + 引擎行 + 音色/规则行(互斥,恒占一行)+ 语速步进 + 连续朗读 + 恢复朗读默认(共 6 行)。
     rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
+    // #t201b8 替换区:标题行 + 启用替换行 + 加规则行 + 每条规则 3 行(摘要行 + 两行三等宽控件)+ 恢复替换默认行(行数随规则数动态增长)。
+    rowHeights.push(ROW_H, ROW_H, ROW_H)
+    for (let i = 0; i < this.settings.replaceRules.length; i++) rowHeights.push(ROW_H, ROW_H, ROW_H)
+    rowHeights.push(ROW_H)
     if (showError) rowHeights.push(ERR_H)
     const contentH = rowHeights.reduce((a, b) => a + b, 0) + GAP * rowHeights.length
 
@@ -2105,6 +2276,109 @@ export class ReaderSettingsPanel {
         text.drawText(env, '恢复朗读默认', rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'center' })
       }
       this.rects.set('settings-reset-speak', rect)
+      y += ROW_H + GAP
+    }
+
+    // ---- #t201b8 替换区(朗读区之下、错误条之上;旧控件几何/可见性不变) ----
+    {
+      const top = sy(y)
+      const titleRect = { x: cx, y: top, width: cw, height: ROW_H }
+      if (text) {
+        text.drawText(env, '替换', titleRect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'left' })
+      }
+      this.rects.set('settings-replace-title', titleRect)
+      y += ROW_H + GAP
+    }
+    // 启用替换:整行开关(左名右开/关,与「连续朗读」同款)。
+    {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      const checked = this.settings.replaceEnabled
+      this.drawRectBg(env, 'settings-replace-enabled', rect, t, checked ? rgba(t.accentSoft) : undefined)
+      if (text) {
+        text.drawText(env, '启用替换', rect.x + 12, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink), { align: 'left' })
+        text.drawText(env, checked ? '开' : '关', rect.x + rect.width - 12, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(checked ? t.accent : t.ink3), { align: 'right' })
+      }
+      this.rects.set('settings-replace-enabled', rect)
+      y += ROW_H + GAP
+    }
+    // 加规则:整行按钮(末尾追加;规则数到上限禁用置灰)。
+    {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      const disabled = this.isDisabled('settings-replace-add')
+      this.drawRectBg(env, 'settings-replace-add', rect, t)
+      if (text) {
+        text.drawText(env, '加规则', rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(disabled ? t.ink3 : t.ink2), { align: 'center' })
+      }
+      this.rects.set('settings-replace-add', rect)
+      y += ROW_H + GAP
+    }
+    // 规则列表:每条规则 3 行——只读摘要行 + 控件第 1 行(作用域/正则/启用)+ 控件第 2 行(上移/下移/删除)。
+    for (const [i, rule] of this.settings.replaceRules.entries()) {
+      {
+        const top = sy(y)
+        const rect = { x: cx, y: top, width: cw, height: ROW_H }
+        if (text) {
+          text.drawText(env, this.replaceRuleSummary(i, rule), rect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink3), { align: 'left', maxWidth: Math.max(0, cw - 8) })
+        }
+        this.rects.set(`settings-replace-summary-${rule.id}`, rect)
+        y += ROW_H + GAP
+      }
+      {
+        const top = sy(y)
+        const btnW = (cw - GAP * 2) / 3
+        const scopeId = `settings-replace-scope-${rule.id}`
+        const scopeRect = { x: cx, y: top, width: btnW, height: ROW_H }
+        this.drawRectBg(env, scopeId, scopeRect, t)
+        if (text) {
+          text.drawText(env, `作用域 ${replaceScopeLabel(rule.scope)}`, scopeRect.x + btnW / 2, top + (ROW_H - FONT_PRESET) / 2, FONT_PRESET, css(t.ink2), { align: 'center', maxWidth: btnW - 8 })
+        }
+        this.rects.set(scopeId, scopeRect)
+        const regexId = `settings-replace-regex-${rule.id}`
+        const regexRect = { x: cx + btnW + GAP, y: top, width: btnW, height: ROW_H }
+        this.drawRectBg(env, regexId, regexRect, t, rule.regex ? rgba(t.accentSoft) : undefined)
+        if (text) {
+          text.drawText(env, `正则 ${rule.regex ? '开' : '关'}`, regexRect.x + btnW / 2, top + (ROW_H - FONT_PRESET) / 2, FONT_PRESET, css(rule.regex ? t.accent : t.ink2), { align: 'center', maxWidth: btnW - 8 })
+        }
+        this.rects.set(regexId, regexRect)
+        const enId = `settings-replace-rule-enabled-${rule.id}`
+        const enRect = { x: cx + (btnW + GAP) * 2, y: top, width: btnW, height: ROW_H }
+        this.drawRectBg(env, enId, enRect, t, rule.enabled ? rgba(t.accentSoft) : undefined)
+        if (text) {
+          text.drawText(env, `启用 ${rule.enabled ? '开' : '关'}`, enRect.x + btnW / 2, top + (ROW_H - FONT_PRESET) / 2, FONT_PRESET, css(rule.enabled ? t.accent : t.ink2), { align: 'center', maxWidth: btnW - 8 })
+        }
+        this.rects.set(enId, enRect)
+        y += ROW_H + GAP
+      }
+      {
+        const top = sy(y)
+        const btnW = (cw - GAP * 2) / 3
+        const moveDefs: Array<[string, string, boolean]> = [
+          [`settings-replace-up-${rule.id}`, '上移', this.isDisabled(`settings-replace-up-${rule.id}`)],
+          [`settings-replace-down-${rule.id}`, '下移', this.isDisabled(`settings-replace-down-${rule.id}`)],
+          [`settings-replace-delete-${rule.id}`, '删除', false],
+        ]
+        moveDefs.forEach(([id, label, disabled], k) => {
+          const rect = { x: cx + k * (btnW + GAP), y: top, width: btnW, height: ROW_H }
+          this.drawRectBg(env, id, rect, t)
+          if (text) {
+            text.drawText(env, label, rect.x + btnW / 2, top + (ROW_H - FONT_PRESET) / 2, FONT_PRESET, css(disabled ? t.ink3 : t.ink2), { align: 'center', maxWidth: btnW - 8 })
+          }
+          this.rects.set(id, rect)
+        })
+        y += ROW_H + GAP
+      }
+    }
+    // 恢复替换默认(resetGroup 'replace';与「恢复朗读默认」同款整行按钮)。
+    {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      this.drawRectBg(env, 'settings-reset-replace', rect, t)
+      if (text) {
+        text.drawText(env, '恢复替换默认', rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'center' })
+      }
+      this.rects.set('settings-reset-replace', rect)
       y += ROW_H + GAP
     }
 
@@ -2585,6 +2859,68 @@ export class ReaderSettingsPanel {
       states: { ...st('settings-tts-continuous'), checked: this.settings.ttsContinuous },
     })
     add({ id: 'settings-reset-speak', role: 'button', name: '恢复朗读默认', bounds: r('settings-reset-speak'), states: st('settings-reset-speak') })
+    // #t201b8 替换区:标题 + 启用替换(checked)+ 加规则(满 500 disabled)+ 每条规则(摘要 status + 作用域/正则/启用 + 上移/下移/删除)+ 恢复替换默认。
+    add({ id: 'settings-replace-title', role: 'heading', name: '替换', bounds: r('settings-replace-title') })
+    add({
+      id: 'settings-replace-enabled',
+      role: 'button',
+      name: '启用替换',
+      bounds: r('settings-replace-enabled'),
+      states: { ...st('settings-replace-enabled'), checked: this.settings.replaceEnabled },
+    })
+    add({
+      id: 'settings-replace-add',
+      role: 'button',
+      name: '加规则',
+      bounds: r('settings-replace-add'),
+      states: { ...st('settings-replace-add'), disabled: this.isDisabled('settings-replace-add') },
+    })
+    for (const [i, rule] of this.settings.replaceRules.entries()) {
+      add({ id: `settings-replace-summary-${rule.id}`, role: 'status', name: this.replaceRuleSummary(i, rule), bounds: r(`settings-replace-summary-${rule.id}`) })
+      add({
+        id: `settings-replace-scope-${rule.id}`,
+        role: 'button',
+        name: `作用域 ${replaceScopeLabel(rule.scope)}`,
+        bounds: r(`settings-replace-scope-${rule.id}`),
+        states: st(`settings-replace-scope-${rule.id}`),
+      })
+      add({
+        id: `settings-replace-regex-${rule.id}`,
+        role: 'button',
+        name: '正则',
+        bounds: r(`settings-replace-regex-${rule.id}`),
+        states: { ...st(`settings-replace-regex-${rule.id}`), checked: rule.regex },
+      })
+      add({
+        id: `settings-replace-rule-enabled-${rule.id}`,
+        role: 'button',
+        name: '启用',
+        bounds: r(`settings-replace-rule-enabled-${rule.id}`),
+        states: { ...st(`settings-replace-rule-enabled-${rule.id}`), checked: rule.enabled },
+      })
+      add({
+        id: `settings-replace-up-${rule.id}`,
+        role: 'button',
+        name: '上移',
+        bounds: r(`settings-replace-up-${rule.id}`),
+        states: { ...st(`settings-replace-up-${rule.id}`), disabled: this.isDisabled(`settings-replace-up-${rule.id}`) },
+      })
+      add({
+        id: `settings-replace-down-${rule.id}`,
+        role: 'button',
+        name: '下移',
+        bounds: r(`settings-replace-down-${rule.id}`),
+        states: { ...st(`settings-replace-down-${rule.id}`), disabled: this.isDisabled(`settings-replace-down-${rule.id}`) },
+      })
+      add({
+        id: `settings-replace-delete-${rule.id}`,
+        role: 'button',
+        name: '删除',
+        bounds: r(`settings-replace-delete-${rule.id}`),
+        states: st(`settings-replace-delete-${rule.id}`),
+      })
+    }
+    add({ id: 'settings-reset-replace', role: 'button', name: '恢复替换默认', bounds: r('settings-reset-replace'), states: st('settings-reset-replace') })
     if (this.error !== null) {
       add({ id: 'settings-error', role: 'alert', name: this.error, bounds: r('settings-error'), states: { error: true } })
       add({ id: 'settings-retry', role: 'button', name: '重试', bounds: r('settings-retry'), states: st('settings-retry') })

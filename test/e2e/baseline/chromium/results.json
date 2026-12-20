@@ -1597,6 +1597,35 @@
         "maxLongTaskMs": 112,
         "longTaskTotalMs": 372
       }
+    },
+    {
+      "name": "reader-settings-replace-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 12706,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 7159,
+        "frameCount": 308,
+        "avgFrameMs": 23.21,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 50,
+        "longTaskCount": 12,
+        "maxLongTaskMs": 111,
+        "longTaskTotalMs": 730
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"
