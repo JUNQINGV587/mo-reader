@@ -22,7 +22,15 @@ export type RGBA = [number, number, number, number]
 
 /** 输入事件:DOM 事件经坐标映射为画布逻辑坐标(CSS px,左上原点)后分发。 */
 export type RenderInputEvent =
-  | { type: 'pointerdown' | 'pointermove' | 'pointerup'; x: number; y: number; pointerId: number; button: number }
+  | {
+      type: 'pointerdown' | 'pointermove' | 'pointerup'
+      x: number
+      y: number
+      pointerId: number
+      button: number
+      /** #202a 指针设备类型(input.ts 从原生 PointerEvent.pointerType 映射;非 mouse/touch/pen 回落 'mouse')。 */
+      pointerType?: 'mouse' | 'touch' | 'pen'
+    }
   | { type: 'touchstart' | 'touchmove' | 'touchend'; x: number; y: number; touchCount: number }
   | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number }
   | { type: 'keydown'; key: string; x: number; y: number; shiftKey?: boolean }

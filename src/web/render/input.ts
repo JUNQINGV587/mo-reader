@@ -25,6 +25,10 @@ export function attachInput(target: InputTarget): () => void {
     return mapClientToLogical(rect, clientX, clientY, size.width, size.height)
   }
 
+  // #202a 指针设备类型映射:原生 PointerEvent.pointerType 透传,非 mouse/touch/pen 回落 'mouse'。
+  const toPointerType = (e: PointerEvent): 'mouse' | 'touch' | 'pen' =>
+    e.pointerType === 'touch' ? 'touch' : e.pointerType === 'pen' ? 'pen' : 'mouse'
+
   const onPointerDown = (e: PointerEvent) => {
     const p = toLogical(e.clientX, e.clientY)
     lastX = p.x
@@ -36,22 +40,22 @@ export function attachInput(target: InputTarget): () => void {
     } catch {
       /* pointerId 已失效等:不捕获,行为退回按下即失 */
     }
-    target.onInput({ type: 'pointerdown', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button })
+    target.onInput({ type: 'pointerdown', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button, pointerType: toPointerType(e) })
   }
   const onPointerMove = (e: PointerEvent) => {
     const p = toLogical(e.clientX, e.clientY)
     lastX = p.x
     lastY = p.y
-    target.onInput({ type: 'pointermove', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button })
+    target.onInput({ type: 'pointermove', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button, pointerType: toPointerType(e) })
   }
   const onPointerUp = (e: PointerEvent) => {
     const p = toLogical(e.clientX, e.clientY)
-    target.onInput({ type: 'pointerup', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button })
+    target.onInput({ type: 'pointerup', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button, pointerType: toPointerType(e) })
   }
   const onPointerCancel = (e: PointerEvent) => {
     // 指针被浏览器取消(原生手势抢占/设备丢失):按 up 收尾,防止拖动态悬挂。
     const p = toLogical(e.clientX, e.clientY)
-    target.onInput({ type: 'pointerup', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button })
+    target.onInput({ type: 'pointerup', x: p.x, y: p.y, pointerId: e.pointerId, button: e.button, pointerType: toPointerType(e) })
   }
 
   const touchPoint = (e: TouchEvent) => e.touches[0] ?? e.changedTouches[0] ?? null

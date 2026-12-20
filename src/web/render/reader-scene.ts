@@ -19,7 +19,7 @@ import {
   initialParagraphWindow,
   nearParagraphEdge,
 } from '../../core/reader/scroll-batch'
-import { layoutText } from '../../core/reader/text-layout'
+import { hitTestText, layoutText, selectionRects } from '../../core/reader/text-layout'
 import type { TextLayoutResult } from '../../core/reader/text-layout'
 import type { ReaderAlign, ReaderFontMode } from '../../core/reader/settings'
 import { DEFAULT_TAP_ZONES, sanitizeTapZones, tapZoneIndex } from '../../core/reader/reader-config'
@@ -48,6 +48,11 @@ export function compensateScrollTop(scrollTop: number, yBefore: number, yAfter: 
 function clampOffsetLocal(offset: number, max: number): number {
   if (!(max > 0)) return 0
   return Math.min(Math.max(0, offset), max)
+}
+
+/** #202a 选区文本点全等判定(章/段/offset)。 */
+function sameTextPoint(a: ReaderTextPoint, b: ReaderTextPoint): boolean {
+  return a.chapterIndex === b.chapterIndex && a.paragraphIndex === b.paragraphIndex && a.offset === b.offset
 }
 
 /**
@@ -300,6 +305,8 @@ export interface ReaderSceneStateView {
    * x/y/width/height 均为画布 CSS 像素视口坐标(y 已减 scrollTop)。
    */
   loadRows: ReaderLoadRowView[]
+  /** #202a 当前选区(无选区为 null);selectionView() 的同一计算结果。 */
+  selection: ReaderSelectionView | null
 }
 
 /**
@@ -314,6 +321,44 @@ export interface ReaderLoadRowView {
   y: number
   width: number
   height: number
+}
+
+/**
+ * #202a 选区文本点:章号(阅读顺序中的 chapterIndex)+ 章内绝对段号 + 段内偏移
+ * (0..段 trim 后文本长度)。宿主 setSelection / 选区命中共用这一坐标。
+ */
+export interface ReaderTextPoint {
+  chapterIndex: number
+  paragraphIndex: number
+  offset: number
+}
+
+/** #202a 选区覆盖的一个段落区间:offset 为段内偏移(end 不含),按阅读顺序输出。 */
+export interface ReaderSelectionRange {
+  chapterIndex: number
+  paragraphIndex: number
+  start: number
+  end: number
+}
+
+/** #202a 选区高亮矩形:画布 CSS 像素视口坐标(已减 scrollTop、与视口求交,w/h>0)。 */
+export interface ReaderSelectionRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/** #202a 选区视图:anchor/focus 保留原拖选方向,start/end 为归一(章序/段号/offset)后的两端。 */
+export interface ReaderSelectionView {
+  anchor: ReaderTextPoint
+  focus: ReaderTextPoint
+  start: ReaderTextPoint
+  end: ReaderTextPoint
+  /** 选中文本:段内 trim 原文切片,相邻段以单个 \n 连接。 */
+  text: string
+  ranges: ReaderSelectionRange[]
+  rects: ReaderSelectionRect[]
 }
 
 /** 自动滚动状态视图(statePublic().autoScroll);pausedReasons 为复制数组。 */
@@ -380,6 +425,10 @@ const LOAD_ROW_TEXT: Record<'prev' | 'next', Record<'loading' | 'failed', string
 }
 /** #200b4 加载行带上下内边距(px):行带高 = 文本排版高 + 2×该值。 */
 const LOAD_ROW_PAD_PX = 16
+
+/** #202a 选区高亮:蓝色半透明,GPU 矩形绘于正文/加载行之后、亮度遮罩之前(不进 DOM)。 */
+const SELECTION_HIGHLIGHT: RGBA = [59, 130, 246, 255]
+const SELECTION_HIGHLIGHT_ALPHA = 0.35
 
 /** #200b2 点按/拖动判定阈值(px):水平或垂直位移超过即取消点按;垂直超过才开始拖动。 */
 const DRAG_THRESHOLD_PX = 8
@@ -460,7 +509,15 @@ export class ReaderScene implements RenderScene {
     dragging: boolean
     moved: boolean
     samples: Array<{ t: number; y: number }>
+    /** #202a 鼠标选区手势:true = pointerdown 命中正文,进入选区候选/拖选分支(不滚动不惯性)。 */
+    selecting: boolean
+    /** #202a 选区手势:按下时记录的选区起点(非选区手势为 null)。 */
+    selAnchor: ReaderTextPoint | null
+    /** #202a 选区手势:最近一次映射成功的 focus(null = 从未映射成功,保持旧选区)。 */
+    selFocus: ReaderTextPoint | null
   } | null = null
+  /** #202a 选区状态:null = 无选区;anchor/focus 保留原拖选方向(setSelection 校验后存入)。 */
+  private selection: { anchor: ReaderTextPoint; focus: ReaderTextPoint } | null = null
   /** #200b2 惯性状态:非 null = 惯性推进中(isAnimating 为真)。 */
   private inertia: ScrollState | null = null
   /** #200b3 进度去重键(chapterIndex:paragraphIndex:charOffset);null = 尚未发过;unmount 清空。 */
@@ -528,6 +585,7 @@ export class ReaderScene implements RenderScene {
     this.loadRowNext = null
     this.inertia = null
     this.pointerState = null
+    this.selection = null
     this.lastProgressKey = null
     this.chapterEpoch++
     this.openChapterSeq++
@@ -586,8 +644,23 @@ export class ReaderScene implements RenderScene {
       })
       if (verts.length) env.draw.texturedBatch(tex, verts)
     }
+    // #202a 选区高亮:正文/加载行之后、亮度遮罩之前(蓝色半透明 GPU 矩形)。
+    this.drawSelectionHighlight(env)
     // #201b5 阅读亮度:正文/加载行之后叠压暗遮罩(壳层 chrome/设置面板在其后绘制,不受影响)。
     this.drawBrightnessOverlay(env)
+  }
+
+  /**
+   * #202a 选区高亮:当前选区的视口矩形逐一绘制为蓝色半透明矩形
+   * (selectionView 已做视口求交与 w/h>0 过滤;无选区零开销)。
+   */
+  private drawSelectionHighlight(env: SceneEnv): void {
+    if (!this.selection) return
+    const view = this.selectionView()
+    if (!view) return
+    for (const r of view.rects) {
+      env.draw.rect(r.x, r.y, r.w, r.h, SELECTION_HIGHLIGHT, SELECTION_HIGHLIGHT_ALPHA)
+    }
   }
 
   /**
@@ -627,16 +700,20 @@ export class ReaderScene implements RenderScene {
     }
   }
 
-  /** #200b2 键盘滚动键(含空格)需要 preventDefault;input.ts 只对 keydown 调此钩子。 */
+  /** #200b2 键盘滚动键(含空格)需要 preventDefault;input.ts 只对 keydown 调此钩子。
+   * #202a:Escape 仅在选区非空时 preventDefault(无选区不拦截宿主行为)。 */
   onInputPrevent(ev: RenderInputEvent): boolean {
     if (ev.type !== 'keydown') return false
+    if (ev.key === 'Escape') return this.selection !== null
     return KEYBOARD_SCROLL_KEYS.has(ev.key)
   }
 
-  /** #200b2 触摸/指针按下:只记录状态与清惯性;不通知自动滚动、不触发任何动作。 */
-  private onPointerDown(ev: { x: number; y: number; pointerId: number; button: number }): void {
+  /** #200b2 触摸/指针按下:只记录状态与清惯性;不通知自动滚动、不触发任何动作。
+   * #202a:鼠标命中正文 → 选区候选手势(selecting);触摸/笔/缺失 pointerType 或非正文命中 → 基线行为不变。 */
+  private onPointerDown(ev: { x: number; y: number; pointerId: number; button: number; pointerType?: 'mouse' | 'touch' | 'pen' }): void {
     if (ev.button !== 0) return
     if (this.pointerState) return // 已有活跃指针时忽略第二指
+    const selAnchor = ev.pointerType === 'mouse' ? this.hitTextPoint(ev.x, ev.y) : null
     this.inertia = null
     this.pointerState = {
       pointerId: ev.pointerId,
@@ -646,13 +723,34 @@ export class ReaderScene implements RenderScene {
       dragging: false,
       moved: false,
       samples: [{ t: performance.now(), y: ev.y }],
+      selecting: selAnchor !== null,
+      selAnchor,
+      selFocus: null,
     }
   }
 
-  /** #200b2 拖动阈值与采样窗(px/ms):位移超阈值才取消点按/进入拖动。 */
+  /** #200b2 拖动阈值与采样窗(px/ms):位移超阈值才取消点按/进入拖动。
+   * #202a:选区手势超过 DRAG_THRESHOLD_PX 后进入拖选——只映射 focus 实时更新选区,
+   * 不滚动、不惯性、不采样;映射失败保持上次 focus。 */
   private onPointerMove(ev: { x: number; y: number; pointerId: number }): void {
     const st = this.pointerState
     if (!st || ev.pointerId !== st.pointerId) return
+    if (st.selecting) {
+      if (!st.moved) {
+        const dx = ev.x - st.startX
+        const dy = ev.y - st.startY
+        if (Math.abs(dx) > DRAG_THRESHOLD_PX || Math.abs(dy) > DRAG_THRESHOLD_PX) st.moved = true
+      }
+      if (!st.moved) return // 未过阈值:仍是潜在点按,不改选区
+      const pt = this.hitTextPoint(ev.x, ev.y)
+      if (pt && st.selAnchor) {
+        st.selFocus = pt
+        // 实时跟手:空选区(同点)时 setSelection 返回 false,保留旧选区不清空。
+        this.setSelection(st.selAnchor, pt)
+      }
+      // 映射失败(如拖出正文区):保持上次 focus 与旧选区,不滚动不惯性。
+      return
+    }
     const now = performance.now()
     st.samples.push({ t: now, y: ev.y })
     while (st.samples.length > 1 && now - st.samples[0].t > SAMPLE_WINDOW_MS) st.samples.shift()
@@ -674,11 +772,23 @@ export class ReaderScene implements RenderScene {
     }
   }
 
-  /** #200b2 抬起:拖动过→按样本估速进入惯性(绝不触发动作);位移≤8px→九宫格点按;否则只清状态。 */
+  /** #200b2 抬起:拖动过→按样本估速进入惯性(绝不触发动作);位移≤8px→九宫格点按;否则只清状态。
+   * #202a:拖选手势抬起——非空提交保留(不触 tap/惯性),空(同点)清空;
+   * 其余任何点按消费(tap)先清旧选区再走既有逻辑。 */
   private onPointerUp(ev: { x: number; y: number; pointerId: number }): void {
     const st = this.pointerState
     if (!st || ev.pointerId !== st.pointerId) return
     this.pointerState = null
+    if (st.selecting && st.moved) {
+      // #202a 拖选结果:最终 focus 与起点不同 → 提交保留;同点 → 清空。绝不触发 tap/惯性。
+      if (st.selFocus && st.selAnchor && !sameTextPoint(st.selFocus, st.selAnchor)) {
+        this.setSelection(st.selAnchor, st.selFocus)
+      } else {
+        this.clearSelection()
+      }
+      this.env?.requestFrame()
+      return
+    }
     if (st.dragging) {
       // 手指上拖 → dragVelocity 为负 → 惯性速度取反为正(向下滚)。
       const velocity = clampVelocity(-dragVelocity(st.samples))
@@ -690,6 +800,8 @@ export class ReaderScene implements RenderScene {
       return
     }
     if (st.moved) return // 位移>8px(如纯水平划动):只清状态,不触发点按
+    // #202a 点按消费(纯点击/触摸点按)先清旧选区,再走既有 tap 逻辑。
+    this.clearSelection()
     // #200b4 加载行点按命中:loading 行消费点按;failed 行消费点按并重试该方向;
     // 两者都不走九宫格点按动作;未命中才落回下面的九宫格逻辑。
     const hitRow = this.hitLoadRow(ev.x, ev.y)
@@ -712,9 +824,14 @@ export class ReaderScene implements RenderScene {
     }
   }
 
-  /** #200b2 键盘:Arrow 1/10 屏、Page/空格整屏、Home/End;先通知自动滚动并清惯性再滚。 */
+  /** #200b2 键盘:Arrow 1/10 屏、Page/空格整屏、Home/End;先通知自动滚动并清惯性再滚。
+   * #202a:Escape 清除选区(无选区 no-op)。 */
   private onKeyDown(ev: { key: string; shiftKey?: boolean }): void {
     switch (ev.key) {
+      case 'Escape':
+        // #202a Esc 清除选区;onInputPrevent 只在选区非空时 preventDefault。
+        this.clearSelection()
+        return
       case 'ArrowDown':
         this.autoScrollCtl.notifyManualScroll()
         this.inertia = null
@@ -1168,6 +1285,7 @@ export class ReaderScene implements RenderScene {
       },
       readerBrightness: this.settings.readerBrightness ?? DEFAULT_READER_BRIGHTNESS,
       loadRows: this.ready ? this.loadRowViews() : [],
+      selection: this.selectionView(),
     }
   }
 
@@ -1715,6 +1833,266 @@ export class ReaderScene implements RenderScene {
       if (x >= view.x && x <= view.x + view.width && y >= view.y && y <= view.y + view.height) return view
     }
     return null
+  }
+
+  // ---------- #202a 选区(鼠标拖选 / 公开 API) ----------
+
+  /**
+   * #202a 校验选区文本点:章在当前阅读顺序、段号在该章当前段落窗、offset 在段
+   * trim 后文本长度内(0..len)。返回章运行时/布局/块顶/绝对段号/段文本;非法返回 null。
+   */
+  private resolveTextPoint(
+    point: ReaderTextPoint,
+  ): { cs: ChapterRuntime; layout: TextLayoutResult; blockTop: number; paragraphIndex: number; text: string } | null {
+    if (!this.ready || !this.session) return null
+    if (!point || !Number.isInteger(point.chapterIndex)) return null
+    if (!Number.isInteger(point.paragraphIndex)) return null
+    const cs = this.chaptersMap.get(point.chapterIndex)
+    if (!cs || !cs.layout) return null
+    if (!this.orderCache.includes(point.chapterIndex)) return null
+    const abs = point.paragraphIndex
+    if (abs < cs.window.start || abs >= cs.window.end) return null
+    const para = cs.paragraphs[abs]
+    if (!para) return null
+    if (!Number.isFinite(point.offset) || point.offset < 0 || point.offset > para.text.length) return null
+    return {
+      cs,
+      layout: cs.layout,
+      blockTop: this.blockTops.get(point.chapterIndex) ?? 0,
+      paragraphIndex: abs,
+      text: para.text,
+    }
+  }
+
+  /**
+   * #202a 画布 CSS 像素坐标 → 正文选区文本点:按阅读顺序逐章命中(仅当 y 落在章内容带内),
+   * 标题行/合成行(offset=-1)不成正文点;章间空白/加载行区域返回 null(交回基线路径)。
+   */
+  private hitTextPoint(x: number, y: number): ReaderTextPoint | null {
+    if (!this.ready || !this.session) return null
+    const contentY = this.scrollTop + y
+    for (const idx of this.orderCache) {
+      const cs = this.chaptersMap.get(idx)
+      if (!cs?.layout) continue
+      const blockTop = this.blockTops.get(idx) ?? 0
+      if (contentY < blockTop || contentY >= blockTop + cs.layout.height) continue
+      const hit = hitTestText(cs.layout, { x, y: contentY - blockTop }, { x: this.originX(), y: 0 })
+      if (!hit || hit.offset < 0) continue // 标题行不成正文点
+      // 窗口文本偏移 → 绝对段号 + 段内偏移;边界偏移(offset==p.end)归前一段末尾。
+      let best: { abs: number; text: string; offset: number } | null = null
+      for (const p of cs.layout.paragraphs) {
+        if (p.index < 0) continue
+        if (hit.offset >= p.start && hit.offset <= p.end) {
+          const abs = cs.window.start + p.index
+          const para = cs.paragraphs[abs]
+          if (!para) continue
+          best = { abs, text: para.text, offset: hit.offset - p.start }
+          break
+        }
+      }
+      if (!best) {
+        // 末尾兜底(offset==文本长度,如点击末行右侧空白):归最后一段末尾。
+        for (let i = cs.layout.paragraphs.length - 1; i >= 0; i--) {
+          const p = cs.layout.paragraphs[i]
+          if (p.index < 0) continue
+          const abs = cs.window.start + p.index
+          const para = cs.paragraphs[abs]
+          if (!para) continue
+          best = { abs, text: para.text, offset: para.text.length }
+          break
+        }
+      }
+      if (!best) continue
+      const offset = Math.max(0, Math.min(best.offset, best.text.length))
+      return { chapterIndex: idx, paragraphIndex: best.abs, offset }
+    }
+    return null
+  }
+
+  /**
+   * #202a 设置选区:校验两端点(章在当前顺序、段在当前窗口、offset 在段长内);
+   * 任一非法 → false 且保留旧选区;两端相同(空选区)→ 清空并 false;
+   * 有效 → 保留 anchor/focus 原方向存入并 requestFrame,返回 true。
+   */
+  setSelection(anchor: ReaderTextPoint, focus?: ReaderTextPoint): boolean {
+    const f = focus ?? anchor
+    const a = this.resolveTextPoint(anchor)
+    const b = this.resolveTextPoint(f)
+    if (!a || !b) return false // 非法点:不破坏旧选区
+    if (sameTextPoint(anchor, f)) {
+      this.clearSelection() // 空选区:清空(幂等)
+      return false
+    }
+    this.selection = { anchor: { ...anchor }, focus: { ...f } }
+    this.env?.requestFrame()
+    return true
+  }
+
+  /** #202a 清除选区(无选区 no-op;有选区置 null 并请求重绘)。 */
+  clearSelection(): void {
+    if (!this.selection) return
+    this.selection = null
+    this.env?.requestFrame()
+  }
+
+  /**
+   * #202a 选区视图:两端点校验失败 → null;按阅读顺序(章序/段号/offset)归一 start/end;
+   * text = 覆盖段切片(段 trim 原文)以单个 \n 连接;ranges 为 end>start 的段落区间(阅读顺序);
+   * rects 为高亮矩形(视口求交、w/h>0)。空结果返回 null。
+   */
+  selectionView(): ReaderSelectionView | null {
+    if (!this.selection) return null
+    const aPt = this.selection.anchor
+    const fPt = this.selection.focus
+    const a = this.resolveTextPoint(aPt)
+    const b = this.resolveTextPoint(fPt)
+    if (!a || !b) return null
+    // 归一比较:先按阅读顺序中的章位置(orderCache 下标),再段号、offset。
+    const cmp = (p: ReaderTextPoint, q: ReaderTextPoint): number => {
+      const pa = this.orderCache.indexOf(p.chapterIndex)
+      const pb = this.orderCache.indexOf(q.chapterIndex)
+      if (pa !== pb) return pa - pb
+      return p.paragraphIndex - q.paragraphIndex || p.offset - q.offset
+    }
+    const startPt = cmp(aPt, fPt) <= 0 ? { ...aPt } : { ...fPt }
+    const endPt = cmp(aPt, fPt) <= 0 ? { ...fPt } : { ...aPt }
+    if (cmp(startPt, endPt) === 0) return null
+    const pos0 = this.orderCache.indexOf(startPt.chapterIndex)
+    const pos1 = this.orderCache.indexOf(endPt.chapterIndex)
+    if (pos0 < 0 || pos1 < 0) return null
+    const lo = Math.min(pos0, pos1)
+    const hi = Math.max(pos0, pos1)
+    const ranges: ReaderSelectionRange[] = []
+    const parts: string[] = []
+    for (let pos = lo; pos <= hi; pos++) {
+      const idx = this.orderCache[pos]
+      const cs = this.chaptersMap.get(idx)
+      if (!cs?.layout) continue
+      const loPara = pos === lo ? startPt.paragraphIndex : cs.window.start
+      const hiPara = pos === hi ? endPt.paragraphIndex : cs.window.end - 1
+      for (let abs = loPara; abs <= hiPara; abs++) {
+        const para = cs.paragraphs[abs]
+        if (!para) continue
+        const rs = pos === lo && abs === startPt.paragraphIndex ? startPt.offset : 0
+        const re = pos === hi && abs === endPt.paragraphIndex ? endPt.offset : para.text.length
+        if (re <= rs) continue
+        ranges.push({ chapterIndex: idx, paragraphIndex: abs, start: rs, end: re })
+        parts.push(para.text.slice(rs, re))
+      }
+    }
+    if (!ranges.length) return null
+    const rects = this.selectionRectsFor(startPt, endPt, lo, hi)
+    return {
+      anchor: { ...aPt },
+      focus: { ...fPt },
+      start: startPt,
+      end: endPt,
+      text: parts.join('\n'),
+      ranges,
+      rects,
+    }
+  }
+
+  /**
+   * #202a 选区高亮矩形:按阅读顺序章位置循环,章内以窗口文本偏移调 selectionRects
+   * (origin = originX/blockTop);返回矩形 y 减 scrollTop 转视口坐标,与视口求交后
+   * 仅保留 w/h>0 者。
+   */
+  private selectionRectsFor(
+    startPt: ReaderTextPoint,
+    endPt: ReaderTextPoint,
+    lo: number,
+    hi: number,
+  ): ReaderSelectionRect[] {
+    const rects: ReaderSelectionRect[] = []
+    for (let pos = lo; pos <= hi; pos++) {
+      const idx = this.orderCache[pos]
+      const cs = this.chaptersMap.get(idx)
+      if (!cs?.layout) continue
+      const blockTop = this.blockTops.get(idx) ?? 0
+      const loPara = pos === lo ? startPt.paragraphIndex : cs.window.start
+      const hiPara = pos === hi ? endPt.paragraphIndex : cs.window.end - 1
+      if (hiPara < loPara) continue
+      const layout = cs.layout
+      // 绝对段号+段内偏移 → 窗口文本偏移(布局段表反查)。
+      const winOff = (absPara: number, offInPara: number): number | null => {
+        for (const p of layout.paragraphs) {
+          if (p.index >= 0 && cs.window.start + p.index === absPara) return p.start + offInPara
+        }
+        return null
+      }
+      const hiParaText = cs.paragraphs[hiPara]?.text.length ?? 0
+      const fromOff = winOff(loPara, pos === lo ? startPt.offset : 0)
+      const toOff = winOff(hiPara, pos === hi ? endPt.offset : hiParaText)
+      if (fromOff === null || toOff === null || toOff <= fromOff) continue
+      for (const r of selectionRects(layout, fromOff, toOff, { x: this.originX(), y: blockTop })) {
+        const vy = r.y - this.scrollTop
+        const iy0 = Math.max(0, vy)
+        const iy1 = Math.min(this.laidH, vy + r.h)
+        const ix0 = Math.max(0, r.x)
+        const ix1 = Math.min(this.laidW, r.x + r.w)
+        if (iy1 - iy0 > 0 && ix1 - ix0 > 0) {
+          rects.push({ x: ix0, y: iy0, w: ix1 - ix0, h: iy1 - iy0 })
+        }
+      }
+    }
+    return rects
+  }
+
+  /**
+   * #202a 单点选区视口矩形:覆盖 offset 的字形簇(水平 = 簇 x/宽,垂直 = 所在行 top/高,
+   * 经 originX/blockTop/scrollTop 变换);offset==段尾时取该段末行最后一个有效簇;
+   * 非法/不在窗口/无簇返回 null。
+   */
+  selectionPoint(point: ReaderTextPoint): ReaderSelectionRect | null {
+    const r = this.resolveTextPoint(point)
+    if (!r) return null
+    const { cs, layout, blockTop, paragraphIndex, text } = r
+    let layoutPara: (typeof layout.paragraphs)[number] | null = null
+    for (const p of layout.paragraphs) {
+      if (p.index >= 0 && cs.window.start + p.index === paragraphIndex) {
+        layoutPara = p
+        break
+      }
+    }
+    if (!layoutPara) return null
+    // 簇 offset 是窗口文本偏移:段内偏移 + 段在窗口文本中的起点。
+    const off = layoutPara.start + point.offset
+    let cluster: { x: number; width: number; offset: number } | null = null
+    let line: TextLayoutResult['lines'][number] | null = null
+    for (let li = layoutPara.firstLineIndex; li <= layoutPara.lastLineIndex; li++) {
+      const ln = layout.lines[li]
+      if (!ln) continue
+      for (const cl of ln.clusters) {
+        if (cl.offset < 0) continue
+        if (off >= cl.offset && off < cl.offset + cl.length) {
+          cluster = cl
+          line = ln
+          break
+        }
+      }
+      if (cluster) break
+    }
+    if (!cluster) {
+      if (off !== layoutPara.end) return null // 段内无覆盖簇且非段尾:无法定位
+      const lastLine = layout.lines[layoutPara.lastLineIndex]
+      if (!lastLine) return null
+      for (let i = lastLine.clusters.length - 1; i >= 0; i--) {
+        const cl = lastLine.clusters[i]
+        if (cl.offset >= 0) {
+          cluster = cl
+          line = lastLine
+          break
+        }
+      }
+    }
+    if (!cluster || !line) return null
+    return {
+      x: cluster.x + this.originX(),
+      y: line.top + blockTop - this.scrollTop,
+      w: cluster.width,
+      h: line.height,
+    }
   }
 
   // ---------- 内部:自动滚动轮询(#200b1) ----------

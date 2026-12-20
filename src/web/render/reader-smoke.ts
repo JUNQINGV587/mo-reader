@@ -5,7 +5,15 @@
 import { createRenderer } from './index'
 import type { SharedRenderer } from './index'
 import { ReaderScene } from './reader-scene'
-import type { ReaderSceneOptions, ReaderReadingProgress, ReaderLoadRowView, ReaderSettings } from './reader-scene'
+import type {
+  ReaderSceneOptions,
+  ReaderReadingProgress,
+  ReaderLoadRowView,
+  ReaderSettings,
+  ReaderSelectionView,
+  ReaderTextPoint,
+  ReaderSelectionRect,
+} from './reader-scene'
 import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-session'
 import type { AutoScrollPauseReason } from '../../core/reader/auto-scroll'
 
@@ -56,6 +64,8 @@ interface ReaderStateView {
   progressCount: number
   /** #200b4 加载中/失败加载行(无行为空数组)。 */
   loadRows: ReaderLoadRowView[]
+  /** #202a 当前选区(无选区为 null)。 */
+  selection: ReaderSelectionView | null
   /** #200b5 renderer 累计绘制帧数(无 renderer/无 WebGL2 为 0);停帧断言用。 */
   frameCount: number
 }
@@ -112,6 +122,7 @@ function emptyState(rs: { webgl2: boolean; status: string } | null): ReaderState
     lastProgress: null,
     progressCount: 0,
     loadRows: [],
+    selection: null,
     frameCount: 0,
   }
 }
@@ -462,6 +473,23 @@ function destroy(): void {
   scene = null
 }
 
+// ---------- #202a 选区测试缝 ----------
+
+/** 编程式设置选区:任一点非法或空选区返回 false(空选区会清空旧选区);有效返回 true。 */
+function setSelection(anchor: ReaderTextPoint, focus?: ReaderTextPoint): boolean {
+  return scene ? scene.setSelection(anchor, focus) : false
+}
+
+/** 清除选区(无选区 no-op)。 */
+function clearSelection(): void {
+  scene?.clearSelection()
+}
+
+/** 选区文本点的视口矩形(覆盖 offset 的簇);非法/不在窗口/无场景返回 null。 */
+function selectionPoint(point: ReaderTextPoint): ReaderSelectionRect | null {
+  return scene ? scene.selectionPoint(point) : null
+}
+
 const api = {
   get openError() {
     return openError
@@ -488,6 +516,9 @@ const api = {
   openChapter,
   currentAnchor,
   destroy,
+  setSelection,
+  clearSelection,
+  selectionPoint,
   perfStart,
   perfRead,
 }

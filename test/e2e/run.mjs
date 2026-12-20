@@ -436,6 +436,40 @@ async function assertReaderSmokeErrorPage(t, reason) {
   assert((await err.getAttribute('data-render-error')) === reason, `错误页原因应为 ${reason}`);
 }
 
+// ---------- #202a 触摸语义指针拖动(保留基线滚动拖动/惯性断言) ----------
+// 鼠标拖正文已改为选区手势(#202a),滚动拖动断言改用页内 dispatch 的真实 PointerEvent
+// (pointerType:'touch')走 input.ts 同一坐标映射路径;不调任何场景 API。
+// 合成 pointerId 无真实指针,input.ts 的 setPointerCapture 会抛错并被场景 try/catch 兜底,
+// 与真实触摸(原生手势抢占前 capture 失败)路径等价;坐标为画布局部 CSS 像素换算的 clientX/Y。
+async function touchPointerDrag(t, from, to, steps = 8, stepDelayMs = 16) {
+  await t.page.evaluate(async ({ from, to, steps, stepDelayMs }) => {
+    const canvas = document.querySelector('#reader-host canvas');
+    if (!canvas) throw new Error('touchPointerDrag: 缺少 #reader-host canvas');
+    const fire = (type, x, y) => {
+      canvas.dispatchEvent(new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        pointerId: 7,
+        pointerType: 'touch',
+        isPrimary: true,
+        button: type === 'pointerdown' ? 0 : -1,
+        buttons: type === 'pointerup' ? 0 : 1,
+        clientX: x,
+        clientY: y,
+      }));
+    };
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    fire('pointerdown', from.x, from.y);
+    await wait(stepDelayMs);
+    for (let i = 1; i <= steps; i++) {
+      fire('pointermove', from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps);
+      await wait(stepDelayMs);
+    }
+    fire('pointerup', to.x, to.y);
+  }, { from, to, steps, stepDelayMs });
+}
+
 // ---------- #201a 阅读器壳层(ReaderShell)辅助 ----------
 // 壳层由 test/e2e/host/reader-shell-smoke.html 提供;window.__SHELL__ 是测试 API
 // (实现见 src/web/render/reader-shell-smoke.ts + reader-shell.ts,esbuild 独立入口 build:shell)。
@@ -2725,23 +2759,19 @@ const CASES = [
       assert(JSON.stringify(st.tapZones) === JSON.stringify(tapZones),
         `setTapZones 应可恢复(实际 ${JSON.stringify(st.tapZones)})`);
 
-      // 6) 拖动 + 惯性:真实鼠标从画布中心按下,分 8 步上移约 140px 后释放。
+      // 6) 拖动 + 惯性:触摸语义 PointerEvent(pointerType:'touch')从画布中心按下,
+      //    分 8 步上移约 140px 后释放(#202a:鼠标拖正文已是选区手势,滚动拖动断言
+      //    改走页内 dispatch 的触摸指针序列;坐标/步数/间隔与基线一致,断言逐字保留)。
       const dragBefore = await readerState(t);
       const dragCountBefore = dragBefore.tapActionCount;
       const startX = box.x + box.w * 0.5;
       const startY = box.y + box.h * 0.5;
-      await t.page.mouse.move(startX, startY);
-      await t.page.mouse.down();
       const totalDrag = 140;
       const steps = 8;
-      for (let i = 1; i <= steps; i++) {
-        await t.page.mouse.move(startX, startY - (totalDrag * i) / steps);
-        await t.page.waitForTimeout(16);
-      }
+      await touchPointerDrag(t, { x: startX, y: startY }, { x: startX, y: startY - totalDrag }, steps);
       const duringDrag = await readerState(t);
       assert(duringDrag.scrollTop >= dragBefore.scrollTop + 80,
         `拖动中 scrollTop 应已增大(≥+80)(${dragBefore.scrollTop} → ${duringDrag.scrollTop})`);
-      await t.page.mouse.up();
       const atRelease = await readerState(t);
       await t.page.waitForTimeout(300);
       const afterRelease = await readerState(t);
@@ -2831,6 +2861,191 @@ const CASES = [
       assert(st.scrollTop === 0, `Home 应回到卷首(实际 ${st.scrollTop})`);
 
       t.log(`输入验收通过:九宫格点按(含 sanitize/-1)、拖动+惯性、键盘 Arrow/Page/空格/Home/End 全部符合预期`);
+    },
+  },
+
+  // ---------- #202a GPU 选区(reader-selection-gpu) ----------
+  // 覆盖:选区公开 API(setSelection/clearSelection/selectionPoint + state().selection)、
+  // 鼠标拖选跨行跨段(text 精确含 \n、ranges 精确、rects 视口内覆盖起终段行)、
+  // GPU 像素断言(drawImage+getImageData 同主题用例口径:选区态 vs 清除后同点,至少一点任一通道差≥8)、
+  // 反向拖选归一同文本、点击不拖清选区且走既有 tap、Esc 清除、重排(行高 34→36)后选区保留且 rects 重算。
+  // firefox 无 WebGL2 走错误页 guard 分支如实 pass 不出图;chromium/webkit 各追加一张截图。
+  {
+    name: 'reader-selection-gpu',
+    async run(t) {
+      await openReaderSmoke(t);
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 12; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1)];
+      const chapters = [0, 1].map((ci) => ({
+        index: ci,
+        title: ci === 0 ? '第一章 选区之上' : '第二章 选区之下',
+        text: P[ci].join('\n'),
+      }));
+      const options = {
+        order: [0, 1], startChapter: 0, chapters, maxChapters: 2,
+        // 九宫格全 -1:点击只记录不触发动作(选区用例不依赖翻页/切章)。
+        tapZones: [-1, -1, -1, -1, -1, -1, -1, -1, -1],
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      };
+      await readerOpen(t, options);
+      const st0 = await readerState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+        const canvasCount = await t.page.evaluate(() => document.querySelectorAll('#reader-host canvas').length);
+        assert(canvasCount === 0, `无 WebGL2 时宿主不应有 canvas(实际 ${canvasCount})`);
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      const box = await t.page.evaluate(() => {
+        const r = document.querySelector('#reader-host canvas').getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      });
+      assert(box.w > 0 && box.h > 0, `画布应有尺寸(实际 ${box.w}x${box.h})`);
+
+      // 1) 初始无选区。
+      assert(st0.selection === null, `初始 selection 应为 null(实际 ${JSON.stringify(st0.selection)})`);
+
+      // 像素取样(与主题用例同口径;cssX/cssY 为画布局部 CSS 坐标)。
+      const samplePixel = (cssX, cssY) =>
+        t.page.evaluate(([cx, cy]) => {
+          const canvas = document.querySelector('canvas');
+          if (!canvas) return null;
+          const b = canvas.getBoundingClientRect();
+          const scale = canvas.width / b.width;
+          const c2 = document.createElement('canvas');
+          c2.width = canvas.width;
+          c2.height = canvas.height;
+          const ctx = c2.getContext('2d');
+          ctx.drawImage(canvas, 0, 0);
+          const d = ctx.getImageData(Math.round(cx * scale), Math.round(cy * scale), 1, 1).data;
+          return [d[0], d[1], d[2], d[3]];
+        }, [cssX, cssY]);
+      const ptA = { chapterIndex: 0, paragraphIndex: 0, offset: 8 };
+      const ptB = { chapterIndex: 0, paragraphIndex: 1, offset: 8 };
+      const rectA = await t.page.evaluate((p) => window.__READER__.selectionPoint(p), ptA);
+      const rectB = await t.page.evaluate((p) => window.__READER__.selectionPoint(p), ptB);
+      assert(rectA && rectA.w > 0 && rectA.h > 0, `段0 offset8 应可定位(实际 ${JSON.stringify(rectA)})`);
+      assert(rectB && rectB.w > 0 && rectB.h > 0, `段1 offset8 应可定位(实际 ${JSON.stringify(rectB)})`);
+
+      // 真实鼠标拖选:起点/终点取两点定位矩形中心,分 12 步移动后释放。
+      const dragSel = async (from, to) => {
+        const ax = box.x + from.x + from.w / 2;
+        const ay = box.y + from.y + from.h / 2;
+        const bx = box.x + to.x + to.w / 2;
+        const by = box.y + to.y + to.h / 2;
+        await t.page.mouse.move(ax, ay);
+        await t.page.mouse.down();
+        for (let i = 1; i <= 12; i++) {
+          await t.page.mouse.move(ax + ((bx - ax) * i) / 12, ay + ((by - ay) * i) / 12);
+          await t.page.waitForTimeout(16);
+        }
+        await t.page.mouse.up();
+        await t.page.waitForFunction(() => window.__READER__.state().selection !== null, null, { timeout: 5000 });
+      };
+
+      // 2) 拖选跨行跨段:段0 offset8 → 段1 offset8。
+      await dragSel(rectA, rectB);
+      let st = await readerState(t);
+      const sel = st.selection;
+      assert(sel && sel.text, `拖选后 selection 应非空`);
+      const expectedText = `${P[0][0].slice(8)}\n${P[0][1].slice(0, 8)}`;
+      assert(sel.text === expectedText,
+        `选中文本应精确(期望 ${JSON.stringify(expectedText)},实际 ${JSON.stringify(sel.text)})`);
+      const expectedRanges = [
+        { chapterIndex: 0, paragraphIndex: 0, start: 8, end: P[0][0].length },
+        { chapterIndex: 0, paragraphIndex: 1, start: 0, end: 8 },
+      ];
+      assert(JSON.stringify(sel.ranges) === JSON.stringify(expectedRanges),
+        `ranges 应精确为两段(期望 ${JSON.stringify(expectedRanges)},实际 ${JSON.stringify(sel.ranges)})`);
+      assert(JSON.stringify(sel.start) === JSON.stringify(ptA) && JSON.stringify(sel.end) === JSON.stringify(ptB),
+        `start/end 应归一为 ptA/ptB(实际 ${JSON.stringify(sel.start)}/${JSON.stringify(sel.end)})`);
+      assert(JSON.stringify(sel.anchor) === JSON.stringify(ptA) && JSON.stringify(sel.focus) === JSON.stringify(ptB),
+        `anchor/focus 应保留原拖选方向(实际 ${JSON.stringify(sel.anchor)}/${JSON.stringify(sel.focus)})`);
+      assert(sel.rects.length > 0, `rects 应非空`);
+      for (const r of sel.rects) {
+        assert(r.w > 0 && r.h > 0, `rect 宽高应 >0(实际 ${JSON.stringify(r)})`);
+        assert(r.x >= -0.5 && r.y >= -0.5 && r.x + r.w <= box.w + 0.5 && r.y + r.h <= box.h + 0.5,
+          `rect 应在视口内(实际 ${JSON.stringify(r)},视口 ${box.w}x${box.h})`);
+      }
+      const overlaps = (r, q) => r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y;
+      assert(sel.rects.some((r) => overlaps(r, rectA)), `rects 应覆盖起始段所在行`);
+      // 终止段覆盖用段内首字符簇(offset 0,属选区 [0,8);offset 8 是排他边界不在高亮内)。
+      const rectB2 = await t.page.evaluate((p) => window.__READER__.selectionPoint(p), { chapterIndex: 0, paragraphIndex: 1, offset: 0 });
+      assert(rectB2 && rectB2.w > 0 && rectB2.h > 0, `段1 offset0 应可定位(实际 ${JSON.stringify(rectB2)})`);
+      assert(sel.rects.some((r) => overlaps(r, rectB2)), `rects 应覆盖终止段所在行`);
+
+      // 3) GPU 像素断言:选区内多点采样 vs clearSelection 后同点,至少一点任一通道差≥8。
+      const samplePts = [];
+      for (const r of sel.rects.slice(0, 4)) {
+        samplePts.push([r.x + 2, r.y + r.h - 2]);
+        samplePts.push([r.x + r.w / 2, r.y + r.h / 2]);
+      }
+      const withSel = [];
+      for (const [sx, sy] of samplePts) withSel.push(await samplePixel(sx, sy));
+      const frameBefore = (await readerState(t)).frameCount;
+      await t.page.evaluate(() => window.__READER__.clearSelection());
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, frameBefore, { timeout: 5000 });
+      await t.page.waitForTimeout(100);
+      let maxDiff = 0;
+      for (let i = 0; i < samplePts.length; i++) {
+        const after = await samplePixel(samplePts[i][0], samplePts[i][1]);
+        const before = withSel[i];
+        assert(before && after, `像素采样不应为空`);
+        for (let ch = 0; ch < 3; ch++) maxDiff = Math.max(maxDiff, Math.abs(before[ch] - after[ch]));
+      }
+      assert(maxDiff >= 8, `选区高亮像素应与清除后不同(任一点任一通道≥8,实际最大差 ${maxDiff})`);
+      assert((await readerState(t)).selection === null, `clearSelection 后 selection 应为 null`);
+
+      // 4) 反向拖选:段1 → 段0;text/ranges/start/end 与正向相同,anchor/focus 互换。
+      await dragSel(rectB, rectA);
+      const selRev = (await readerState(t)).selection;
+      assert(selRev && selRev.text === expectedText, `反向拖选 text 应与正向相同(实际 ${JSON.stringify(selRev?.text)})`);
+      assert(JSON.stringify(selRev.ranges) === JSON.stringify(expectedRanges), `反向拖选 ranges 应相同`);
+      assert(JSON.stringify(selRev.start) === JSON.stringify(ptA) && JSON.stringify(selRev.end) === JSON.stringify(ptB),
+        `反向拖选 start/end 应归一同正向`);
+      assert(JSON.stringify(selRev.anchor) === JSON.stringify(ptB) && JSON.stringify(selRev.focus) === JSON.stringify(ptA),
+        `反向拖选 anchor/focus 应互换(实际 ${JSON.stringify(selRev.anchor)}/${JSON.stringify(selRev.focus)})`);
+
+      // 5) 纯点击不拖:走既有 tap 逻辑并清除旧选区。
+      const rectC = await t.page.evaluate((p) => window.__READER__.selectionPoint(p), { chapterIndex: 0, paragraphIndex: 2, offset: 8 });
+      assert(rectC && rectC.w > 0, `段2 offset8 应可定位(实际 ${JSON.stringify(rectC)})`);
+      const tapsBefore = (await readerState(t)).tapActionCount;
+      await t.page.mouse.click(box.x + rectC.x + rectC.w / 2, box.y + rectC.y + rectC.h / 2);
+      await t.page.waitForTimeout(120);
+      st = await readerState(t);
+      assert(st.selection === null, `点击不拖应清除选区`);
+      assert(st.tapActionCount === tapsBefore + 1, `点击不拖应走既有 tap(计数 ${tapsBefore} → ${st.tapActionCount})`);
+
+      // 6) Esc 清除:重拖选后聚焦画布按 Escape。
+      await dragSel(rectA, rectB);
+      await t.page.locator('canvas').focus();
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForFunction(() => window.__READER__.state().selection === null, null, { timeout: 5000 });
+      t.log('Esc 应清除选区');
+
+      // 7) 重排重算:重拖后行高 34→36,选区保留、text/ranges 全同、rects 至少一个几何变化。
+      await dragSel(rectA, rectB);
+      const beforeReflow = (await readerState(t)).selection;
+      assert(beforeReflow && beforeReflow.text === expectedText, `重排前选区应非空且 text 正确`);
+      await t.page.evaluate(() => window.__READER__.setSettings({ fontSize: 22, lineHeight: 36 }));
+      await t.page.waitForTimeout(150);
+      const afterReflow = (await readerState(t)).selection;
+      assert(afterReflow, `重排后 selection 应非空`);
+      assert(afterReflow.text === expectedText, `重排后 text 应全同(实际 ${JSON.stringify(afterReflow.text)})`);
+      assert(JSON.stringify(afterReflow.ranges) === JSON.stringify(expectedRanges), `重排后 ranges 应全同`);
+      assert(JSON.stringify(afterReflow.rects) !== JSON.stringify(beforeReflow.rects), `重排后 rects 应重算(至少一个几何变化)`);
+
+      // 8) 收尾:选区态截图(文字/高亮可读),再清除结束。
+      await t.shot('reader-selection-gpu');
+      await t.page.evaluate(() => window.__READER__.clearSelection());
+      await t.page.waitForFunction(() => window.__READER__.state().selection === null, null, { timeout: 5000 });
+      t.log('选区验收通过:拖选跨行跨段/像素高亮/反向归一/点击清除/Esc/重排重算 全部符合预期');
     },
   },
 
