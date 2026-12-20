@@ -519,6 +519,8 @@ export class ReaderShell implements RenderScene {
   /** 原生 textarea 叠层(惰性建;关闭/保存/取消/unmount 时销毁,DOM 不残留字段)。 */
   private nativeEditorLayer: NativeInputLayer | null = null
   private editorHostKeydown: ((ev: KeyboardEvent) => void) | null = null
+  /** #t202d-fix F1:beforeinput 捕获拦截——语义焦点在 GPU 按钮时阻断 insertText 注入 textarea。 */
+  private editorBeforeInputGuard: ((ev: Event) => void) | null = null
   /** 编辑器按钮 press 跟踪(同按钮 pointerup 才激活;拖出即废)。 */
   private editorPress: { id: string; x0: number; y0: number; moved: boolean } | null = null
 
@@ -1394,13 +1396,21 @@ export class ReaderShell implements RenderScene {
     specs.push({ id: 'selection-close', label: '取消' })
     const widths = specs.map((s) => Math.max(SEL_BTN_MIN_W, Math.ceil(measure(s.label)) + 24))
     const notice = this.selectionNotice
-    const noticeW = notice ? Math.ceil(measure(notice)) + 16 : 0
+    const noticeTextW = notice ? Math.ceil(measure(notice)) : 0
+    // #t202d-fix F4:整条超出可用宽(视口减 2×8px 边距,320 级窄视口典型)时进入窄模式:
+    // 内边距 8→4、按钮间距 8→4、notice 内边距 16→8;仍超出则弃 notice(按钮宽高/标签不让步)。
+    // 放得下时数值与旧布局逐字一致(1280 等正常视口零基线漂移);绘制/命中/语义同源。
+    const availW = W - SEL_VIEW_PAD * 2
+    const buttonsW = widths.reduce((a, w) => a + w, 0)
+    const narrow =
+      SEL_BAR_PAD_X * 2 + buttonsW + SEL_BTN_GAP * (specs.length - 1) + (notice ? noticeTextW + 16 + SEL_BTN_GAP : 0) > availW
+    const padX = narrow ? 4 : SEL_BAR_PAD_X
+    const gap = narrow ? 4 : SEL_BTN_GAP
+    const noticeW = notice ? noticeTextW + (narrow ? 8 : 16) : 0
+    let barW = padX * 2 + buttonsW + gap * (specs.length - 1) + (notice ? noticeW + gap : 0)
+    const showNotice = notice !== null && barW <= availW
+    if (!showNotice) barW = padX * 2 + buttonsW + gap * (specs.length - 1)
     const barH = SEL_BTN_H + SEL_BAR_PAD_Y * 2
-    const barW =
-      SEL_BAR_PAD_X * 2 +
-      widths.reduce((a, w) => a + w, 0) +
-      SEL_BTN_GAP * (specs.length - 1) +
-      (notice ? noticeW + SEL_BTN_GAP : 0)
     // 选区可见矩形包围盒(视口坐标)。
     let minX = Infinity
     let minY = Infinity
@@ -1422,13 +1432,13 @@ export class ReaderShell implements RenderScene {
     const rect: SemanticRect = { x, y, width: barW, height: barH }
     const btnY = y + SEL_BAR_PAD_Y
     const buttons: Array<{ id: ReaderSelectionBarButtonId; name: string; rect: SemanticRect }> = []
-    let bx = notice ? x + SEL_BAR_PAD_X + noticeW + SEL_BTN_GAP : x + SEL_BAR_PAD_X
+    let bx = showNotice ? x + padX + noticeW + gap : x + padX
     specs.forEach((s, i) => {
       buttons.push({ id: s.id, name: s.label, rect: { x: bx, y: btnY, width: widths[i], height: SEL_BTN_H } })
-      bx += widths[i] + SEL_BTN_GAP
+      bx += widths[i] + gap
     })
-    const noticeRect = notice ? { x: x + SEL_BAR_PAD_X, y: btnY, width: noticeW, height: SEL_BTN_H } : null
-    return { rect, buttons, notice, noticeRect }
+    const noticeRect = showNotice ? { x: x + padX, y: btnY, width: noticeW, height: SEL_BTN_H } : null
+    return { rect, buttons, notice: showNotice ? notice : null, noticeRect }
   }
 
   /** 动作条实时视图(statePublic/语义共用);隐藏 = null。 */
@@ -1769,6 +1779,31 @@ export class ReaderShell implements RenderScene {
     this.editorPress = null
     this.layoutEditor = null
     if (this.focusId === 'note-editor-cancel' || this.focusId === 'note-editor-save') this.focusId = null
+    // #t202d-fix F2:取消/Escape/保存成功三关闭后原生层已销毁,真实焦点若不归位
+    // activeElement 会落 body、动作条无法键盘操作;把焦点交还画布,选区动作条保留,
+    // 紧接的 Tab 可聚焦 selection-copy 并 Enter/Space 激活。
+    this.focusCanvas()
+  }
+
+  /**
+   * #t202d-fix F1/F2:把真实键盘焦点交还阅读画布(tabIndex=0,键盘监听挂在画布上)。
+   * 编辑器关闭/Tab 落到 GPU 按钮后 activeElement 不得落 body——否则画布键盘路径
+   * 失效(动作条无法键盘操作、编辑器按钮循环断)。无画布(防御)时不做任何事。
+   */
+  private focusCanvas(): void {
+    const hosts: Array<HTMLElement | undefined> = [
+      this.notesBridge ? this.notesBridge.nativeHost : undefined,
+      this.options.settingsBridge?.nativeHost,
+    ]
+    for (const host of hosts) {
+      const canvas = host ? host.querySelector('canvas') : null
+      if (canvas instanceof HTMLCanvasElement) {
+        canvas.focus({ preventScroll: true })
+        return
+      }
+    }
+    const canvas = document.querySelector('canvas')
+    if (canvas instanceof HTMLCanvasElement) canvas.focus({ preventScroll: true })
   }
 
   /** 保存草稿(卡片 E.5):content = draft.trim()(允许空串);在飞忽略重复点击。 */
@@ -1965,6 +2000,12 @@ export class ReaderShell implements RenderScene {
     if (next === null) {
       // 回到 textarea:恢复原生焦点( normally 已聚焦;失焦过则重聚焦)。
       this.nativeEditorLayer?.focusField('note-content')
+    } else {
+      // #t202d-fix F1:语义焦点落到 GPU 按钮时,真实 DOM 焦点必须离开 textarea——
+      // blur 原生字段并把键盘焦点交给画布(tabIndex=0,keydown 监听挂画布上):
+      // 键入不再进 textarea,Enter/Space 走画布键盘路径、只激活聚焦按钮一次。
+      this.nativeEditorLayer?.blurField()
+      this.focusCanvas()
     }
     this.requestFrame()
   }
@@ -1981,8 +2022,12 @@ export class ReaderShell implements RenderScene {
     const handler = (ev: KeyboardEvent): void => {
       if (this.noteEditorSnapshot === null) return
       if (ev.isComposing) return
-      const ae = document.activeElement
-      if (!(ae instanceof HTMLElement) || !ae.hasAttribute('data-native-field')) return
+      // #t202d-fix F1:判据取事件目标(焦点所在元素)而非 document.activeElement——
+      // 语义焦点在 GPU 按钮时真实焦点在画布上,keydown 从画布冒泡到 host;若按
+      // activeElement 判定会因画布无 data-native-field 而跳过,与画布键盘监听双处理
+      // (Tab 走两圈)。按目标判定:textarea 冒泡→host 处理;画布冒泡→画布监听处理,互斥。
+      const target = ev.target
+      if (!(target instanceof HTMLElement) || !target.hasAttribute('data-native-field')) return
       if (ev.key === 'Tab') {
         ev.preventDefault()
         ev.stopPropagation()
@@ -2003,6 +2048,20 @@ export class ReaderShell implements RenderScene {
     }
     host.addEventListener('keydown', handler)
     this.editorHostKeydown = handler
+    // #t202d-fix F1:语义焦点在 GPU 按钮时真实焦点在画布,此时 CJK/IME 的
+    // Input.insertText 会绕过 blurField——画布非可编辑元素,Chromium 把注入重定向到
+    // 唯一可编辑元素(textarea)并夺焦,导致「按钮聚焦但键入仍进 textarea」。捕获阶段
+    // 拦截 beforeinput:按钮聚焦期间编辑器的任何输入注入一律取消,focusId 保持按钮、
+    // 真实焦点留在画布;focusId=null(textarea 聚焦)不拦截,正常输入不受影响。
+    const beforeGuard = (ev: Event): void => {
+      if (this.noteEditorSnapshot === null) return
+      if (this.focusId === 'note-editor-cancel' || this.focusId === 'note-editor-save') {
+        ev.preventDefault()
+        ev.stopPropagation()
+      }
+    }
+    document.addEventListener('beforeinput', beforeGuard, true)
+    this.editorBeforeInputGuard = beforeGuard
   }
 
   /** 销毁编辑器原生层:摘宿主监听 + destroy 叠层(离开编辑器后 DOM 不得残留 note-content 字段)。 */
@@ -2010,6 +2069,8 @@ export class ReaderShell implements RenderScene {
     const host = this.notesBridge ? this.notesBridge.nativeHost : undefined
     if (this.editorHostKeydown && host) host.removeEventListener('keydown', this.editorHostKeydown)
     this.editorHostKeydown = null
+    if (this.editorBeforeInputGuard) document.removeEventListener('beforeinput', this.editorBeforeInputGuard, true)
+    this.editorBeforeInputGuard = null
     if (this.nativeEditorLayer) {
       this.nativeEditorLayer.destroy()
       this.nativeEditorLayer = null
@@ -2069,6 +2130,14 @@ export class ReaderShell implements RenderScene {
   private onEditorEvent(rec: NativeFieldEventRecord): void {
     if (this.noteEditorSnapshot === null) return
     if (rec.fieldId !== 'note-content') return
+    if (rec.type === 'focus') {
+      // #t202d-fix F1:textarea 被点击/指针/循环拿回真实焦点时复位语义焦点——
+      // 按钮聚焦与真实焦点互斥;否则残留 focusId 会造成「按钮聚焦但键入仍进
+      // textarea」与 Enter/Space 误激活旧按钮。focusId=null=文本输入归 textarea。
+      if (this.focusId === 'note-editor-cancel' || this.focusId === 'note-editor-save') this.focusId = null
+      this.requestFrame()
+      return
+    }
     if (rec.type === 'input' || rec.type === 'change' || rec.type === 'blur' || rec.type === 'compositionend') {
       this.noteDraft = rec.value
       this.requestFrame()

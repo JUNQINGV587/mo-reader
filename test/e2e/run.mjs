@@ -8494,6 +8494,345 @@ const CASES = [
       const nbNodes = sdNoBridge.container.nodes.filter((n) => n.id.startsWith('selection-') && n.role === 'button');
       assert(nbNodes.length === 2, `无桥时语义 DOM 应恰 2 按钮节点(实际 ${nbNodes.length})`);
       t.log('9) 无桥回退 2 按钮 + reader-note-gpu 全步骤通过(9 断言组,未改旧用例/旧断言/旧基线)');
+      // 10) #t202d-fix F1/F2/F4:真实焦点语义 + 窄视口不越界(新增断言组;旧 9 组与旧基线零改动)。
+      //     重开壳(带桥)→ 拖选 → 键盘开编辑器,逐项断言:
+      //     10a Tab 到取消:真实焦点离开 textarea(画布接管),语义焦点唯一落 note-editor-cancel;
+      //     10b 按钮聚焦时键入不进 textarea;
+      //     10c Shift+Tab 回 textarea:真实焦点回归,语义焦点无按钮残留;
+      //     10d 点击 textarea 后键入归 textarea(草稿不丢),Enter 是换行不是误存;
+      //     10e 取消关闭 → 真实焦点归位画布 → Tab 聚焦 selection-copy → Enter 激活(复制 notice);
+      //     10f 保存成功关闭 / Escape 关闭 → 真实焦点都归位画布;
+      //     10g 保存在飞:点取消与 Escape 都被忽略(编辑器仍在),saveNote 恰一次;
+      //     10h 320×640 含/无 notice:整条与 4 按钮命中/绘制/语义均在视口内,高≥44、标签完整、不重叠;1280 恢复不回归。
+      await shellOpen(t, openOpts(true));
+      await t.page.waitForFunction(() => window.__SHELL__.state().webgl2 === true, null, { timeout: 15000 });
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.status === 'ready');
+      const activeInfo = () =>
+        t.page.evaluate(() => {
+          const ae = document.activeElement;
+          return {
+            tag: ae ? ae.tagName.toLowerCase() : null,
+            field: ae && ae.getAttribute ? ae.getAttribute('data-native-field') : null,
+          };
+        });
+      const taValue = () =>
+        t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="note-content"]');
+          return el ? el.value : null;
+        });
+      const semFocusedIds = () =>
+        t.page.evaluate(() => {
+          const sd = window.__SHELL__.semanticDom();
+          const nodes = (sd && sd.container && sd.container.nodes) || [];
+          return nodes.filter((n) => n.focused === 'true' || n.focused === true).map((n) => n.id);
+        });
+      const waitTaFocused = () =>
+        t.page.waitForFunction(
+          () =>
+            document.activeElement &&
+            document.activeElement.getAttribute &&
+            document.activeElement.getAttribute('data-native-field') === 'note-content',
+          null,
+          { timeout: 5000 },
+        );
+      const waitCanvasFocused = () =>
+        t.page.waitForFunction(() => document.activeElement && document.activeElement.tagName === 'CANVAS', null, {
+          timeout: 5000,
+        });
+      /** Tab 到「笔记」按钮(从任意焦点出发,最多 5 次循环)。 */
+      const tabToNote = async () => {
+        for (let i = 0; i < 5; i++) {
+          const focused = await t.page.evaluate(() => {
+            const bar = window.__SHELL__.state().selectionBar;
+            const b = bar && bar.buttons.find((x) => x.focused);
+            return b ? b.id : null;
+          });
+          if (focused === 'selection-note') return;
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(120);
+        }
+        throw new Error('tabToNote: Tab 5 次仍未聚焦「笔记」按钮');
+      };
+      /** 键盘开编辑器:Tab 到「笔记」→ Enter → 等 editorOpen 且 textarea 真实聚焦。 */
+      const openEditorByKey = async () => {
+        await tabToNote();
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForFunction(
+          () => {
+            const n = window.__SHELL__.state().notes;
+            return !!n && n.editorOpen === true;
+          },
+          null,
+          { timeout: 5000 },
+        );
+        await waitTaFocused();
+      };
+      /** 动作条几何快照:state 视图 + 语义节点(rect 同源对照)。 */
+      const barGeom = () =>
+        t.page.evaluate(() => {
+          const st = window.__SHELL__.state();
+          const bar = st.selectionBar;
+          if (!bar) return null;
+          const sd = window.__SHELL__.semanticDom();
+          const nodes = ((sd && sd.container && sd.container.nodes) || []).filter(
+            (n) => n.id.startsWith('selection-') && n.role === 'button',
+          );
+          return {
+            hostW: st.hostWidth,
+            notice: bar.notice,
+            bar: { x: bar.bounds.x, y: bar.bounds.y, right: bar.bounds.x + bar.bounds.width, height: bar.bounds.height },
+            buttons: bar.buttons.map((b) => ({
+              id: b.id,
+              name: b.name,
+              x: b.bounds.x,
+              y: b.bounds.y,
+              right: b.bounds.x + b.bounds.width,
+              width: b.bounds.width,
+              height: b.bounds.height,
+            })),
+            sem: nodes.map((n) => ({ id: n.id, name: n.name, left: n.left, top: n.top, width: n.width, height: n.height })),
+          };
+        });
+      /** 窄视口/常规视口共用几何断言:不越界、高≥44、标签完整、不重叠、三几何一致。 */
+      const assertBarGeom = (g, label) => {
+        assert(g !== null, `${label}: 动作条应可见`);
+        const maxRight = Math.max(...g.buttons.map((b) => b.right));
+        assert(maxRight - g.hostW <= 0, `${label}: 按钮右缘越界 ${maxRight - g.hostW}px`);
+        assert(g.bar.right - g.hostW <= 0, `${label}: 整条右缘越界 ${g.bar.right - g.hostW}px`);
+        assert(g.bar.x >= 0 && g.bar.y >= 0, `${label}: 整条左/上缘越界(${g.bar.x},${g.bar.y})`);
+        assert(g.bar.height >= 44, `${label}: 整条高应 ≥44(实际 ${g.bar.height})`);
+        assert(g.buttons.length === 4, `${label}: 应恰 4 按钮(实际 ${g.buttons.length})`);
+        const wantNames = ['复制', '划线', '笔记', '取消'];
+        g.buttons.forEach((b, i) => {
+          assert(b.height >= 44, `${label}: ${b.id} 高应 ≥44(实际 ${b.height})`);
+          assert(b.name === wantNames[i], `${label}: ${b.id} 标签应完整为「${wantNames[i]}」(实际「${b.name}」)`);
+          if (i > 0) assert(g.buttons[i - 1].right <= b.x, `${label}: ${g.buttons[i - 1].id} 与 ${b.id} 不应重叠`);
+        });
+        for (const b of g.buttons) {
+          const n = g.sem.find((x) => x.id === b.id);
+          assert(n, `${label}: 语义节点 ${b.id} 应存在`);
+          assert(n.name === b.name, `${label}: ${b.id} 语义 name 应为 ${b.name}(实际 ${n.name})`);
+          assert(Math.abs(n.left - b.x) < 2, `${label}: ${b.id} 语义 left 与视图不一致(${n.left} vs ${b.x})`);
+          assert(Math.abs(n.top - b.y) < 2, `${label}: ${b.id} 语义 top 与视图不一致(${n.top} vs ${b.y})`);
+          assert(Math.abs(n.width - b.width) < 2, `${label}: ${b.id} 语义宽与视图不一致(${n.width} vs ${b.width})`);
+          assert(Math.abs(n.height - b.height) < 2, `${label}: ${b.id} 语义高与视图不一致(${n.height} vs ${b.height})`);
+        }
+      };
+      // 前置:拖选 p4o2→p5o8,键盘开编辑器(textarea 自动聚焦)。
+      await dragSel({ chapterIndex: 0, paragraphIndex: 4, offset: 2 }, { chapterIndex: 0, paragraphIndex: 5, offset: 8 });
+      await openEditorByKey();
+      // 10a:Tab → 取消:真实焦点=画布(非 textarea),语义焦点唯一落 note-editor-cancel。
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForFunction(
+        () => {
+          const sd = window.__SHELL__.semanticDom();
+          const n = ((sd.container || {}).nodes || []).find((x) => x.id === 'note-editor-cancel');
+          return !!n && (n.focused === 'true' || n.focused === true);
+        },
+        null,
+        { timeout: 3000 },
+      );
+      let act = await activeInfo();
+      assert(
+        act.tag === 'canvas' && act.field === null,
+        `Tab 到取消后真实焦点应为画布而非 textarea(实际 ${JSON.stringify(act)})`,
+      );
+      let sem = await semFocusedIds();
+      assert(
+        sem.includes('note-editor-cancel') && !sem.includes('note-editor-save'),
+        `语义焦点应唯一落取消按钮(实际 ${JSON.stringify(sem)})`,
+      );
+      // 10b:按钮聚焦时键入不进 textarea(值不变)。
+      const before10b = await taValue();
+      await t.page.keyboard.type('键入不进');
+      const after10b = await taValue();
+      assert(
+        after10b === before10b,
+        `按钮聚焦时键入不应改 textarea 值(${JSON.stringify(before10b)} → ${JSON.stringify(after10b)})`,
+      );
+      // 10c:Shift+Tab 回 textarea:真实焦点回归,语义焦点无按钮残留。
+      await t.page.keyboard.press('Shift+Tab');
+      await waitTaFocused();
+      // 语义 DOM 随下一渲染帧重建(focusId 已同步复位,此处只等帧落地);
+      // 等待超时不吞错,随后断言给出明确消息。
+      await t.page
+        .waitForFunction(
+          () => {
+            const sd = window.__SHELL__.semanticDom();
+            const nodes = ((sd && sd.container && sd.container.nodes) || []).filter(
+              (n) => n.focused === 'true' || n.focused === true,
+            );
+            return !nodes.some((n) => n.id === 'note-editor-cancel' || n.id === 'note-editor-save');
+          },
+          null,
+          { timeout: 2000 },
+        )
+        .catch(() => {});
+      sem = await semFocusedIds();
+      assert(
+        !sem.includes('note-editor-cancel') && !sem.includes('note-editor-save'),
+        `回 textarea 后语义焦点应无按钮残留(实际 ${JSON.stringify(sem)})`,
+      );
+      // 10d:点击 textarea → 键入归 textarea(草稿不丢)→ Enter 是换行,不误存。
+      const taCenter = await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="note-content"]');
+        const b = el.getBoundingClientRect();
+        return { x: b.x + b.width / 2, y: b.y + 8 };
+      });
+      await t.page.mouse.click(taCenter.x, taCenter.y);
+      await t.page.keyboard.type('焦点回归稿');
+      const v10d = await taValue();
+      assert(v10d !== null && v10d.includes('焦点回归稿'), `点击 textarea 后键入应进 textarea(实际 ${JSON.stringify(v10d)})`);
+      const saves10d = (await saveCalls()).length;
+      await t.page.keyboard.press('Enter');
+      await t.page.waitForTimeout(200);
+      st = await shellState(t);
+      assert(
+        st.notes.editorOpen === true && (await saveCalls()).length === saves10d,
+        `textarea 聚焦时 Enter 应为换行而非误存(实际 editorOpen=${st.notes.editorOpen})`,
+      );
+      // 10e:点取消关闭 → 真实焦点归位画布 → Tab 聚焦 selection-copy → Enter 激活(复制 + notice)。
+      await shellClickNode(t, 'note-editor-cancel');
+      await t.page.waitForFunction(
+        () => {
+          const n = window.__SHELL__.state().notes;
+          return !!n && n.editorOpen === false;
+        },
+        null,
+        { timeout: 5000 },
+      );
+      await waitCanvasFocused();
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForFunction(
+        () => {
+          const bar = window.__SHELL__.state().selectionBar;
+          return !!bar && bar.buttons.some((b) => b.id === 'selection-copy' && b.focused);
+        },
+        null,
+        { timeout: 3000 },
+      );
+      await t.page.keyboard.press('Enter');
+      await waitForNotes(
+        () => {
+          const bar = window.__SHELL__.state().selectionBar;
+          return !!bar && bar.notice === '已复制';
+        },
+        5000,
+      );
+      const clips10e = await t.page.evaluate(() => window.__SHELL__.clipboardCalls());
+      assert(
+        clips10e.length >= 1 && clips10e[clips10e.length - 1].text === selText(0, 4, 2, 5, 8),
+        `关闭后 Tab+Enter 复制应激活且文本正确(实际 ${JSON.stringify(clips10e.slice(-1))})`,
+      );
+      t.log('10a-e 焦点语义(Tab 离 textarea/键入不进/回巢复位/取消归位画布/Tab+Enter 可操作动作条)OK');
+      // 10f:保存成功关闭 → 焦点归位画布;重开 → Escape 关闭 → 焦点归位画布。
+      await dragSel({ chapterIndex: 0, paragraphIndex: 6, offset: 2 }, { chapterIndex: 0, paragraphIndex: 7, offset: 6 });
+      await openEditorByKey();
+      await t.page.keyboard.type('保存收焦稿');
+      const saves10f = (await saveCalls()).length;
+      await shellClickNode(t, 'note-editor-save');
+      await waitForNotes(
+        () => {
+          const n = window.__SHELL__.state().notes;
+          return !!n && n.editorOpen === false && n.saving === false;
+        },
+        5000,
+      );
+      await waitCanvasFocused();
+      const after10f = await saveCalls();
+      assert(after10f.length === saves10f + 1, `保存成功应恰调 1 次 saveNote(实际 ${after10f.length})`);
+      await dragSel({ chapterIndex: 0, paragraphIndex: 8, offset: 2 }, { chapterIndex: 0, paragraphIndex: 9, offset: 6 });
+      await openEditorByKey();
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForFunction(
+        () => {
+          const n = window.__SHELL__.state().notes;
+          return !!n && n.editorOpen === false;
+        },
+        null,
+        { timeout: 5000 },
+      );
+      await waitCanvasFocused();
+      t.log('10f 保存成功/Escape 关闭后真实焦点都归位画布 OK');
+      // 10g:保存在飞:点取消与 Escape 都被忽略(编辑器仍在、不另起保存),落地后关闭且 saveNote 恰一次。
+      // 在飞窗口 2000ms:shellClickNode 含语义节点查找 + 150ms 等待,取消点击+Escape 序列约需
+      // 400-600ms;窗口必须远大于该序列,否则保存先落地、断言失去「在飞」语义(窗口大小不影响契约)。
+      await t.page.evaluate(() => window.__SHELL__.setNotesDelayNext('saveNote', 2000));
+      await dragSel({ chapterIndex: 0, paragraphIndex: 10, offset: 2 }, { chapterIndex: 0, paragraphIndex: 11, offset: 6 });
+      await openEditorByKey();
+      await t.page.keyboard.type('在飞取消稿');
+      const saves10g = (await saveCalls()).length;
+      await shellClickNode(t, 'note-editor-save');
+      await t.page.waitForFunction(
+        () => {
+          const n = window.__SHELL__.state().notes;
+          return !!n && n.saving === true && n.savingKind === 'note';
+        },
+        null,
+        { timeout: 3000 },
+      );
+      await shellClickNode(t, 'note-editor-cancel');
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForTimeout(150);
+      st = await shellState(t);
+      assert(
+        st.notes.editorOpen === true && st.notes.saving === true,
+        `在飞时取消点击与 Escape 都应忽略(实际 editorOpen=${st.notes.editorOpen} saving=${st.notes.saving})`,
+      );
+      const mid10g = await saveCalls();
+      // 假桥在延迟落地后才记入调用日志:在飞期间本次保存尚未入日志;若取消/Escape 误另起
+      // 保存,那个调用无延迟会立即入日志 → 超出 saves10g。故在飞日志应恰为基线数。
+      assert(
+        mid10g.length === saves10g,
+        `在飞取消/Escape 不应另起 saveNote 调用(在飞日志应=${saves10g},实际 ${mid10g.length})`,
+      );
+      await waitForNotes(
+        () => {
+          const n = window.__SHELL__.state().notes;
+          return !!n && n.editorOpen === false && n.saving === false;
+        },
+        5000,
+      );
+      const end10g = await saveCalls();
+      assert(end10g.length === saves10g + 1, `保存落地后 saveNote 应仍恰 1 次(实际 ${end10g.length})`);
+      await waitCanvasFocused();
+      await t.page.evaluate(() => window.__SHELL__.setNotesDelayNext(null, 0));
+      t.log('10g 在飞保存:取消/Escape 忽略 + saveNote 恰一次 + 落地归位画布 OK');
+      // 10h:320×640 窄视口——无 notice 与「已复制」notice 两态整条/4 按钮均不越界;1280 恢复不回归。
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+      await t.page.waitForTimeout(250);
+      await dragSel({ chapterIndex: 0, paragraphIndex: 2, offset: 4 }, { chapterIndex: 0, paragraphIndex: 3, offset: 10 });
+      let gNarrow0 = await barGeom();
+      assert(gNarrow0 !== null && gNarrow0.hostW === 320, `窄视口 hostWidth 应为 320(实际 ${gNarrow0 && gNarrow0.hostW})`);
+      assert(gNarrow0.notice === null, `新选区不应带 notice(实际 ${JSON.stringify(gNarrow0.notice)})`);
+      assertBarGeom(gNarrow0, '320 无 notice');
+      await shellClickNode(t, 'selection-copy');
+      await waitForNotes(
+        () => {
+          const bar = window.__SHELL__.state().selectionBar;
+          return !!bar && bar.notice === '已复制';
+        },
+        5000,
+      );
+      let gNarrow1 = await barGeom();
+      assert(gNarrow1.notice === '已复制', `320 窄视口复制后应有「已复制」notice(实际 ${JSON.stringify(gNarrow1.notice)})`);
+      assertBarGeom(gNarrow1, '320 含 notice');
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await t.page.waitForTimeout(250);
+      await dragSel({ chapterIndex: 0, paragraphIndex: 4, offset: 2 }, { chapterIndex: 0, paragraphIndex: 5, offset: 8 });
+      await shellClickNode(t, 'selection-copy');
+      await waitForNotes(
+        () => {
+          const bar = window.__SHELL__.state().selectionBar;
+          return !!bar && bar.notice === '已复制';
+        },
+        5000,
+      );
+      const gWide = await barGeom();
+      assert(gWide !== null && gWide.hostW === 1280, `恢复视口 hostWidth 应为 1280(实际 ${gWide && gWide.hostW})`);
+      assertBarGeom(gWide, '1280 恢复');
+      t.log('10h 320 含/无 notice 整条与 4 按钮不越界(高≥44/标签完整/不重叠/三几何一致)+ 1280 不回归 OK');
+      t.log('10) #t202d-fix 焦点语义与窄视口修复断言组全部通过(10a-h,旧 9 组/旧断言/旧基线零改动)');
     },
   },];
 
