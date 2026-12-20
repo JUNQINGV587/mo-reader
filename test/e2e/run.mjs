@@ -5742,6 +5742,359 @@ const CASES = [
       t.log('#201b6 reader-settings-operate-gpu 全步骤通过(12 断言组,未改旧用例/旧断言)');
     },
   },
+  {
+    name: 'reader-settings-speak-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      // 用例隔离:同一页面跨用例共享 localStorage——前一用例(operate-gpu)不在本书作用域收尾,
+      // 会在本书键遗留非 speak 覆盖(autoPageSeconds)。本用例只增删 speak 组字段,
+      // 开壳前清掉本书键,保证步骤 7/9 的 bookOverridden 与 raw 断言不受遗留字段干扰。
+      await t.page.evaluate(() => window.localStorage.removeItem('mo-e2e-fake-settings-book-book-1'));
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters: shellChapters(),
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: {
+          bookId: 'book-1',
+          initialScope: 'global',
+          // #201b7 注入假音色列表:音色按钮循环 自动 → 小溪 → 小刚 → 自动。
+          ttsVoices: [
+            { voiceURI: 'voice-1', name: '小溪', lang: 'zh-CN' },
+            { voiceURI: 'voice-2', name: '小刚', lang: 'zh-CN' },
+          ],
+        },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.contentWidth === 'number';
+      }, null, { timeout: 15000 });
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      const waitNodeName = (id, name) =>
+        waitSettings(
+          ({ id, name }) => {
+            const sd = window.__SHELL__.semanticDom();
+            const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === id) : null;
+            return !!n && n.name === name;
+          },
+          { id, name },
+        );
+      const byIdOf = (ns) => Object.fromEntries(ns.map((n) => [n.id, n]));
+      const OPERATE_IDS = [
+        'settings-operate-title',
+        'settings-auto-page-minus', 'settings-auto-page-plus', 'settings-auto-page-value',
+        'settings-auto-page',
+      ];
+      const SPEAK_IDS = [
+        'settings-speak-title',
+        'settings-tts-engine-system-default', 'settings-tts-engine-system', 'settings-tts-engine-http',
+        'settings-tts-voice',
+        'settings-tts-rate-minus', 'settings-tts-rate-plus', 'settings-tts-rate-value',
+        'settings-tts-continuous',
+        'settings-reset-speak',
+      ];
+      // 滚轮滚动面板:鼠标移到 dialog 中心,按方向 wheel 直到 ids 全部进入语义表。
+      const scrollPanel = async (direction, ids, maxTicks = 30) => {
+        const center = await shellNodeCenter(t, 'settings-dialog');
+        await t.page.mouse.move(center.x, center.y);
+        for (let i = 0; i < maxTicks; i++) {
+          const have = new Set((await nodes()).map((n) => n.id));
+          if (ids.every((id) => have.has(id))) return true;
+          await t.page.mouse.wheel(0, direction === 'down' ? 300 : -300);
+          await t.page.waitForTimeout(120);
+        }
+        const have = new Set((await nodes()).map((n) => n.id));
+        return ids.every((id) => have.has(id));
+      };
+      /** 连点步进按钮(每点一次等一帧落语义)。 */
+      const clickStepper = async (id, times) => {
+        for (let i = 0; i < times; i++) await shellClickNode(t, id);
+        await t.page.waitForTimeout(150);
+      };
+      /** 当前聚焦语义节点 id(无焦点 null)。 */
+      const focusedId = async () => {
+        const ns = await nodes();
+        const f = ns.find((n) => n.focused === 'true');
+        return f ? f.id : null;
+      };
+      const rawJson = (key) => t.page.evaluate((k) => {
+        try { return JSON.parse(window.localStorage.getItem(k) || 'null'); } catch { return null; }
+      }, key);
+      const waitScope = (scope) => waitSettings((scope) => {
+        const s = window.__SHELL__.state().settings;
+        return !!s && s.scope === scope && s.loading === false && s.saving === false;
+      }, scope);
+
+      // 步骤 1:显 chrome → 开面板 → 滚到朗读区 → 标题/三引擎/音色/语速/连续/恢复默认语义 + 位置在操作区之后。
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      assert(await scrollPanel('down', [...OPERATE_IDS, ...SPEAK_IDS]), '朗读区应能滚进语义表');
+      const ns1 = byIdOf(await nodes());
+      assert(ns1['settings-speak-title'] && ns1['settings-speak-title'].role === 'heading' && ns1['settings-speak-title'].name === '朗读',
+        `朗读标题应为 heading「朗读」(实际 ${ns1['settings-speak-title'] && ns1['settings-speak-title'].role}/${ns1['settings-speak-title'] && ns1['settings-speak-title'].name})`);
+      for (const [id, label] of [
+        ['settings-tts-engine-system-default', '系统默认'],
+        ['settings-tts-engine-system', '系统引擎'],
+        ['settings-tts-engine-http', 'HTTP 接口'],
+      ]) {
+        assert(ns1[id] && ns1[id].role === 'button' && ns1[id].name === label,
+          `引擎 ${id} 应为 button「${label}」(实际 ${ns1[id] && ns1[id].role}/${ns1[id] && ns1[id].name})`);
+        assert(ns1[id] && ns1[id].height >= 44, `引擎 ${id} 触控目标应 ≥44(实际 ${ns1[id] && ns1[id].height})`);
+      }
+      assert(ns1['settings-tts-engine-system-default'] && ns1['settings-tts-engine-system-default'].selected === 'true',
+        `默认应选中系统默认引擎(实际 ${ns1['settings-tts-engine-system-default'] && ns1['settings-tts-engine-system-default'].selected})`);
+      assert(ns1['settings-tts-engine-system'] && ns1['settings-tts-engine-system'].selected == null
+        && ns1['settings-tts-engine-http'] && ns1['settings-tts-engine-http'].selected == null,
+        `其余引擎不应选中(实际 system=${ns1['settings-tts-engine-system'] && ns1['settings-tts-engine-system'].selected}, http=${ns1['settings-tts-engine-http'] && ns1['settings-tts-engine-http'].selected})`);
+      assert(ns1['settings-tts-voice'] && ns1['settings-tts-voice'].role === 'button' && ns1['settings-tts-voice'].name === '音色 自动选中文音色',
+        `音色按钮应为「音色 自动选中文音色」(实际 ${ns1['settings-tts-voice'] && ns1['settings-tts-voice'].name})`);
+      assert(ns1['settings-tts-rate-value'] && ns1['settings-tts-rate-value'].role === 'status' && ns1['settings-tts-rate-value'].name === '语速 1.0×',
+        `语速值应为 status「语速 1.0×」(实际 ${ns1['settings-tts-rate-value'] && ns1['settings-tts-rate-value'].name})`);
+      assert(ns1['settings-tts-rate-minus'] && ns1['settings-tts-rate-minus'].name === '语速减小'
+        && ns1['settings-tts-rate-plus'] && ns1['settings-tts-rate-plus'].name === '语速增大',
+        '语速 ± 按钮应为「语速减小」/「语速增大」');
+      assert(ns1['settings-tts-continuous'] && ns1['settings-tts-continuous'].role === 'button' && ns1['settings-tts-continuous'].name === '连续朗读'
+        && ns1['settings-tts-continuous'].checked === 'true',
+        `连续朗读应为 button「连续朗读」且 checked(实际 ${ns1['settings-tts-continuous'] && ns1['settings-tts-continuous'].name}/${ns1['settings-tts-continuous'] && ns1['settings-tts-continuous'].checked})`);
+      assert(ns1['settings-reset-speak'] && ns1['settings-reset-speak'].role === 'button' && ns1['settings-reset-speak'].name === '恢复朗读默认',
+        `恢复默认按钮应为「恢复朗读默认」(实际 ${ns1['settings-reset-speak'] && ns1['settings-reset-speak'].name})`);
+      const dlg1 = ns1['settings-dialog'];
+      for (const id of SPEAK_IDS) {
+        const n = ns1[id];
+        assert(n && dlg1 && n.left >= dlg1.left && n.top >= dlg1.top
+          && n.left + n.width <= dlg1.left + dlg1.width && n.top + n.height <= dlg1.top + dlg1.height,
+          `${id} 应在 dialog 裁剪范围内`);
+      }
+      assert(ns1['settings-speak-title'].top > ns1['settings-operate-title'].top,
+        `朗读区应在操作区之后(实际 speak.top=${ns1['settings-speak-title'].top}, operate.top=${ns1['settings-operate-title'].top})`);
+      t.log('#201b7 步骤1:朗读区语义(标题/三引擎选中/音色/语速/连续/恢复默认)+ 位置 OK');
+
+      // 步骤 2:点系统引擎 → 视图 + 全局 raw 同步;音色行保留(非 HTTP),规则行不出现。
+      await shellClickNode(t, 'settings-tts-engine-system');
+      await waitSettled();
+      const s2 = await st();
+      assert(s2.settings.ttsEngine === 'system', `点系统引擎后视图应 system(实际 ${s2.settings.ttsEngine})`);
+      const g2 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g2 && g2.ttsEngine === 'system', `localStorage 全局 raw 应 system(实际 ${g2 && g2.ttsEngine})`);
+      await shellWaitNode(t, 'settings-tts-voice');
+      await shellWaitNode(t, 'settings-tts-rule', false);
+      t.log('#201b7 步骤2:引擎切系统 + 全局 raw OK');
+
+      // 步骤 3:音色按钮循环 自动 → 小溪 → 小刚 → 自动(raw ttsVoice 同步)。
+      await shellClickNode(t, 'settings-tts-voice');
+      await waitNodeName('settings-tts-voice', '音色 小溪');
+      await waitSettled();
+      let g3 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g3 && g3.ttsVoice === 'voice-1', `循环到小溪后 raw 应 voice-1(实际 ${g3 && g3.ttsVoice})`);
+      await shellClickNode(t, 'settings-tts-voice');
+      await waitNodeName('settings-tts-voice', '音色 小刚');
+      await waitSettled();
+      g3 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g3 && g3.ttsVoice === 'voice-2', `循环到小刚后 raw 应 voice-2(实际 ${g3 && g3.ttsVoice})`);
+      await shellClickNode(t, 'settings-tts-voice');
+      await waitNodeName('settings-tts-voice', '音色 自动选中文音色');
+      await waitSettled();
+      g3 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g3 && g3.ttsVoice === '', `循环回自动 raw 应空串(实际 ${JSON.stringify(g3 && g3.ttsVoice)})`);
+      t.log('#201b7 步骤3:音色循环(自动→小溪→小刚→自动)OK');
+
+      // 步骤 4:点 HTTP 接口 → 音色行隐藏、规则按钮显示(空规则 disabled「规则 未配置」);点系统默认 → 音色恢复。
+      await shellClickNode(t, 'settings-tts-engine-http');
+      await waitSettled();
+      const s4 = await st();
+      assert(s4.settings.ttsEngine === 'http', `点 HTTP 接口后视图应 http(实际 ${s4.settings.ttsEngine})`);
+      await shellWaitNode(t, 'settings-tts-voice', false);
+      await shellWaitNode(t, 'settings-tts-rule');
+      const ns4 = byIdOf(await nodes());
+      assert(ns4['settings-tts-rule'] && ns4['settings-tts-rule'].name === '规则 未配置',
+        `空规则时规则按钮应显「规则 未配置」(实际 ${ns4['settings-tts-rule'] && ns4['settings-tts-rule'].name})`);
+      assert(ns4['settings-tts-rule'] && ns4['settings-tts-rule'].disabled === 'true',
+        `空规则时规则按钮应 disabled(实际 ${ns4['settings-tts-rule'] && ns4['settings-tts-rule'].disabled})`);
+      // 点 disabled 的规则按钮不应改变状态(禁用守卫)。
+      await shellClickNode(t, 'settings-tts-rule');
+      await t.page.waitForTimeout(200);
+      const s4b = await st();
+      assert(s4b.settings.ttsHttpRuleId === '', `disabled 规则按钮点击后 ttsHttpRuleId 不应变(实际 ${JSON.stringify(s4b.settings.ttsHttpRuleId)})`);
+      await shellClickNode(t, 'settings-tts-engine-system-default');
+      await waitSettled();
+      await shellWaitNode(t, 'settings-tts-rule', false);
+      await shellWaitNode(t, 'settings-tts-voice');
+      await waitNodeName('settings-tts-voice', '音色 自动选中文音色');
+      t.log('#201b7 步骤4:HTTP 显 disabled 规则按钮、音色隐藏;回系统默认音色恢复 OK');
+
+      // 步骤 5:语速 ±0.1(视图 status + raw 同步;1.0→1.1→1.0)。
+      await clickStepper('settings-tts-rate-plus', 1);
+      await waitNodeName('settings-tts-rate-value', '语速 1.1×');
+      await waitSettled();
+      let s5 = await st();
+      assert(s5.settings.ttsRate === 1.1, `加 0.1 后语速应 1.1(实际 ${s5.settings.ttsRate})`);
+      let g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.ttsRate === 1.1, `全局 raw 语速应 1.1(实际 ${g5 && g5.ttsRate})`);
+      await clickStepper('settings-tts-rate-minus', 1);
+      await waitNodeName('settings-tts-rate-value', '语速 1.0×');
+      await waitSettled();
+      s5 = await st();
+      assert(s5.settings.ttsRate === 1, `减 0.1 后语速应回 1(实际 ${s5.settings.ttsRate})`);
+      g5 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g5 && g5.ttsRate === 1, `全局 raw 语速应回 1(实际 ${g5 && g5.ttsRate})`);
+      t.log('#201b7 步骤5:语速步进 1.0→1.1→1.0 OK');
+
+      // 步骤 6:连续朗读开关(开 → 关 → 开;checked + raw 同步)。
+      await shellClickNode(t, 'settings-tts-continuous');
+      await waitSettled();
+      const ns6 = byIdOf(await nodes());
+      assert(ns6['settings-tts-continuous'] && ns6['settings-tts-continuous'].checked == null,
+        `关掉后 checked 应移除(实际 ${ns6['settings-tts-continuous'] && ns6['settings-tts-continuous'].checked})`);
+      let g6 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g6 && g6.ttsContinuous === false, `关掉后 raw 应 false(实际 ${g6 && g6.ttsContinuous})`);
+      await shellClickNode(t, 'settings-tts-continuous');
+      await waitSettled();
+      const ns6b = byIdOf(await nodes());
+      assert(ns6b['settings-tts-continuous'] && ns6b['settings-tts-continuous'].checked === 'true',
+        `开回后 checked 应 true(实际 ${ns6b['settings-tts-continuous'] && ns6b['settings-tts-continuous'].checked})`);
+      g6 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g6 && g6.ttsContinuous === true, `开回后 raw 应 true(实际 ${g6 && g6.ttsContinuous})`);
+      t.log('#201b7 步骤6:连续朗读 开/关 OK');
+
+      // 步骤 7:切到本书 → 改引擎/音色/语速/连续 → bookOverridden + 本书 raw 覆盖 + 全局 raw 不变。
+      assert(await scrollPanel('up', ['settings-scope-book']), '切作用域前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-book');
+      await waitScope('book');
+      assert(await scrollPanel('down', SPEAK_IDS), '本书作用域朗读区应可滚到');
+      await shellClickNode(t, 'settings-tts-engine-system');
+      await waitSettled();
+      await shellClickNode(t, 'settings-tts-voice');
+      await waitNodeName('settings-tts-voice', '音色 小溪');
+      await waitSettled();
+      await clickStepper('settings-tts-rate-plus', 1);
+      await waitNodeName('settings-tts-rate-value', '语速 1.1×');
+      await waitSettled();
+      await shellClickNode(t, 'settings-tts-continuous');
+      await waitSettled();
+      const s7 = await st();
+      assert(s7.settings.bookOverridden === true, `本书覆盖应置 bookOverridden(实际 ${s7.settings.bookOverridden})`);
+      assert(s7.settings.ttsEngine === 'system' && s7.settings.ttsVoice === 'voice-1' && s7.settings.ttsRate === 1.1 && s7.settings.ttsContinuous === false,
+        `本书视图应 system/voice-1/1.1/false(实际 ${s7.settings.ttsEngine}/${s7.settings.ttsVoice}/${s7.settings.ttsRate}/${s7.settings.ttsContinuous})`);
+      const b7 = await rawJson('mo-e2e-fake-settings-book-book-1');
+      assert(b7 && b7.ttsEngine === 'system' && b7.ttsVoice === 'voice-1' && b7.ttsRate === 1.1 && b7.ttsContinuous === false,
+        `本书 raw 应 system/voice-1/1.1/false(实际 ${JSON.stringify(b7)})`);
+      const g7 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g7 && g7.ttsEngine === 'system-default' && g7.ttsVoice === '' && g7.ttsRate === 1 && g7.ttsContinuous === true,
+        `全局 raw 应不变(system-default/''/1/true)(实际 ${JSON.stringify(g7)})`);
+      t.log('#201b7 步骤7:本书覆盖(引擎/音色/语速/连续)+ 全局不变 OK');
+
+      // 步骤 8:重载 shell — 全局默认不变;本书覆盖持久;作用域往返。
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await t.page.waitForFunction('window.__SHELL__ && typeof window.__SHELL__.open === "function"', null, { timeout: 15000 });
+      await shellOpen(t, opts);
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.contentWidth === 'number';
+      }, null, { timeout: 15000 });
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      let s8 = await st();
+      assert(s8.settings.scope === 'global' && s8.settings.ttsEngine === 'system-default' && s8.settings.ttsVoice === ''
+        && s8.settings.ttsRate === 1 && s8.settings.ttsContinuous === true,
+        `重载后全局应仍 system-default/''/1/true(实际 ${s8.settings.ttsEngine}/${JSON.stringify(s8.settings.ttsVoice)}/${s8.settings.ttsRate}/${s8.settings.ttsContinuous})`);
+      assert(await scrollPanel('up', ['settings-scope-book']), '切本书前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-book');
+      await waitScope('book');
+      s8 = await st();
+      assert(s8.settings.ttsEngine === 'system' && s8.settings.ttsVoice === 'voice-1' && s8.settings.ttsRate === 1.1 && s8.settings.ttsContinuous === false
+        && s8.settings.bookOverridden === true,
+        `重载后本书应仍 system/voice-1/1.1/false 且覆盖(实际 ${s8.settings.ttsEngine}/${s8.settings.ttsVoice}/${s8.settings.ttsRate}/${s8.settings.ttsContinuous}/${s8.settings.bookOverridden})`);
+      assert(await scrollPanel('up', ['settings-scope-global']), '切回全局前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-global');
+      await waitScope('global');
+      s8 = await st();
+      assert(s8.settings.ttsEngine === 'system-default' && s8.settings.ttsVoice === '' && s8.settings.ttsRate === 1 && s8.settings.ttsContinuous === true,
+        `切回全局应为默认(实际 ${s8.settings.ttsEngine}/${JSON.stringify(s8.settings.ttsVoice)}/${s8.settings.ttsRate}/${s8.settings.ttsContinuous})`);
+      t.log('#201b7 步骤8:重载持久化(全局默认/本书覆盖)+ 作用域往返 OK');
+
+      // 步骤 9:本书作用域点「恢复朗读默认」→ 本书 speak 覆盖删除,视图回落全局;全局 raw 不变。
+      assert(await scrollPanel('up', ['settings-scope-book']), '切作用域前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-book');
+      await waitScope('book');
+      assert(await scrollPanel('down', SPEAK_IDS), '恢复默认前朗读区应可滚到');
+      await shellClickNode(t, 'settings-reset-speak');
+      await waitSettled();
+      const s9 = await st();
+      assert(s9.settings.bookOverridden === false, `恢复后本书覆盖应清空(实际 ${s9.settings.bookOverridden})`);
+      assert(s9.settings.ttsEngine === 'system-default' && s9.settings.ttsVoice === '' && s9.settings.ttsRate === 1 && s9.settings.ttsContinuous === true,
+        `恢复后应回落全局默认(实际 ${s9.settings.ttsEngine}/${JSON.stringify(s9.settings.ttsVoice)}/${s9.settings.ttsRate}/${s9.settings.ttsContinuous})`);
+      const b9 = await rawJson('mo-e2e-fake-settings-book-book-1');
+      assert(b9 === null || (b9.ttsEngine === undefined && b9.ttsVoice === undefined && b9.ttsRate === undefined && b9.ttsContinuous === undefined && b9.ttsHttpRuleId === undefined),
+        `本书 raw speak 字段应被删除(实际 ${JSON.stringify(b9)})`);
+      const g9 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g9 && g9.ttsEngine === 'system-default' && g9.ttsVoice === '' && g9.ttsRate === 1 && g9.ttsContinuous === true,
+        `全局 raw 仍应不变(实际 ${JSON.stringify(g9)})`);
+      // 步骤 9b:切回全局断言全局值不变(恢复默认只清本书覆盖)。
+      assert(await scrollPanel('up', ['settings-scope-global']), '切回全局前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-global');
+      await waitScope('global');
+      const s9b = await st();
+      assert(s9b.settings.ttsEngine === 'system-default' && s9b.settings.ttsVoice === '' && s9b.settings.ttsRate === 1 && s9b.settings.ttsContinuous === true,
+        `切回全局应仍 system-default/''/1/true(实际 ${s9b.settings.ttsEngine}/${JSON.stringify(s9b.settings.ttsVoice)}/${s9b.settings.ttsRate}/${s9b.settings.ttsContinuous})`);
+      t.log('#201b7 步骤9:本书恢复朗读默认 + 全局不变 + 切回全局 OK');
+
+      // 步骤 10:键盘 — Tab 聚焦连续朗读按 Enter 切换(语义焦点路径)。
+      assert(await scrollPanel('down', SPEAK_IDS), '键盘操作前朗读区应可滚到');
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      let focused10 = null;
+      for (let i = 0; i < 120; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(60);
+        focused10 = await focusedId();
+        if (focused10 === 'settings-tts-continuous') break;
+      }
+      assert(focused10 === 'settings-tts-continuous', `Tab 应聚焦 settings-tts-continuous(实际 ${focused10})`);
+      await t.page.keyboard.press('Enter');
+      await waitSettled();
+      const ns10 = byIdOf(await nodes());
+      assert(ns10['settings-tts-continuous'] && ns10['settings-tts-continuous'].checked == null,
+        `Enter 应关掉连续朗读(实际 ${ns10['settings-tts-continuous'] && ns10['settings-tts-continuous'].checked})`);
+      const g10 = await rawJson('mo-e2e-fake-settings-global');
+      assert(g10 && g10.ttsContinuous === false, `Enter 关掉后全局 raw 应 false(实际 ${g10 && g10.ttsContinuous})`);
+      await t.page.keyboard.press('Enter');
+      await waitSettled();
+      const ns10b = byIdOf(await nodes());
+      assert(ns10b['settings-tts-continuous'] && ns10b['settings-tts-continuous'].checked === 'true',
+        `Enter 再按应开回(实际 ${ns10b['settings-tts-continuous'] && ns10b['settings-tts-continuous'].checked})`);
+      t.log('#201b7 步骤10:Tab+Enter 键盘切换连续朗读 OK');
+
+      // 步骤 11:截图 — 朗读区可见(默认态)。
+      assert(await scrollPanel('down', SPEAK_IDS), '截图前朗读区应能滚到');
+      await t.page.waitForTimeout(400);
+      await t.shot('reader-settings-speak-gpu');
+      t.log('#201b7 reader-settings-speak-gpu 全步骤通过(11 断言组,未改旧用例/旧断言)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

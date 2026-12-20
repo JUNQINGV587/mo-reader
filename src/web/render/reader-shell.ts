@@ -104,6 +104,8 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
     initialScope?: ReaderSettingsScope
     scopeStorageKey?: string
     onScopeChange?: (scope: ReaderSettingsScope) => void
+    /** #201b7 注入浏览器音色列表(面板音色按钮循环用);缺省 [](只剩「自动」)。 */
+    ttsVoices?: Array<{ voiceURI: string; name: string; lang: string }>
   }
 }
 
@@ -248,6 +250,8 @@ export class ReaderShell implements RenderScene {
         // #201b6 自动滚动接通:面板读场景自动滚动状态;按钮动作由壳层派发(start/resume 先关面板清 settings 暂停原因)。
         getAutoScrollStatus: () => this.reader.statePublic().autoScroll.status,
         onAutoScrollAction: (action) => this.handleAutoScrollAction(action),
+        // #201b7 音色列表:桥注入 settingsBridge.ttsVoices(缺省 []);面板只做设置 UI,不调 speechSynthesis。
+        getTtsVoices: () => bridge.ttsVoices ?? [],
       })
     }
   }

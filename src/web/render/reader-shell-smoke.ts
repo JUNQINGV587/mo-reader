@@ -41,7 +41,12 @@ export interface ShellOpenOptions {
   /** E2E 用:loadChapter 对存在章节延迟该毫秒数后返回(默认 0)。 */
   loadDelayMs?: number
   /** E2E 用:#201b1 设置桥(假存储 + scope-change 事件记录)。 */
-  settingsBridge?: { bookId?: string; initialScope?: 'global' | 'book' }
+  settingsBridge?: {
+    bookId?: string
+    initialScope?: 'global' | 'book'
+    /** #201b7 注入面板的假音色列表(音色按钮循环用;缺省 undefined → 壳层回落 [])。 */
+    ttsVoices?: Array<{ voiceURI: string; name: string; lang: string }>
+  }
 }
 
 /** 壳层回调事件日志(供 E2E 断言按钮/条目动作确实转发)。 */
@@ -330,6 +335,8 @@ async function open(options: ShellOpenOptions): Promise<void> {
       bookId: options.settingsBridge.bookId,
       initialScope: options.settingsBridge.initialScope,
       onScopeChange: (scope) => eventLog.push({ type: 'scope-change', scope }),
+      // #201b7 假音色列表透传给面板(ReaderShell 再经 deps.getTtsVoices 供给面板)。
+      ttsVoices: options.settingsBridge.ttsVoices,
     }
   }
   shell = new ReaderShell(shellOptions)

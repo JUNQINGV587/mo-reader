@@ -23,6 +23,8 @@ import {
   READER_PRESETS,
 } from '../../core/reader/settings'
 import type { ReaderAlign, ReaderFontMode, ReaderPreset, ReaderSettings, SettingsGroupKey } from '../../core/reader/settings'
+import { TTS_ENGINES, TTS_ENGINE_LABELS, TTS_RATE_MAX, TTS_RATE_MIN, TTS_RATE_STEP } from '../../core/reader/tts'
+import type { TtsEngine } from '../../core/reader/tts'
 import { BUILTIN_THEME_NAMES, BUILTIN_THEMES, resolveThemeColors } from '../../core/reader/theme'
 import type { CustomTheme } from '../../core/reader/theme'
 import { readerFontFamily } from './text-fonts'
@@ -93,6 +95,18 @@ export interface ReaderSettingsView {
   autoPageSeconds: number
   /** #201b6 当前自动滚动状态(由 deps.getAutoScrollStatus 读取;未注入缺省 'idle')。 */
   autoScrollStatus: 'idle' | 'running' | 'paused'
+  /** #201b7 朗读引擎(当前作用域生效值)。 */
+  ttsEngine: TtsEngine
+  /** #201b7 朗读音色(''=自动选中文音色)。 */
+  ttsVoice: string
+  /** #201b7 选中的 HTTP 朗读规则 id(''=未选)。 */
+  ttsHttpRuleId: string
+  /** #201b7 朗读语速(0.1..2)。 */
+  ttsRate: number
+  /** #201b7 连续朗读。 */
+  ttsContinuous: boolean
+  /** #201b7 注入的音色列表(deps.getTtsVoices;缺省 [])。 */
+  ttsVoices: Array<{ voiceURI: string; name: string; lang: string }>
 }
 
 /** 一次 load/save 归一后的结果。 */
@@ -228,6 +242,16 @@ const FOCUS_ORDER: readonly string[] = [
   'settings-auto-page-minus',
   'settings-auto-page-plus',
   'settings-auto-page',
+  // #201b7 朗读区(操作区之下):引擎 3 按钮 + 音色/规则行(互斥)+ 语速步进 + 连续朗读 + 恢复朗读默认(标题行不可聚焦)。
+  'settings-tts-engine-system-default',
+  'settings-tts-engine-system',
+  'settings-tts-engine-http',
+  'settings-tts-voice',
+  'settings-tts-rule',
+  'settings-tts-rate-minus',
+  'settings-tts-rate-plus',
+  'settings-tts-continuous',
+  'settings-reset-speak',
   'settings-retry',
   'settings-reload',
 ]
@@ -345,6 +369,8 @@ export interface ReaderSettingsPanelDeps {
   getAutoScrollStatus?: () => 'idle' | 'running' | 'paused'
   /** #201b6 自动滚动动作(按状态派发:idle→start/running→pause/paused→resume);未注入时按钮无动作。 */
   onAutoScrollAction?: (action: 'start' | 'pause' | 'resume') => void
+  /** #201b7 注入浏览器音色列表(壳层接 settingsBridge.ttsVoices);缺省 [](音色按钮只有「自动」)。 */
+  getTtsVoices?: () => Array<{ voiceURI: string; name: string; lang: string }>
 }
 
 /** 一次按压:控件激活 或 空白拖拽滚动。 */
@@ -542,6 +568,13 @@ export class ReaderSettingsPanel {
       // #201b6 操作区:自动滚动时长 + 当前自动滚动状态(未注入 deps 缺省 idle)。
       autoPageSeconds: this.settings.autoPageSeconds,
       autoScrollStatus: this.autoScrollStatus(),
+      // #201b7 朗读区:引擎/音色/规则/语速/连续 + 注入音色列表(缺省 [])。
+      ttsEngine: this.settings.ttsEngine,
+      ttsVoice: this.settings.ttsVoice,
+      ttsHttpRuleId: this.settings.ttsHttpRuleId,
+      ttsRate: this.settings.ttsRate,
+      ttsContinuous: this.settings.ttsContinuous,
+      ttsVoices: this.deps.getTtsVoices ? this.deps.getTtsVoices().map((v) => ({ ...v })) : [],
     }
   }
 
@@ -975,6 +1008,18 @@ export class ReaderSettingsPanel {
     this.enqueue(() => this.runReset(epoch, 'page'))
   }
 
+  /** #201b7 恢复朗读默认:resetGroup(当前作用域,'speak') 后加载应用(本书只清本书 speak 覆盖,不动全局)。 */
+  private resetSpeak(): void {
+    this.saveGeneration++
+    this.saveQueued = false
+    this.saving = false // 作废在飞/排队保存后, saving 复位(与 resetPage 同口径)。
+    this.cancelFontUpload() // 重置作废在飞字体上传并复位 busy。
+    this.loading = true
+    const epoch = this.epoch
+    this.deps.onStateChange()
+    this.enqueue(() => this.runReset(epoch, 'speak'))
+  }
+
   /** 恢复全局(仅本书作用域):resetBook 后加载应用,回到跟随全局。 */
   private restoreBook(): void {
     if (!this.bookId || this.scope !== 'book') return
@@ -988,7 +1033,7 @@ export class ReaderSettingsPanel {
     this.enqueue(() => this.runReset(epoch, 'book'))
   }
 
-  private async runReset(epoch: number, kind: 'layout' | 'page' | 'book'): Promise<void> {
+  private async runReset(epoch: number, kind: 'layout' | 'page' | 'book' | 'speak'): Promise<void> {
     if (epoch !== this.epoch) return
     try {
       const result =
@@ -996,6 +1041,8 @@ export class ReaderSettingsPanel {
           ? await this.store.resetBook()
           : kind === 'page'
             ? await this.store.resetGroup(this.scope, 'page')
+            : kind === 'speak'
+              ? await this.store.resetGroup(this.scope, 'speak')
             : await this.store.resetGroup(this.scope, 'layout')
       if (epoch !== this.epoch) return
       this.settings = result.settings
@@ -1108,6 +1155,52 @@ export class ReaderSettingsPanel {
     const status = this.autoScrollStatus()
     const action = status === 'running' ? 'pause' : status === 'paused' ? 'resume' : 'start'
     this.deps.onAutoScrollAction?.(action)
+  }
+
+  /** #201b7 音色选项序列:自动(voiceURI='')+ 注入音色(deps.getTtsVoices;缺省 [] 只剩「自动」)。 */
+  private ttsVoiceOptions(): Array<{ voiceURI: string; name: string }> {
+    const voices = this.deps.getTtsVoices ? this.deps.getTtsVoices() : []
+    return [{ voiceURI: '', name: '自动选中文音色' }, ...voices.map((v) => ({ voiceURI: v.voiceURI, name: v.name }))]
+  }
+
+  /** #201b7 音色按钮文字:当前 ttsVoice 不在选项列表时回落「自动选中文音色」。 */
+  private ttsVoiceLabel(): string {
+    const cur = this.ttsVoiceOptions().find((o) => o.voiceURI === this.settings.ttsVoice)
+    return cur ? cur.name : '自动选中文音色'
+  }
+
+  /** #201b7 音色循环:点按取下一项(末项回「自动」);当前不在列表时回到「自动」。 */
+  private cycleTtsVoice(): void {
+    const opts = this.ttsVoiceOptions()
+    if (opts.length === 0) return
+    const idx = opts.findIndex((o) => o.voiceURI === this.settings.ttsVoice)
+    const next = opts[(idx + 1) % opts.length]!
+    this.mutate({ ttsVoice: next.voiceURI })
+  }
+
+  /** #201b7 规则选项序列:请选择(id='')+ settings.ttsHttpRules(名字 rule.name || rule.id)。 */
+  private ttsRuleOptions(): Array<{ id: string; name: string }> {
+    return [{ id: '', name: '请选择' }, ...this.settings.ttsHttpRules.map((rule) => ({ id: rule.id, name: rule.name || rule.id }))]
+  }
+
+  /** #201b7 规则按钮当前名字(未选/失配显示「请选择」)。 */
+  private ttsRuleName(): string {
+    const cur = this.ttsRuleOptions().find((o) => o.id === this.settings.ttsHttpRuleId)
+    return cur ? cur.name : '请选择'
+  }
+
+  /** #201b7 规则循环:点按取下一项(末项回「请选择」);无规则时按钮禁用,不进这里。 */
+  private cycleTtsHttpRule(): void {
+    const opts = this.ttsRuleOptions()
+    const idx = opts.findIndex((o) => o.id === this.settings.ttsHttpRuleId)
+    const next = opts[(idx + 1) % opts.length]!
+    this.mutate({ ttsHttpRuleId: next.id })
+  }
+
+  /** #201b7 语速步进:±TTS_RATE_STEP,clamp 0.1..2(toFixed(1) 消浮点尾差)。 */
+  private stepTtsRate(delta: number): void {
+    const next = Number((this.settings.ttsRate + delta).toFixed(1))
+    this.mutate({ ttsRate: clampNum(next, TTS_RATE_MIN, TTS_RATE_MAX) })
   }
 
   private activateId(id: string): void {
@@ -1239,6 +1332,34 @@ export class ReaderSettingsPanel {
       case 'settings-auto-page':
         this.activateAutoScroll()
         return
+      // #201b7 朗读区:引擎选择 / 音色循环 / HTTP 规则循环 / 语速步进 / 连续开关 / 恢复朗读默认。
+      case 'settings-tts-engine-system-default':
+        this.mutate({ ttsEngine: 'system-default' })
+        return
+      case 'settings-tts-engine-system':
+        this.mutate({ ttsEngine: 'system' })
+        return
+      case 'settings-tts-engine-http':
+        this.mutate({ ttsEngine: 'http' })
+        return
+      case 'settings-tts-voice':
+        this.cycleTtsVoice()
+        return
+      case 'settings-tts-rule':
+        this.cycleTtsHttpRule()
+        return
+      case 'settings-tts-rate-minus':
+        this.stepTtsRate(-TTS_RATE_STEP)
+        return
+      case 'settings-tts-rate-plus':
+        this.stepTtsRate(TTS_RATE_STEP)
+        return
+      case 'settings-tts-continuous':
+        this.mutate({ ttsContinuous: !this.settings.ttsContinuous })
+        return
+      case 'settings-reset-speak':
+        this.resetSpeak()
+        return
       default:
         break
     }
@@ -1318,6 +1439,13 @@ export class ReaderSettingsPanel {
         return this.settings.autoPageSeconds <= 1
       case 'settings-auto-page-plus':
         return this.settings.autoPageSeconds >= 60
+      // #201b7 朗读区:语速到 0.1..2 边界才禁用;规则按钮仅 HTTP 引擎且无规则时禁用(引擎非 http 时不绘制)。
+      case 'settings-tts-rate-minus':
+        return this.settings.ttsRate <= TTS_RATE_MIN
+      case 'settings-tts-rate-plus':
+        return this.settings.ttsRate >= TTS_RATE_MAX
+      case 'settings-tts-rule':
+        return this.settings.ttsEngine === 'http' && this.settings.ttsHttpRules.length === 0
       case 'settings-font-upload':
         // #201b3b 上传进行中禁用(等待文件选择器不置 busy,不在此禁用)。
         return this.fontUploading
@@ -1556,6 +1684,8 @@ export class ReaderSettingsPanel {
     rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
     // #201b6 操作区:标题行 + 自动滚动时长步进 + 开始/暂停/继续按钮(共 3 行)。
     rowHeights.push(ROW_H, ROW_H, ROW_H)
+    // #201b7 朗读区:标题行 + 引擎行 + 音色/规则行(互斥,恒占一行)+ 语速步进 + 连续朗读 + 恢复朗读默认(共 6 行)。
+    rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
     if (showError) rowHeights.push(ERR_H)
     const contentH = rowHeights.reduce((a, b) => a + b, 0) + GAP * rowHeights.length
 
@@ -1900,6 +2030,81 @@ export class ReaderSettingsPanel {
         text.drawText(env, label, rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.accent), { align: 'center' })
       }
       this.rects.set('settings-auto-page', rect)
+      y += ROW_H + GAP
+    }
+
+    // ---- #201b7 朗读区(操作区之下、错误条之上;旧控件几何/可见性不变) ----
+    {
+      const top = sy(y)
+      const titleRect = { x: cx, y: top, width: cw, height: ROW_H }
+      if (text) {
+        text.drawText(env, '朗读', titleRect.x + 4, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'left' })
+      }
+      this.rects.set('settings-speak-title', titleRect)
+      y += ROW_H + GAP
+    }
+    // 引擎行:3 个等高按钮(系统默认/系统引擎/HTTP 接口),当前引擎 selected 高亮。
+    {
+      const top = sy(y)
+      const btnW = (cw - GAP * 2) / 3
+      TTS_ENGINES.forEach((engine, i) => {
+        const rect = { x: cx + i * (btnW + GAP), y: top, width: btnW, height: ROW_H }
+        const id = `settings-tts-engine-${engine}`
+        const selected = this.settings.ttsEngine === engine
+        this.drawRectBg(env, id, rect, t, selected ? rgba(t.accentSoft) : undefined)
+        if (text) {
+          text.drawText(env, TTS_ENGINE_LABELS[engine], rect.x + rect.width / 2, rect.y + (ROW_H - FONT_PRESET) / 2, FONT_PRESET, css(selected ? t.accent : t.ink2), { align: 'center', maxWidth: rect.width - 8 })
+        }
+        this.rects.set(id, rect)
+      })
+      y += ROW_H + GAP
+    }
+    // 音色/规则行(互斥):非 HTTP 引擎显示音色按钮;HTTP 引擎显示规则按钮(无规则 disabled「规则 未配置」)。
+    if (this.settings.ttsEngine === 'http') {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      const empty = this.settings.ttsHttpRules.length === 0
+      this.drawRectBg(env, 'settings-tts-rule', rect, t)
+      if (text) {
+        const label = empty ? '规则 未配置' : `规则 ${this.ttsRuleName()}`
+        text.drawText(env, label, rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(empty ? t.ink3 : t.ink2), { align: 'center', maxWidth: rect.width - 24 })
+      }
+      this.rects.set('settings-tts-rule', rect)
+      y += ROW_H + GAP
+    } else {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      this.drawRectBg(env, 'settings-tts-voice', rect, t)
+      if (text) {
+        text.drawText(env, `音色 ${this.ttsVoiceLabel()}`, rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'center', maxWidth: rect.width - 24 })
+      }
+      this.rects.set('settings-tts-voice', rect)
+      y += ROW_H + GAP
+    }
+    // 语速步进:±0.1,clamp 0.1..2(边界 disabled 走 isDisabled)。
+    y = this.drawStepperRow(env, text, 'settings-tts-rate-', `语速 ${this.settings.ttsRate.toFixed(1)}×`, y, cx, cw, sy, t)
+    // 连续朗读:整行开关(左名右开/关,与首行缩进同款)。
+    {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      const checked = this.settings.ttsContinuous
+      this.drawRectBg(env, 'settings-tts-continuous', rect, t, checked ? rgba(t.accentSoft) : undefined)
+      if (text) {
+        text.drawText(env, '连续朗读', rect.x + 12, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink), { align: 'left' })
+        text.drawText(env, checked ? '开' : '关', rect.x + rect.width - 12, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(checked ? t.accent : t.ink3), { align: 'right' })
+      }
+      this.rects.set('settings-tts-continuous', rect)
+      y += ROW_H + GAP
+    }
+    // 恢复朗读默认(resetGroup 'speak';与「恢复页面默认」同款整行按钮)。
+    {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      this.drawRectBg(env, 'settings-reset-speak', rect, t)
+      if (text) {
+        text.drawText(env, '恢复朗读默认', rect.x + rect.width / 2, top + (ROW_H - FONT_BODY) / 2, FONT_BODY, css(t.ink2), { align: 'center' })
+      }
+      this.rects.set('settings-reset-speak', rect)
       y += ROW_H + GAP
     }
 
@@ -2327,6 +2532,59 @@ export class ReaderSettingsPanel {
       bounds: r('settings-auto-page'),
       states: st('settings-auto-page'),
     })
+    // #201b7 朗读区:标题 + 引擎 3 按钮(selected)+ 音色/规则按钮(互斥)+ 语速 status/步进 + 连续(checked)+ 恢复朗读默认。
+    add({ id: 'settings-speak-title', role: 'heading', name: '朗读', bounds: r('settings-speak-title') })
+    for (const engine of TTS_ENGINES) {
+      const id = `settings-tts-engine-${engine}`
+      add({
+        id,
+        role: 'button',
+        name: TTS_ENGINE_LABELS[engine],
+        bounds: r(id),
+        states: { ...st(id), selected: this.settings.ttsEngine === engine },
+      })
+    }
+    if (this.settings.ttsEngine === 'http') {
+      const empty = this.settings.ttsHttpRules.length === 0
+      add({
+        id: 'settings-tts-rule',
+        role: 'button',
+        name: empty ? '规则 未配置' : `规则 ${this.ttsRuleName()}`,
+        bounds: r('settings-tts-rule'),
+        states: { ...st('settings-tts-rule'), disabled: this.isDisabled('settings-tts-rule') },
+      })
+    } else {
+      add({
+        id: 'settings-tts-voice',
+        role: 'button',
+        name: `音色 ${this.ttsVoiceLabel()}`,
+        bounds: r('settings-tts-voice'),
+        states: st('settings-tts-voice'),
+      })
+    }
+    add({ id: 'settings-tts-rate-value', role: 'status', name: `语速 ${this.settings.ttsRate.toFixed(1)}×`, bounds: r('settings-tts-rate-value') })
+    add({
+      id: 'settings-tts-rate-minus',
+      role: 'button',
+      name: '语速减小',
+      bounds: r('settings-tts-rate-minus'),
+      states: { ...st('settings-tts-rate-minus'), disabled: this.isDisabled('settings-tts-rate-minus') },
+    })
+    add({
+      id: 'settings-tts-rate-plus',
+      role: 'button',
+      name: '语速增大',
+      bounds: r('settings-tts-rate-plus'),
+      states: { ...st('settings-tts-rate-plus'), disabled: this.isDisabled('settings-tts-rate-plus') },
+    })
+    add({
+      id: 'settings-tts-continuous',
+      role: 'button',
+      name: '连续朗读',
+      bounds: r('settings-tts-continuous'),
+      states: { ...st('settings-tts-continuous'), checked: this.settings.ttsContinuous },
+    })
+    add({ id: 'settings-reset-speak', role: 'button', name: '恢复朗读默认', bounds: r('settings-reset-speak'), states: st('settings-reset-speak') })
     if (this.error !== null) {
       add({ id: 'settings-error', role: 'alert', name: this.error, bounds: r('settings-error'), states: { error: true } })
       add({ id: 'settings-retry', role: 'button', name: '重试', bounds: r('settings-retry'), states: st('settings-retry') })
