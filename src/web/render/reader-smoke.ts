@@ -13,7 +13,10 @@ import type {
   ReaderSelectionView,
   ReaderTextPoint,
   ReaderSelectionRect,
+  ReaderAnnotationInput,
+  ReaderAnnotationRectView,
 } from './reader-scene'
+import type { RGBA } from './types'
 import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-session'
 import type { AutoScrollPauseReason } from '../../core/reader/auto-scroll'
 
@@ -32,6 +35,8 @@ export interface ReaderOpenOptions {
   loadFailures?: Record<number, number>
   /** #200b2 九宫格点按动作码(0..13 或 -1);缺省由 ReaderScene 用 DEFAULT_TAP_ZONES。 */
   tapZones?: number[]
+  /** #t202c 批注初值(note 高亮/underline 多段 ranges);缺省空数组(旧调用行为不变)。 */
+  annotations?: ReaderAnnotationInput[]
 }
 
 interface ReaderStateView {
@@ -197,6 +202,8 @@ async function open(options: ReaderOpenOptions): Promise<void> {
     },
   }
   scene = new ReaderScene(sceneOptions)
+  // #t202c 批注初值:open 时即生效(缺省空数组 = 无批注,旧调用行为不变)。
+  scene.setAnnotations(options.annotations ?? [])
 
   let firstFrameResolve: () => void = () => {}
   const firstFrame = new Promise<void>((resolve) => {
@@ -490,6 +497,27 @@ function selectionPoint(point: ReaderTextPoint): ReaderSelectionRect | null {
   return scene ? scene.selectionPoint(point) : null
 }
 
+// ---------- #t202c 批注测试缝 ----------
+
+/** 设置批注(空数组 = 清空);设置后 flush,确保绘制完成再采样。 */
+async function setAnnotations(annotations: ReaderAnnotationInput[]): Promise<void> {
+  if (!scene) return
+  scene.setAnnotations(annotations)
+  await scene.flush()
+}
+
+/** 当前可见批注的几何视图(坐标空间同 selectionView().rects);无场景返回空数组。 */
+function annotationRects(): ReaderAnnotationRectView[] {
+  return scene ? scene.annotationRects() : []
+}
+
+/** 主题切换(paper/text RGBA):走场景 setReaderTheme 保锚重排路径,设置后 flush。 */
+async function setReaderTheme(theme: { paper: RGBA; text: RGBA }): Promise<void> {
+  if (!scene) return
+  scene.setReaderTheme(theme)
+  await scene.flush()
+}
+
 const api = {
   get openError() {
     return openError
@@ -519,6 +547,9 @@ const api = {
   setSelection,
   clearSelection,
   selectionPoint,
+  setAnnotations,
+  annotationRects,
+  setReaderTheme,
   perfStart,
   perfRead,
 }

@@ -20,7 +20,7 @@ import {
   nearParagraphEdge,
 } from '../../core/reader/scroll-batch'
 import { hitTestText, layoutText, selectionRects } from '../../core/reader/text-layout'
-import type { TextLayoutResult } from '../../core/reader/text-layout'
+import type { TextLayoutResult, TextLineLayout, TextParagraphLayout } from '../../core/reader/text-layout'
 import type { ReaderAlign, ReaderFontMode } from '../../core/reader/settings'
 import { DEFAULT_TAP_ZONES, sanitizeTapZones, tapZoneIndex } from '../../core/reader/reader-config'
 import { smallScrollStep } from '../../core/reader/scroll-progress'
@@ -361,6 +361,34 @@ export interface ReaderSelectionView {
   rects: ReaderSelectionRect[]
 }
 
+/** #t202c 批注种类:underline=下划线(文字基线下方),note=笔记高亮(文字之下)。 */
+export type ReaderAnnotationKind = 'underline' | 'note'
+
+/**
+ * #t202c 批注输入:章号 + 种类 + 多段 ranges(段号 + 段内字符区间,start 含 end 不含)。
+ * setAnnotations 净化后存副本;章号/段号是否有效在 annotationRects 时按当前布局过滤
+ * (章节异步加载,set 时无法判定),结构非法项直接丢弃。
+ */
+export interface ReaderAnnotationInput {
+  chapterIndex: number
+  kind: ReaderAnnotationKind
+  ranges: Array<{ paragraphIndex: number; start: number; end: number }>
+}
+
+/**
+ * #t202c 批注几何视图:坐标空间与 selectionView().rects 一致(画布 CSS 像素视口坐标,
+ * 已减 scrollTop、与视口求交,w/h>0);每个可见 range 一条,rects 覆盖该 range 的
+ * 行盒与字符 x 范围(支持跨行/跨段多 range)。
+ */
+export interface ReaderAnnotationRectView {
+  chapterIndex: number
+  paragraphIndex: number
+  kind: ReaderAnnotationKind
+  start: number
+  end: number
+  rects: ReaderSelectionRect[]
+}
+
 /** 自动滚动状态视图(statePublic().autoScroll);pausedReasons 为复制数组。 */
 export interface ReaderAutoScrollStateView {
   status: AutoScrollStatus
@@ -429,6 +457,60 @@ const LOAD_ROW_PAD_PX = 16
 /** #202a 选区高亮:蓝色半透明,GPU 矩形绘于正文/加载行之后、亮度遮罩之前(不进 DOM)。 */
 const SELECTION_HIGHLIGHT: RGBA = [59, 130, 246, 255]
 const SELECTION_HIGHLIGHT_ALPHA = 0.35
+
+/** #t202c 笔记高亮:暖色半透明,绘于正文之前(文字压在上仍清晰可读;深浅纸色下均可辨)。 */
+const NOTE_HIGHLIGHT: RGBA = [251, 191, 36, 255]
+const NOTE_HIGHLIGHT_ALPHA = 0.32
+/** #t202c 下划线:实线,基线下方 2px、厚 2px(线宽≥1.5px、不压字;颜色随主题文字色)。 */
+const UNDERLINE_THICKNESS_PX = 2
+const UNDERLINE_BASELINE_GAP_PX = 2
+/** #t202c 单条批注最多保留的 range 段数(与服务端 saveNote 同口径)。 */
+const MAX_ANNOTATION_RANGES = 64
+
+/**
+ * #t202c 批注输入净化:仅结构校验(kind 枚举、章号整数、ranges 数组、段号/起止非负整数、
+ * end>start、去重保序、上限 64 段);章/段是否真实存在留到 annotationRects 按当前布局过滤。
+ * 非数组输入返回空数组(合法清空);无有效 ranges 的批注项丢弃。
+ */
+function sanitizeAnnotations(
+  annotations: readonly ReaderAnnotationInput[] | unknown,
+): ReaderAnnotationInput[] {
+  if (!Array.isArray(annotations)) return []
+  const out: ReaderAnnotationInput[] = []
+  for (const item of annotations) {
+    if (!item || typeof item !== 'object') continue
+    const a = item as Record<string, unknown>
+    if (a.kind !== 'note' && a.kind !== 'underline') continue
+    if (!Number.isInteger(a.chapterIndex)) continue
+    if (!Array.isArray(a.ranges)) continue
+    const ranges: Array<{ paragraphIndex: number; start: number; end: number }> = []
+    const seen = new Set<string>()
+    for (const raw of a.ranges) {
+      if (!raw || typeof raw !== 'object') continue
+      const r = raw as Record<string, unknown>
+      const p = Number(r.paragraphIndex)
+      const s = Number(r.start)
+      const e = Number(r.end)
+      if (!Number.isFinite(p) || !Number.isFinite(s) || !Number.isFinite(e)) continue
+      const paragraphIndex = Math.max(0, Math.trunc(p))
+      const start = Math.max(0, Math.trunc(s))
+      const end = Math.max(0, Math.trunc(e))
+      if (end <= start) continue
+      const key = `${paragraphIndex}:${start}-${end}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      ranges.push({ paragraphIndex, start, end })
+      if (ranges.length >= MAX_ANNOTATION_RANGES) break
+    }
+    if (!ranges.length) continue
+    out.push({
+      chapterIndex: a.chapterIndex as number,
+      kind: a.kind as ReaderAnnotationKind,
+      ranges,
+    })
+  }
+  return out
+}
 
 /** #200b2 点按/拖动判定阈值(px):水平或垂直位移超过即取消点按;垂直超过才开始拖动。 */
 const DRAG_THRESHOLD_PX = 8
@@ -518,6 +600,9 @@ export class ReaderScene implements RenderScene {
   } | null = null
   /** #202a 选区状态:null = 无选区;anchor/focus 保留原拖选方向(setSelection 校验后存入)。 */
   private selection: { anchor: ReaderTextPoint; focus: ReaderTextPoint } | null = null
+  /** #t202c 批注(note 高亮/underline):净化后的副本,setAnnotations 整体替换;几何在
+   * annotationRects 里按当前布局现算,重排/主题/resize/滚动自然重锚,不留旧坐标。 */
+  private annotationsValue: ReaderAnnotationInput[] = []
   /** #200b2 惯性状态:非 null = 惯性推进中(isAnimating 为真)。 */
   private inertia: ScrollState | null = null
   /** #200b3 进度去重键(chapterIndex:paragraphIndex:charOffset);null = 尚未发过;unmount 清空。 */
@@ -586,6 +671,7 @@ export class ReaderScene implements RenderScene {
     this.inertia = null
     this.pointerState = null
     this.selection = null
+    this.annotationsValue = []
     this.lastProgressKey = null
     this.chapterEpoch++
     this.openChapterSeq++
@@ -616,6 +702,12 @@ export class ReaderScene implements RenderScene {
     if (!tex) return
     const glyphs = this.build.glyphs
     const metricsOf = (fontSize: number) => this.fonts.metrics(fontSize)
+    // #t202c 笔记高亮:正文之前绘制(暖色半透明,文字压在上仍清晰可读;无批注时零开销)。
+    const annViews = this.annotationsValue.length ? this.annotationRects() : []
+    for (const v of annViews) {
+      if (v.kind !== 'note') continue
+      for (const r of v.rects) env.draw.rect(r.x, r.y, r.w, r.h, NOTE_HIGHLIGHT, NOTE_HIGHLIGHT_ALPHA)
+    }
     for (const idx of this.orderCache) {
       const cs = this.chaptersMap.get(idx)
       if (!cs?.layout) continue
@@ -644,6 +736,8 @@ export class ReaderScene implements RenderScene {
       })
       if (verts.length) env.draw.texturedBatch(tex, verts)
     }
+    // #t202c 下划线:正文之后、选区高亮之前(字形基线下方,不压字;无批注时零开销)。
+    this.drawAnnotationUnderlines(env, annViews)
     // #202a 选区高亮:正文/加载行之后、亮度遮罩之前(蓝色半透明 GPU 矩形)。
     this.drawSelectionHighlight(env)
     // #201b5 阅读亮度:正文/加载行之后叠压暗遮罩(壳层 chrome/设置面板在其后绘制,不受影响)。
@@ -660,6 +754,111 @@ export class ReaderScene implements RenderScene {
     if (!view) return
     for (const r of view.rects) {
       env.draw.rect(r.x, r.y, r.w, r.h, SELECTION_HIGHLIGHT, SELECTION_HIGHLIGHT_ALPHA)
+    }
+  }
+
+  /**
+   * #t202c 设置批注(note 高亮/underline):净化后存副本(空数组 = 合法清空);
+   * 不改选区/滚动/焦点、不触发重排,只请求重绘。重复设置同一值安全;
+   * 清空后 annotationRects 返回空,旧几何不再绘制。
+   */
+  setAnnotations(annotations: readonly ReaderAnnotationInput[]): void {
+    this.annotationsValue = sanitizeAnnotations(annotations)
+    this.env?.requestFrame()
+  }
+
+  /**
+   * #t202c 批注几何视图:返回当前可见(与视口相交)的批注几何,坐标空间与
+   * selectionView().rects 一致。仅当前章当前段窗内的正段(窗外/越界/不可见忽略);
+   * rects 按当前布局行盒与字符 x 范围现算(支持跨行/跨段多 range),随滚动/重排/
+   * 主题/resize 实时更新,不留旧坐标。
+   */
+  annotationRects(): ReaderAnnotationRectView[] {
+    const out: ReaderAnnotationRectView[] = []
+    if (!this.ready || !this.session || this.annotationsValue.length === 0) return out
+    for (const ann of this.annotationsValue) {
+      if (!this.orderCache.includes(ann.chapterIndex)) continue
+      const cs = this.chaptersMap.get(ann.chapterIndex)
+      if (!cs?.layout) continue
+      const blockTop = this.blockTops.get(ann.chapterIndex) ?? 0
+      for (const range of ann.ranges) {
+        if (range.paragraphIndex < 0) continue
+        if (range.paragraphIndex < cs.window.start || range.paragraphIndex >= cs.window.end) continue
+        const para = cs.paragraphs[range.paragraphIndex]
+        if (!para) continue
+        // 段区间钳到段文本长度;钳后仍无效(end<=start)跳过。
+        const start = Math.max(0, Math.min(range.start, para.text.length))
+        const end = Math.max(0, Math.min(range.end, para.text.length))
+        if (end <= start) continue
+        // 绝对段号 → 窗口文本偏移(布局段表反查,与 selectionRectsFor 同口径)。
+        let layoutPara: TextParagraphLayout | null = null
+        for (const p of cs.layout.paragraphs) {
+          if (p.index >= 0 && cs.window.start + p.index === range.paragraphIndex) {
+            layoutPara = p
+            break
+          }
+        }
+        if (!layoutPara) continue
+        const rects: ReaderSelectionRect[] = []
+        for (const r of selectionRects(cs.layout, layoutPara.start + start, layoutPara.start + end, {
+          x: this.originX(),
+          y: blockTop,
+        })) {
+          const vy = r.y - this.scrollTop
+          const iy0 = Math.max(0, vy)
+          const iy1 = Math.min(this.laidH, vy + r.h)
+          const ix0 = Math.max(0, r.x)
+          const ix1 = Math.min(this.laidW, r.x + r.w)
+          if (iy1 - iy0 > 0 && ix1 - ix0 > 0) {
+            rects.push({ x: ix0, y: iy0, w: ix1 - ix0, h: iy1 - iy0 })
+          }
+        }
+        if (!rects.length) continue // 滚出视口:不返回、不绘制。
+        out.push({
+          chapterIndex: ann.chapterIndex,
+          paragraphIndex: range.paragraphIndex,
+          kind: ann.kind,
+          start,
+          end,
+          rects,
+        })
+      }
+    }
+    return out
+  }
+
+  /**
+   * #t202c 下划线绘制:正文之后、选区高亮之前。线位 = rect 所在行的基线 + 2px、厚 2px
+   * (与 buildTextQuads 同款基线口径:textTop + (lineHeight-(ascent+descent))/2 + ascent);
+   * 颜色随主题文字色,深浅纸色均稳定可见。内容坐标 → 视口坐标现算,不留旧坐标。
+   */
+  private drawAnnotationUnderlines(env: SceneEnv, views: readonly ReaderAnnotationRectView[]): void {
+    for (const v of views) {
+      if (v.kind !== 'underline') continue
+      const cs = this.chaptersMap.get(v.chapterIndex)
+      if (!cs?.layout) continue
+      const blockTop = this.blockTops.get(v.chapterIndex) ?? 0
+      for (const r of v.rects) {
+        const contentY = r.y + this.scrollTop
+        // 定位 rect 所在行盒(行盒 top 为内容坐标;行盒在段内互不重叠)。
+        let line: TextLineLayout | null = null
+        for (const ln of cs.layout.lines) {
+          if (ln.blank) continue
+          const top = blockTop + ln.top
+          if (contentY >= top - 0.5 && contentY < top + ln.height + 0.5) {
+            line = ln
+            break
+          }
+        }
+        if (!line) continue
+        const fm = this.fonts.metrics(line.fontSize)
+        // 与 buildTextQuads 同款基线口径:textTop + (lineHeight-(ascent+descent))/2 + ascent。
+        const baseline =
+          blockTop + line.textTop + (line.lineHeight - (fm.ascent + fm.descent)) / 2 + fm.ascent
+        const y = baseline + UNDERLINE_BASELINE_GAP_PX - this.scrollTop
+        if (y + UNDERLINE_THICKNESS_PX < 0 || y > this.laidH) continue
+        env.draw.rect(r.x, y, r.w, UNDERLINE_THICKNESS_PX, this.theme.text, 1)
+      }
     }
   }
 

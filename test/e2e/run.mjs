@@ -7547,6 +7547,261 @@ const CASES = [
       });
       t.log('#t201b9 reader-settings-replace-input-gpu 全步骤通过(10 断言组,未改旧用例/旧断言/旧基线)');
     },
+  },
+  // #t202c 批注矩形与 GPU 像素:多段批注(note 高亮/underline)经 __READER__ 批注 API
+  // 覆盖视图结构、视口内矩形、选区定位对齐、滚动重锚、字号重排、主题切换与像素差分;
+  // 非法章节/非法区间零矩形。无 WebGL2 引擎沿用错误页断言,不新增 known-fail。
+  {
+    name: 'reader-annotations-gpu',
+    async run(t) {
+      await openReaderSmoke(t);
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 12; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(16)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1)];
+      const chapters = [0, 1].map((ci) => ({
+        index: ci,
+        title: ci === 0 ? '第一章 批注之上' : '第二章 批注之下',
+        text: P[ci].join('\n'),
+      }));
+      const paraLen = P[0][2].length;
+      const annotations = [
+        { chapterIndex: 0, kind: 'note', ranges: [{ paragraphIndex: 0, start: 2, end: 80 }, { paragraphIndex: 1, start: 2, end: 12 }] },
+        { chapterIndex: 0, kind: 'underline', ranges: [{ paragraphIndex: 2, start: 0, end: paraLen }] },
+        { chapterIndex: 0, kind: 'note', ranges: [{ paragraphIndex: 999, start: 0, end: 5 }, { paragraphIndex: 3, start: 7, end: 7 }] },
+      ];
+      const options = {
+        order: [0, 1], startChapter: 0, chapters, maxChapters: 2,
+        // 九宫格全 -1:点击只记录不触发动作(批注用例不依赖翻页/切章)。
+        tapZones: [-1, -1, -1, -1, -1, -1, -1, -1, -1],
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        annotations,
+      };
+      await readerOpen(t, options);
+      const st0 = await readerState(t);
+      if (!st0.webgl2) {
+        assert(st0.status === 'no-webgl2', `无 WebGL2 引擎应进入错误页状态(实际 ${st0.status})`);
+        await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+        const canvasCount = await t.page.evaluate(() => document.querySelectorAll('#reader-host canvas').length);
+        assert(canvasCount === 0, `无 WebGL2 时宿主不应有 canvas(实际 ${canvasCount})`);
+        t.log('引擎无 WebGL2(环境事实),错误页如实断言');
+        return;
+      }
+      const box = await t.page.evaluate(() => {
+        const r = document.querySelector('#reader-host canvas').getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      });
+      assert(box.w > 0 && box.h > 0, `画布应有尺寸(实际 ${box.w}x${box.h})`);
+
+      // 像素取样(与选区用例同口径;cssX/cssY 为画布局部 CSS 坐标)。
+      const samplePixel = (cssX, cssY) =>
+        t.page.evaluate(([cx, cy]) => {
+          const canvas = document.querySelector('canvas');
+          if (!canvas) return null;
+          const b = canvas.getBoundingClientRect();
+          const scale = canvas.width / b.width;
+          const c2 = document.createElement('canvas');
+          c2.width = canvas.width;
+          c2.height = canvas.height;
+          const ctx = c2.getContext('2d');
+          ctx.drawImage(canvas, 0, 0);
+          const d = ctx.getImageData(Math.round(cx * scale), Math.round(cy * scale), 1, 1).data;
+          return [d[0], d[1], d[2], d[3]];
+        }, [cssX, cssY]);
+      const getRects = () => t.page.evaluate(() => window.__READER__.annotationRects());
+      const setAnns = (anns) => t.page.evaluate((a) => window.__READER__.setAnnotations(a), anns);
+      const viewOf = (views, kind, p) => views.find((v) => v.kind === kind && v.paragraphIndex === p);
+      const overlaps = (r, q) => r.x < q.x + q.w && r.x + r.w > q.x && r.y < q.y + q.h && r.y + r.h > q.y;
+      const maxChannelDiff = (a, b) => { let m = 0; for (let ch = 0; ch < 3; ch++) m = Math.max(m, Math.abs(a[ch] - b[ch])); return m; };
+      const seqOf = (views) => JSON.stringify(views.map((v) => [v.kind, v.paragraphIndex]));
+      const expectSeq = '[["note",0],["note",1],["underline",2]]';
+
+      // 1) 三条有效批注 → 3 视图(note 两段 + underline 一段);invalid 注解零矩形。
+      let views = await getRects();
+      assert(views.length === 3, `批注视图应 3 条(实际 ${views.length}:${seqOf(views)})`);
+      assert(seqOf(views) === expectSeq, `视图顺序应为 note0/note1/underline2(实际 ${seqOf(views)})`);
+      const noteV = viewOf(views, 'note', 0);
+      const ulV = viewOf(views, 'underline', 2);
+      assert(noteV && viewOf(views, 'note', 1) && ulV, `note p0/p1 与 underline p2 视图应齐全`);
+      for (const v of views) {
+        assert(v.chapterIndex === 0, `批注视图 chapterIndex 应为 0(实际 ${v.chapterIndex})`);
+        assert(v.end > v.start, `批注视图 end>start(实际 ${v.start}-${v.end})`);
+        assert(v.rects.length > 0, `批注视图应有矩形(实际 ${v.rects.length})`);
+        for (const r of v.rects) {
+          assert(r.w > 0 && r.h > 0, `rect 宽高应 >0(实际 ${JSON.stringify(r)})`);
+          assert(r.x >= -0.5 && r.y >= -0.5 && r.x + r.w <= box.w + 0.5 && r.y + r.h <= box.h + 0.5,
+            `rect 应在视口内(实际 ${JSON.stringify(r)},视口 ${box.w}x${box.h})`);
+        }
+      }
+      assert(ulV.rects.length >= 2, `整段下划线应跨多行(rects≥2,实际 ${ulV.rects.length})`);
+      // note p0 首 rect 与选区定位对齐(offset 4 在 [2,80) 内,selectionPoint 同口径)。
+      const ptNote = await t.page.evaluate((p) => window.__READER__.selectionPoint(p), { chapterIndex: 0, paragraphIndex: 0, offset: 4 });
+      assert(ptNote && ptNote.w > 0 && ptNote.h > 0, `段0 offset4 应可定位(实际 ${JSON.stringify(ptNote)})`);
+      assert(noteV.rects.some((r) => overlaps(r, ptNote)), `note p0 矩形应与段内 offset4 定位矩形重叠`);
+      // 非法章节(999 越窗)与非法区间(7-7 end<=start)零矩形:不产出第 4 条视图。
+      assert(!views.some((v) => v.paragraphIndex === 999 || v.paragraphIndex === 3), `invalid 批注不应产出视图`);
+      t.log(`#t202c 步骤1:3 视图就位(note0 ${noteV.rects.length} rect、underline2 ${ulV.rects.length} rect 跨行),invalid 批注零矩形`);
+
+      // 2) GPU 像素差分:note 角点(行盒半行距区,无字形墨水)与 underline 扫描条。
+      const notePts = [];
+      for (const r of noteV.rects) {
+        notePts.push([r.x + 1.5, r.y + 1.5]);
+        notePts.push([r.x + r.w - 1.5, r.y + 1.5]);
+        notePts.push([r.x + 1.5, r.y + r.h - 1.5]);
+        notePts.push([r.x + r.w - 1.5, r.y + r.h - 1.5]);
+      }
+      const withNote = [];
+      for (const [px, py] of notePts) withNote.push(await samplePixel(px, py));
+      // underline 扫描条:首 rect 中心 x,纵向覆盖基线下方 2px 线(0.55h..h+6,含墨水与线下区域)。
+      const ur = ulV.rects[0];
+      const scanX = ur.x + ur.w / 2;
+      const scanPts = [];
+      for (let sy = ur.y + ur.h * 0.55; sy <= ur.y + ur.h + 6; sy += 1) scanPts.push([scanX, sy]);
+      const withUl = [];
+      for (const [px, py] of scanPts) withUl.push(await samplePixel(px, py));
+      // 清空批注 → 等帧 → 同点复采。
+      const frameB = (await readerState(t)).frameCount;
+      await setAnns([]);
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, frameB, { timeout: 5000 });
+      await t.page.waitForTimeout(100);
+      assert((await getRects()).length === 0, `清空批注后 annotationRects 应为空`);
+      let noteDiff = 0;
+      const afterNote = [];
+      for (let i = 0; i < notePts.length; i++) {
+        const after = await samplePixel(notePts[i][0], notePts[i][1]);
+        assert(withNote[i] && after, `note 像素采样不应为空`);
+        afterNote.push(after);
+        noteDiff = Math.max(noteDiff, maxChannelDiff(withNote[i], after));
+      }
+      let ulDiff = 0;
+      for (let i = 0; i < scanPts.length; i++) {
+        const after = await samplePixel(scanPts[i][0], scanPts[i][1]);
+        assert(withUl[i] && after, `underline 像素采样不应为空`);
+        ulDiff = Math.max(ulDiff, maxChannelDiff(withUl[i], after));
+      }
+      assert(noteDiff >= 8, `note 高亮像素应与清除后不同(任一点任一通道≥8,实际最大差 ${noteDiff})`);
+      assert(ulDiff >= 8, `underline 像素应与清除后不同(扫描条任一点任一通道≥8,实际最大差 ${ulDiff})`);
+      // 清除后正文仍可见:note 首 rect 区域应有墨水(字形像素)。
+      const ink0 = await t.page.evaluate((r) => window.__READER__.inkStats(r.x, r.y, r.w, r.h), noteV.rects[0]);
+      assert(ink0 && ink0.inkPixels > 0, `清除批注后 note 区域正文仍应有墨水(实际 ${JSON.stringify(ink0)})`);
+      // 恢复批注(回 3 视图)。
+      await setAnns(annotations);
+      await t.page.waitForTimeout(100);
+      assert((await getRects()).length === 3, `恢复批注后应回 3 视图`);
+      t.log(`#t202c 步骤2:note 最大差 ${noteDiff}、underline 最大差 ${ulDiff}、清后墨水 ${ink0.inkPixels}px、清空/恢复循环正常`);
+
+      // 3) 滚动重锚:scrollBy(120) 后仍 3 视图、underline 首 rect 上移≈120、无过期矩形;可复位。
+      await t.page.evaluate(() => window.__READER__.scrollBy(120));
+      await t.page.waitForTimeout(150);
+      views = await getRects();
+      assert(views.length === 3, `滚动后批注视图应仍 3 条(实际 ${views.length}:${seqOf(views)})`);
+      const ulV2 = viewOf(views, 'underline', 2);
+      const dy = ulV.rects[0].y - ulV2.rects[0].y;
+      assert(Math.abs(dy - 120) <= 2, `滚动 120px 后 underline 首 rect 应整体上移≈120(实际位移 ${dy})`);
+      for (const v of views) {
+        for (const r of v.rects) {
+          assert(r.x >= -0.5 && r.y >= -0.5 && r.x + r.w <= box.w + 0.5 && r.y + r.h <= box.h + 0.5,
+            `滚动后 rect 仍应在视口内(实际 ${JSON.stringify(r)})`);
+        }
+      }
+      await t.page.evaluate(() => window.__READER__.scrollBy(-120));
+      await t.page.waitForTimeout(150);
+      const backViews = await getRects();
+      const ulBack = viewOf(backViews, 'underline', 2);
+      assert(ulBack && Math.abs(ulBack.rects[0].y - ulV.rects[0].y) <= 2,
+        `滚回后 underline 首 rect 应复位(实际差 ${ulBack ? Math.abs(ulBack.rects[0].y - ulV.rects[0].y) : '无 rect'})`);
+      t.log('#t202c 步骤3:滚动重锚正确(位移≈120、无过期矩形、可复位)');
+
+      // 4) 字号重排:fontSize 22→26 后仍 3 视图、[kind,paragraphIndex] 不变、矩形几何刷新
+      //    (无过期矩形)、note p0 仍与 selectionPoint 对齐;恢复字号并 scrollToStart 回原点。
+      const geoBefore = JSON.stringify(backViews.map((v) => v.rects));
+      await t.page.evaluate(() => window.__READER__.setSettings({ fontSize: 26 }));
+      await t.page.waitForTimeout(200);
+      views = await getRects();
+      assert(views.length === 3, `重排后批注视图应仍 3 条(实际 ${views.length}:${seqOf(views)})`);
+      assert(seqOf(views) === expectSeq, `重排后视图顺序应不变(实际 ${seqOf(views)})`);
+      assert(JSON.stringify(views.map((v) => v.rects)) !== geoBefore, `重排后矩形几何应刷新(无过期矩形)`);
+      const noteV3 = viewOf(views, 'note', 0);
+      const ptNote2 = await t.page.evaluate((p) => window.__READER__.selectionPoint(p), { chapterIndex: 0, paragraphIndex: 0, offset: 4 });
+      assert(noteV3 && ptNote2 && noteV3.rects.some((r) => overlaps(r, ptNote2)), `重排后 note p0 仍应与 offset4 定位对齐`);
+      await t.page.evaluate(() => window.__READER__.setSettings({ fontSize: 22 }));
+      await t.page.waitForTimeout(200);
+      await t.page.evaluate(() => window.__READER__.scrollToStart());
+      await t.page.waitForTimeout(100);
+      assert((await getRects()).length === 3, `恢复字号后应回 3 视图`);
+      t.log('#t202c 步骤4:字号重排重锚正确(视图保持、几何刷新、选区口径对齐)');
+
+      // 5) 主题切换:暗色下 note 角点仍偏离暗纸色(高亮可辨),且与亮色采样不同(主题生效)。
+      const LIGHT = { paper: [247, 241, 227, 255], text: [42, 36, 30, 255] };
+      const DARK = { paper: [24, 26, 32, 255], text: [226, 222, 214, 255] };
+      // 当前(亮色、原点)状态下按现行 rect 复采 note 角点作亮色基准(几何与步骤2同源)。
+      views = await getRects();
+      const noteV5 = viewOf(views, 'note', 0);
+      assert(noteV5, `亮色主题下 note p0 视图应存在`);
+      const themePts = [];
+      for (const r of noteV5.rects) {
+        themePts.push([r.x + 1.5, r.y + 1.5]);
+        themePts.push([r.x + r.w - 1.5, r.y + r.h - 1.5]);
+      }
+      const lightVals = [];
+      for (const [px, py] of themePts) lightVals.push(await samplePixel(px, py));
+      await t.page.evaluate((th) => window.__READER__.setReaderTheme(th), DARK);
+      await t.page.waitForTimeout(150);
+      views = await getRects();
+      assert(views.length === 3, `主题切换后批注视图应仍 3 条(实际 ${views.length})`);
+      let themeDiff = 0;
+      let paperDiff = 0;
+      for (let i = 0; i < themePts.length; i++) {
+        const dv = await samplePixel(themePts[i][0], themePts[i][1]);
+        assert(dv && lightVals[i], `主题像素采样不应为空`);
+        themeDiff = Math.max(themeDiff, maxChannelDiff(dv, lightVals[i]));
+        paperDiff = Math.max(paperDiff, maxChannelDiff(dv, DARK.paper));
+      }
+      assert(themeDiff >= 8, `暗色主题下 note 角点像素应与亮色采样不同(实际最大差 ${themeDiff})`);
+      assert(paperDiff >= 8, `暗色主题下 note 角点仍应偏离暗纸色(高亮可辨,实际最大差 ${paperDiff})`);
+      // 恢复默认亮色主题(与初始像素一致,供步骤7像素恢复比较)。
+      await t.page.evaluate((th) => window.__READER__.setReaderTheme(th), LIGHT);
+      await t.page.waitForTimeout(150);
+      assert((await getRects()).length === 3, `恢复主题后应回 3 视图`);
+      t.log(`#t202c 步骤5:主题切换重锚正确(主题最大差 ${themeDiff}、暗纸偏离 ${paperDiff}、亮色已恢复)`);
+
+      // 6) 选区叠加:跨段 setSelection 出非空 rects;clearSelection 回 null(批注与选区共存不互扰)。
+      const selOk = await t.page.evaluate(() => window.__READER__.setSelection({ chapterIndex: 0, paragraphIndex: 0, offset: 2 }, { chapterIndex: 0, paragraphIndex: 1, offset: 12 }));
+      assert(selOk === true, `setSelection 应返回 true(实际 ${selOk})`);
+      let stSel = await readerState(t);
+      assert(stSel.selection && stSel.selection.rects.length > 0, `选区 rects 应非空(实际 ${JSON.stringify(stSel.selection && stSel.selection.rects.length)})`);
+      await t.page.evaluate(() => window.__READER__.clearSelection());
+      await t.page.waitForTimeout(100);
+      stSel = await readerState(t);
+      assert(stSel.selection === null, `clearSelection 后 selection 应为 null`);
+      t.log('#t202c 步骤6:选区叠加与清除正常(与批注共存)');
+
+      // 7) 像素恢复:整个序列(滚动/重排/主题)后,清空批注应回到步骤2的干净像素(无残留)。
+      const frameC = (await readerState(t)).frameCount;
+      await setAnns([]);
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, frameC, { timeout: 5000 });
+      await t.page.waitForTimeout(100);
+      assert((await getRects()).length === 0, `最终清空后 annotationRects 应为空`);
+      let residue = 0;
+      for (let i = 0; i < notePts.length; i++) {
+        const cur = await samplePixel(notePts[i][0], notePts[i][1]);
+        assert(cur && afterNote[i], `像素恢复采样不应为空`);
+        residue = Math.max(residue, maxChannelDiff(cur, afterNote[i]));
+      }
+      assert(residue <= 1, `整个序列后干净像素应恢复至步骤2数值(最大差 ${residue} ≤ 1,无残留)`);
+      t.log(`#t202c 步骤7:像素恢复与步骤2干净值一致(最大差 ${residue})`);
+
+      // 8) 截图(批注态)与干净收尾。
+      await setAnns(annotations);
+      await t.page.waitForTimeout(150);
+      await t.shot('reader-annotations-gpu');
+      await setAnns([]);
+      await t.page.waitForTimeout(100);
+      t.log('#t202c reader-annotations-gpu 全步骤通过(8 断言组,未改旧用例/旧断言/旧基线)');
+    },
   },];
 
 // ---------- 单浏览器执行 ----------

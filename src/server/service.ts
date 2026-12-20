@@ -307,6 +307,66 @@ function stringArg(args: Args, name: string): string {
   return value.trim()
 }
 
+/** #t202c 批注单段区间：段落序号 + 段内字符区间（start 含、end 不含）。 */
+interface NoteRange {
+  paragraphIndex: number
+  start: number
+  end: number
+}
+
+/**
+ * #t202c 规范化单段区间：paragraphIndex/start/end 必须是有限数值，截断为非负整数；
+ * end<=start（截断后）视为非法丢弃。返回 null 表示非法。
+ */
+function normalizeNoteRange(raw: unknown): NoteRange | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const p = Number(r.paragraphIndex)
+  const s = Number(r.start)
+  const e = Number(r.end)
+  if (!Number.isFinite(p) || !Number.isFinite(s) || !Number.isFinite(e)) return null
+  const paragraphIndex = Math.max(0, Math.trunc(p))
+  const start = Math.max(0, Math.trunc(s))
+  const end = Math.max(0, Math.trunc(e))
+  if (end <= start) return null
+  return { paragraphIndex, start, end }
+}
+
+/**
+ * #t202c 规范化多段 ranges 数组：逐项丢弃非法段，相同区间（段号+起止）去重保序，
+ * 最多保留 64 段；非数组返回空数组。
+ */
+function normalizeNoteRanges(raw: unknown): NoteRange[] {
+  if (!Array.isArray(raw)) return []
+  const out: NoteRange[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    const r = normalizeNoteRange(item)
+    if (!r) continue
+    const key = `${r.paragraphIndex}:${r.start}-${r.end}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(r)
+    if (out.length >= 64) break
+  }
+  return out
+}
+
+/**
+ * #t202c 读出规范化：记录已有合法 ranges 时原样返回；旧记录无 ranges 时按顶层
+ * anchor 字段合成 ranges:[单段]（顶层区间有效才合成）；都不成立原样返回（旧记录仍可读）。
+ * 只做视图层合成，不改动库内记录。
+ */
+function withNoteRanges(record: Record<string, unknown>): Record<string, unknown> {
+  const anchor = record.anchor
+  if (!anchor || typeof anchor !== 'object') return record
+  const a = anchor as Record<string, unknown>
+  if (Array.isArray(a.ranges) && a.ranges.length > 0) return record
+  const single = normalizeNoteRange(a)
+  if (!single) return record
+  return { ...record, anchor: { ...a, ranges: [single] } }
+}
+
 /** 订阅文章 id 按链接稳定生成；没有链接时退到标题+日期+序号。 */
 function rssArticleId(sourceId: string, link: string, title: string, date: string, index: number): string {
   const seed = link || `${title}|${date}|${index}`
@@ -3520,7 +3580,8 @@ export class ReaderService extends TypertRemoteService {
     const notes: Array<Record<string, unknown>> = []
     for (const [, value] of this.requireDb().notes.entries()) {
       const record = value as Record<string, unknown>
-      if (record.bookId === bookId) notes.push(record)
+      // #t202c 读出规范化：旧记录无 ranges 时按顶层 anchor 字段合成单段 ranges（不改动库内记录）。
+      if (record.bookId === bookId) notes.push(withNoteRanges(record))
     }
     notes.sort((a, b) => {
       const chapter = Number(a.chapterIndex ?? 0) - Number(b.chapterIndex ?? 0)
@@ -3542,7 +3603,9 @@ export class ReaderService extends TypertRemoteService {
     for (const [id, value] of this.requireDb().books.entries()) books.set(id, value as Record<string, unknown>)
     const notes: Array<Record<string, unknown>> = []
     for (const [, value] of this.requireDb().notes.entries()) {
-      const record = { ...(value as Record<string, unknown>) }
+      // #t202c 读出规范化：旧记录无 ranges 时按顶层 anchor 字段合成单段 ranges；
+      // withNoteRanges 可能原样返回库内记录，写 bookName 前先复制，避免改到库。
+      const record = { ...withNoteRanges(value as Record<string, unknown>) }
       record.bookName = String(books.get(String(record.bookId ?? ''))?.name ?? '未知书籍')
       notes.push(record)
     }
@@ -3559,24 +3622,58 @@ export class ReaderService extends TypertRemoteService {
     const content = typeof args?.content === 'string' ? args.content : ''
     // 范围批注（#212）：段落序号 + 段内字符区间；有锚点时按锚点去重，
     // 同一页不同段落、同一段不同区间都能各自留一条。
+    // #t202c 多段批注：anchor.ranges 支持跨段（段号 + 段内字符区间，start 含 end 不含）。
+    // 规范化：非负整数、end<=start 丢弃、相同区间去重保序、最多 64 段；有效 ranges 非空时
+    // 取首段镜像到顶层字段（旧调用方继续读顶层）；ranges 缺失/全部无效时回退旧单段锚点
+    // （顶层字段语义逐字不变，单段有效才生成 ranges 镜像）；都不成立则 anchor=null（旧语义）。
     const anchorArg = args?.anchor as Record<string, unknown> | undefined
-    const anchor =
-      anchorArg && typeof anchorArg === 'object' && Number.isFinite(Number(anchorArg.paragraphIndex))
-        ? {
-            chapterIndex: Math.max(0, Math.trunc(Number(anchorArg.chapterIndex ?? chapterIndex) || 0)),
-            paragraphIndex: Math.max(0, Math.trunc(Number(anchorArg.paragraphIndex) || 0)),
-            start: Math.max(0, Math.trunc(Number(anchorArg.start) || 0)),
-            end: Math.max(0, Math.trunc(Number(anchorArg.end) || 0)),
-          }
-        : null
-    const id = createHash('sha1')
-      .update(
-        anchor
-          ? `${bookId}|c${chapterIndex}|p${anchor.paragraphIndex}|${anchor.start}-${anchor.end}|${type}`
-          : `${bookId}|${chapterIndex}|${page}|${type}|${quote}`,
-      )
-      .digest('hex')
-      .slice(0, 24)
+    let anchor: {
+      chapterIndex: number
+      paragraphIndex: number
+      start: number
+      end: number
+      ranges?: NoteRange[]
+    } | null = null
+    if (anchorArg && typeof anchorArg === 'object') {
+      const chapter = Math.max(0, Math.trunc(Number(anchorArg.chapterIndex ?? chapterIndex) || 0))
+      const ranges = normalizeNoteRanges(anchorArg.ranges)
+      if (ranges.length > 0) {
+        const first = ranges[0]
+        anchor = {
+          chapterIndex: chapter,
+          paragraphIndex: first.paragraphIndex,
+          start: first.start,
+          end: first.end,
+          ranges,
+        }
+      } else if (Number.isFinite(Number(anchorArg.paragraphIndex))) {
+        // 旧单段回退：字段计算与旧实现逐字一致（保证旧调用去重结果不变）。
+        const paragraphIndex = Math.max(0, Math.trunc(Number(anchorArg.paragraphIndex) || 0))
+        const start = Math.max(0, Math.trunc(Number(anchorArg.start) || 0))
+        const end = Math.max(0, Math.trunc(Number(anchorArg.end) || 0))
+        const single: NoteRange | null = end > start ? { paragraphIndex, start, end } : null
+        anchor = {
+          chapterIndex: chapter,
+          paragraphIndex,
+          start,
+          end,
+          ...(single ? { ranges: [single] } : {}),
+        }
+      }
+    }
+    // 去重 id：单段（仅一个 range，或旧调用只带顶层单段）与旧公式逐字一致；
+    // 多段（≥2 个 range）把全部区间拼进哈希——同一输入去重，任一段不同即不同记录。
+    let idSource: string
+    if (anchor && anchor.ranges && anchor.ranges.length >= 2) {
+      idSource = `${bookId}|c${chapterIndex}|r${anchor.ranges
+        .map((r) => `${r.paragraphIndex}:${r.start}-${r.end}`)
+        .join(',')}|${type}`
+    } else if (anchor) {
+      idSource = `${bookId}|c${chapterIndex}|p${anchor.paragraphIndex}|${anchor.start}-${anchor.end}|${type}`
+    } else {
+      idSource = `${bookId}|${chapterIndex}|${page}|${type}|${quote}`
+    }
+    const id = createHash('sha1').update(idSource).digest('hex').slice(0, 24)
     const existing = this.requireDb().notes.get(id) as Record<string, unknown> | undefined
     const record = {
       id,
