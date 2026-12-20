@@ -4859,8 +4859,12 @@ const CASES = [
       });
       await waitSettled();
       t.log('#201b3b 失败后正常上传可恢复 OK');
-      // 步骤 7:取消 — 点击上传后对临时 input 派发 cancel 事件 → 无 upload 调用、状态不变、fontUploading=false、input 移除。
+      // 步骤 7:取消 — 先武装 uploadFont 失败注入,再点击上传并对临时 input 派发 cancel 事件
+      // → 注入未被消费(取消未误调 uploadFont)、状态不变、fontUploading=false、input 移除。
       const beforeCancel = await st();
+      // 取消前武装 failNext:若实现误把 cancel 当作返回文件,uploadFont 会被调用并消费注入,
+      // fontStatus 被失败分支改写为「字体上传失败:…」→ 下方断言失败(锁死取消无上传,防假绿)。
+      await t.page.evaluate(() => window.__SHELL__.setSettingsFailNext('uploadFont'));
       const chooserPromise = t.page.waitForEvent('filechooser', { timeout: 10000 });
       await shellClickNode(t, 'settings-font-upload');
       await chooserPromise;
@@ -4877,6 +4881,11 @@ const CASES = [
       assert(stCancel.settings.fontId === beforeCancel.settings.fontId, '取消后 fontId 应不变');
       assert(JSON.stringify(stCancel.settings.fonts) === JSON.stringify(beforeCancel.settings.fonts), '取消后 fonts 应不变');
       assert(stCancel.settings.fontStatus === beforeCancel.settings.fontStatus, '取消后提示应不变');
+      // failNext 已武装:若取消误调 uploadFont,注入失败会把提示改写为「字体上传失败:…」,此断言即红。
+      assert(
+        typeof stCancel.settings.fontStatus === 'string' && !stCancel.settings.fontStatus.startsWith('字体上传失败'),
+        `取消后提示不应被失败分支改写(取消未误调 uploadFont,实际 ${stCancel.settings.fontStatus})`,
+      );
       assert(
         stCancel.reader.font.customId === beforeCancel.reader.font.customId &&
           stCancel.reader.font.customFamily === beforeCancel.reader.font.customFamily &&
@@ -4885,7 +4894,7 @@ const CASES = [
       );
       const inputsAfterCancel = await t.page.evaluate(() => document.querySelectorAll('input[type=file]').length);
       assert(inputsAfterCancel === 0, `取消后临时 input 应已移除(实际 ${inputsAfterCancel})`);
-      t.log('#201b3b 取消(无 upload 调用+状态不变+input 移除)OK');
+      t.log('#201b3b 取消(failNext 未消费+状态不变+无 upload 调用+input 移除)OK');
     },
   },
 ];
