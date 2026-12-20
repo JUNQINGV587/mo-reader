@@ -7802,6 +7802,699 @@ const CASES = [
       await t.page.waitForTimeout(100);
       t.log('#t202c reader-annotations-gpu 全步骤通过(8 断言组,未改旧用例/旧断言/旧基线)');
     },
+  },
+  // ---------- #t202d 划线/笔记:动作条 4 按钮、划线落盘、笔记编辑器、重载持久化、跨章禁用 ----------
+  // 覆盖:listNotes 初始加载、划线 saveNote 参数严格校验与在飞保护、幂等去重、重载持久化、
+  //      笔记编辑器(GPU 模态 + NativeInputLayer textarea)、输入保存、取消/Escape、失败重试、
+  //      跨章选区禁用划线/笔记(复制仍可用)、无 notesBridge 回退 2 按钮。
+  // firefox 无 WebGL2 → shellNoWebgl2Guard 早退(不产截图);chromium/webkit 全流程 + 1 张新截图。
+  {
+    name: 'reader-note-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      const BOOK = 'e2e-book';
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 12; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1)];
+      const chapters = [
+        { index: 0, title: '第一章 划线之上', text: P[0].join('\n') },
+        { index: 1, title: '第二章 动作之间', text: P[1].join('\n') },
+      ];
+      const openOpts = (withBridge) => ({
+        order: [0, 1],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 2,
+        tapZones: [-1, -1, -1, -1, -1, -1, -1, -1, -1],
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        ...(withBridge ? { notesBridge: { bookId: BOOK } } : {}),
+      });
+      await shellOpen(t, openOpts(true));
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+
+      /** 选区文本口径(与 reader-selection-bar-gpu 相同):两段以 \n 连接。 */
+      const selText = (ci, p0, o0, p1, o1) =>
+        p0 === p1 ? P[ci][p0].slice(o0, o1) : `${P[ci][p0].slice(o0)}\n${P[ci][p1].slice(0, o1)}`;
+      /** 真实拖选(同 bar-gpu):两点按下→12 步移动→释放,等动作条出现。 */
+      const dragSel = async (ptA, ptB) => {
+        const rectA = await t.page.evaluate((p) => window.__SHELL__.readerSelectionPoint(p), ptA);
+        const rectB = await t.page.evaluate((p) => window.__SHELL__.readerSelectionPoint(p), ptB);
+        assert(rectA && rectB, '选区点应已排版(返回非 null)');
+        await t.page.mouse.move(rectA.x + rectA.w / 2, rectA.y + rectA.h / 2);
+        await t.page.mouse.down();
+        await t.page.mouse.move(rectB.x + rectB.w / 2, rectB.y + rectB.h / 2, { steps: 12 });
+        await t.page.waitForTimeout(16 * 12);
+        await t.page.mouse.up();
+        await t.page.waitForFunction(
+          () => window.__SHELL__.state().selectionBar !== null,
+          null,
+          { timeout: 5000, polling: 100 },
+        );
+      };
+      /** 批注视图(seam annotationRects),可按 kind 过滤。 */
+      const anns = async (kind) => {
+        const all = await t.page.evaluate(() => window.__SHELL__.annotationRects());
+        return kind ? all.filter((a) => a.kind === kind) : all;
+      };
+      const saveCalls = async () =>
+        (await t.page.evaluate(() => window.__SHELL__.notesCalls())).filter((c) => c.method === 'saveNote');
+      const lastSaveCall = async () => {
+        const sc = await saveCalls();
+        return sc[sc.length - 1];
+      };
+      const waitForNotes = async (pred, timeout = 5000) =>
+        t.page.waitForFunction(pred, null, { timeout, polling: 50 });
+      /** Tab 到目标按钮:按 Tab 后等 focusId 变化(帧驱动状态)。 */
+      const tabTo = async (wantId) => {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForFunction(
+          (id) => {
+            const bar = window.__SHELL__.state().selectionBar;
+            return !!bar && bar.buttons.some((b) => b.id === id && b.focused);
+          },
+          wantId,
+          { timeout: 3000, polling: 50 },
+        );
+      };
+
+      // 1) 初始加载:listNotes 恰 1 次(params {bookId}),status=ready,noteCount=0,无批注视图。
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.status === 'ready');
+      let st = await shellState(t);
+      assert(
+        st.notes && st.notes.status === 'ready' && st.notes.error === null,
+        `notes 应 ready(实际 ${JSON.stringify(st.notes)})`,
+      );
+      assert(st.notes.noteCount === 0, `初始 noteCount 应为 0(实际 ${st.notes.noteCount})`);
+      let calls = await t.page.evaluate(() => window.__SHELL__.notesCalls());
+      assert(
+        calls.length === 1 && calls[0].method === 'listNotes' && calls[0].ok === true,
+        `listNotes 应恰调用 1 次(实际 ${JSON.stringify(calls)})`,
+      );
+      assert(
+        calls[0].params.bookId === BOOK,
+        `listNotes 参数应为 {bookId}(实际 ${JSON.stringify(calls[0].params)})`,
+      );
+      assert((await anns()).length === 0, '初始批注视图应为空');
+
+      // 1b) 拖选单章跨段 → 动作条恰 4 按钮(copy/underline/note/close),语义同步,≥44,互不重叠;Tab 循环到达。
+      const ptA = { chapterIndex: 0, paragraphIndex: 0, offset: 8 };
+      const ptB = { chapterIndex: 0, paragraphIndex: 1, offset: 8 };
+      const textA = selText(0, 0, 8, 1, 8);
+      await dragSel(ptA, ptB);
+      st = await shellState(t);
+      const bar = st.selectionBar;
+      assert(bar, '动作条应非 null');
+      assert(bar.buttons.length === 4, `应恰 4 按钮(实际 ${bar.buttons.length})`);
+      const wantIds = ['selection-copy', 'selection-underline', 'selection-note', 'selection-close'];
+      const wantNames = ['复制', '划线', '笔记', '取消'];
+      for (let i = 0; i < 4; i++) {
+        const b = bar.buttons[i];
+        assert(b.id === wantIds[i], `按钮顺序位 ${i} 应为 ${wantIds[i]}(实际 ${b.id})`);
+        assert(b.name === wantNames[i], `按钮 ${wantIds[i]} 名称应为 ${wantNames[i]}`);
+        assert(
+          b.bounds.height >= 44 && b.bounds.width >= 44,
+          `${wantIds[i]} 应 ≥44(实际 ${JSON.stringify(b.bounds)})`,
+        );
+        assert(
+          b.focused === false && b.disabled === false && b.busy === false,
+          `${wantIds[i]} 初始状态应全 false(实际 ${JSON.stringify(b)})`,
+        );
+      }
+      for (let i = 0; i < 4; i++) {
+        for (let j = i + 1; j < 4; j++) {
+          const r1 = bar.buttons[i].bounds;
+          const r2 = bar.buttons[j].bounds;
+          const ov =
+            r1.x < r2.x + r2.width &&
+            r1.x + r1.width > r2.x &&
+            r1.y < r2.y + r2.height &&
+            r1.y + r1.height > r2.y;
+          assert(!ov, `${wantIds[i]} 与 ${wantIds[j]} 不应重叠`);
+        }
+      }
+      await shellWaitNode(t, 'selection-underline');
+      const sd = await shellSemantic(t);
+      const btnNodes = sd.container.nodes.filter((n) => n.id.startsWith('selection-') && n.role === 'button');
+      assert(btnNodes.length === 4, `语义 DOM 应恰 4 按钮节点(实际 ${btnNodes.length})`);
+      for (const b of bar.buttons) {
+        const n = btnNodes.find((x) => x.id === b.id);
+        assert(n, `语义节点 ${b.id} 应存在`);
+        assert(n.name === b.name, `${b.id} 语义 name 应为 ${b.name}(实际 ${n.name})`);
+        assert(Math.abs(n.height - b.bounds.height) < 2 && n.height >= 44, `${b.id} 语义高度应 ≥44 且与 view 一致`);
+      }
+      await tabTo('selection-copy');
+      await tabTo('selection-underline');
+      await tabTo('selection-note');
+      await tabTo('selection-close');
+      await tabTo('selection-copy');
+      t.log('1) 初始 listNotes/4 按钮顺序/语义/≥44/不重叠 + Tab 循环 OK');
+
+      // 2) 划线:注入 250ms 延迟 → 点划线 → 在飞 saving/savingKind=underline、按钮 disabled/busy(view+语义);
+      //    在飞重复点击忽略;落地 → notice=已划线、noteCount=1、underline 批注视图、选区与动作条保留;参数严格校验;同选区重复 → 幂等不增。
+      await t.page.evaluate(() => window.__SHELL__.setNotesDelayNext('saveNote', 250));
+      await shellClickNode(t, 'selection-underline');
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__SHELL__.state();
+          return s.notes && s.notes.saving === true && s.notes.savingKind === 'underline';
+        },
+        null,
+        { timeout: 2000, polling: 30 },
+      );
+      st = await shellState(t);
+      const ulBtn = st.selectionBar.buttons.find((b) => b.id === 'selection-underline');
+      assert(
+        ulBtn.disabled === true && ulBtn.busy === true,
+        `在飞划线按钮应 disabled/busy(实际 ${JSON.stringify(ulBtn)})`,
+      );
+      assert(
+        st.notes.saving === true && st.notes.savingKind === 'underline',
+        `在飞 notes.saving/savingKind 应成立(实际 ${JSON.stringify(st.notes)})`,
+      );
+      // 语义随帧重建:轮询 DOM aria 属性到位再断言。
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__SHELL__.semanticDom();
+          const n = s.container.nodes.find((x) => x.id === 'selection-underline');
+          return !!n && n.disabled === 'true' && n.busy === 'true';
+        },
+        null,
+        { timeout: 3000, polling: 50 },
+      );
+      const sdBusy = await shellSemantic(t);
+      const ulNode = sdBusy.container.nodes.find((n) => n.id === 'selection-underline');
+      assert(
+        ulNode && ulNode.disabled === 'true' && ulNode.busy === 'true',
+        `在飞划线语义应 aria-disabled/aria-busy=true(实际 ${JSON.stringify(ulNode)})`,
+      );
+      // 在飞重复点击忽略(不产生第二次 saveNote)。
+      await shellClickNode(t, 'selection-underline');
+      await waitForNotes(() => window.__SHELL__.state().selectionBar && window.__SHELL__.state().selectionBar.notice === '已划线');
+      st = await shellState(t);
+      assert(st.notes.saving === false && st.notes.savingKind === null, `保存落地后 saving 应复位(实际 ${JSON.stringify(st.notes)})`);
+      assert(st.notes.noteCount === 1, `划线后 noteCount 应为 1(实际 ${st.notes.noteCount})`);
+      assert(st.selectionBar.notice === '已划线', `成功 notice 应为 已划线(实际 ${st.selectionBar.notice})`);
+      assert(st.reader.selection !== null && st.reader.selection.text === textA, '划线后选区应保留');
+      assert(st.selectionBar !== null && st.selectionBar.buttons.length === 4, '划线后动作条应保留(4 按钮)');
+      const ulAnns = await anns('underline');
+      assert(ulAnns.length >= 1, '应出现 underline 批注视图');
+      for (const a of ulAnns) assert(a.rects.length > 0, 'underline 批注矩形应非空');
+      // saveNote 参数严格校验。
+      let call = await lastSaveCall();
+      assert(call.params.type === 'underline', `type 应为 underline(实际 ${call.params.type})`);
+      assert(call.params.bookId === BOOK, `bookId 应为 ${BOOK}(实际 ${call.params.bookId})`);
+      assert(
+        call.params.quote === textA.trim().slice(0, 500),
+        `quote 应为选区文本 trim 前 500 字(实际 ${JSON.stringify(call.params.quote)})`,
+      );
+      assert(call.params.content === '', `划线 content 应为空串(实际 ${JSON.stringify(call.params.content)})`);
+      assert(call.params.chapterIndex === 0, `chapterIndex 应为 0(实际 ${call.params.chapterIndex})`);
+      assert(typeof call.params.chapterTitle === 'string', `chapterTitle 应为字符串(实际 ${JSON.stringify(call.params.chapterTitle)})`);
+      assert(call.params.chapterUrl === '', `chapterUrl 应为空串(实际 ${JSON.stringify(call.params.chapterUrl)})`);
+      assert(call.params.page === 0, `page 应为 0(实际 ${call.params.page})`);
+      const selRangesA = st.reader.selection.ranges.map((r) => ({
+        paragraphIndex: r.paragraphIndex,
+        start: r.start,
+        end: r.end,
+      }));
+      assert(
+        deepEqual(call.params.anchor.ranges, selRangesA),
+        `anchor.ranges 应恰为选区 ranges 顺序映射(实际 ${JSON.stringify(call.params.anchor.ranges)} vs ${JSON.stringify(selRangesA)})`,
+      );
+      for (const r of call.params.anchor.ranges) {
+        assert(!('chapterIndex' in r), `anchor.ranges 项不应带 chapterIndex(实际 ${JSON.stringify(r)})`);
+      }
+      const firstA = st.reader.selection.ranges[0];
+      assert(
+        call.params.anchor.paragraphIndex === firstA.paragraphIndex &&
+          call.params.anchor.start === firstA.start &&
+          call.params.anchor.end === firstA.end,
+        `anchor 顶层应镜像首段(实际 ${JSON.stringify(call.params.anchor)})`,
+      );
+      // 幂等:同选区再点划线 → saveNote 再调 1 次,noteCount 仍 1(同锚点同类型沿用 id 替换)。
+      await shellClickNode(t, 'selection-underline');
+      await t.page.waitForFunction(
+        (n) => window.__SHELL__.notesCalls().filter((c) => c.method === 'saveNote').length === n,
+        2,
+        { timeout: 5000, polling: 50 },
+      );
+      st = await shellState(t);
+      assert(st.notes.noteCount === 1, `同选区重复划线 noteCount 应仍 1(实际 ${st.notes.noteCount})`);
+      assert((await anns('underline')).length >= 1, '幂等更新后 underline 批注仍在');
+      t.log('2) 划线参数校验/在飞保护/成功落盘/选区动作条保留/幂等 OK');
+
+      // 3) 重载持久化:reload 重开(同 fake localStorage)→ listNotes 恢复该划线,ready/noteCount=1/underline 批注视图;复制仍可用。
+      await t.page.reload({ waitUntil: 'domcontentloaded' });
+      await t.page.waitForFunction(
+        'window.__SHELL__ && typeof window.__SHELL__.open === "function"',
+        null,
+        { timeout: 15000 },
+      );
+      await shellOpen(t, openOpts(true));
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.status === 'ready');
+      await t.page.waitForFunction(
+        () => window.__SHELL__.annotationRects().some((a) => a.kind === 'underline'),
+        null,
+        { timeout: 5000, polling: 50 },
+      );
+      st = await shellState(t);
+      assert(st.notes.noteCount === 1, `重载后 noteCount 应为 1(实际 ${st.notes.noteCount})`);
+      calls = await t.page.evaluate(() => window.__SHELL__.notesCalls());
+      assert(calls.length === 1 && calls[0].method === 'listNotes', `重载后 listNotes 应恰 1 次(实际 ${calls.length})`);
+      assert((await anns('underline')).length >= 1, '重载后应有 underline 批注视图');
+      // 旧 copy 行为:拖选同区间 → 复制 → clipboard 恰 1 次且文本正确。
+      await dragSel(ptA, ptB);
+      await shellClickNode(t, 'selection-copy');
+      await waitForNotes(() => window.__SHELL__.state().selectionBar && window.__SHELL__.state().selectionBar.notice === '已复制');
+      const clips = await t.page.evaluate(() => window.__SHELL__.clipboardCalls());
+      assert(
+        clips.length === 1 && clips[0].text === textA,
+        `重载后复制应恰 1 次且文本正确(实际 ${JSON.stringify(clips)})`,
+      );
+      t.log('3) 重载持久化(listNotes 恢复/批注视图/复制正常)OK');
+
+      // 4) 笔记编辑器:选另一单章区间点笔记 → editorOpen/editorQuote;dialog/title/quote/cancel/save 语义;
+      //    原生 textarea(note-content)存在/aria-label/placeholder/activeElement/几何在面板内;背景点击·滚轮吞掉;动作条隐藏。
+      const ptC = { chapterIndex: 0, paragraphIndex: 2, offset: 4 };
+      const ptD = { chapterIndex: 0, paragraphIndex: 3, offset: 10 };
+      const textB = selText(0, 2, 4, 3, 10);
+      await dragSel(ptC, ptD);
+      await shellClickNode(t, 'selection-note');
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.editorOpen === true);
+      st = await shellState(t);
+      assert(
+        st.notes.editorQuote === textB.trim().slice(0, 500),
+        `editorQuote 应为选区文本 trim 前 500 字(实际 ${JSON.stringify(st.notes.editorQuote)})`,
+      );
+      assert(st.selectionBar === null, '编辑器打开期间动作条应隐藏');
+      await shellWaitNode(t, 'note-editor-save');
+      const sdEd = await shellSemantic(t);
+      const nodes = sdEd.container.nodes;
+      const dlg = nodes.find((n) => n.id === 'note-editor-dialog');
+      assert(dlg && dlg.role === 'dialog' && dlg.name === '笔记', `应有 dialog 语义(实际 ${JSON.stringify(dlg)})`);
+      const titleNode = nodes.find((n) => n.id === 'note-editor-title');
+      assert(titleNode && titleNode.role === 'heading' && titleNode.name === '笔记', '应有 title 语义(名称 笔记)');
+      const quoteNode = nodes.find((n) => n.id === 'note-editor-quote');
+      const qText = st.notes.editorQuote;
+      const qShown = qText.length > 56 ? `${qText.slice(0, 55)}…` : qText;
+      assert(
+        quoteNode && quoteNode.name === qShown,
+        `quote 语义 name 应一致(实际 ${JSON.stringify(quoteNode && quoteNode.name)} vs ${JSON.stringify(qShown)})`,
+      );
+      for (const [id, name] of [['note-editor-cancel', '取消'], ['note-editor-save', '保存']]) {
+        const n = nodes.find((x) => x.id === id);
+        assert(n && n.role === 'button' && n.name === name, `${id} 应为 role=button 名称 ${name}(实际 ${JSON.stringify(n)})`);
+        assert(n.height >= 44, `${id} 高度应 ≥44(实际 ${n.height})`);
+      }
+      // 原生 textarea:存在/aria-label/placeholder/activeElement/几何完整位于面板内(同坐标系)。
+      const ta = await nativeFieldDom(t, 'note-content');
+      assert(ta !== null, 'DOM 中应存在 [data-native-field="note-content"]');
+      assert(ta.tag === 'textarea', `note-content 应为 textarea(实际 ${ta.tag})`);
+      assert(ta.aria === '笔记内容', `aria-label 应为 笔记内容(实际 ${ta.aria})`);
+      const taPlaceholder = await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="note-content"]');
+        return el ? el.getAttribute('placeholder') : null;
+      });
+      assert(taPlaceholder === '写笔记', `placeholder 应为 写笔记(实际 ${taPlaceholder})`);
+      assert(ta.active === true, 'document.activeElement 应为 note-content textarea');
+      assert(
+        ta.rect.x >= dlg.left - 2 &&
+          ta.rect.y >= dlg.top - 2 &&
+          ta.rect.x + ta.rect.width <= dlg.left + dlg.width + 2 &&
+          ta.rect.y + ta.rect.height <= dlg.top + dlg.height + 2,
+        `textarea 几何应完整位于面板内(实际 ${JSON.stringify(ta.rect)} vs dialog ${JSON.stringify({ l: dlg.left, t: dlg.top, w: dlg.width, h: dlg.height })})`,
+      );
+      assert(ta.rect.height >= 40 && ta.rect.width >= 100, `textarea 应有实际输入区尺寸(实际 ${JSON.stringify(ta.rect)})`);
+      // 背景点击/滚轮吞掉:编辑器保持打开、选区不变、不开设置/更多。
+      await t.page.mouse.click(60, 700);
+      await t.page.waitForTimeout(150);
+      st = await shellState(t);
+      assert(st.notes.editorOpen === true, '背景点击后编辑器应保持打开');
+      assert(st.reader.selection !== null && st.reader.selection.text === textB, '背景点击不应改变选区');
+      assert(st.moreOpen === false, '编辑器期间 more 不应打开');
+      await t.page.mouse.wheel(0, 300);
+      await t.page.waitForTimeout(150);
+      st = await shellState(t);
+      assert(st.notes.editorOpen === true, '滚轮后编辑器应保持打开(模态吞掉)');
+      assert(st.reader.selection !== null && st.reader.selection.text === textB, '滚轮不应改变选区');
+      const evs = await shellEvents(t);
+      assert(!evs.some((e) => e.type === 'settings' || e.type === 'more-action'), '背景输入不应产生设置/更多事件');
+      t.log('4) 编辑器打开/语义/原生 textarea/模态吞背景 OK');
+
+      // 5) 输入与保存:真实输入(中文/标点/多行)→ 截图 → 保存(注入 250ms 延迟抓在飞)→
+      //    在飞 save/cancel aria-disabled、save aria-busy;落地 → editorOpen=false、noteCount=2、notice=笔记已保存、
+      //    原生字段消失、underline+note 两类批注、选区保留动作条恢复;参数 type=note/content=trim/quote/anchor 校验。
+      const NOTE_TEXT = '第一行笔记,含标点。\n第二行。';
+      await t.page.fill('[data-native-field="note-content"]', NOTE_TEXT);
+      await t.page.waitForTimeout(120);
+      const taVal = await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="note-content"]');
+        return el ? el.value : null;
+      });
+      assert(taVal === NOTE_TEXT, `textarea 值应为输入文本(实际 ${JSON.stringify(taVal)})`);
+      // 本用例唯一新截图:编辑器含引用/原生输入/按钮(文字清晰无重叠);firefox 已早退不产图。
+      await t.shot('reader-note-gpu');
+      await t.page.evaluate(() => window.__SHELL__.setNotesDelayNext('saveNote', 250));
+      await shellClickNode(t, 'note-editor-save');
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__SHELL__.state();
+          return s.notes && s.notes.saving === true && s.notes.savingKind === 'note';
+        },
+        null,
+        { timeout: 2000, polling: 30 },
+      );
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__SHELL__.semanticDom();
+          const save = s.container.nodes.find((x) => x.id === 'note-editor-save');
+          const cancel = s.container.nodes.find((x) => x.id === 'note-editor-cancel');
+          return (
+            !!save && save.disabled === 'true' && save.busy === 'true' && !!cancel && cancel.disabled === 'true'
+          );
+        },
+        null,
+        { timeout: 3000, polling: 50 },
+      );
+      const sdBusy2 = await shellSemantic(t);
+      const saveNode = sdBusy2.container.nodes.find((n) => n.id === 'note-editor-save');
+      const cancelNode = sdBusy2.container.nodes.find((n) => n.id === 'note-editor-cancel');
+      assert(
+        saveNode && saveNode.disabled === 'true' && saveNode.busy === 'true',
+        `在飞保存按钮应 aria-disabled/aria-busy=true(实际 ${JSON.stringify(saveNode)})`,
+      );
+      assert(
+        cancelNode && cancelNode.disabled === 'true',
+        `在飞取消按钮应 aria-disabled=true(实际 ${JSON.stringify(cancelNode)})`,
+      );
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.editorOpen === false);
+      st = await shellState(t);
+      assert(st.notes.noteCount === 2, `保存笔记后 noteCount 应为 2(实际 ${st.notes.noteCount})`);
+      assert(
+        st.selectionBar !== null && st.selectionBar.notice === '笔记已保存',
+        `保存成功 notice 应为 笔记已保存(实际 ${JSON.stringify(st.selectionBar && st.selectionBar.notice)})`,
+      );
+      assert(st.reader.selection !== null && st.reader.selection.text === textB, '保存后选区应保留');
+      assert(st.selectionBar.buttons.length === 4, '保存后动作条应恢复(4 按钮)');
+      const taGone = await t.page.evaluate(
+        () => document.querySelector('[data-native-field="note-content"]') === null,
+      );
+      assert(taGone === true, '保存成功后原生字段应从 DOM 消失');
+      const kinds = new Set((await anns()).map((a) => a.kind));
+      assert(
+        kinds.has('underline') && kinds.has('note'),
+        `批注应含 underline+note 两类(实际 ${JSON.stringify([...kinds])})`,
+      );
+      call = await lastSaveCall();
+      assert(call.params.type === 'note', `type 应为 note(实际 ${call.params.type})`);
+      assert(
+        call.params.content === NOTE_TEXT.trim(),
+        `content 应为 trim 后文本(实际 ${JSON.stringify(call.params.content)})`,
+      );
+      assert(
+        call.params.quote === textB.trim().slice(0, 500),
+        `quote 应与捕获选区一致(实际 ${JSON.stringify(call.params.quote)})`,
+      );
+      assert(
+        call.params.chapterIndex === 0 &&
+          typeof call.params.chapterTitle === 'string' &&
+          call.params.chapterUrl === '' &&
+          call.params.page === 0,
+        `chapter 字段应与划线同源口径(实际 ${JSON.stringify(call.params)})`,
+      );
+      const selRangesB = st.reader.selection.ranges.map((r) => ({
+        paragraphIndex: r.paragraphIndex,
+        start: r.start,
+        end: r.end,
+      }));
+      assert(
+        deepEqual(call.params.anchor.ranges, selRangesB),
+        `note anchor.ranges 应与选区一致(实际 ${JSON.stringify(call.params.anchor.ranges)})`,
+      );
+      t.log('5) 输入/截图/保存参数/在飞语义/成功落盘/双类批注 OK');
+
+      // 6) 取消路径:选新区间点笔记 → 输入草稿 → 点取消 → 无 saveNote、editorOpen=false、字段消失、
+      //    notice 不变、选区/动作条保持、无 note-editor-* 与 focused 残留;再开 → Escape(非组合)取消同上。
+      const ptE = { chapterIndex: 0, paragraphIndex: 5, offset: 2 };
+      const ptF = { chapterIndex: 0, paragraphIndex: 6, offset: 6 };
+      const textC = selText(0, 5, 2, 6, 6);
+      await dragSel(ptE, ptF);
+      const saveCountBefore = (await saveCalls()).length;
+      const noticeBefore = (await shellState(t)).selectionBar.notice;
+      await shellClickNode(t, 'selection-note');
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.editorOpen === true);
+      await t.page.fill('[data-native-field="note-content"]', '将要丢弃的草稿');
+      await t.page.waitForTimeout(100);
+      await shellClickNode(t, 'note-editor-cancel');
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.editorOpen === false);
+      st = await shellState(t);
+      assert(st.notes.editorOpen === false, '取消后 editorOpen 应为 false');
+      assert((await saveCalls()).length === saveCountBefore, '取消不应产生 saveNote 调用');
+      const taGone2 = await t.page.evaluate(
+        () => document.querySelector('[data-native-field="note-content"]') === null,
+      );
+      assert(taGone2 === true, '取消后原生字段应消失');
+      assert(
+        st.selectionBar !== null && st.selectionBar.notice === noticeBefore,
+        `取消后 notice 不应变化(实际 ${JSON.stringify(st.selectionBar && st.selectionBar.notice)} vs ${JSON.stringify(noticeBefore)})`,
+      );
+      assert(st.reader.selection !== null && st.reader.selection.text === textC, '取消后选区应保留');
+      const sdNoEd = await shellSemantic(t);
+      assert(
+        !sdNoEd.container.nodes.some((n) => n.id.startsWith('note-editor-')),
+        '取消后不应残留 note-editor-* 节点',
+      );
+      assert(
+        !sdNoEd.container.nodes.some((n) => n.focused === 'true'),
+        '取消后不应残留聚焦节点',
+      );
+      // 再开 → Escape 取消(焦点在 textarea,非组合期间):同断言。
+      await shellClickNode(t, 'selection-note');
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.editorOpen === true);
+      await t.page.keyboard.press('Escape');
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.editorOpen === false);
+      // 语义随帧重建:等 note-editor-* 节点从 DOM 消失再断言。
+      await t.page.waitForFunction(
+        () => !window.__SHELL__.semanticDom().container.nodes.some((n) => n.id.startsWith('note-editor-')),
+        null,
+        { timeout: 3000, polling: 50 },
+      );
+      assert((await saveCalls()).length === saveCountBefore, 'Escape 取消不应产生 saveNote 调用');
+      st = await shellState(t);
+      assert(st.reader.selection !== null && st.reader.selection.text === textC, 'Escape 取消后选区应保留');
+      const sdNoEd2 = await shellSemantic(t);
+      assert(
+        !sdNoEd2.container.nodes.some((n) => n.id.startsWith('note-editor-')),
+        'Escape 取消后不应残留 note-editor-* 节点',
+      );
+      t.log('6) 取消按钮/Escape 取消(无调用/无残留/选区动作条保持)OK');
+
+      // 7) 失败重试:failNext='saveNote' → 编辑器保存失败 → 状态条 alert/保存失败、编辑器保持打开、
+      //    textarea 草稿保留、按钮恢复、批注不增;再点保存 → 成功 noteCount=3、notice=笔记已保存。
+      //    划线失败 → notice=划线失败、选区动作条保留、批注不变;重试 → 成功 noteCount=4。
+      await t.page.evaluate(() => window.__SHELL__.setNotesFailNext('saveNote'));
+      const ptG = { chapterIndex: 0, paragraphIndex: 8, offset: 3 };
+      const ptH = { chapterIndex: 0, paragraphIndex: 9, offset: 7 };
+      const textD = selText(0, 8, 3, 9, 7);
+      await dragSel(ptG, ptH);
+      const annCountBefore = (await anns()).length;
+      await shellClickNode(t, 'selection-note');
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.editorOpen === true);
+      await t.page.fill('[data-native-field="note-content"]', '先失败后成功的笔记');
+      await t.page.waitForTimeout(100);
+      const saveCountF = (await saveCalls()).length;
+      await shellClickNode(t, 'note-editor-save');
+      await shellWaitNode(t, 'note-editor-status');
+      const sdFail = await shellSemantic(t);
+      const statusNode = sdFail.container.nodes.find((n) => n.id === 'note-editor-status');
+      assert(
+        statusNode && statusNode.role === 'alert' && statusNode.name === '保存失败',
+        `失败状态条应为 role=alert 名称 保存失败(实际 ${JSON.stringify(statusNode)})`,
+      );
+      st = await shellState(t);
+      assert(st.notes.editorOpen === true, '保存失败后编辑器应保持打开');
+      assert(st.notes.saving === false, '失败后 saving 应复位');
+      const taVal2 = await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="note-content"]');
+        return el ? el.value : null;
+      });
+      assert(taVal2 === '先失败后成功的笔记', `失败后 textarea 草稿应保留(实际 ${JSON.stringify(taVal2)})`);
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__SHELL__.semanticDom();
+          const save = s.container.nodes.find((x) => x.id === 'note-editor-save');
+          const cancel = s.container.nodes.find((x) => x.id === 'note-editor-cancel');
+          return !!save && save.disabled !== 'true' && !!cancel && cancel.disabled !== 'true';
+        },
+        null,
+        { timeout: 3000, polling: 50 },
+      );
+      const sdFail2 = await shellSemantic(t);
+      const saveN2 = sdFail2.container.nodes.find((n) => n.id === 'note-editor-save');
+      const cancelN2 = sdFail2.container.nodes.find((n) => n.id === 'note-editor-cancel');
+      assert(
+        saveN2 && saveN2.disabled !== 'true' && cancelN2 && cancelN2.disabled !== 'true',
+        `失败后保存/取消应恢复可用(实际 ${JSON.stringify([saveN2, cancelN2])})`,
+      );
+      assert((await saveCalls()).length === saveCountF + 1, '失败应恰产生 1 次 saveNote 调用');
+      assert((await anns()).length === annCountBefore, '失败不应新增批注');
+      // 再点保存 → 成功(failNext 已消费)。
+      await shellClickNode(t, 'note-editor-save');
+      await waitForNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.editorOpen === false);
+      st = await shellState(t);
+      assert(st.notes.noteCount === 3, `重试成功后 noteCount 应为 3(实际 ${st.notes.noteCount})`);
+      assert(
+        st.selectionBar !== null && st.selectionBar.notice === '笔记已保存',
+        `重试成功 notice 应为 笔记已保存(实际 ${JSON.stringify(st.selectionBar && st.selectionBar.notice)})`,
+      );
+      assert(st.reader.selection !== null && st.reader.selection.text === textD, '重试成功后选区应保留');
+      // 划线失败:failNext → 点划线 → notice=划线失败、saving 复位、选区动作条保留、批注不变;重试成功。
+      await t.page.evaluate(() => window.__SHELL__.setNotesFailNext('saveNote'));
+      const ptI = { chapterIndex: 0, paragraphIndex: 10, offset: 2 };
+      const ptJ = { chapterIndex: 0, paragraphIndex: 11, offset: 5 };
+      await dragSel(ptI, ptJ);
+      const annCountE = (await anns()).length;
+      await shellClickNode(t, 'selection-underline');
+      await waitForNotes(() => window.__SHELL__.state().selectionBar && window.__SHELL__.state().selectionBar.notice === '划线失败');
+      st = await shellState(t);
+      assert(st.notes.saving === false && st.notes.savingKind === null, `划线失败后 saving 应复位(实际 ${JSON.stringify(st.notes)})`);
+      assert(st.reader.selection !== null, '划线失败后选区应保留');
+      assert(st.selectionBar !== null, '划线失败后动作条应保留');
+      assert((await anns()).length === annCountE, '划线失败不应新增批注');
+      await shellClickNode(t, 'selection-underline');
+      await waitForNotes(() => window.__SHELL__.state().selectionBar && window.__SHELL__.state().selectionBar.notice === '已划线');
+      st = await shellState(t);
+      assert(st.notes.noteCount === 4, `划线重试成功后 noteCount 应为 4(实际 ${st.notes.noteCount})`);
+      // 注入清理(failNext/delayNext 均一次性,防御性清除,不影响后续断言)。
+      await t.page.evaluate(() => {
+        window.__SHELL__.setNotesFailNext(null);
+        window.__SHELL__.setNotesDelayNext(null, 0);
+      });
+      t.log('7) 笔记/划线失败重试(状态条/草稿保留/幂等恢复)OK');
+
+      // 8) 跨章禁用:测试缝构造跨章选区 → underline/note 禁用(view + 语义 aria-disabled)、Tab 跳过、点击无调用;
+      //    copy 仍可用;回到单章选区 → 按钮恢复。
+      const crossSv = {
+        anchor: { chapterIndex: 0, paragraphIndex: 0, offset: 0 },
+        focus: { chapterIndex: 1, paragraphIndex: 0, offset: 6 },
+        start: { chapterIndex: 0, paragraphIndex: 0, offset: 0 },
+        end: { chapterIndex: 1, paragraphIndex: 0, offset: 6 },
+        text: '跨章测试文本',
+        ranges: [
+          { chapterIndex: 0, paragraphIndex: 0, start: 0, end: 6 },
+          { chapterIndex: 1, paragraphIndex: 0, start: 0, end: 6 },
+        ],
+        rects: [{ x: 100, y: 100, w: 80, h: 20 }],
+      };
+      await t.page.evaluate((sv) => window.__SHELL__.setTestSelection(sv), crossSv);
+      await t.page.waitForFunction(
+        () => {
+          const bar = window.__SHELL__.state().selectionBar;
+          return !!bar && bar.buttons.length === 4;
+        },
+        null,
+        { timeout: 5000, polling: 50 },
+      );
+      st = await shellState(t);
+      const ub = st.selectionBar.buttons.find((b) => b.id === 'selection-underline');
+      const nb = st.selectionBar.buttons.find((b) => b.id === 'selection-note');
+      const cb = st.selectionBar.buttons.find((b) => b.id === 'selection-copy');
+      assert(ub.disabled === true, '跨章选区划线按钮应禁用');
+      assert(nb.disabled === true, '跨章选区笔记按钮应禁用');
+      assert(cb.disabled === false, '跨章选区复制按钮仍可用');
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__SHELL__.semanticDom();
+          const ub = s.container.nodes.find((x) => x.id === 'selection-underline');
+          const nb = s.container.nodes.find((x) => x.id === 'selection-note');
+          return !!ub && ub.disabled === 'true' && !!nb && nb.disabled === 'true';
+        },
+        null,
+        { timeout: 3000, polling: 50 },
+      );
+      await shellWaitNode(t, 'selection-note');
+      const sdCross = await shellSemantic(t);
+      const ubN = sdCross.container.nodes.find((n) => n.id === 'selection-underline');
+      const nbN = sdCross.container.nodes.find((n) => n.id === 'selection-note');
+      assert(ubN && ubN.disabled === 'true', `跨章划线语义应 aria-disabled=true(实际 ${JSON.stringify(ubN)})`);
+      assert(nbN && nbN.disabled === 'true', `跨章笔记语义应 aria-disabled=true(实际 ${JSON.stringify(nbN)})`);
+      // Tab 跳过禁用按钮:循环只落 copy/close。
+      const tabbed = [];
+      for (let i = 0; i < 3; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(150);
+        const s = await shellState(t);
+        const f = s.selectionBar.buttons.find((b) => b.focused);
+        tabbed.push(f ? f.id : null);
+      }
+      assert(
+        tabbed.every((id) => id === 'selection-copy' || id === 'selection-close'),
+        `Tab 应跳过禁用按钮(实际 ${JSON.stringify(tabbed)})`,
+      );
+      // 点击禁用按钮:无 saveNote、编辑器不打开。
+      const saveCountCross = (await saveCalls()).length;
+      await shellClickNode(t, 'selection-underline');
+      await shellClickNode(t, 'selection-note');
+      await t.page.waitForTimeout(200);
+      assert((await saveCalls()).length === saveCountCross, '点击禁用划线/笔记不应产生 saveNote');
+      st = await shellState(t);
+      assert(st.notes.editorOpen === false, '点击禁用笔记按钮不应打开编辑器');
+      // copy 仍可用:点复制 → clipboard 收到跨章选区文本。
+      await shellClickNode(t, 'selection-copy');
+      await waitForNotes(() => window.__SHELL__.state().selectionBar && window.__SHELL__.state().selectionBar.notice === '已复制');
+      const clipsCross = await t.page.evaluate(() => window.__SHELL__.clipboardCalls());
+      assert(
+        clipsCross.length >= 1 && clipsCross[clipsCross.length - 1].text === '跨章测试文本',
+        `跨章复制应可用(实际 ${JSON.stringify(clipsCross)})`,
+      );
+      // 回到单章选区 → 按钮恢复;清测试缝恢复真实选区。
+      const singleSv = { ...crossSv, ranges: [crossSv.ranges[0]], text: '单章测试文本' };
+      await t.page.evaluate((sv) => window.__SHELL__.setTestSelection(sv), singleSv);
+      await t.page.waitForFunction(
+        () => {
+          const bar = window.__SHELL__.state().selectionBar;
+          const b = bar && bar.buttons.find((x) => x.id === 'selection-underline');
+          return !!b && b.disabled === false;
+        },
+        null,
+        { timeout: 5000, polling: 50 },
+      );
+      await t.page.evaluate(() => window.__SHELL__.setTestSelection(null));
+      await t.page.waitForTimeout(150);
+      t.log('8) 跨章选区禁用(语义/Tab/点击无效/复制可用/恢复)OK');
+
+      // 9) 无 notesBridge 回退:重开壳(无桥)→ 拖选 → 动作条仍恰 2 按钮(复制/取消),notes=null,语义恰 2 按钮节点。
+      await shellOpen(t, openOpts(false));
+      await t.page.waitForFunction(
+        () => window.__SHELL__.state() !== null && window.__SHELL__.state().reader !== undefined,
+        null,
+        { timeout: 10000, polling: 100 },
+      );
+      await dragSel(ptA, ptB);
+      st = await shellState(t);
+      assert(st.notes === null, `无桥时 notes 视图应为 null(实际 ${JSON.stringify(st.notes)})`);
+      assert(st.selectionBar.buttons.length === 2, `无桥时动作条应恰 2 按钮(实际 ${st.selectionBar.buttons.length})`);
+      assert(
+        st.selectionBar.buttons[0].id === 'selection-copy' &&
+          st.selectionBar.buttons[1].id === 'selection-close',
+        `无桥时按钮应为 复制/取消(实际 ${JSON.stringify(st.selectionBar.buttons.map((b) => b.id))})`,
+      );
+      await shellWaitNode(t, 'selection-copy');
+      const sdNoBridge = await shellSemantic(t);
+      const nbNodes = sdNoBridge.container.nodes.filter((n) => n.id.startsWith('selection-') && n.role === 'button');
+      assert(nbNodes.length === 2, `无桥时语义 DOM 应恰 2 按钮节点(实际 ${nbNodes.length})`);
+      t.log('9) 无桥回退 2 按钮 + reader-note-gpu 全步骤通过(9 断言组,未改旧用例/旧断言/旧基线)');
+    },
   },];
 
 // ---------- 单浏览器执行 ----------

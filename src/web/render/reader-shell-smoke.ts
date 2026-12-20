@@ -8,7 +8,7 @@ import { SemanticDomLayer } from './semantic-dom'
 import { ReaderShell } from './reader-shell'
 import type { ReaderShellOptions } from './reader-shell'
 import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-session'
-import type { ReaderSettings } from './reader-scene'
+import type { ReaderSettings, ReaderSelectionView } from './reader-scene'
 import type { ReaderMoreState, ReaderMoreAction } from '../../core/reader/reader-more'
 import {
   BOOK_OVERRIDE_FIELDS,
@@ -46,6 +46,12 @@ export interface ShellOpenOptions {
     initialScope?: 'global' | 'book'
     /** #201b7 注入面板的假音色列表(音色按钮循环用;缺省 undefined → 壳层回落 [])。 */
     ttsVoices?: Array<{ voiceURI: string; name: string; lang: string }>
+  }
+  /** #t202d E2E:注入笔记桥(假存储 + nativeHost);不注入时壳层保持旧 2 按钮行为。 */
+  notesBridge?: {
+    bookId?: string
+    chapterUrl?: string
+    page?: number
   }
 }
 
@@ -161,6 +167,153 @@ function setClipboardFailNext(fail: boolean): void {
 /** #t202b 注入:下一次剪贴板写入延迟 ms 毫秒后返回;传 null 清除注入。 */
 function setClipboardDelayNext(ms: number | null): void {
   clipboardDelayNextMs = ms === null ? null : Number.isFinite(ms) ? Math.max(0, Math.floor(Number(ms))) : 0
+}
+
+// ---- #t202d 笔记假存储:镜像 listNotes/saveNote 契约(localStorage 持久化 + 调用记录 + 失败/延迟注入)。----
+const fakeNotesKey = (bookId: string): string => `mo-e2e-fake-notes-${bookId}`
+/** 一次假笔记调用的记录(调用顺序;params 为调用瞬间的实参)。 */
+export interface FakeNotesCall {
+  method: string
+  params: Record<string, unknown>
+  ok: boolean
+}
+const notesCallLog: FakeNotesCall[] = []
+/** #t202d 注入:下一次指定笔记方法失败一次(命中即清除)。 */
+let notesFailNextMethod: string | null = null
+/** #t202d 注入:下一次指定笔记方法延迟 ms 后返回(只作用一次,命中即清除)。 */
+let notesDelayNext: { method: string; ms: number } | null = null
+
+function fakeNotesCall<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    // 与假设置存储同款:延迟叠加、失败优先;调用记录成功失败都记。
+    let delayMs = 16
+    if (notesDelayNext !== null && notesDelayNext.method === method) {
+      delayMs += Math.max(0, notesDelayNext.ms)
+      notesDelayNext = null
+    }
+    setTimeout(() => {
+      if (notesFailNextMethod === method) {
+        notesFailNextMethod = null
+        notesCallLog.push({ method, params: { ...params }, ok: false })
+        reject(new Error('笔记操作失败（E2E 注入）'))
+        return
+      }
+      try {
+        const res = fakeNotesDispatch(method, params)
+        notesCallLog.push({ method, params: { ...params }, ok: true })
+        resolve(res as T)
+      } catch (err) {
+        notesCallLog.push({ method, params: { ...params }, ok: false })
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    }, delayMs)
+  })
+}
+
+/** 锚点键(同锚点同 type → 幂等更新):章|段:start-end|ranges 序列。 */
+function fakeNotesAnchorKey(anchor: unknown): string {
+  if (!anchor || typeof anchor !== 'object') return ''
+  const a = anchor as { chapterIndex?: unknown; paragraphIndex?: unknown; start?: unknown; end?: unknown; ranges?: unknown }
+  const ranges = Array.isArray(a.ranges) ? a.ranges : []
+  const rs = ranges.map((g) => {
+    const r = (g ?? {}) as { paragraphIndex?: unknown; start?: unknown; end?: unknown }
+    return `${r.paragraphIndex}:${r.start}-${r.end}`
+  })
+  return `${a.chapterIndex ?? ''}|${a.paragraphIndex ?? ''}:${a.start ?? ''}-${a.end ?? ''}|${rs.join(',')}`
+}
+
+/**
+ * saveNote 假:按 service 口径规范化(只取 paragraphIndex/start/end、镜像首段),
+ * 同锚点同 type 幂等更新(沿用原 id,壳层按 id 去重不重复计数),localStorage 持久化,返回 {note}。
+ */
+function fakeNotesSaveNote(params: Record<string, unknown>): unknown {
+  if (params.type !== 'underline' && params.type !== 'note') throw new Error('saveNote 需要 type')
+  const bookId = typeof params.bookId === 'string' && params.bookId.length > 0 ? params.bookId : 'default'
+  const src = fakeRead(fakeNotesKey(bookId))
+  const list: Array<Record<string, unknown>> = Array.isArray(src) ? (src as Array<Record<string, unknown>>) : []
+  const rawAnchor = (params.anchor ?? null) as Record<string, unknown> | null
+  const rawRanges = rawAnchor && Array.isArray(rawAnchor.ranges) ? (rawAnchor.ranges as Array<Record<string, unknown>>) : []
+  // ranges 规范化:只留 paragraphIndex/start/end(丢弃 chapterIndex 等多余字段),无效区间丢弃。
+  const ranges = rawRanges
+    .map((g) => ({ paragraphIndex: g.paragraphIndex, start: g.start, end: g.end }))
+    .filter(
+      (g) =>
+        Number.isInteger(g.paragraphIndex) &&
+        (g.paragraphIndex as number) >= 0 &&
+        Number.isFinite(g.start) &&
+        Number.isFinite(g.end) &&
+        (g.end as number) > (g.start as number),
+    )
+  const anchor = rawAnchor
+    ? {
+        chapterIndex: rawAnchor.chapterIndex,
+        paragraphIndex: rawAnchor.paragraphIndex,
+        start: rawAnchor.start,
+        end: rawAnchor.end,
+        ranges,
+      }
+    : null
+  const record: Record<string, unknown> = {
+    type: params.type,
+    chapterIndex: params.chapterIndex,
+    chapterTitle: typeof params.chapterTitle === 'string' ? params.chapterTitle : '',
+    chapterUrl: typeof params.chapterUrl === 'string' ? params.chapterUrl : '',
+    page: typeof params.page === 'number' ? params.page : 0,
+    quote: typeof params.quote === 'string' ? params.quote : '',
+    content: typeof params.content === 'string' ? params.content : '',
+    anchor,
+  }
+  const key = fakeNotesAnchorKey(anchor)
+  const idx = key === '' ? -1 : list.findIndex((r) => r.type === record.type && fakeNotesAnchorKey(r.anchor) === key)
+  if (idx >= 0) {
+    record.id = list[idx].id // 幂等更新:沿用原 id。
+    list[idx] = record
+  } else {
+    record.id = `note-fake-${list.length + 1}`
+    list.push(record)
+  }
+  fakeWrite(fakeNotesKey(bookId), list)
+  return { note: record }
+}
+
+function fakeNotesDispatch(method: string, params: Record<string, unknown>): unknown {
+  if (method === 'listNotes') {
+    const bookId = typeof params.bookId === 'string' && params.bookId.length > 0 ? params.bookId : 'default'
+    const src = fakeRead(fakeNotesKey(bookId))
+    return { notes: Array.isArray(src) ? src : [] }
+  }
+  if (method === 'saveNote') return fakeNotesSaveNote(params)
+  throw new Error(`未知笔记方法: ${method}`)
+}
+
+/** #t202d 返回笔记调用记录副本(调用顺序;params 为各次调用瞬间的实参)。 */
+function notesCalls(): FakeNotesCall[] {
+  return notesCallLog.map((c) => ({ ...c }))
+}
+
+/** #t202d 注入:让下一次指定笔记方法失败一次(传 null 清除)。 */
+function setNotesFailNext(method: string | null): void {
+  notesFailNextMethod = method
+}
+
+/** #t202d 注入:让下一次指定笔记方法延迟 ms 返回(只一次;传 null 清除)。 */
+function setNotesDelayNext(method: string | null, ms: number): void {
+  notesDelayNext = method === null ? null : { method, ms: Number.isFinite(ms) ? Number(ms) : 0 }
+}
+
+/** #t202d 测试缝:读笔记假存储(验 localStorage 持久化)。 */
+function notesStore(bookId: string): unknown {
+  return fakeRead(fakeNotesKey(bookId))
+}
+
+/** #t202d 测试缝:给壳层注入假选区视图(跨章选区禁用验证;传 null 恢复真实选区)。 */
+function setTestSelection(sv: ReaderSelectionView | null): void {
+  shell?.setTestSelection(sv)
+}
+
+/** #t202d 测试缝:场景当前可见区的批注矩形(underline/note 分类 + 几何)。 */
+function annotationRects(): unknown {
+  return shell ? shell.reader.annotationRects() : []
 }
 
 /** #t202b 返回段落内某 offset 处字符中心的视口坐标矩形(未排版/不在视口返回 null);供 E2E 真实拖选。 */
@@ -349,6 +502,10 @@ async function open(options: ShellOpenOptions): Promise<void> {
   clipboardCallLog.length = 0
   clipboardFailNext = false
   clipboardDelayNextMs = null
+  // #t202d 笔记调用记录/注入随 open 重置;假存储本体在 localStorage,reload/重开仍读得回。
+  notesCallLog.length = 0
+  notesFailNextMethod = null
+  notesDelayNext = null
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const loadDelayMs = Number.isFinite(options.loadDelayMs) ? (options.loadDelayMs as number) : 0
@@ -385,6 +542,16 @@ async function open(options: ShellOpenOptions): Promise<void> {
     onNightToggle: () => eventLog.push({ type: 'night' }),
     onMoreAction: (action) => eventLog.push({ type: 'more-action', action }),
     onTapAction: (code) => eventLog.push({ type: 'tap-action', code }),
+  }
+  // #t202d 笔记桥注入点(与设置桥同宿主 nativeHost)。
+  if (options.notesBridge) {
+    shellOptions.notesBridge = {
+      call: fakeNotesCall,
+      nativeHost: host,
+      bookId: options.notesBridge.bookId ?? 'e2e-book',
+      chapterUrl: options.notesBridge.chapterUrl,
+      page: options.notesBridge.page,
+    }
   }
   if (options.settingsBridge) {
     shellOptions.settingsBridge = {
@@ -579,6 +746,12 @@ const api = {
   clipboardCalls,
   setClipboardFailNext,
   setClipboardDelayNext,
+  notesCalls,
+  setNotesFailNext,
+  setNotesDelayNext,
+  notesStore,
+  setTestSelection,
+  annotationRects,
   flush,
   openMore,
   closeMore,

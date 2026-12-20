@@ -1742,6 +1742,35 @@
         "maxLongTaskMs": 127,
         "longTaskTotalMs": 127
       }
+    },
+    {
+      "name": "reader-note-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 10872,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 8978,
+        "frameCount": 492,
+        "avgFrameMs": 18.22,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 33.30000000000018,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 100,
+        "longTaskTotalMs": 312
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"
