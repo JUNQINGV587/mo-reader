@@ -53,6 +53,12 @@ export interface ShellOpenOptions {
     chapterUrl?: string
     page?: number
   }
+  /** #t202e E2E:注入书签桥(假存储 + 调用记录 + 失败/延迟注入);不注入时壳层保持旧 more 行为。 */
+  bookmarksBridge?: {
+    bookId?: string
+    chapterUrl?: string
+    page?: number
+  }
 }
 
 /** 壳层回调事件日志(供 E2E 断言按钮/条目动作确实转发)。 */
@@ -306,6 +312,174 @@ function notesStore(bookId: string): unknown {
   return fakeRead(fakeNotesKey(bookId))
 }
 
+// ---- #t202e 书签假存储:镜像 listBookmarks/saveBookmark/deleteBookmark 契约(localStorage 持久化 + 调用记录 + 失败/延迟注入)。----
+const fakeBookmarksKey = (bookId: string): string => `mo-e2e-fake-bookmarks-${bookId}`
+/** 一次假书签调用的记录(调用顺序;params 为调用瞬间的实参)。 */
+export interface FakeBookmarksCall {
+  method: string
+  params: Record<string, unknown>
+  ok: boolean
+}
+const bookmarksCallLog: FakeBookmarksCall[] = []
+/** #t202e 注入:让下一次指定书签方法失败一次(命中即清除)。 */
+let bookmarksFailNextMethod: string | null = null
+/** #t202e 注入:让下一次指定书签方法延迟 ms 后返回(只作用一次,命中即清除)。 */
+let bookmarksDelayNext: { method: string; ms: number } | null = null
+
+function fakeBookmarksCall<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    // 与假笔记存储同款:延迟叠加、失败优先;调用记录成功失败都记。
+    let delayMs = 16
+    if (bookmarksDelayNext !== null && bookmarksDelayNext.method === method) {
+      delayMs += Math.max(0, bookmarksDelayNext.ms)
+      bookmarksDelayNext = null
+    }
+    setTimeout(() => {
+      if (bookmarksFailNextMethod === method) {
+        bookmarksFailNextMethod = null
+        bookmarksCallLog.push({ method, params: { ...params }, ok: false })
+        reject(new Error('书签操作失败（E2E 注入）'))
+        return
+      }
+      try {
+        const res = fakeBookmarksDispatch(method, params)
+        bookmarksCallLog.push({ method, params: { ...params }, ok: true })
+        resolve(res as T)
+      } catch (err) {
+        bookmarksCallLog.push({ method, params: { ...params }, ok: false })
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    }, delayMs)
+  })
+}
+
+/** 书签幂等键(同锚点/同页同 type → 幂等更新沿用原 id):锚点键 章|段:偏移|type,无锚 页|type。 */
+function fakeBookmarksIdKey(rec: Record<string, unknown>): string {
+  const a = (rec.anchor ?? null) as Record<string, unknown> | null
+  const type = typeof rec.type === 'string' && rec.type.length > 0 ? rec.type : 'bookmark'
+  if (a && Number.isInteger(a.paragraphIndex)) {
+    return `anchor|${a.chapterIndex ?? 0}|${a.paragraphIndex}:${a.charOffset ?? 0}|${type}`
+  }
+  return `page|${Number.isFinite(rec.page) ? rec.page : 0}|${type}`
+}
+
+/**
+ * saveBookmark 假:按幂等键 upsert(同锚点沿用原 id),localStorage 持久化,返回 {bookmark}。
+ * 字段按 service 契约:id/chapterIndex/chapterTitle/chapterUrl/page/type/anchor/createdAt。
+ */
+function fakeBookmarksSave(params: Record<string, unknown>): unknown {
+  const bookId = typeof params.bookId === 'string' && params.bookId.length > 0 ? params.bookId : 'default'
+  const src = fakeRead(fakeBookmarksKey(bookId))
+  const list: Array<Record<string, unknown>> = Array.isArray(src) ? (src as Array<Record<string, unknown>>) : []
+  const rawAnchor = (params.anchor ?? null) as Record<string, unknown> | null
+  const anchor =
+    rawAnchor && Number.isInteger(rawAnchor.paragraphIndex)
+      ? {
+          chapterIndex: Number.isInteger(rawAnchor.chapterIndex) ? rawAnchor.chapterIndex : 0,
+          paragraphIndex: rawAnchor.paragraphIndex,
+          charOffset: Number.isFinite(rawAnchor.charOffset) ? rawAnchor.charOffset : 0,
+        }
+      : null
+  const record: Record<string, unknown> = {
+    chapterIndex: Number.isInteger(params.chapterIndex) ? params.chapterIndex : 0,
+    chapterTitle: typeof params.chapterTitle === 'string' ? params.chapterTitle : '',
+    chapterUrl: typeof params.chapterUrl === 'string' ? params.chapterUrl : '',
+    page: Number.isFinite(params.page) ? params.page : 0,
+    type: typeof params.type === 'string' && params.type.length > 0 ? params.type : 'bookmark',
+    anchor,
+    createdAt: new Date().toISOString(),
+  }
+  const key = fakeBookmarksIdKey({ ...params, anchor })
+  const idx = list.findIndex((r) => fakeBookmarksIdKey(r) === key)
+  if (idx >= 0) {
+    record.id = list[idx].id // 幂等更新:沿用原 id。
+    list[idx] = record
+  } else {
+    record.id = `bm-fake-${bookId}-${list.length + 1}`
+    list.push(record)
+  }
+  fakeWrite(fakeBookmarksKey(bookId), list)
+  return { bookmark: record }
+}
+
+/**
+ * deleteBookmark 假:按 id 删除(参数不带 bookId → 扫描全部书签假存储键)。
+ * 返回 {deleted:true};未找到也返回 {deleted:true}(幂等删除,与常见 service 口径一致)。
+ */
+function fakeBookmarksDelete(params: Record<string, unknown>): unknown {
+  const id = typeof params.id === 'string' ? params.id : ''
+  const explicitBookId = typeof params.bookId === 'string' && params.bookId.length > 0 ? params.bookId : null
+  const keys: string[] = []
+  if (explicitBookId !== null) keys.push(fakeBookmarksKey(explicitBookId))
+  else {
+    try {
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i)
+        if (k !== null && k.startsWith('mo-e2e-fake-bookmarks-')) keys.push(k)
+      }
+    } catch {
+      // 隐私模式等读不到存储:按未找到处理(幂等)。
+    }
+  }
+  for (const key of keys) {
+    const src = fakeRead(key)
+    if (!Array.isArray(src)) continue
+    const list = src as Array<Record<string, unknown>>
+    const next = list.filter((r) => r.id !== id)
+    if (next.length !== list.length) {
+      fakeWrite(key, next)
+      return { deleted: true }
+    }
+  }
+  return { deleted: true }
+}
+
+function fakeBookmarksDispatch(method: string, params: Record<string, unknown>): unknown {
+  if (method === 'listBookmarks') {
+    const bookId = typeof params.bookId === 'string' && params.bookId.length > 0 ? params.bookId : 'default'
+    const src = fakeRead(fakeBookmarksKey(bookId))
+    return { bookmarks: Array.isArray(src) ? src : [] }
+  }
+  if (method === 'saveBookmark') return fakeBookmarksSave(params)
+  if (method === 'deleteBookmark') return fakeBookmarksDelete(params)
+  throw new Error(`未知书签方法: ${method}`)
+}
+
+/** #t202e 返回书签调用记录副本(调用顺序;params 为各次调用瞬间的实参)。 */
+function bookmarksCalls(): FakeBookmarksCall[] {
+  return bookmarksCallLog.map((c) => ({ ...c }))
+}
+
+/** #t202e 注入:让下一次指定书签方法失败一次(传 null 清除)。 */
+function setBookmarksFailNext(method: string | null): void {
+  bookmarksFailNextMethod = method
+}
+
+/** #t202e 注入:让下一次指定书签方法延迟 ms 返回(只一次;传 null 清除)。 */
+function setBookmarksDelayNext(method: string | null, ms: number): void {
+  bookmarksDelayNext = method === null ? null : { method, ms: Number.isFinite(ms) ? Number(ms) : 0 }
+}
+
+/** #t202e 测试缝:读书签假存储(验 localStorage 持久化)。 */
+function bookmarksStore(bookId: string): unknown {
+  return fakeRead(fakeBookmarksKey(bookId))
+}
+
+/** #t202e 测试缝:预置书签假存储(E2E 摆 10+ 条用);缺 id 自动补,bm-seed-N。 */
+function seedBookmarks(bookId: string, records: Array<Record<string, unknown>>): void {
+  const list = records.map((r, i) => ({
+    id: typeof r.id === 'string' && r.id.length > 0 ? r.id : `bm-seed-${i + 1}`,
+    chapterIndex: Number.isFinite(r.chapterIndex) ? r.chapterIndex : 0,
+    chapterTitle: typeof r.chapterTitle === 'string' ? r.chapterTitle : '',
+    chapterUrl: typeof r.chapterUrl === 'string' ? r.chapterUrl : '',
+    page: Number.isFinite(r.page) ? r.page : 0,
+    type: typeof r.type === 'string' && r.type.length > 0 ? r.type : 'bookmark',
+    anchor: r.anchor ?? null,
+    createdAt: typeof r.createdAt === 'string' ? r.createdAt : '',
+  }))
+  fakeWrite(fakeBookmarksKey(bookId), list)
+}
+
 /** #t202d 测试缝:给壳层注入假选区视图(跨章选区禁用验证;传 null 恢复真实选区)。 */
 function setTestSelection(sv: ReaderSelectionView | null): void {
   shell?.setTestSelection(sv)
@@ -506,6 +680,10 @@ async function open(options: ShellOpenOptions): Promise<void> {
   notesCallLog.length = 0
   notesFailNextMethod = null
   notesDelayNext = null
+  // #t202e 书签调用记录随 open 重置;假存储本体在 localStorage,reload/重开仍读得回。
+  // 失败/延迟注入不在 open 重置:构造期首次 listBookmarks 就要吃到 open 前注入的延迟/失败
+  // (加载态/错误态断言用),由用例自行 setBookmarksFailNext(null)/setBookmarksDelayNext(null) 收尾。
+  bookmarksCallLog.length = 0
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const loadDelayMs = Number.isFinite(options.loadDelayMs) ? (options.loadDelayMs as number) : 0
@@ -551,6 +729,15 @@ async function open(options: ShellOpenOptions): Promise<void> {
       bookId: options.notesBridge.bookId ?? 'e2e-book',
       chapterUrl: options.notesBridge.chapterUrl,
       page: options.notesBridge.page,
+    }
+  }
+  // #t202e 书签桥注入点(假存储 + 调用记录;默认不注入,旧用例行为不变)。
+  if (options.bookmarksBridge) {
+    shellOptions.bookmarksBridge = {
+      call: fakeBookmarksCall,
+      bookId: options.bookmarksBridge.bookId ?? 'e2e-book',
+      chapterUrl: options.bookmarksBridge.chapterUrl,
+      page: options.bookmarksBridge.page,
     }
   }
   if (options.settingsBridge) {
@@ -750,6 +937,11 @@ const api = {
   setNotesFailNext,
   setNotesDelayNext,
   notesStore,
+  bookmarksCalls,
+  setBookmarksFailNext,
+  setBookmarksDelayNext,
+  bookmarksStore,
+  seedBookmarks,
   setTestSelection,
   annotationRects,
   flush,

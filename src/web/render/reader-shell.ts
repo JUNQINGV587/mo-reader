@@ -35,6 +35,29 @@ import { morePanelEntries } from '../../core/reader/reader-more'
 import type { ReaderMoreAction, ReaderMoreEntry, ReaderMoreState } from '../../core/reader/reader-more'
 import { ReaderSettingsPanel, themeToSceneTheme } from './reader-settings'
 import type { ReaderSettingsCall, ReaderSettingsScope, ReaderSettingsView } from './reader-settings'
+import {
+  BM_HEADER_H,
+  BM_MSG_H,
+  BM_NOTICE_H,
+  BM_PAD_X,
+  BM_PAD_Y,
+  BM_ROW_H,
+  bookmarkFromSaveResponse,
+  bookmarkMatchesCurrent,
+  bookmarkRowLabel,
+  computeBookmarksLayout,
+  parseBookmarksResponse,
+  sortBookmarkRecords,
+} from './reader-bookmarks'
+import type {
+  BookmarkRecord,
+  BookmarksLayout,
+  ReaderBookmarksBridge,
+  ReaderBookmarksView,
+} from './reader-bookmarks'
+
+/** #t202e 书签面板指针事件收窄(含 pointerId;touch* 不进面板指针路径)。 */
+type BookmarksPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | 'pointermove' | 'pointerup' }>
 
 // ---------- 布局常量(逻辑 CSS px) ----------
 
@@ -331,6 +354,13 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
    * 并映射 reader.setAnnotations);未注入时动作条保持 t202b 两按钮(copy/close)。
    */
   notesBridge?: ReaderNotesBridge
+  /**
+   * #t202e 书签桥:注入后 more 面板「加书签/取消书签」在壳层内切换
+   * (call('saveBookmark'/'deleteBookmark')),「书签列表」打开 GPU 书签面板
+   * (构造时 call('listBookmarks') 加载);未注入时 bookmark/bookmarks 仍走
+   * onMoreAction(t201a/t202 行为逐字不变)。
+   */
+  bookmarksBridge?: ReaderBookmarksBridge
 }
 
 /** #t202d 笔记桥:call RPC(listNotes/saveNote)+ 书籍上下文 + 原生 textarea 宿主。 */
@@ -377,6 +407,8 @@ export interface ReaderShellStateView {
   selectionBar: ReaderSelectionBarView | null
   /** #t202d 笔记编辑器视图(实时);未打开 = null。 */
   notes: ReaderNotesView | null
+  /** #t202e 书签视图(实时);未注入 bookmarksBridge = null。 */
+  bookmarks: ReaderBookmarksView | null
   reader: ReaderSceneStateView
 }
 
@@ -524,6 +556,37 @@ export class ReaderShell implements RenderScene {
   /** 编辑器按钮 press 跟踪(同按钮 pointerup 才激活;拖出即废)。 */
   private editorPress: { id: string; x0: number; y0: number; moved: boolean } | null = null
 
+  // ---------- #t202e 书签桥状态 ----------
+
+  /** #t202e 书签桥;未注入 = null(书签状态/面板/语义一律不创建)。 */
+  private bookmarksBridge: ReaderBookmarksBridge | null = null
+  /** 书签列表加载状态(有桥时构造即 'loading';无桥视图为 null)。 */
+  private bookmarksStatus: 'loading' | 'ready' | 'error' = 'loading'
+  private bookmarksError: string | null = null
+  /** 规范化书签记录(listBookmarks 结果 + 成功保存并入;按 id 替换,排序与 server 一致)。 */
+  private bookmarkRecords: BookmarkRecord[] = []
+  /** 切换/删除在飞(在飞时重复触发忽略;more 条目禁用)。 */
+  private bookmarksBusy = false
+  /** 行跳转在飞(防重入)。 */
+  private bookmarksJumping = false
+  /** 书签异步代际:unmount 递增,在飞回调全部作废(不触碰已销毁对象)。 */
+  private bookmarksGen = 0
+  private bookmarksUnmounted = false
+  /** 书签面板打开态;打开即模态(输入全给面板;动作条/more/背景手势阻断)。 */
+  private bookmarksPanelOpen = false
+  /** 书签操作提示(已加书签/已取消书签/失败提示等);无提示 = null。 */
+  private bookmarksNotice: string | null = null
+  /** 书签列表滚动偏移(px;布局内钳制)。 */
+  private bookmarksScrollTop = 0
+  /** 面板按钮 press 跟踪(同按钮 pointerup 才激活;拖出即废)。 */
+  private bookmarksPress: { id: string; x0: number; y0: number; moved: boolean } | null = null
+  /** 面板列表拖动滚动跟踪(超过 DRAG_SLOP 即滚动;按钮 press 命中时不启动)。 */
+  private bookmarksDrag: { pointerId: number; startY: number; startScrollTop: number; moved: boolean } | null = null
+  /** 书签面板本帧布局(绘制/命中/语义同源);未打开 = null。 */
+  private layoutBookmarks: BookmarksLayout | null = null
+  /** 遮罩点击关闭后吞掉随后的 pointerup/touchend(不透传背景,防误触发 tap)。 */
+  private bookmarksSwallowUp = false
+
   constructor(options: ReaderShellOptions) {
     this.options = options
     this.bookName = options.bookName ?? ''
@@ -603,6 +666,9 @@ export class ReaderShell implements RenderScene {
     // #t202d 笔记桥:注入即加载既有划线/笔记(完成后 setAnnotations 映射,失败置 error 不阻塞阅读)。
     this.notesBridge = options.notesBridge ?? null
     if (this.notesBridge) this.loadNotes()
+    // #t202e 书签桥:注入即加载书签列表(失败置 error 可重试,不阻塞阅读)。
+    this.bookmarksBridge = options.bookmarksBridge ?? null
+    if (this.bookmarksBridge) this.loadBookmarks()
   }
 
   // ---------- 生命周期 ----------
@@ -657,6 +723,17 @@ export class ReaderShell implements RenderScene {
     this.notesSavingKind = null
     this.notesSavingSig = null
     this.layoutEditor = null
+    // #t202e 书签清理:代际递增作废全部在飞回调;面板/滚动/press/drag/在飞标志复位。
+    this.bookmarksUnmounted = true
+    this.bookmarksGen++
+    this.bookmarksPanelOpen = false
+    this.bookmarksBusy = false
+    this.bookmarksJumping = false
+    this.bookmarksNotice = null
+    this.bookmarksScrollTop = 0
+    this.bookmarksPress = null
+    this.bookmarksDrag = null
+    this.layoutBookmarks = null
     this.env = null
     this.text = null
     this.fonts = null
@@ -695,6 +772,7 @@ export class ReaderShell implements RenderScene {
       selectionBar: this.selectionBarView(),
       // #t202d 笔记状态实时视图(未注入桥 = null)。
       notes: this.notesView(),
+      bookmarks: this.bookmarksView(),
       reader: rs,
     }
   }
@@ -740,7 +818,7 @@ export class ReaderShell implements RenderScene {
 
   /** 打开 more 面板(幂等);bars 壳层隐藏时先显示壳层再打开。 */
   openMore(): void {
-    if (this.moreOpen) return
+    if (this.moreOpen || this.bookmarksPanelOpen) return
     // bars 模式壳层隐藏时先显示:面板只画在可见 chrome 上,
     // 避免 chromeVisible=false + moreOpen=true 的死输入态(面板不可见、输入被吞)。
     if (this.currentMode() === 'bars') this.chromeVisible = true
@@ -806,6 +884,11 @@ export class ReaderShell implements RenderScene {
   // ---------- 输入 ----------
 
   onInput(ev: RenderInputEvent): void {
+    // #t202e 遮罩关闭书签面板后:吞掉随后的 pointerup/touchend(不落到背景场景)。
+    if (this.bookmarksSwallowUp) {
+      this.bookmarksSwallowUp = false
+      if (ev.type === 'pointerup' || ev.type === 'touchend') return
+    }
     // 设置面板打开:输入全给面板,背景 ReaderScene 不接收(touch* 也吞掉,激活走指针事件)。
     if (this.settingsPanel && this.settingsPanel.isOpen) {
       if (ev.type === 'pointerdown') this.settingsPanel.onPointerDown(ev)
@@ -813,6 +896,11 @@ export class ReaderShell implements RenderScene {
       else if (ev.type === 'pointerup') this.settingsPanel.onPointerUp(ev)
       else if (ev.type === 'wheel') this.settingsPanel.onWheel(ev)
       else if (ev.type === 'keydown') this.settingsPanel.handleKey(ev)
+      return
+    }
+    // #t202e 书签面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
+    if (this.bookmarksPanelOpen) {
+      this.onBookmarksInput(ev)
       return
     }
     // #t202d 笔记编辑器打开:输入全给编辑器(模态;textarea 文字输入走原生事件,
@@ -858,6 +946,8 @@ export class ReaderShell implements RenderScene {
   onInputPrevent(ev: RenderInputEvent): boolean {
     // 设置面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
     if (this.settingsPanel && this.settingsPanel.isOpen) return true
+    // #t202e 书签面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
+    if (this.bookmarksPanelOpen) return true
     // #t202d 笔记编辑器打开:全部 prevent(模态;Escape/Tab/Enter 由编辑器分支处理)。
     if (this.noteEditorSnapshot !== null) return true
     if (ev.type === 'keydown') {
@@ -1030,6 +1120,18 @@ export class ReaderShell implements RenderScene {
       const action = id.slice('shell-more-'.length) as ReaderMoreAction
       const entry = this.moreEntries().find((e) => e.action === action)
       if (!entry || entry.disabled) return // 禁用条目:不响应、不关面板。
+      // #t202e 书签桥注入时:bookmark/bookmarks 由壳层内部处理(先关 more 面板再执行);
+      // 其余条目仍走 onMoreAction(t201a/t202 行为不变)。
+      if (this.bookmarksBridge && action === 'bookmark') {
+        this.closeMore()
+        this.toggleBookmark()
+        return
+      }
+      if (this.bookmarksBridge && action === 'bookmarks') {
+        this.closeMore()
+        this.openBookmarksPanel()
+        return
+      }
       this.options.onMoreAction?.(entry.action)
       this.closeMore()
     }
@@ -1098,6 +1200,8 @@ export class ReaderShell implements RenderScene {
    * 复制在飞(disabled)时复制按钮不进循环。
    */
   private focusableButtons(): string[] {
+    // #t202e 书签面板打开:Tab 循环只有面板内按钮(关闭/重试/可见行跳转+删除;不落背景)。
+    if (this.bookmarksPanelOpen) return this.bookmarksFocusable()
     // #t202d 编辑器打开:只有取消/保存两按钮进循环(textarea 是原生焦点,不进 GPU 循环);
     // 保存在飞时取消按钮也不进循环(与复制在飞同口径)。
     if (this.noteEditorSnapshot !== null) {
@@ -1150,6 +1254,11 @@ export class ReaderShell implements RenderScene {
       // 模式切换强制关闭设置面板(close() 的 onClosed 会恢复 shell-settings 焦点,
       // 随后统一清掉,避免残留状态)。
       this.settingsPanel?.close()
+      // #t202e 模式切换强制关闭书签面板(滚动/press/drag 复位,防旧几何残留)。
+      this.bookmarksPanelOpen = false
+      this.bookmarksScrollTop = 0
+      this.bookmarksPress = null
+      this.bookmarksDrag = null
       this.focusId = null
     }
     this.lastMode = mode
@@ -1165,6 +1274,7 @@ export class ReaderShell implements RenderScene {
     this.layoutSelectionButtons.clear()
     this.layoutSelectionNotice = null
     this.layoutEditor = null
+    this.layoutBookmarks = null
 
     // #t202b 选区变化检测:变化/清除时清 notice、作废在飞结果(选区身份按端点+文本)。
     this.syncSelectionChange()
@@ -1183,6 +1293,8 @@ export class ReaderShell implements RenderScene {
     this.drawSelectionBar(env)
     // #t202d 笔记编辑器:模态,画在正文/动作条之上(编辑器打开时动作条隐藏,不重叠)。
     this.drawNoteEditor(env)
+    // #t202e 书签面板:模态,画在最上层(打开时动作条/more 已隐藏,不重叠)。
+    this.drawBookmarksPanel(env)
     this.text?.flushQuads(env)
     // #t202d 原生 textarea 叠层:字段规格与几何同绘制同源(文字绘制之后)。
     this.syncEditorNativeLayer()
@@ -1362,6 +1474,8 @@ export class ReaderShell implements RenderScene {
   private selectionBarVisible(): boolean {
     if (this.settingsPanel && this.settingsPanel.isOpen) return false
     if (this.moreOpen) return false
+    // #t202e 书签面板打开:动作条隐藏(模态)。
+    if (this.bookmarksPanelOpen) return false
     // #t202d 笔记编辑器打开:动作条隐藏(模态)。
     if (this.noteEditorSnapshot !== null) return false
     const sv = this.selectionSnapshot()
@@ -2337,6 +2451,708 @@ export class ReaderShell implements RenderScene {
 
   // ---------- 语义节点 ----------
 
+  // ---------- #t202e 书签桥:加载/切换/面板/跳转/删除 ----------
+
+  /** 书签视图(无桥 = null;statePublic 同源)。 */
+  private bookmarksView(): ReaderBookmarksView | null {
+    if (!this.bookmarksBridge) return null
+    const current = this.currentBookmark() !== null
+    return {
+      status: this.bookmarksStatus,
+      error: this.bookmarksError,
+      count: this.bookmarkRecords.length,
+      current,
+      panelOpen: this.bookmarksPanelOpen,
+      busy: this.bookmarksBusy || this.bookmarksJumping,
+      notice: this.bookmarksNotice,
+      label: current ? '取消书签' : '加书签',
+    }
+  }
+
+  /** 当前阅读位置是否已有书签:取 reader 当前锚点,按 type/chapterIndex/anchor(或 page)匹配。 */
+  private currentBookmark(): BookmarkRecord | null {
+    const bridge = this.bookmarksBridge
+    if (!bridge) return null
+    const anchor = this.reader.currentAnchor()
+    if (!anchor) return null
+    const page = bridge.page ?? 0
+    for (const rec of this.bookmarkRecords) {
+      if (bookmarkMatchesCurrent(rec, anchor.chapterIndex, anchor.paragraphIndex, page)) return rec
+    }
+    return null
+  }
+
+  /** 加载书签列表(构造/重试/错误后打开面板);代际守卫,失败置 error 不抛错。 */
+  private loadBookmarks(): void {
+    const bridge = this.bookmarksBridge
+    if (!bridge) return
+    const gen = ++this.bookmarksGen
+    this.bookmarksStatus = 'loading'
+    this.bookmarksError = null
+    let result: Promise<unknown>
+    try {
+      result = Promise.resolve(bridge.call('listBookmarks', { bookId: bridge.bookId }))
+    } catch {
+      this.settleBookmarks(gen, '书签加载失败')
+      return
+    }
+    result.then(
+      (res) => this.settleBookmarks(gen, null, res),
+      () => this.settleBookmarks(gen, '书签加载失败'),
+    )
+  }
+
+  /** 打开面板时的静默重拉:保持 ready 显示缓存;失败置 error(重试可恢复)。 */
+  private refetchBookmarks(): void {
+    const bridge = this.bookmarksBridge
+    if (!bridge) return
+    const gen = ++this.bookmarksGen
+    let result: Promise<unknown>
+    try {
+      result = Promise.resolve(bridge.call('listBookmarks', { bookId: bridge.bookId }))
+    } catch {
+      this.settleBookmarks(gen, '书签加载失败')
+      return
+    }
+    result.then(
+      (res) => this.settleBookmarks(gen, null, res),
+      () => this.settleBookmarks(gen, '书签加载失败'),
+    )
+  }
+
+  /** listBookmarks 结算:代际/卸载守卫;解析失败也按 error 处理(不假装成功)。 */
+  private settleBookmarks(gen: number, error: string | null, res?: unknown): void {
+    if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+    if (error !== null) {
+      this.bookmarksStatus = 'error'
+      this.bookmarksError = error
+      this.requestFrame()
+      return
+    }
+    const records = parseBookmarksResponse(res)
+    if (records === null) {
+      this.bookmarksStatus = 'error'
+      this.bookmarksError = '书签加载失败'
+      this.requestFrame()
+      return
+    }
+    this.bookmarkRecords = records
+    this.bookmarksStatus = 'ready'
+    this.bookmarksError = null
+    this.requestFrame()
+  }
+
+  /** bookmark 条目切换:有 current → 删除;无 → 按当前锚点保存(无锚/未 ready/在飞忽略)。 */
+  private toggleBookmark(): void {
+    const bridge = this.bookmarksBridge
+    if (!bridge) return
+    if (this.bookmarksBusy || this.bookmarksJumping) return
+    if (this.bookmarksStatus !== 'ready') return
+    const current = this.currentBookmark()
+    if (current) {
+      this.deleteBookmarkRecord(current, '已取消书签', '删除失败')
+      return
+    }
+    const anchor = this.reader.currentAnchor()
+    if (!anchor) return // 无当前锚点:忽略(不调 RPC、不置 busy)。
+    this.bookmarksBusy = true
+    const gen = this.bookmarksGen
+    const params: Record<string, unknown> = {
+      bookId: bridge.bookId,
+      type: 'bookmark',
+      chapterIndex: anchor.chapterIndex,
+      chapterTitle: this.chapterTitleOf(anchor.chapterIndex),
+      chapterUrl: bridge.chapterUrl ?? '',
+      page: bridge.page ?? 0,
+      anchor: {
+        chapterIndex: anchor.chapterIndex,
+        paragraphIndex: anchor.paragraphIndex,
+        charOffset: anchor.charOffset,
+      },
+    }
+    let result: Promise<unknown>
+    try {
+      result = Promise.resolve(bridge.call('saveBookmark', params))
+    } catch {
+      this.settleBookmarkSave(gen, false)
+      return
+    }
+    result.then(
+      (res) => this.settleBookmarkSave(gen, true, res),
+      () => this.settleBookmarkSave(gen, false),
+    )
+    this.requestFrame()
+  }
+
+  /** saveBookmark 结算:成功并入(同 id 替换)重排;非法/空后台重拉;失败保持原记录。 */
+  private settleBookmarkSave(gen: number, ok: boolean, res?: unknown): void {
+    if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+    this.bookmarksBusy = false
+    if (!ok) {
+      // 保存失败:保持原记录/current,写失败提示;busy 必复位。
+      this.bookmarksNotice = '保存失败'
+      this.requestFrame()
+      return
+    }
+    const rec = bookmarkFromSaveResponse(res)
+    if (!rec) {
+      // server 返回非法/空:不假装成功,后台重拉列表。
+      this.loadBookmarks()
+      return
+    }
+    const idx = this.bookmarkRecords.findIndex((r) => r.id === rec.id)
+    if (idx >= 0) this.bookmarkRecords[idx] = rec
+    else this.bookmarkRecords.push(rec)
+    this.bookmarkRecords = sortBookmarkRecords(this.bookmarkRecords)
+    this.bookmarksNotice = '已加书签'
+    this.requestFrame()
+  }
+
+  /** 删除书签(more 切换与面板行删除共用):在飞防重入;成功移除,失败保留并提示。 */
+  private deleteBookmarkRecord(rec: BookmarkRecord, successNotice: string, failureNotice: string): void {
+    const bridge = this.bookmarksBridge
+    if (!bridge || this.bookmarksBusy || this.bookmarksJumping) return
+    this.bookmarksBusy = true
+    const gen = this.bookmarksGen
+    let result: Promise<unknown>
+    try {
+      result = Promise.resolve(bridge.call('deleteBookmark', { id: rec.id }))
+    } catch {
+      this.settleBookmarkDelete(gen, false, rec.id, failureNotice)
+      return
+    }
+    result.then(
+      (res) => {
+        // 响应显式 deleted=false 也按失败处理(不假装成功)。
+        const failed =
+          typeof res === 'object' && res !== null && 'deleted' in res && !(res as Record<string, unknown>).deleted
+        this.settleBookmarkDelete(gen, !failed, rec.id, successNotice)
+      },
+      () => this.settleBookmarkDelete(gen, false, rec.id, failureNotice),
+    )
+    this.requestFrame()
+  }
+
+  private settleBookmarkDelete(gen: number, ok: boolean, id: string, notice: string): void {
+    if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+    this.bookmarksBusy = false
+    if (!ok) {
+      // 删除失败:保留行并提示;busy 必复位。
+      this.bookmarksNotice = notice
+      this.requestFrame()
+      return
+    }
+    this.bookmarkRecords = this.bookmarkRecords.filter((r) => r.id !== id)
+    this.bookmarksNotice = notice
+    this.requestFrame()
+  }
+
+  /** 打开书签面板(模态):关 more、复位滚动/焦点;ready 静默重拉(缓存先显示)。 */
+  private openBookmarksPanel(): void {
+    if (!this.bookmarksBridge) return
+    this.moreOpen = false
+    this.layoutPanel = null
+    this.bookmarksPanelOpen = true
+    this.bookmarksScrollTop = 0
+    this.focusId = null
+    this.bookmarksPress = null
+    this.bookmarksDrag = null
+    this.bookmarksSwallowUp = false
+    if (this.bookmarksStatus === 'ready') this.refetchBookmarks()
+    else if (this.bookmarksStatus === 'error') this.loadBookmarks()
+    this.requestFrame()
+  }
+
+  /** 关闭书签面板:复位滚动/press/drag,真实焦点交还画布(与编辑器同口径)。 */
+  private closeBookmarksPanel(): void {
+    if (!this.bookmarksPanelOpen) return
+    this.bookmarksPanelOpen = false
+    this.bookmarksScrollTop = 0
+    this.bookmarksPress = null
+    this.bookmarksDrag = null
+    this.focusId = null
+    this.focusCanvas()
+    this.requestFrame()
+  }
+
+  /** Tab 循环集:关闭 + 重试(错误态)+ 可见行跳转/删除(按行序)。 */
+  private bookmarksFocusable(): string[] {
+    const layout = this.layoutBookmarks
+    if (!layout) return ['bookmarks-close']
+    const list: string[] = ['bookmarks-close']
+    if (layout.retry) list.push('bookmarks-retry')
+    for (const row of layout.rows) {
+      list.push(`bookmark-jump-${row.index}`)
+      list.push(`bookmark-delete-${row.index}`)
+    }
+    return list
+  }
+
+  private onBookmarksInput(ev: RenderInputEvent): void {
+    switch (ev.type) {
+      case 'pointerdown':
+        this.onBookmarksPointerDown(ev)
+        return
+      case 'pointermove':
+        this.onBookmarksPointerMove(ev)
+        return
+      case 'pointerup':
+        this.onBookmarksPointerUp(ev)
+        return
+      case 'wheel':
+        this.onBookmarksWheel(ev)
+        return
+      case 'touchstart':
+      case 'touchmove':
+      case 'touchend':
+        // 触摸激活/滚动走 pointer 事件;touch* 一律吞掉(避免双触发)。
+        return
+      case 'keydown':
+        this.onBookmarksKeyDown(ev)
+        return
+      default:
+        return
+    }
+  }
+
+  private onBookmarksPointerDown(ev: BookmarksPointerEvent): void {
+    const layout = this.layoutBookmarks
+    if (!layout) {
+      // 首帧未布局(极小窗口):按遮罩口径关闭。
+      this.closeBookmarksPanel()
+      return
+    }
+    const x = ev.x
+    const y = ev.y
+    if (this.rectHit(layout.close, x, y)) {
+      this.bookmarksPress = { id: 'bookmarks-close', x0: x, y0: y, moved: false }
+      this.bookmarksDrag = null
+      return
+    }
+    if (layout.retry && this.rectHit(layout.retry, x, y)) {
+      this.bookmarksPress = { id: 'bookmarks-retry', x0: x, y0: y, moved: false }
+      this.bookmarksDrag = null
+      return
+    }
+    for (const row of layout.rows) {
+      if (this.rectHit(row.jump, x, y)) {
+        this.bookmarksPress = { id: `bookmark-jump-${row.index}`, x0: x, y0: y, moved: false }
+        this.bookmarksDrag = null
+        return
+      }
+      if (this.rectHit(row.del, x, y)) {
+        this.bookmarksPress = { id: `bookmark-delete-${row.index}`, x0: x, y0: y, moved: false }
+        this.bookmarksDrag = null
+        return
+      }
+    }
+    if (this.rectHit(layout.panel, x, y)) {
+      // 面板内非按钮区(列表空白/消息区):启动拖动滚动跟踪。
+      this.bookmarksPress = null
+      this.bookmarksDrag = { pointerId: ev.pointerId, startY: y, startScrollTop: this.bookmarksScrollTop, moved: false }
+      return
+    }
+    // 面板外(遮罩):关闭面板;吞掉随后的 pointerup/touchend(不透传背景)。
+    this.bookmarksSwallowUp = true
+    this.closeBookmarksPanel()
+  }
+
+  private onBookmarksPointerMove(ev: BookmarksPointerEvent): void {
+    if (this.bookmarksPress) {
+      const dx = ev.x - this.bookmarksPress.x0
+      const dy = ev.y - this.bookmarksPress.y0
+      if (!this.bookmarksPress.moved && dx * dx + dy * dy > DRAG_SLOP * DRAG_SLOP) {
+        // 拖出按钮:取消 press;起点在列表区则转为拖动滚动。
+        const layout = this.layoutBookmarks
+        this.bookmarksPress.moved = true
+        if (layout && this.rectHit(layout.list, this.bookmarksPress.x0, this.bookmarksPress.y0)) {
+          this.bookmarksDrag = {
+            pointerId: ev.pointerId,
+            startY: this.bookmarksPress.y0,
+            startScrollTop: this.bookmarksScrollTop,
+            moved: true,
+          }
+          // press 交棒给 drag:后续 move 才走拖动滚动分支(press 仍在会挡住)。
+          this.bookmarksPress = null
+        }
+      }
+      return
+    }
+    if (this.bookmarksDrag && ev.pointerId === this.bookmarksDrag.pointerId) {
+      const dy = ev.y - this.bookmarksDrag.startY
+      if (Math.abs(dy) > 2) this.bookmarksDrag.moved = true
+      this.bookmarksScrollTop = this.bookmarksDrag.startScrollTop - dy
+      this.clampBookmarksScroll()
+      this.requestFrame()
+    }
+  }
+
+  private onBookmarksPointerUp(ev: BookmarksPointerEvent): void {
+    if (this.bookmarksDrag) {
+      this.bookmarksDrag = null
+      this.requestFrame()
+      return
+    }
+    const press = this.bookmarksPress
+    this.bookmarksPress = null
+    if (!press || press.moved) return
+    // 同按钮释放才激活(与壳层按钮同口径)。
+    if (this.hitAtBookmarks(press.id, ev.x, ev.y) !== press.id) return
+    this.activateBookmarksId(press.id)
+  }
+
+  private onBookmarksWheel(ev: RenderInputEvent): void {
+    if (ev.type !== 'wheel') return
+    const layout = this.layoutBookmarks
+    if (!layout) return
+    // 仅面板内滚轮滚动列表;遮罩上滚轮不滚动背景(模态屏蔽)。
+    if (!this.rectHit(layout.panel, ev.x, ev.y)) return
+    this.bookmarksScrollTop += ev.deltaY
+    this.clampBookmarksScroll()
+    this.requestFrame()
+  }
+
+  private onBookmarksKeyDown(ev: RenderInputEvent): void {
+    if (ev.type !== 'keydown') return
+    if (ev.key === 'Escape') {
+      this.closeBookmarksPanel()
+      return
+    }
+    if (ev.key === 'Tab') {
+      const list = this.bookmarksFocusable()
+      if (list.length === 0) return
+      const cur = this.focusId !== null && list.includes(this.focusId) ? list.indexOf(this.focusId) : -1
+      const next = ev.shiftKey ? (cur <= 0 ? list.length - 1 : cur - 1) : (cur + 1) % list.length
+      this.focusId = list[next]
+      this.requestFrame()
+      return
+    }
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      if (this.focusId !== null) this.activateBookmarksId(this.focusId)
+    }
+  }
+
+  /** 滚动偏移钳制(布局同源;列表未超出时为 0)。 */
+  private clampBookmarksScroll(): void {
+    const layout = this.layoutBookmarks
+    if (!layout) return
+    const max = Math.max(0, layout.contentH - layout.list.height)
+    this.bookmarksScrollTop = Math.min(Math.max(0, this.bookmarksScrollTop), max)
+  }
+
+  /** 面板按钮命中复核(同按钮释放才激活)。 */
+  private hitAtBookmarks(id: string, x: number, y: number): string | null {
+    const layout = this.layoutBookmarks
+    if (!layout) return null
+    if (id === 'bookmarks-close' && this.rectHit(layout.close, x, y)) return id
+    if (id === 'bookmarks-retry' && layout.retry && this.rectHit(layout.retry, x, y)) return id
+    for (const row of layout.rows) {
+      if (id === `bookmark-jump-${row.index}` && this.rectHit(row.jump, x, y)) return id
+      if (id === `bookmark-delete-${row.index}` && this.rectHit(row.del, x, y)) return id
+    }
+    return null
+  }
+
+  private activateBookmarksId(id: string): void {
+    if (id === 'bookmarks-close') {
+      this.closeBookmarksPanel()
+      return
+    }
+    if (id === 'bookmarks-retry') {
+      this.loadBookmarks()
+      return
+    }
+    if (id.startsWith('bookmark-jump-')) {
+      this.activateBookmarkJump(Number(id.slice('bookmark-jump-'.length)))
+      return
+    }
+    if (id.startsWith('bookmark-delete-')) {
+      this.activateBookmarkDelete(Number(id.slice('bookmark-delete-'.length)))
+    }
+  }
+
+  /**
+   * 行跳转:有锚点 → 同章 scrollToAnchor(同步即成功)/跨章 await openChapter(目标锚点);
+   * 无锚点旧书签 → await openChapter(章首)。成功关面板 + focusCanvas;失败面板保留并提示。
+   */
+  private activateBookmarkJump(index: number): void {
+    if (this.bookmarksBusy || this.bookmarksJumping) return
+    const rec = this.bookmarkRecords[index]
+    if (!rec) return
+    const gen = this.bookmarksGen
+    this.bookmarksJumping = true
+    this.requestFrame()
+    const fail = (): void => {
+      if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+      this.bookmarksJumping = false
+      // 跳转失败/openChapter false/抛错:面板保留并提示(不得静默关闭)。
+      this.bookmarksNotice = '跳转失败'
+      this.requestFrame()
+    }
+    void (async () => {
+      try {
+        if (rec.anchor) {
+          const target = {
+            chapterIndex: rec.anchor.chapterIndex,
+            paragraphIndex: rec.anchor.paragraphIndex,
+            charOffset: rec.anchor.charOffset,
+          }
+          const rs = this.reader.statePublic()
+          const currentChapter = rs.anchor
+            ? rs.anchor.chapterIndex
+            : (this.reader.currentAnchor()?.chapterIndex ?? -1)
+          if (target.chapterIndex === currentChapter) {
+            this.reader.scrollToAnchor(target) // 同章:同步滚动,视为成功。
+          } else {
+            const ok = await this.reader.openChapter(target.chapterIndex, target)
+            if (!ok) {
+              fail()
+              return
+            }
+          }
+        } else {
+          // 无锚点旧书签:回到对应章首。
+          const ok = await this.reader.openChapter(rec.chapterIndex)
+          if (!ok) {
+            fail()
+            return
+          }
+        }
+        if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+        this.bookmarksJumping = false
+        this.closeBookmarksPanel()
+      } catch {
+        fail()
+      }
+    })()
+  }
+
+  /** 行删除:deleteBookmark({id});成功删行/计数递减,失败保留行并提示。 */
+  private activateBookmarkDelete(index: number): void {
+    const rec = this.bookmarkRecords[index]
+    if (!rec) return
+    this.deleteBookmarkRecord(rec, '已删除', '删除失败')
+  }
+
+  /** 书签面板语义节点(绘制/命中同源;仅可见行与消息块;name 必填)。 */
+  private bookmarksSemNodes(): SemanticNode[] {
+    const layout = this.layoutBookmarks
+    if (!layout) return []
+    const busy = this.bookmarksBusy || this.bookmarksJumping
+    const nodes: SemanticNode[] = [
+      { id: 'bookmarks-dialog', role: 'dialog', name: '书签', bounds: layout.panel, states: { modal: true } },
+      { id: 'bookmarks-heading', role: 'heading', name: '书签', parent: 'bookmarks-dialog' },
+      {
+        id: 'bookmarks-count',
+        role: 'status',
+        name: `${this.bookmarkRecords.length} 个`,
+        parent: 'bookmarks-dialog',
+      },
+      {
+        id: 'bookmarks-close',
+        role: 'button',
+        name: '关闭',
+        bounds: layout.close,
+        states: { focused: this.focusId === 'bookmarks-close' },
+        parent: 'bookmarks-dialog',
+      },
+    ]
+    if (layout.notice && this.bookmarksNotice) {
+      nodes.push({
+        id: 'bookmarks-notice',
+        role: 'status',
+        name: this.bookmarksNotice,
+        bounds: layout.notice,
+        parent: 'bookmarks-dialog',
+      })
+    }
+    if (layout.error) {
+      nodes.push({
+        id: 'bookmarks-error',
+        role: 'alert',
+        name: this.bookmarksError ?? '书签加载失败',
+        bounds: layout.error,
+        states: { error: true },
+        parent: 'bookmarks-dialog',
+      })
+    }
+    if (layout.retry) {
+      nodes.push({
+        id: 'bookmarks-retry',
+        role: 'button',
+        name: '重试',
+        bounds: layout.retry,
+        states: { focused: this.focusId === 'bookmarks-retry', disabled: busy },
+        parent: 'bookmarks-dialog',
+      })
+    }
+    if (layout.message) {
+      const loading = this.bookmarksStatus === 'loading'
+      nodes.push({
+        id: loading ? 'bookmarks-loading' : 'bookmarks-empty',
+        role: 'status',
+        name: loading ? '正在加载书签…' : '还没有书签',
+        bounds: layout.message,
+        states: loading ? { busy: true } : {},
+        parent: 'bookmarks-dialog',
+      })
+    }
+    for (const row of layout.rows) {
+      const rec = this.bookmarkRecords[row.index]
+      if (!rec) continue
+      nodes.push({
+        id: `bookmark-jump-${row.index}`,
+        role: 'button',
+        name: bookmarkRowLabel(rec),
+        bounds: row.jump,
+        states: { focused: this.focusId === `bookmark-jump-${row.index}`, disabled: busy },
+        parent: 'bookmarks-dialog',
+      })
+      nodes.push({
+        id: `bookmark-delete-${row.index}`,
+        role: 'button',
+        name: '删除书签',
+        bounds: row.del,
+        states: { focused: this.focusId === `bookmark-delete-${row.index}`, disabled: busy },
+        parent: 'bookmarks-dialog',
+      })
+    }
+    return nodes
+  }
+
+  /** 书签面板绘制:遮罩 + 居中面板 + 头部/notice/错误/消息/可见行(几何同源)。 */
+  private drawBookmarksPanel(env: SceneEnv): void {
+    if (!this.bookmarksPanelOpen || !this.bookmarksBridge) {
+      this.layoutBookmarks = null
+      return
+    }
+    const layout = computeBookmarksLayout(this.envWidth(), this.envHeight(), this.bookmarkRecords, {
+      status: this.bookmarksStatus,
+      notice: this.bookmarksNotice,
+      scrollTop: this.bookmarksScrollTop,
+    })
+    if (!layout) {
+      this.layoutBookmarks = null
+      return
+    }
+    // 钳制后的滚动偏移回写(绘制/命中/语义/布局同源)。
+    this.bookmarksScrollTop = layout.scrollTop
+    this.layoutBookmarks = layout
+    const tokens = this.tokens
+    const d = env.draw
+    const text = this.text
+    const busy = this.bookmarksBusy || this.bookmarksJumping
+    // 遮罩:背景压暗(模态;与笔记编辑器同口径)。
+    d.rect(0, 0, env.width, env.height, rgba(tokens.ink, 120))
+    // 面板:外描边 + 纸色底(与 more 面板/笔记编辑器同手法)。
+    d.roundRect(layout.panel.x, layout.panel.y, layout.panel.width, layout.panel.height, 12, rgba(tokens.line))
+    d.roundRect(
+      layout.panel.x + 1,
+      layout.panel.y + 1,
+      layout.panel.width - 2,
+      layout.panel.height - 2,
+      11,
+      rgba(tokens.paper2),
+    )
+    // 头部:标题 + 计数。
+    if (text) {
+      const titleX = layout.panel.x + BM_PAD_X
+      const titleY = layout.panel.y + BM_PAD_Y + (BM_HEADER_H - FONT_TITLE) / 2
+      text.drawText(env, '书签', titleX, titleY, FONT_TITLE, css(tokens.ink), { align: 'left' })
+      const titleW = text.measure('书签', FONT_TITLE)
+      text.drawText(
+        env,
+        `${this.bookmarkRecords.length} 个`,
+        titleX + titleW + 12,
+        layout.panel.y + BM_PAD_Y + (BM_HEADER_H - FONT_PROGRESS) / 2,
+        FONT_PROGRESS,
+        css(tokens.ink3),
+        { align: 'left' },
+      )
+    }
+    this.drawBookmarksButton(env, 'bookmarks-close', layout.close, '关闭', false, busy, false)
+    // notice 行(操作提示)。
+    if (layout.notice && this.bookmarksNotice && text) {
+      text.drawText(
+        env,
+        this.bookmarksNotice,
+        layout.notice.x,
+        layout.notice.y + (BM_NOTICE_H - FONT_PROGRESS) / 2,
+        FONT_PROGRESS,
+        css(tokens.accent),
+        { align: 'left', maxWidth: layout.notice.width },
+      )
+    }
+    // 错误块:文案 + 重试按钮。
+    if (layout.error && text) {
+      text.drawText(
+        env,
+        this.bookmarksError ?? '书签加载失败',
+        layout.error.x,
+        layout.error.y + (BM_MSG_H - FONT_ENTRY) / 2,
+        FONT_ENTRY,
+        css(tokens.danger),
+        { align: 'left', maxWidth: layout.error.width },
+      )
+    }
+    if (layout.retry) this.drawBookmarksButton(env, 'bookmarks-retry', layout.retry, '重试', true, busy, false)
+    // 空/加载消息。
+    if (layout.message && text) {
+      const loading = this.bookmarksStatus === 'loading'
+      text.drawText(
+        env,
+        loading ? '正在加载书签…' : '还没有书签',
+        layout.message.x,
+        layout.message.y + (BM_MSG_H - FONT_ENTRY) / 2,
+        FONT_ENTRY,
+        css(tokens.ink3),
+        { align: 'center', maxWidth: layout.message.width },
+      )
+    }
+    // 行(仅可见):跳转按钮(章题/段或页)+ 删除按钮。
+    for (const row of layout.rows) {
+      const rec = this.bookmarkRecords[row.index]
+      if (!rec) continue
+      this.drawBookmarksButton(env, `bookmark-jump-${row.index}`, row.jump, bookmarkRowLabel(rec), false, busy, false)
+      this.drawBookmarksButton(env, `bookmark-delete-${row.index}`, row.del, '删除', false, busy, true)
+    }
+  }
+
+  /** 书签面板按钮绘制:主色/幽灵底 + 焦点环(accentSoft)+ 禁用 ink3(与编辑器按钮同口径)。 */
+  private drawBookmarksButton(
+    env: SceneEnv,
+    id: string,
+    rect: SemanticRect,
+    label: string,
+    primary: boolean,
+    busy: boolean,
+    danger: boolean,
+  ): void {
+    const tokens = this.tokens
+    const d = env.draw
+    const disabled = busy
+    const focused = this.focusId === id && !disabled
+    const fill = primary ? tokens.accent : tokens.paper
+    if (focused) {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(tokens.accentSoft))
+      d.roundRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, 6, rgba(fill))
+    } else {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(primary ? tokens.accent : tokens.line))
+      d.roundRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2, 7, rgba(fill))
+    }
+    const text = this.text
+    if (!text) return
+    const color = disabled
+      ? css(tokens.ink3)
+      : danger
+        ? css(tokens.danger)
+        : css(primary ? tokens.paper : tokens.ink)
+    text.drawText(env, label, rect.x + rect.width / 2, rect.y + (rect.height - FONT_ENTRY) / 2, FONT_ENTRY, color, {
+      align: 'center',
+      maxWidth: rect.width - 8,
+    })
+  }
+
   private currentTitle(): string {
     const rs = this.reader.statePublic()
     const chapterIndex = rs.anchor ? rs.anchor.chapterIndex : rs.start >= 0 ? rs.start : null
@@ -2346,7 +3162,10 @@ export class ReaderShell implements RenderScene {
   }
 
   private moreEntries(): ReaderMoreEntry[] {
-    return morePanelEntries(this.effectiveMoreState())
+    const entries = morePanelEntries(this.effectiveMoreState())
+    // #t202e 书签切换在飞时 bookmark 条目禁用(防重入);返回副本,不改 core 输出。
+    if (!this.bookmarksBridge || !this.bookmarksBusy) return entries
+    return entries.map((e) => (e.action === 'bookmark' ? { ...e, disabled: true } : e))
   }
 
   /** 宿主给的 moreState 覆盖推导值;chapterIndex 未给时跟 reader 当前章。 */
@@ -2364,6 +3183,8 @@ export class ReaderShell implements RenderScene {
     }
     const merged: ReaderMoreState = { ...base, ...this.moreStateUser }
     if (this.moreStateUser.chapterIndex === undefined) merged.chapterIndex = readerChapter
+    // #t202e 书签桥注入时 bookmarked 用实时 current(无桥时宿主 moreState 语义不变)。
+    if (this.bookmarksBridge) merged.bookmarked = this.currentBookmark() !== null
     return merged
   }
 
@@ -2422,6 +3243,61 @@ export class ReaderShell implements RenderScene {
         // #t202b 设置面板打开:动作条语义节点不得残留(只留 settings-*)。
         this.registry.removePrefix('selection-')
         this.registry.removePrefix('note-editor-')
+        // #t202e 书签面板/行节点同样全量重建:bookmarks-*/bookmark-* 不残留。
+        this.registry.removePrefix('bookmarks-')
+        this.registry.removePrefix('bookmark-')
+        for (const node of nodes) this.registry.upsert(node)
+      })
+      return
+    }
+
+    // #t202e 书签面板打开:语义注册表只保留 bookmarks-*/bookmark-* 节点
+    // (模态;壳层/设置/动作条/编辑器节点不残留)。
+    if (this.bookmarksPanelOpen) {
+      const layout = this.layoutBookmarks
+      const bookmarksSig = JSON.stringify([
+        'bookmarks-panel',
+        this.bookmarksStatus,
+        this.bookmarksError,
+        this.bookmarksNotice,
+        this.bookmarksBusy,
+        this.bookmarksJumping,
+        this.focusId,
+        this.bookmarksScrollTop,
+        this.envWidth(),
+        this.envHeight(),
+        layout
+          ? [
+              rectSig(layout.panel),
+              rectSig(layout.close),
+              rectSig(layout.list),
+              rectSig(layout.notice),
+              rectSig(layout.error),
+              rectSig(layout.retry),
+              rectSig(layout.message),
+              layout.rows.map((r) => [r.index, rectSig(r.jump), rectSig(r.del)]),
+            ]
+          : null,
+        // 行内容参与签名:记录集变化(增删/跳转后重算)→ 语义节点重建。
+        this.bookmarkRecords.map((r) => [
+          r.id,
+          r.chapterIndex,
+          r.chapterTitle,
+          r.page,
+          r.type,
+          r.anchor ? [r.anchor.chapterIndex, r.anchor.paragraphIndex, r.anchor.charOffset] : null,
+        ]),
+      ])
+      if (bookmarksSig === this.semSig) return
+      this.semSig = bookmarksSig
+      const nodes = this.bookmarksSemNodes()
+      this.registry.batch(() => {
+        this.registry.removePrefix('shell-')
+        this.registry.removePrefix('settings-')
+        this.registry.removePrefix('selection-')
+        this.registry.removePrefix('note-editor-')
+        this.registry.removePrefix('bookmarks-')
+        this.registry.removePrefix('bookmark-')
         for (const node of nodes) this.registry.upsert(node)
       })
       return
@@ -2454,6 +3330,9 @@ export class ReaderShell implements RenderScene {
         this.registry.removePrefix('settings-')
         this.registry.removePrefix('selection-')
         this.registry.removePrefix('note-editor-')
+        // #t202e 书签面板/行节点同样全量重建:bookmarks-*/bookmark-* 不残留。
+        this.registry.removePrefix('bookmarks-')
+        this.registry.removePrefix('bookmark-')
         for (const node of nodes) this.registry.upsert(node)
       })
       return
@@ -2522,6 +3401,9 @@ export class ReaderShell implements RenderScene {
         // #t202b chrome 隐藏时动作条节点仍按自身可见性重建。
         this.registry.removePrefix('selection-')
         this.registry.removePrefix('note-editor-')
+        // #t202e 书签面板/行节点同样全量重建:bookmarks-*/bookmark-* 不残留。
+        this.registry.removePrefix('bookmarks-')
+        this.registry.removePrefix('bookmark-')
         for (const node of selNodes) this.registry.upsert(node)
       })
       return
@@ -2589,6 +3471,9 @@ export class ReaderShell implements RenderScene {
       // #t202b 动作条节点全量重建(选区消失即移除,不残留 focused/busy)。
       this.registry.removePrefix('selection-')
       this.registry.removePrefix('note-editor-')
+      // #t202e 书签面板已关:bookmarks-*/bookmark-* 节点不得残留。
+      this.registry.removePrefix('bookmarks-')
+      this.registry.removePrefix('bookmark-')
       for (const node of [...selNodes, ...nodes]) this.registry.upsert(node)
     })
   }

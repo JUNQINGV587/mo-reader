@@ -1771,6 +1771,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "reader-bookmarks-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 321,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 307,
+        "frameCount": 15,
+        "avgFrameMs": 19.64,
+        "p50FrameMs": 17.099999999999998,
+        "p95FrameMs": 50.400000000000006,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:58:59.747Z"

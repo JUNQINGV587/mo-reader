@@ -8834,6 +8834,558 @@ const CASES = [
       t.log('10h 320 含/无 notice 整条与 4 按钮不越界(高≥44/标签完整/不重叠/三几何一致)+ 1280 不回归 OK');
       t.log('10) #t202d-fix 焦点语义与窄视口修复断言组全部通过(10a-h,旧 9 组/旧断言/旧基线零改动)');
     },
+  },
+  {
+    name: 'reader-bookmarks-gpu',
+    async run(t) {
+      // ---------- 夹具与工具 ----------
+      const BOOK = 'e2e-book';
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) =>
+        // 40 段(与旧壳层夹具同量):章高必须超过视口,跨章跳转 scrollToAnchorSync 才有
+        // maxScrollTop 可钳——12 段时单章整章入屏(maxScrollTop=0),锚点永远停在章首。
+        Array.from({ length: 40 }, (_, pi) => `第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+      const P = [mkParas(0), mkParas(1)];
+      const chapters = [
+        { index: 0, title: '第一章 划线之上', text: P[0].join('\n') },
+        { index: 1, title: '第二章 动作之间', text: P[1].join('\n') },
+      ];
+      const openOpts = (withBridge) => ({
+        order: [0, 1],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 2,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        ...(withBridge ? { bookmarksBridge: { bookId: BOOK } } : {}),
+      });
+      const clearBmStore = () =>
+        t.page.evaluate((b) => window.localStorage.removeItem(`mo-e2e-fake-bookmarks-${b}`), BOOK);
+      const bmStore = () => t.page.evaluate((b) => window.__SHELL__.bookmarksStore(b), BOOK);
+      const bmCalls = () => t.page.evaluate(() => window.__SHELL__.bookmarksCalls());
+      const bmSetFail = (m) => t.page.evaluate((x) => window.__SHELL__.setBookmarksFailNext(x), m);
+      const bmSetDelay = (m, ms) =>
+        t.page.evaluate(([x, d]) => window.__SHELL__.setBookmarksDelayNext(x, d), [m, ms]);
+      const bmSeed = (records) =>
+        t.page.evaluate(([b, r]) => window.__SHELL__.seedBookmarks(b, r), [BOOK, records]);
+      const waitForBm = (pred, timeout = 6000) =>
+        t.page.waitForFunction(pred, null, { timeout, polling: 50 });
+      const bmNodes = async () => (await shellSemantic(t)).container.nodes;
+      const bmState = async () => (await shellState(t)).bookmarks;
+      const canvasFocus = () => t.page.evaluate(() => document.querySelector('canvas').focus());
+      const activeIsCanvas = () =>
+        t.page.evaluate(() => document.activeElement === document.querySelector('canvas'));
+      // 打开 more 并点条目;cx/cy 为显 chrome 的画布点击点(窄视口用画布中心)。
+      const openMoreAt = async (cx, cy) => {
+        const st = await shellState(t);
+        if (!st.chromeVisible) {
+          await t.page.mouse.click(cx, cy);
+          await shellWaitNode(t, 'shell-more');
+        }
+        // 幂等:more 已开则不再点(点 shell-more 是切换语义,会把它关掉)。
+        // 先等 shell-more 落回语义 DOM(面板关闭后按钮要等下一帧才重新落表,直接点会拿到陈旧节点)。
+        const st2 = await shellState(t);
+        if (!st2.moreOpen) {
+          await shellWaitNode(t, 'shell-more');
+          await shellClickNode(t, 'shell-more');
+        }
+      };
+      const openBookmarksViaMore = async (cx = 640, cy = 400) => {
+        await openMoreAt(cx, cy);
+        await shellWaitNode(t, 'shell-more-bookmarks');
+        await shellClickNode(t, 'shell-more-bookmarks');
+        await shellWaitNode(t, 'bookmarks-dialog');
+      };
+      const closeBookmarksPanel = async () => {
+        await canvasFocus();
+        await t.page.keyboard.press('Escape');
+        await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === false, 3000);
+      };
+      const moreEntryNames = async () => {
+        const out = {};
+        for (const n of await bmNodes()) if (n.id.startsWith('shell-more-')) out[n.id] = n.name;
+        return out;
+      };
+      // 预置 20 条;排序后行位固定(ch0 13 条 → 行0-12;ch1 6 条 → 行13-18;ch5 → 行19)。
+      const mkRec = (id, ci, p, title) => ({
+        id,
+        chapterIndex: ci,
+        chapterTitle: title,
+        chapterUrl: '',
+        page: 0,
+        type: 'bookmark',
+        anchor: p === null ? null : { chapterIndex: ci, paragraphIndex: p, charOffset: 0 },
+        createdAt: '2026-12-20T08:00:00.000Z',
+      });
+      const SEED20 = [
+        mkRec('bm-12', 0, null, '第一章 划线之上'), // 行0 无锚(页书签) ch0
+        mkRec('bm-01', 0, 0, ''), // 行1
+        mkRec('bm-02', 0, 1, ''), // 行2
+        mkRec('bm-03', 0, 2, '第一章 划线之上'), // 行3 同章跳转目标
+        mkRec('bm-04', 0, 3, ''),
+        mkRec('bm-05', 0, 4, ''), // 行5 同章回跳目标
+        mkRec('bm-06', 0, 5, ''),
+        mkRec('bm-20', 0, 6, ''),
+        mkRec('bm-07', 0, 7, ''),
+        mkRec('bm-08', 0, 8, ''),
+        mkRec('bm-09', 0, 9, ''),
+        mkRec('bm-10', 0, 10, ''), // 行11 删除目标
+        mkRec('bm-11', 0, 11, ''),
+        mkRec('bm-13', 1, 6, '第二章 动作之间'), // 行13 跨章跳转目标
+        mkRec('bm-14', 1, 7, ''),
+        mkRec('bm-15', 1, 8, ''),
+        mkRec('bm-16', 1, 9, ''),
+        mkRec('bm-18', 1, 10, ''),
+        mkRec('bm-19', 1, 11, ''),
+        mkRec('bm-17', 5, null, ''), // 行19 不可达章
+      ];
+
+      // ============ 0) ⑤ 无桥回归(先行,不污染存储) ============
+      await openShellSmoke(t);
+      await clearBmStore();
+      await bmSetFail(null);
+      await bmSetDelay(null, 0);
+      await shellOpen(t, openOpts(false));
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      let st = await shellState(t);
+      assert(st.bookmarks === null, `无桥时 state.bookmarks 应为 null(实际 ${JSON.stringify(st.bookmarks)})`);
+      await openMoreAt(640, 400);
+      await shellWaitNode(t, 'shell-more-bookmark');
+      let mn = await moreEntryNames();
+      assert(mn['shell-more-bookmark'] === '加书签', `无桥 bookmark 条目应为「加书签」(实际 ${mn['shell-more-bookmark']})`);
+      assert(mn['shell-more-bookmarks'] === '书签列表', `无桥 bookmarks 条目应为「书签列表」(实际 ${mn['shell-more-bookmarks']})`);
+      assert(mn['shell-more-notes'] === '笔记', `无桥 notes 条目应为「笔记」(实际 ${mn['shell-more-notes']})`);
+      await shellClickNode(t, 'shell-more-notes');
+      await waitForBm(
+        () => window.__SHELL__.events().some((e) => e.type === 'more-action' && e.action === 'notes'),
+        3000,
+      );
+      const bmPrefixNodes = (await bmNodes()).filter(
+        (n) => n.id.startsWith('bookmarks-') || n.id.startsWith('bookmark-'),
+      );
+      assert(bmPrefixNodes.length === 0, `无桥时不应有任何 bookmarks/bookmark 语义节点(实际 ${bmPrefixNodes.length} 个)`);
+      assert((await bmCalls()).length === 0, '无桥时不应有任何书签 RPC 调用');
+      t.log('0) ⑤ 无桥回归:bookmarks=null、more 旧条目走 onMoreAction、无语义节点、零 RPC');
+
+      // ============ 1) ① 注入桥:加载态 → 切换保存 → 重载恢复 → 切换删除 ============
+      await bmSetDelay('listBookmarks', 1500);
+      await shellOpen(t, openOpts(true));
+      st = await shellState(t);
+      assert(st.bookmarks !== null, '注入桥后 state.bookmarks 不应为 null');
+      assert(st.bookmarks.status === 'loading', `首载应为 loading(实际 ${st.bookmarks.status})`);
+      assert(st.bookmarks.count === 0 && st.bookmarks.current === false, '首载空列表 count=0/current=false');
+      // 加载态面板:more → 书签列表 → loading 节点
+      await openBookmarksViaMore();
+      await shellWaitNode(t, 'bookmarks-loading');
+      const loadNode = (await bmNodes()).find((n) => n.id === 'bookmarks-loading');
+      assert(loadNode.name === '正在加载书签…', `加载文案(实际 ${loadNode.name})`);
+      assert((await bmState()).panelOpen === true, '面板应打开');
+      // 等首载完成 → 空态
+      await waitForBm(() => window.__SHELL__.state().bookmarks.status === 'ready');
+      await shellWaitNode(t, 'bookmarks-loading', false);
+      await shellWaitNode(t, 'bookmarks-empty');
+      const emptyNode = (await bmNodes()).find((n) => n.id === 'bookmarks-empty');
+      assert(emptyNode.name === '还没有书签', `空态文案(实际 ${emptyNode.name})`);
+      await closeBookmarksPanel();
+      t.log('1a) ① 加载态(正在加载书签…)+ 空态(还没有书签)走通');
+      // 等 reader 锚点就绪,记录保存前锚点
+      await waitForBm(() => {
+        const s = window.__SHELL__.state();
+        return s.reader && s.reader.anchor !== null;
+      });
+      const a0 = (await shellState(t)).reader.anchor;
+      await openMoreAt(640, 400);
+      await shellWaitNode(t, 'shell-more-bookmark');
+      mn = await moreEntryNames();
+      assert(mn['shell-more-bookmark'] === '加书签', `保存前 more 条目应为「加书签」(实际 ${mn['shell-more-bookmark']})`);
+      await shellClickNode(t, 'shell-more-bookmark');
+      await waitForBm(() => window.__SHELL__.bookmarksCalls().some((c) => c.method === 'saveBookmark' && c.ok), 3000);
+      const saveCalls = (await bmCalls()).filter((c) => c.method === 'saveBookmark');
+      assert(saveCalls.length === 1, `saveBookmark 应恰 1 次(实际 ${saveCalls.length})`);
+      const sp = saveCalls[0].params;
+      assert(sp.bookId === BOOK, `saveBookmark bookId 应为 ${BOOK}(实际 ${sp.bookId})`);
+      assert(sp.type === 'bookmark', `saveBookmark type 应为 bookmark(实际 ${sp.type})`);
+      assert(
+        sp.chapterIndex === a0.chapterIndex,
+        `saveBookmark chapterIndex 应跟当前锚点(实际 ${sp.chapterIndex} vs ${a0.chapterIndex})`,
+      );
+      assert(
+        sp.chapterTitle === '第一章 划线之上',
+        `saveBookmark chapterTitle 应取当前章标题(实际 ${sp.chapterTitle})`,
+      );
+      assert(sp.chapterUrl === '', `saveBookmark chapterUrl 缺省应为空串(实际 ${JSON.stringify(sp.chapterUrl)})`);
+      assert(sp.page === 0, `saveBookmark page 应为 bridge.page??0=0(实际 ${sp.page})`);
+      assert(
+        sp.anchor &&
+          Number.isInteger(sp.anchor.chapterIndex) &&
+          Number.isInteger(sp.anchor.paragraphIndex) &&
+          Number.isInteger(sp.anchor.charOffset),
+        `saveBookmark anchor 应为规范锚点(实际 ${JSON.stringify(sp.anchor)})`,
+      );
+      assert(
+        sp.anchor.chapterIndex === a0.chapterIndex && sp.anchor.paragraphIndex === a0.paragraphIndex,
+        `saveBookmark anchor 应等于保存瞬间 reader 锚点(实际 ${JSON.stringify(sp.anchor)} vs ${JSON.stringify(a0)})`,
+      );
+      await waitForBm(() => {
+        const s = window.__SHELL__.state();
+        return s.bookmarks.current === true && s.bookmarks.count === 1;
+      });
+      const store1 = await bmStore();
+      assert(
+        Array.isArray(store1) && store1.length === 1,
+        `保存后假存储应 1 条(实际 ${JSON.stringify(store1)})`,
+      );
+      assert(
+        typeof store1[0].id === 'string' && store1[0].id.length > 0,
+        `持久化记录应有非空 id(实际 ${JSON.stringify(store1[0] && store1[0].id)})`,
+      );
+      await openMoreAt(640, 400);
+      await shellWaitNode(t, 'shell-more-bookmark');
+      mn = await moreEntryNames();
+      assert(mn['shell-more-bookmark'] === '取消书签', `保存后 more 条目应为「取消书签」(实际 ${mn['shell-more-bookmark']})`);
+      t.log('1b) ① 加书签:saveBookmark 恰 1 次、参数含当前锚点/章标题/page、持久化 1 条、current=true、标签翻转');
+      // 重载 shell/page:listBookmarks 恢复 current=true
+      await openShellSmoke(t);
+      await shellOpen(t, openOpts(true));
+      await waitForBm(
+        () => {
+          const s = window.__SHELL__.state();
+          return s.bookmarks && s.bookmarks.status === 'ready' && s.bookmarks.current === true && s.bookmarks.count === 1;
+        },
+        8000,
+      );
+      assert(
+        (await bmCalls()).filter((c) => c.method === 'listBookmarks').length >= 1,
+        '重载后应有 listBookmarks 恢复调用',
+      );
+      await openMoreAt(640, 400);
+      await shellWaitNode(t, 'shell-more-bookmark');
+      mn = await moreEntryNames();
+      assert(mn['shell-more-bookmark'] === '取消书签', `重载后 more 条目仍应为「取消书签」(实际 ${mn['shell-more-bookmark']})`);
+      t.log('1c) ① 重载恢复:listBookmarks 读回、current=true、标签仍「取消书签」');
+      // 再点切换 → deleteBookmark;记录清空、标签回「加书签」、current=false
+      const savedId = store1[0].id;
+      await shellClickNode(t, 'shell-more-bookmark');
+      await waitForBm(() => window.__SHELL__.bookmarksCalls().some((c) => c.method === 'deleteBookmark' && c.ok), 3000);
+      const delCalls = (await bmCalls()).filter((c) => c.method === 'deleteBookmark');
+      assert(
+        delCalls.length === 1 && delCalls[0].params.id === savedId,
+        `deleteBookmark 应恰 1 次且 id 匹配(实际 ${JSON.stringify(delCalls.map((c) => c.params))})`,
+      );
+      await waitForBm(() => {
+        const s = window.__SHELL__.state();
+        return s.bookmarks.current === false && s.bookmarks.count === 0;
+      });
+      const store2 = await bmStore();
+      assert(!Array.isArray(store2) || store2.length === 0, `删除后假存储应空(实际 ${JSON.stringify(store2)})`);
+      await openMoreAt(640, 400);
+      await shellWaitNode(t, 'shell-more-bookmark');
+      mn = await moreEntryNames();
+      assert(mn['shell-more-bookmark'] === '加书签', `删除后 more 条目应回「加书签」(实际 ${mn['shell-more-bookmark']})`);
+      t.log('1d) ① 取消书签:deleteBookmark({id})、记录清空、current=false、标签复原');
+
+      // ============ 2) ② 面板:结构/裁剪/滚动/焦点/遮罩/错误 ============
+      await bmSeed(SEED20);
+      await openBookmarksViaMore();
+      await waitForBm(() => {
+        const s = window.__SHELL__.state();
+        return s.bookmarks.status === 'ready' && s.bookmarks.count === 20;
+      });
+      await shellWaitNode(t, 'bookmarks-count');
+      let ns = await bmNodes();
+      const dlg = ns.find((n) => n.id === 'bookmarks-dialog');
+      assert(dlg !== undefined, '应有 bookmarks-dialog');
+      assert(dlg.modal === 'true', `dialog 应 modal(实际 ${dlg.modal})`);
+      assert(dlg.name === '书签', `dialog 名应为「书签」(实际 ${dlg.name})`);
+      const heading = ns.find((n) => n.id === 'bookmarks-heading');
+      assert(heading !== undefined && heading.name === '书签', `heading 应为「书签」(实际 ${heading && heading.name})`);
+      const countNode = ns.find((n) => n.id === 'bookmarks-count');
+      assert(countNode !== undefined && countNode.name === '20 个', `计数应为「20 个」(实际 ${countNode && countNode.name})`);
+      const closeNode = ns.find((n) => n.id === 'bookmarks-close');
+      assert(closeNode !== undefined && closeNode.name === '关闭', `关闭按钮名应为「关闭」(实际 ${closeNode && closeNode.name})`);
+      assert(
+        closeNode.width >= 44 && closeNode.height >= 44,
+        `关闭按钮应 ≥44×44(实际 ${closeNode.width}×${closeNode.height})`,
+      );
+      const rowNodes = ns.filter((n) => n.id.startsWith('bookmark-jump-') || n.id.startsWith('bookmark-delete-'));
+      const jumpNodes = ns.filter((n) => n.id.startsWith('bookmark-jump-'));
+      assert(jumpNodes.length >= 10, `可见跳转行应 ≥10(实际 ${jumpNodes.length})`);
+      const j0 = ns.find((n) => n.id === 'bookmark-jump-0');
+      assert(j0 !== undefined && j0.name === '第一章 划线之上 · 第 1 页', `行0(无锚页书签)标签(实际 ${j0 && j0.name})`);
+      const j1 = ns.find((n) => n.id === 'bookmark-jump-1');
+      assert(j1 !== undefined && j1.name === '第 1 章 · 第 1 段', `行1(无章题)标签(实际 ${j1 && j1.name})`);
+      const j3 = ns.find((n) => n.id === 'bookmark-jump-3');
+      assert(j3 !== undefined && j3.name === '第一章 划线之上 · 第 3 段', `行3 标签(实际 ${j3 && j3.name})`);
+      const d0 = ns.find((n) => n.id === 'bookmark-delete-0');
+      assert(d0 !== undefined && d0.name === '删除书签', `删除按钮名应为「删除书签」(实际 ${d0 && d0.name})`);
+      for (const n of rowNodes) {
+        assert(
+          n.top >= dlg.top - 1 && n.top + n.height <= dlg.top + dlg.height + 1,
+          `行 ${n.id} 纵向应裁在面板内(${n.top}+${n.height} vs ${dlg.top}+${dlg.height})`,
+        );
+        assert(
+          n.left >= dlg.left - 1 && n.left + n.width <= dlg.left + dlg.width + 1,
+          `行 ${n.id} 横向应裁在面板内`,
+        );
+      }
+      await t.shot('reader-bookmarks-gpu');
+      t.log('2a) ② 面板结构:dialog/heading/count/关闭≥44/行标签(章题+段/页)/删除书签;可见行裁在面板内;截图已存');
+      // wheel 滚动:可见行变化且仍受裁剪
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 300);
+      await waitForBm(() => {
+        const ids = new Set(window.__SHELL__.semanticDom().container.nodes.map((n) => n.id));
+        return !ids.has('bookmark-jump-0') && ids.has('bookmark-jump-5');
+      });
+      ns = await bmNodes();
+      const dlg2 = ns.find((n) => n.id === 'bookmarks-dialog');
+      for (const n of ns.filter((x) => x.id.startsWith('bookmark-jump-') || x.id.startsWith('bookmark-delete-'))) {
+        assert(
+          n.top >= dlg2.top - 1 && n.top + n.height <= dlg2.top + dlg2.height + 1,
+          `滚动后行 ${n.id} 仍应裁在面板内`,
+        );
+      }
+      t.log('2b) ② wheel 滚动:可见行/语义节点变化且仍受面板裁剪');
+      // 拖动滚动:从 jump-12(滚动后完整可见行)按钮拖出 → 转拖动(不触发跳转);
+      // 起点选完整可见行,保证整段拖动都在画布内(部分裁剪行的按钮中心可能贴边/出界)。
+      const c12 = await shellNodeCenter(t, 'bookmark-jump-12');
+      await t.page.mouse.move(c12.x, c12.y);
+      await t.page.mouse.down();
+      for (let i = 1; i <= 10; i += 1) await t.page.mouse.move(c12.x, c12.y - i * 25);
+      await t.page.mouse.up();
+      await waitForBm(() => {
+        const ids = new Set(window.__SHELL__.semanticDom().container.nodes.map((n) => n.id));
+        return !ids.has('bookmark-jump-5') && ids.has('bookmark-jump-19');
+      });
+      assert((await bmState()).panelOpen === true, '拖动滚动后面板应保持打开(不得误触发跳转)');
+      assert(
+        (await shellState(t)).reader.anchor.chapterIndex === 0,
+        '拖动不应触发章节跳转',
+      );
+      t.log('2c) ② 拖动滚动:按钮起点拖出转列表滚动、不误触发跳转');
+      // 焦点:Tab 落关闭按钮、Enter 激活关闭、焦点交还画布
+      await closeBookmarksPanel();
+      await openBookmarksViaMore();
+      await canvasFocus();
+      await t.page.keyboard.press('Tab');
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-close');
+        return !!n && n.focused === 'true';
+      });
+      await t.page.keyboard.press('Enter');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === false);
+      assert(await activeIsCanvas(), 'Enter 关闭后真实焦点应回到画布');
+      t.log('2d) ② 焦点:Tab 落关闭按钮、Enter 激活关闭、焦点交还画布');
+      // Shift+Tab 回卷 + Tab 循环只在面板内
+      await openBookmarksViaMore();
+      await canvasFocus();
+      await t.page.keyboard.press('Tab');
+      await t.page.keyboard.press('Shift+Tab');
+      await waitForBm(() => {
+        const f = window.__SHELL__.semanticDom().container.nodes.find((x) => x.focused === 'true');
+        return !!f && f.id.startsWith('bookmark-delete-');
+      });
+      const focusInPanel = async () => {
+        const f = (await bmNodes()).find((x) => x.focused === 'true');
+        return f !== null && f !== undefined && (f.id.startsWith('bookmarks-') || f.id.startsWith('bookmark-'));
+      };
+      assert(await focusInPanel(), 'Shift+Tab 回卷后焦点仍在面板内');
+      await t.page.keyboard.press('Tab');
+      assert(await focusInPanel(), 'Tab 循环焦点仍在面板内(不落背景)');
+      await t.page.keyboard.press('Tab');
+      assert(await focusInPanel(), 'Tab 循环焦点仍在面板内(第二轮)');
+      await t.page.keyboard.press('Escape');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === false);
+      assert(await activeIsCanvas(), 'Escape 关闭后真实焦点应回到画布');
+      t.log('2e) ② Shift+Tab 回卷/Tab 循环只在面板内;Escape 关闭+焦点交还画布');
+      // 遮罩点击关闭 + 焦点交还
+      await openBookmarksViaMore();
+      await t.page.mouse.click(50, 400);
+      await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === false);
+      assert(await activeIsCanvas(), '遮罩关闭后真实焦点应回到画布');
+      t.log('2f) ② 遮罩点击关闭+焦点交还画布');
+      // 遮罩上滚轮被屏蔽:列表不滚、背景不滚
+      await openBookmarksViaMore();
+      const rowIds = async () =>
+        (await bmNodes())
+          .filter((n) => n.id.startsWith('bookmark-jump-'))
+          .map((n) => n.id)
+          .sort()
+          .join(',');
+      const beforeWheel = await rowIds();
+      await t.page.mouse.move(50, 400);
+      await t.page.mouse.wheel(0, 300);
+      await t.page.waitForTimeout(250);
+      const afterWheel = await rowIds();
+      assert(beforeWheel === afterWheel, `遮罩上滚轮不应滚动列表(前 ${beforeWheel} 后 ${afterWheel})`);
+      t.log('2g) ② 遮罩滚轮被屏蔽:列表不滚、背景不滚');
+      // 面板打开期间:选区动作条被屏蔽;背景拖选不生效
+      assert((await shellState(t)).selectionBar === null, '面板打开期间不应有选区动作条');
+      await t.page.mouse.move(100, 200);
+      await t.page.mouse.down();
+      await t.page.mouse.move(300, 350, { steps: 8 });
+      await t.page.mouse.up();
+      await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === false);
+      assert((await shellState(t)).selectionBar === null, '背景拖选被遮罩吞掉:不应产生选区动作条');
+      t.log('2h) ② 模态屏蔽:面板打开无选区动作条;背景拖选被吞(面板关、无选区)');
+      // 错误态:failNext listBookmarks → 重开面板重拉失败 → 错误块+重试;记录保留;重试恢复
+      await bmSetFail('listBookmarks');
+      await openBookmarksViaMore();
+      await waitForBm(() => window.__SHELL__.state().bookmarks.status === 'error', 4000);
+      await shellWaitNode(t, 'bookmarks-error');
+      await shellWaitNode(t, 'bookmarks-retry');
+      ns = await bmNodes();
+      const errNode = ns.find((n) => n.id === 'bookmarks-error');
+      assert(errNode.name === '书签加载失败', `错误文案(实际 ${errNode.name})`);
+      assert(errNode.invalid === 'true', `错误节点应 invalid(实际 ${errNode.invalid})`);
+      assert((await bmState()).count === 20, '错误态记录应保留在 state(重试后恢复)');
+      await shellClickNode(t, 'bookmarks-retry');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.status === 'ready', 4000);
+      await shellWaitNode(t, 'bookmarks-error', false);
+      await shellWaitNode(t, 'bookmarks-retry', false);
+      assert((await bmState()).count === 20, '重试成功后记录应恢复(20 条)');
+      t.log('2i) ② 错误态:错误块+重试按钮、记录保留;重试成功恢复 ready/20 条');
+      // 窄视口 320×640:面板不越界、关闭按钮 ≥44
+      await closeBookmarksPanel();
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+      await openBookmarksViaMore(160, 320);
+      await t.page.waitForTimeout(150);
+      ns = await bmNodes();
+      const dlgN = ns.find((n) => n.id === 'bookmarks-dialog');
+      assert(
+        dlgN.left >= 0 && dlgN.top >= 0 && dlgN.left + dlgN.width <= 320 && dlgN.top + dlgN.height <= 640,
+        `320 视口面板应不越界(实际 ${dlgN.left},${dlgN.top} ${dlgN.width}×${dlgN.height})`,
+      );
+      const closeN = ns.find((n) => n.id === 'bookmarks-close');
+      assert(closeN.width >= 44 && closeN.height >= 44, `320 视口关闭按钮应 ≥44×44(实际 ${closeN.width}×${closeN.height})`);
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await closeBookmarksPanel();
+      t.log('2j) ② 320×640 窄视口:面板不越界、关闭按钮 ≥44;恢复 1280×800');
+
+      // ============ 3) ③ 跳转:同章/跨章/无锚/失败 ============
+      // 3a 同章:bm-03(ch0 p2)→ scrollToAnchor,面板关、锚点到第 3 段
+      await openBookmarksViaMore();
+      await shellClickNode(t, 'bookmark-jump-3');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === false);
+      await waitForBm(() => {
+        const a = window.__SHELL__.state().reader.anchor;
+        return !!a && a.chapterIndex === 0 && a.paragraphIndex === 2;
+      });
+      t.log('3a) ③ 同章跳转:scrollToAnchor 到目标段、面板关闭');
+      // 3b 跨章有锚:bm-13(ch1 p6)→ openChapter(1,target);滚到底部后可见
+      await openBookmarksViaMore();
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 500);
+      await shellWaitNode(t, 'bookmark-jump-13');
+      await shellClickNode(t, 'bookmark-jump-13');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === false);
+      await waitForBm(
+        () => {
+          const a = window.__SHELL__.state().reader.anchor;
+          return !!a && a.chapterIndex === 1 && a.paragraphIndex === 6;
+        },
+        8000,
+      );
+      t.log('3b) ③ 跨章跳转:openChapter(1,anchor)、chapterIndex=1 且锚点段落保留');
+      // 3c 无锚旧书签:bm-12(ch0 页书签)→ openChapter(0) 回章首(段落归 0,区别于 3a 的 2)
+      await openBookmarksViaMore();
+      await shellClickNode(t, 'bookmark-jump-0');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === false);
+      await waitForBm(
+        () => {
+          const a = window.__SHELL__.state().reader.anchor;
+          return !!a && a.chapterIndex === 0 && a.paragraphIndex === 0;
+        },
+        8000,
+      );
+      t.log('3c) ③ 无锚书签:openChapter 回章首(锚点段落归 0)');
+      // 3d 同章回跳:bm-05(ch0 p4)→ scrollToAnchor
+      await openBookmarksViaMore();
+      await shellClickNode(t, 'bookmark-jump-5');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === false);
+      await waitForBm(() => {
+        const a = window.__SHELL__.state().reader.anchor;
+        return !!a && a.chapterIndex === 0 && a.paragraphIndex === 4;
+      });
+      t.log('3d) ③ 同章回跳:scrollToAnchor 到第 5 段、面板关闭');
+      // 3e 不可达章:bm-17(ch5)→ openChapter false → 面板保留+「跳转失败」
+      await openBookmarksViaMore();
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 500);
+      await shellWaitNode(t, 'bookmark-jump-19');
+      await shellClickNode(t, 'bookmark-jump-19');
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-notice');
+        return !!n && n.name === '跳转失败';
+      });
+      assert((await bmNodes()).some((n) => n.id === 'bookmarks-dialog'), '跳转失败后面板应保留');
+      assert((await bmState()).busy === false, '跳转失败后 busy 应复位');
+      t.log('3e) ③ 跳转失败(不可达章):面板保留+「跳转失败」提示、busy 复位');
+
+      // ============ 4) ④ 删除:失败保留/成功递减/删光空态 ============
+      // 4a 删除失败:failNext deleteBookmark → 行保留+「删除失败」+busy 复位+存储不变
+      await bmSetFail('deleteBookmark');
+      await shellClickNode(t, 'bookmark-delete-11');
+      await waitForBm(() => window.__SHELL__.bookmarksCalls().some((c) => c.method === 'deleteBookmark' && !c.ok), 3000);
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-notice');
+        return !!n && n.name === '删除失败';
+      });
+      assert(
+        (await bmNodes()).some((n) => n.id === 'bookmark-jump-11'),
+        '删除失败后行应保留',
+      );
+      assert((await bmState()).busy === false, '删除失败后 busy 应复位');
+      assert(((await bmStore()) || []).length === 20, '删除失败后存储应不变(20 条)');
+      t.log('4a) ④ 删除失败:行保留+「删除失败」+busy 复位+存储不变');
+      // 4b 删除成功:行删、计数递减
+      await shellClickNode(t, 'bookmark-delete-11');
+      await waitForBm(() => window.__SHELL__.bookmarksCalls().some((c) => c.method === 'deleteBookmark' && c.ok), 3000);
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-count');
+        return !!n && n.name === '19 个';
+      });
+      assert(((await bmStore()) || []).length === 19, '删除成功后存储应 19 条');
+      t.log('4b) ④ 删除成功:deleteBookmark、行删、计数 19 个');
+      // 4c 删光空态:重摆 2 条 → 逐条删 → 空态
+      await bmSeed([
+        mkRec('bm-x1', 0, 0, '第一章 划线之上'),
+        mkRec('bm-x2', 0, 1, '第一章 划线之上'),
+      ]);
+      await closeBookmarksPanel();
+      await openBookmarksViaMore();
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-count');
+        return !!n && n.name === '2 个';
+      });
+      await shellClickNode(t, 'bookmark-delete-0');
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-count');
+        return !!n && n.name === '1 个';
+      });
+      await shellClickNode(t, 'bookmark-delete-0');
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-count');
+        return !!n && n.name === '0 个';
+      });
+      await shellWaitNode(t, 'bookmarks-empty');
+      assert(
+        !(await bmNodes()).some((n) => n.id.startsWith('bookmark-jump-')),
+        '删光后不应再有跳转行',
+      );
+      t.log('4c) ④ 删光:2→1→0 逐条递减、空态「还没有书签」');
+      // ---------- 收尾:关面板、清存储与注入 ----------
+      await closeBookmarksPanel();
+      await clearBmStore();
+      await bmSetFail(null);
+      await bmSetDelay(null, 0);
+      t.log('reader-bookmarks-gpu 全部断言组通过(①-⑤,旧用例/旧断言/旧基线零改动)');
+    },
   },];
 
 // ---------- 单浏览器执行 ----------
