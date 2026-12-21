@@ -179,3 +179,77 @@ test('mapViewportYToAnchor: 对内容坐标单调不减(章,段,偏移 字典序
     prev = k
   }
 })
+
+// ---------- #t202h 触屏选区与选区手柄:纯函数单测(新增,不改旧断言) ----------
+
+const {
+  resolveLongPressSelection,
+  isClusterHit,
+  selectionHandleCorners,
+  selectionHandleHitBox,
+  selectionHandlesFromRects,
+} = await import('../dist/test/reader-scene.js')
+
+test('t202h resolveLongPressSelection:触屏 500ms 边界(499 none / 500 longpress / 501 longpress)', () => {
+  assert.equal(resolveLongPressSelection('touch', 499, 0), 'none')
+  assert.equal(resolveLongPressSelection('touch', 500, 0), 'longpress')
+  assert.equal(resolveLongPressSelection('touch', 501, 0), 'longpress')
+})
+
+test('t202h resolveLongPressSelection:位移 10px 边界(9 longpress / 10 none / 11 none)', () => {
+  assert.equal(resolveLongPressSelection('touch', 600, 9), 'longpress')
+  assert.equal(resolveLongPressSelection('touch', 600, 10), 'none')
+  assert.equal(resolveLongPressSelection('touch', 600, 11), 'none')
+})
+
+test('t202h resolveLongPressSelection:pen 与鼠标/空 pointerType(仅 touch/pen 可长按)', () => {
+  assert.equal(resolveLongPressSelection('pen', 600, 3), 'longpress')
+  assert.equal(resolveLongPressSelection('mouse', 5000, 0), 'none')
+  assert.equal(resolveLongPressSelection(undefined, 5000, 0), 'none')
+  assert.equal(resolveLongPressSelection(null, 5000, 0), 'none')
+})
+
+test('t202h resolveLongPressSelection:非法时长/位移(NaN)→ none', () => {
+  assert.equal(resolveLongPressSelection('touch', NaN, 0), 'none')
+  assert.equal(resolveLongPressSelection('touch', 600, NaN), 'none')
+})
+
+test('t202h isClusterHit:严格簇命中 true;标题行/行首尾兜底/null → false(空白不选)', () => {
+  assert.equal(isClusterHit({ lineIndex: 0, clusterIndex: 3, offset: 12, fallback: false }), true)
+  assert.equal(isClusterHit({ lineIndex: 0, clusterIndex: -1, offset: 0, fallback: true }), false)
+  assert.equal(isClusterHit({ lineIndex: 0, clusterIndex: -1, offset: 48, fallback: true }), false)
+  assert.equal(isClusterHit({ lineIndex: 0, clusterIndex: 2, offset: -1, fallback: false }), false)
+  assert.equal(isClusterHit(null), false)
+})
+
+test('t202h selectionHandleCorners:start=首矩形左上角,end=末矩形右上角', () => {
+  const corners = selectionHandleCorners(
+    { x: 10, y: 20, w: 100, h: 34 },
+    { x: 30, y: 60, w: 50, h: 34 },
+  )
+  assert.deepEqual(corners.start, { x: 10, y: 20 })
+  assert.deepEqual(corners.end, { x: 80, y: 60 })
+})
+
+test('t202h selectionHandleHitBox:以角点锚为中心 44×44(≥44 命中区)', () => {
+  const box = selectionHandleHitBox(100, 50)
+  assert.deepEqual(box, { x: 78, y: 28, w: 44, h: 44 })
+  assert.ok(box.w >= 44 && box.h >= 44, '命中盒应 ≥44×44')
+})
+
+test('t202h selectionHandlesFromRects:空选区/不可见 → null(无手柄);非空 → start/end 两盒', () => {
+  assert.equal(selectionHandlesFromRects(null), null)
+  assert.equal(selectionHandlesFromRects([]), null)
+  const one = selectionHandlesFromRects([{ x: 10, y: 20, w: 100, h: 34 }])
+  assert.ok(one, '单个矩形也应给出两枚手柄(首行首/尾)')
+  assert.deepEqual(one.start, { x: -12, y: -2, w: 44, h: 44 })
+  assert.deepEqual(one.end, { x: 88, y: -2, w: 44, h: 44 })
+  const two = selectionHandlesFromRects(
+    [
+      { x: 10, y: 20, w: 100, h: 34 },
+      { x: 30, y: 60, w: 50, h: 34 },
+    ],
+  )
+  assert.deepEqual(two.start, { x: -12, y: -2, w: 44, h: 44 })
+  assert.deepEqual(two.end, { x: 58, y: 38, w: 44, h: 44 })
+})

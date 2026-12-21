@@ -497,6 +497,14 @@ function selectionPoint(point: ReaderTextPoint): ReaderSelectionRect | null {
   return scene ? scene.selectionPoint(point) : null
 }
 
+/**
+ * #t202h 选区手柄命中盒:有非空选区 → { start, end } 两个 44×44 矩形
+ * (坐标与 selectionView().rects 同域,角点锚居中);无选区/选区全不可见/无场景 → null。
+ */
+function selectionHandles(): { start: ReaderSelectionRect; end: ReaderSelectionRect } | null {
+  return scene ? scene.selectionHandles() : null
+}
+
 // ---------- #t202c 批注测试缝 ----------
 
 /** 设置批注(空数组 = 清空);设置后 flush,确保绘制完成再采样。 */
@@ -547,6 +555,7 @@ const api = {
   setSelection,
   clearSelection,
   selectionPoint,
+  selectionHandles,
   setAnnotations,
   annotationRects,
   setReaderTheme,

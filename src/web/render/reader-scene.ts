@@ -24,6 +24,7 @@ import type { TextLayoutResult, TextLineLayout, TextParagraphLayout } from '../.
 import type { ReaderAlign, ReaderFontMode } from '../../core/reader/settings'
 import { DEFAULT_TAP_ZONES, sanitizeTapZones, tapZoneIndex } from '../../core/reader/reader-config'
 import { smallScrollStep } from '../../core/reader/scroll-progress'
+import { LONG_PRESS_MS, LONG_PRESS_TOLERANCE } from '../../core/reader/swipe-gesture'
 import { SCROLL, clampVelocity, dragVelocity, stepInertia } from './ui-scroll'
 import type { ScrollState } from './ui-scroll'
 import { buildTextQuads, GlyphAtlas } from './text-atlas'
@@ -53,6 +54,80 @@ function clampOffsetLocal(offset: number, max: number): number {
 /** #202a 选区文本点全等判定(章/段/offset)。 */
 function sameTextPoint(a: ReaderTextPoint, b: ReaderTextPoint): boolean {
   return a.chapterIndex === b.chapterIndex && a.paragraphIndex === b.paragraphIndex && a.offset === b.offset
+}
+
+/**
+ * #t202h 触屏长按选区判定(纯函数,单测直调):touch/pen 按下保持 ≥500ms 且
+ * 累计位移 <10px → 'longpress';鼠标/提前抬起/位移超容差/非法输入 → 'none'。
+ * 阈值对齐 swipe-gesture.ts 的 LONG_PRESS_MS=500 / LONG_PRESS_TOLERANCE=10。
+ */
+export function resolveLongPressSelection(
+  pointerType: string | null | undefined,
+  durationMs: number,
+  distancePx: number,
+): 'longpress' | 'none' {
+  if (pointerType !== 'touch' && pointerType !== 'pen') return 'none'
+  if (!Number.isFinite(durationMs) || durationMs < LONG_PRESS_MS) return 'none'
+  if (!Number.isFinite(distancePx) || distancePx >= LONG_PRESS_TOLERANCE) return 'none'
+  return 'longpress'
+}
+
+/** #t202h 严格字形簇命中判定(纯函数)输入结构:hitTestText 的 TextHitResult 同形。 */
+export interface ClusterHitProbe {
+  lineIndex: number
+  clusterIndex: number
+  offset: number
+  fallback: boolean
+}
+
+/**
+ * #t202h 严格字形簇命中判定(纯函数):hitTestText 结果 offset ≥ 0(非标题行)、
+ * clusterIndex ≥ 0(非行首/行尾兜底)、fallback=false 才算命中;null/任一违约 → false(空白不选)。
+ */
+export function isClusterHit(hit: ClusterHitProbe | null): hit is ClusterHitProbe {
+  return hit !== null && hit.offset >= 0 && hit.clusterIndex >= 0 && !hit.fallback
+}
+
+/** #t202h 手柄角点锚(纯函数)输入:selectionView().rects 的矩形(同域视口坐标)。 */
+export interface SelectionRectProbe {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/**
+ * #t202h 手柄角点锚(纯函数):start = 首个选区矩形左上角(首字符起始边界),
+ * end = 末个选区矩形右上角(末字符结束边界)。输入须非空(rects 为空时走 selectionHandlesFromRects 的 null 分支)。
+ */
+export function selectionHandleCorners(
+  first: SelectionRectProbe,
+  last: SelectionRectProbe,
+): { start: { x: number; y: number }; end: { x: number; y: number } } {
+  return { start: { x: first.x, y: first.y }, end: { x: last.x + last.w, y: last.y } }
+}
+
+/**
+ * #t202h 手柄命中盒(纯函数):以角点锚为中心、边长 44 逻辑 px 的方形命中区
+ * (卡口径 ≥44×44,视觉手柄可小于命中区)。
+ */
+export function selectionHandleHitBox(cx: number, cy: number): SelectionRectProbe {
+  const half = HANDLE_HIT_PX / 2
+  return { x: cx - half, y: cy - half, w: HANDLE_HIT_PX, h: HANDLE_HIT_PX }
+}
+
+/**
+ * #t202h 手柄几何(纯函数):非空选区矩形 → start/end 两个命中盒;空数组/null(无选区或选区全不可见)→ null。
+ */
+export function selectionHandlesFromRects(
+  rects: readonly SelectionRectProbe[] | null,
+): { start: SelectionRectProbe; end: SelectionRectProbe } | null {
+  if (!rects || rects.length === 0) return null
+  const corners = selectionHandleCorners(rects[0], rects[rects.length - 1])
+  return {
+    start: selectionHandleHitBox(corners.start.x, corners.start.y),
+    end: selectionHandleHitBox(corners.end.x, corners.end.y),
+  }
 }
 
 /**
@@ -458,6 +533,16 @@ const LOAD_ROW_PAD_PX = 16
 const SELECTION_HIGHLIGHT: RGBA = [59, 130, 246, 255]
 const SELECTION_HIGHLIGHT_ALPHA = 0.35
 
+/**
+ * #t202h 选区手柄:深环 24px + 白芯 18px 圆角矩形(圆角=边长一半≈圆),贴选区首尾角点锚居中;
+ * 深环+白芯双色保证浅色/深色纸面下均清晰可辨。命中盒 44×44 逻辑 px(≥44 卡口径),视觉可小于命中区。
+ */
+const HANDLE_OUTER_PX = 24
+const HANDLE_CORE_PX = 18
+const HANDLE_HIT_PX = 44
+const HANDLE_RING: RGBA = [30, 30, 34, 255]
+const HANDLE_CORE_COLOR: RGBA = [255, 255, 255, 255]
+
 /** #t202c 笔记高亮:暖色半透明,绘于正文之前(文字压在上仍清晰可读;深浅纸色下均可辨)。 */
 const NOTE_HIGHLIGHT: RGBA = [251, 191, 36, 255]
 const NOTE_HIGHLIGHT_ALPHA = 0.32
@@ -597,7 +682,18 @@ export class ReaderScene implements RenderScene {
     selAnchor: ReaderTextPoint | null
     /** #202a 选区手势:最近一次映射成功的 focus(null = 从未映射成功,保持旧选区)。 */
     selFocus: ReaderTextPoint | null
+    /**
+     * #t202h 触屏/笔长按候选:{ t = 按下时刻(performance.now), fired = 是否已触发 }。
+     * 仅 touch/pen 且未命中手柄时建立;鼠标/手柄拖动/第二指为 null。null = 非长按候选。
+     */
+    touchSel: { t: number; fired: boolean } | null
+    /** #t202h 手柄拖动:'start'/'end' = 正在拖动该端手柄(不滚动/不惯性/不长按候选/不 tap);null = 非手柄拖动。 */
+    handle: 'start' | 'end' | null
+    /** #t202h 长按单簇 focus:触屏拖回锚点时恢复用(鼠标路径恒 null,旧语义零影响)。 */
+    selSingle: ReaderTextPoint | null
   } | null = null
+  /** #t202h 长按定时器:pointerdown 建立、pointerup/pointercancel/unmount 清除;fired 后自动置 null。 */
+  private longPressTimer: ReturnType<typeof setTimeout> | null = null
   /** #202a 选区状态:null = 无选区;anchor/focus 保留原拖选方向(setSelection 校验后存入)。 */
   private selection: { anchor: ReaderTextPoint; focus: ReaderTextPoint } | null = null
   /** #t202c 批注(note 高亮/underline):净化后的副本,setAnnotations 整体替换;几何在
@@ -656,6 +752,7 @@ export class ReaderScene implements RenderScene {
 
   unmount(): void {
     this.stopAutoScrollTimer()
+    this.clearLongPressTimer()
     if (this.autoScrollCtl.status !== 'idle') this.autoScrollCtl.stop()
     if (this.env && this.entry) this.env.cache.remove(this.entry.key)
     this.entry = null
@@ -740,6 +837,8 @@ export class ReaderScene implements RenderScene {
     this.drawAnnotationUnderlines(env, annViews)
     // #202a 选区高亮:正文/加载行之后、亮度遮罩之前(蓝色半透明 GPU 矩形)。
     this.drawSelectionHighlight(env)
+    // #t202h 选区手柄:高亮之后、亮度遮罩之前(深环+白芯圆角,GPU 绘制,不进 DOM;无选区零开销)。
+    this.drawSelectionHandles(env)
     // #201b5 阅读亮度:正文/加载行之后叠压暗遮罩(壳层 chrome/设置面板在其后绘制,不受影响)。
     this.drawBrightnessOverlay(env)
   }
@@ -754,6 +853,39 @@ export class ReaderScene implements RenderScene {
     if (!view) return
     for (const r of view.rects) {
       env.draw.rect(r.x, r.y, r.w, r.h, SELECTION_HIGHLIGHT, SELECTION_HIGHLIGHT_ALPHA)
+    }
+  }
+
+  /**
+   * #t202h 选区手柄:当前选区的首尾角点锚上各画一枚「深环 24px + 白芯 18px」圆角手柄
+   * (角点锚 = selectionHandlesFromRects 同源:首矩形左上角/末矩形右上角;选区全不可见时无手柄)。
+   * 深环+白芯双色在浅色/深色纸面下均清晰可辨;手柄不注册语义节点、不进 DOM。
+   */
+  private drawSelectionHandles(env: SceneEnv): void {
+    if (!this.selection) return
+    const handles = this.selectionHandles()
+    if (!handles) return
+    for (const box of [handles.start, handles.end]) {
+      const cx = box.x + box.w / 2
+      const cy = box.y + box.h / 2
+      env.draw.roundRect(
+        cx - HANDLE_OUTER_PX / 2,
+        cy - HANDLE_OUTER_PX / 2,
+        HANDLE_OUTER_PX,
+        HANDLE_OUTER_PX,
+        HANDLE_OUTER_PX / 2,
+        HANDLE_RING,
+        1,
+      )
+      env.draw.roundRect(
+        cx - HANDLE_CORE_PX / 2,
+        cy - HANDLE_CORE_PX / 2,
+        HANDLE_CORE_PX,
+        HANDLE_CORE_PX,
+        HANDLE_CORE_PX / 2,
+        HANDLE_CORE_COLOR,
+        1,
+      )
     }
   }
 
@@ -912,7 +1044,15 @@ export class ReaderScene implements RenderScene {
   private onPointerDown(ev: { x: number; y: number; pointerId: number; button: number; pointerType?: 'mouse' | 'touch' | 'pen' }): void {
     if (ev.button !== 0) return
     if (this.pointerState) return // 已有活跃指针时忽略第二指
-    const selAnchor = ev.pointerType === 'mouse' ? this.hitTextPoint(ev.x, ev.y) : null
+    // #t202h 手柄命中优先于正文拖选/滚动/轻点(鼠标/触屏/笔均有效):有选区且命中手柄命中区 → 手柄拖动。
+    const handle = this.selection ? this.hitHandle(ev.x, ev.y) : null
+    // #t202h 触屏/笔长按候选:按下即计时;≥500ms 且累计位移 <10px 触发,严格簇命中选 1 个字形簇。
+    // 鼠标保持既有拖选语义;手柄拖动/第二指不进候选。
+    const touchSel =
+      (ev.pointerType === 'touch' || ev.pointerType === 'pen') && handle === null
+        ? { t: performance.now(), fired: false }
+        : null
+    const selAnchor = ev.pointerType === 'mouse' && handle === null ? this.hitTextPoint(ev.x, ev.y) : null
     this.inertia = null
     this.pointerState = {
       pointerId: ev.pointerId,
@@ -925,15 +1065,80 @@ export class ReaderScene implements RenderScene {
       selecting: selAnchor !== null,
       selAnchor,
       selFocus: null,
+      touchSel,
+      handle,
+      selSingle: null,
     }
+    // #t202h 长按定时器:500ms 触发;移动超容差/抬起/卸载都会清除,不留悬挂状态。
+    if (touchSel) {
+      const st = this.pointerState
+      this.longPressTimer = setTimeout(() => {
+        this.longPressTimer = null
+        if (this.pointerState !== st) return // 指针已换:不触发
+        this.fireLongPressSelection()
+      }, LONG_PRESS_MS)
+    }
+  }
+
+  /** #t202h 清除长按定时器(pointerup/pointercancel/unmount 都走;无定时器 no-op)。 */
+  private clearLongPressTimer(): void {
+    if (this.longPressTimer !== null) {
+      clearTimeout(this.longPressTimer)
+      this.longPressTimer = null
+    }
+  }
+
+  /**
+   * #t202h 长按触发(定时器回调):按下位置严格字形簇命中 → 单簇选区
+   * (锚点 = 簇起始 offset,焦点 = 簇起始 + 簇长度,选区文本即该簇字符;CJK/拉丁/数字/emoji 同口径)。
+   * 按下位置无可见字形簇(空白/页边/标题行/行首尾兜底)→ 不产生选区、不崩,且手势被消费
+   * (置 moved:抬起不触 tap、不清旧选区、不惯性;移动亦不滚动);
+   * 触发时 tapActionCount 不增、scrollTop 不变、不进滚动/惯性。
+   */
+  private fireLongPressSelection(): void {
+    const st = this.pointerState
+    if (!st || !st.touchSel || st.touchSel.fired) return
+    st.touchSel.fired = true
+    const hit = this.hitTextCluster(st.startX, st.startY)
+    if (!hit) {
+      // #t202h 阻断1:长按已成立但按下处无可见字形簇(空白/页边/标题行)——手势必须被消费:
+      // 置 moved 使抬起在 onPointerUp 提前返回(不触 tap、不清旧选区、不惯性),移动亦不滚动(见 onPointerMove 守卫)。
+      st.moved = true
+      return
+    }
+    st.selecting = true
+    st.selAnchor = hit.anchor
+    st.selFocus = hit.focus
+    st.selSingle = hit.focus // 触屏拖回锚点同点:恢复单簇选区,不得清空
+    st.moved = true // 长按已成立:后续移动直接扩展,不再经拖选阈值
+    this.setSelection(hit.anchor, hit.focus)
   }
 
   /** #200b2 拖动阈值与采样窗(px/ms):位移超阈值才取消点按/进入拖动。
    * #202a:选区手势超过 DRAG_THRESHOLD_PX 后进入拖选——只映射 focus 实时更新选区,
-   * 不滚动、不惯性、不采样;映射失败保持上次 focus。 */
+   * 不滚动、不惯性、不采样;映射失败保持上次 focus。
+   * #t202h:手柄拖动立即生效(不滚动/不采样/不 tap);触屏长按候选未触发时位移 ≥10px 即取消候选,
+   * 且位移一旦超 8px 拖阈值(滚动/拖动确立)立即取消候选并清定时器(消除 8px<10px 窗口);
+   * 长按触发后(moved=true)拖回锚点同点恢复单簇选区,不得清空;空白长按已消费则移动不滚动。 */
   private onPointerMove(ev: { x: number; y: number; pointerId: number }): void {
     const st = this.pointerState
     if (!st || ev.pointerId !== st.pointerId) return
+    // #t202h 手柄拖动:当前点映射正文 offset 更新对应端;不滚动、不采样、不进长按候选、不触发 tap/惯性。
+    if (st.handle) {
+      this.updateHandleFocus(st.handle, ev.x, ev.y)
+      return
+    }
+    // #t202h 阻断1:长按已成立但按下处无字形簇(空白/页边/标题行)→ 手势已消费,移动不滚动/不改选区/不惯性。
+    if (st.touchSel && st.touchSel.fired && !st.selecting) return
+    // #t202h 长按候选未触发:累计位移 ≥ 容差(10px)→ 取消候选(后续抬起/移动走既有滚动/点按路径)。
+    if (st.touchSel && !st.touchSel.fired) {
+      const ldx = ev.x - st.startX
+      const ldy = ev.y - st.startY
+      if (Math.hypot(ldx, ldy) >= LONG_PRESS_TOLERANCE) {
+        st.touchSel = null
+        this.clearLongPressTimer() // 候选已取消:定时器即刻清除,不留悬挂
+      }
+    }
     if (st.selecting) {
       if (!st.moved) {
         const dx = ev.x - st.startX
@@ -943,9 +1148,15 @@ export class ReaderScene implements RenderScene {
       if (!st.moved) return // 未过阈值:仍是潜在点按,不改选区
       const pt = this.hitTextPoint(ev.x, ev.y)
       if (pt && st.selAnchor) {
-        st.selFocus = pt
-        // 实时跟手:空选区(同点)时 setSelection 返回 false,保留旧选区不清空。
-        this.setSelection(st.selAnchor, pt)
+        if (st.selSingle && sameTextPoint(pt, st.selAnchor)) {
+          // #t202h 触屏长按后拖回锚点同点:恢复单簇选区(不得清空;鼠标路径 selSingle=null 走原逻辑)。
+          st.selFocus = st.selSingle
+          this.setSelection(st.selAnchor, st.selSingle)
+        } else {
+          st.selFocus = pt
+          // 实时跟手:空选区(同点)时 setSelection 返回 false,保留旧选区不清空。
+          this.setSelection(st.selAnchor, pt)
+        }
       }
       // 映射失败(如拖出正文区):保持上次 focus 与旧选区,不滚动不惯性。
       return
@@ -956,7 +1167,15 @@ export class ReaderScene implements RenderScene {
     const dx = ev.x - st.startX
     const dy = ev.y - st.startY
     if (!st.dragging) {
-      if (Math.abs(dx) > DRAG_THRESHOLD_PX || Math.abs(dy) > DRAG_THRESHOLD_PX) st.moved = true
+      if (Math.abs(dx) > DRAG_THRESHOLD_PX || Math.abs(dy) > DRAG_THRESHOLD_PX) {
+        st.moved = true
+        // #t202h 阻断2:拖动态势确立(位移超 8px 拖阈值)→ 立即取消未触发的长按候选并清定时器,
+        // 消除「8px 拖阈值 < 10px 长按容差」窗口:9px 竖拖后停住不再被长按定时器打断滚动。
+        if (st.touchSel && !st.touchSel.fired) {
+          st.touchSel = null
+          this.clearLongPressTimer()
+        }
+      }
       if (Math.abs(dy) <= DRAG_THRESHOLD_PX) return // 未过垂直阈值:不开始拖动
       st.dragging = true
     }
@@ -973,11 +1192,19 @@ export class ReaderScene implements RenderScene {
 
   /** #200b2 抬起:拖动过→按样本估速进入惯性(绝不触发动作);位移≤8px→九宫格点按;否则只清状态。
    * #202a:拖选手势抬起——非空提交保留(不触 tap/惯性),空(同点)清空;
-   * 其余任何点按消费(tap)先清旧选区再走既有逻辑。 */
+   * 其余任何点按消费(tap)先清旧选区再走既有逻辑。
+   * #t202h:抬起即清长按定时器;手柄拖动抬起→结束拖动保留选区(绝不触发 tap/惯性/长按)。 */
   private onPointerUp(ev: { x: number; y: number; pointerId: number }): void {
     const st = this.pointerState
     if (!st || ev.pointerId !== st.pointerId) return
     this.pointerState = null
+    // #t202h 抬起:清长按定时器(候选未触发 = 普通点按/拖动路径;已触发 = 选区提交路径)。
+    this.clearLongPressTimer()
+    // #t202h 手柄拖动抬起:结束拖动并保留选区;不触发 tap/惯性/长按。
+    if (st.handle) {
+      this.env?.requestFrame()
+      return
+    }
     if (st.selecting && st.moved) {
       // #202a 拖选结果:最终 focus 与起点不同 → 提交保留;同点 → 清空。绝不触发 tap/惯性。
       if (st.selFocus && st.selAnchor && !sameTextPoint(st.selFocus, st.selAnchor)) {
@@ -2132,6 +2359,121 @@ export class ReaderScene implements RenderScene {
     if (!this.selection) return
     this.selection = null
     this.env?.requestFrame()
+  }
+
+  /**
+   * #t202h 阅读顺序比较文本点(章 orderCache 位置 → 段号 → offset):与 selectionView 归一 cmp 同口径。
+   * <0 = p 在前;>0 = q 在前;0 = 同点。
+   */
+  private compareTextPoints(p: ReaderTextPoint, q: ReaderTextPoint): number {
+    const pa = this.orderCache.indexOf(p.chapterIndex)
+    const pb = this.orderCache.indexOf(q.chapterIndex)
+    if (pa !== pb) return pa - pb
+    return p.paragraphIndex - q.paragraphIndex || p.offset - q.offset
+  }
+
+  /**
+   * #t202h 选区手柄几何(供夹具/E2E/绘制):有非空选区 → start/end 两个 44×44 命中盒
+   * (坐标与 selectionView().rects 同域:角点锚居中);无选区/选区视图为 null/选区全不可见 → null。
+   */
+  selectionHandles(): { start: ReaderSelectionRect; end: ReaderSelectionRect } | null {
+    const view = this.selectionView()
+    if (!view || view.rects.length === 0) return null
+    return selectionHandlesFromRects(view.rects)
+  }
+
+  /**
+   * #t202h 手柄命中判定:pointer 落点在某手柄 44×44 命中盒内 → 'start'/'end'(start 先判),
+   * 否则 null(无选区/盒外)。命中优先于正文拖选/滚动/轻点。
+   */
+  private hitHandle(x: number, y: number): 'start' | 'end' | null {
+    const handles = this.selectionHandles()
+    if (!handles) return null
+    const inside = (b: ReaderSelectionRect): boolean =>
+      x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
+    if (inside(handles.start)) return 'start'
+    if (inside(handles.end)) return 'end'
+    return null
+  }
+
+  /**
+   * #t202h 手柄拖动:updateHandleFocus 把当前点映射为正文点并更新对应端。
+   * which='start' 改选区起点端(阅读顺序前端),which='end' 改终点端;
+   * 映射失败(hitTextPoint null,如拖出正文区)→ 保持上次有效值;
+   * 越过另一端(阅读顺序上会交叉/成空选区)→ 跳过本次更新,不破坏选区;不跨节。
+   */
+  private updateHandleFocus(which: 'start' | 'end', x: number, y: number): void {
+    if (!this.selection) return
+    const pt = this.hitTextPoint(x, y)
+    if (!pt) return // 映射失败:保持上次有效 focus(不崩、不悬挂)
+    const { anchor, focus } = this.selection
+    const startIsAnchor = this.compareTextPoints(anchor, focus) <= 0
+    if (which === 'start') {
+      if (startIsAnchor) {
+        // 拖动起点端 = anchor:新起点必须在 focus 之前(阅读顺序),否则跳过。
+        if (this.compareTextPoints(pt, focus) < 0) this.setSelection(pt, focus)
+      } else {
+        // 拖动起点端 = focus:新起点必须在 anchor 之前,否则跳过。
+        if (this.compareTextPoints(pt, anchor) < 0) this.setSelection(anchor, pt)
+      }
+    } else {
+      if (startIsAnchor) {
+        // 拖动终点端 = focus:新终点必须在 anchor 之后,否则跳过。
+        if (this.compareTextPoints(pt, anchor) > 0) this.setSelection(anchor, pt)
+      } else {
+        // 拖动终点端 = anchor:新终点必须在 focus 之后,否则跳过。
+        if (this.compareTextPoints(pt, focus) > 0) this.setSelection(pt, focus)
+      }
+    }
+  }
+
+  /**
+   * #t202h 严格字形簇命中(长按触发用):返回按下点所在字形簇的 anchor/focus
+   * (anchor = 簇起始 offset,focus = 簇起始 + 簇长度,选区文本即该簇字符)。
+   * 章带/段落表映射与 hitTextPoint 同口径;isClusterHit 失败(标题行/行首尾兜底/无簇)
+   * 或行带自检不过 → null(空白不选、不崩)。
+   */
+  private hitTextCluster(x: number, y: number): { anchor: ReaderTextPoint; focus: ReaderTextPoint } | null {
+    if (!this.ready || !this.session) return null
+    const contentY = this.scrollTop + y
+    for (const idx of this.orderCache) {
+      const cs = this.chaptersMap.get(idx)
+      if (!cs?.layout) continue
+      const blockTop = this.blockTops.get(idx) ?? 0
+      if (contentY < blockTop || contentY >= blockTop + cs.layout.height) continue
+      const localY = contentY - blockTop
+      const hit = hitTestText(cs.layout, { x, y: localY }, { x: this.originX(), y: 0 })
+      if (!isClusterHit(hit)) return null
+      const line = cs.layout.lines[hit.lineIndex]
+      if (!line) return null
+      // 行带自检:hitTestText 行间隙吸附可能命中相邻行;仅当按下点真在该行垂直带内才接受。
+      if (localY < line.top || localY >= line.top + line.height) return null
+      const cluster = line.clusters[hit.clusterIndex]
+      if (!cluster || cluster.length <= 0) return null
+      // 窗口文本偏移 → 绝对段号 + 段内偏移;边界偏移(offset==p.end)归前一段末尾。
+      let best: { abs: number; text: string; offset: number } | null = null
+      for (const p of cs.layout.paragraphs) {
+        if (p.index < 0) continue
+        if (hit.offset >= p.start && hit.offset <= p.end) {
+          const abs = cs.window.start + p.index
+          const para = cs.paragraphs[abs]
+          if (!para) continue
+          best = { abs, text: para.text, offset: hit.offset - p.start }
+          break
+        }
+      }
+      if (!best) return null // 末尾兜底偏移不属于任何真实簇:不选
+      const offset = Math.max(0, Math.min(best.offset, best.text.length))
+      if (offset + cluster.length > best.text.length) return null // 簇越过段尾:异常布局,不选
+      const anchor: ReaderTextPoint = { chapterIndex: idx, paragraphIndex: best.abs, offset }
+      const focus: ReaderTextPoint = {
+        chapterIndex: idx,
+        paragraphIndex: best.abs,
+        offset: offset + cluster.length,
+      }
+      return { anchor, focus }
+    }
+    return null
   }
 
   /**
