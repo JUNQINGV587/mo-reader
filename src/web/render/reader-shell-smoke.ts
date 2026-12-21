@@ -177,7 +177,7 @@ function setClipboardDelayNext(ms: number | null): void {
   clipboardDelayNextMs = ms === null ? null : Number.isFinite(ms) ? Math.max(0, Math.floor(Number(ms))) : 0
 }
 
-// ---- #t202d 笔记假存储:镜像 listNotes/saveNote 契约(localStorage 持久化 + 调用记录 + 失败/延迟注入)。----
+// ---- #t202d 笔记假存储:镜像 listNotes/saveNote/updateNote 契约(localStorage 持久化 + 调用记录 + 失败/延迟注入)。----
 const fakeNotesKey = (bookId: string): string => `mo-e2e-fake-notes-${bookId}`
 /** 一次假笔记调用的记录(调用顺序;params 为调用瞬间的实参)。 */
 export interface FakeNotesCall {
@@ -316,6 +316,42 @@ function fakeNotesDelete(params: Record<string, unknown>): unknown {
   return { deleted: 0 }
 }
 
+/**
+ * #t202g updateNote 假:按 id 只改 content(参数不带 bookId → 扫描全部笔记假存储键)。
+ * 服务契约(src/server/service.ts updateNote):未找到 reject('笔记不存在');
+ * 找到返回 {note}(原记录全字段保留 + content + updatedAt ISO)。
+ */
+function fakeNotesUpdate(params: Record<string, unknown>): unknown {
+  const id = typeof params.id === 'string' ? params.id : ''
+  const content = typeof params.content === 'string' ? params.content : ''
+  const keys: string[] = []
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i)
+      if (k !== null && k.startsWith('mo-e2e-fake-notes-')) keys.push(k)
+    }
+  } catch {
+    // 隐私模式等读不到存储:按未找到处理(与 reject 同口径)。
+  }
+  for (const key of keys) {
+    const src = fakeRead(key)
+    if (!Array.isArray(src)) continue
+    const list = src as Array<Record<string, unknown>>
+    const idx = list.findIndex((r) => r.id === id)
+    if (idx >= 0) {
+      const updated: Record<string, unknown> = {
+        ...(list[idx] as Record<string, unknown>),
+        content,
+        updatedAt: new Date().toISOString(),
+      }
+      list[idx] = updated
+      fakeWrite(key, list)
+      return { note: updated }
+    }
+  }
+  throw new Error('笔记不存在')
+}
+
 function fakeNotesDispatch(method: string, params: Record<string, unknown>): unknown {
   if (method === 'listNotes') {
     const bookId = typeof params.bookId === 'string' && params.bookId.length > 0 ? params.bookId : 'default'
@@ -323,6 +359,7 @@ function fakeNotesDispatch(method: string, params: Record<string, unknown>): unk
     return { notes: Array.isArray(src) ? src : [] }
   }
   if (method === 'saveNote') return fakeNotesSaveNote(params)
+  if (method === 'updateNote') return fakeNotesUpdate(params)
   if (method === 'deleteNote') return fakeNotesDelete(params)
   throw new Error(`未知笔记方法: ${method}`)
 }
@@ -515,10 +552,11 @@ function seedBookmarks(bookId: string, records: Array<Record<string, unknown>>):
   fakeWrite(fakeBookmarksKey(bookId), list)
 }
 
-/** #t202f 测试缝:预置笔记假存储(E2E 摆记录用);缺 id 自动补,note-seed-N;anchor 透传(含 ranges)。 */
+/** #t202f 测试缝:预置笔记假存储(E2E 摆记录用);id 非字符串时自动补,note-seed-N;
+ *  #t202g:空字符串 id 原样保留(「无 id 行」测试缝——面板对这类行不得出编辑按钮);anchor 透传(含 ranges)。 */
 function seedNotes(bookId: string, records: Array<Record<string, unknown>>): void {
   const list = records.map((r, i) => ({
-    id: typeof r.id === 'string' && r.id.length > 0 ? r.id : `note-seed-${i + 1}`,
+    id: typeof r.id === 'string' ? r.id : `note-seed-${i + 1}`,
     type: typeof r.type === 'string' && r.type.length > 0 ? r.type : 'underline',
     chapterIndex: Number.isFinite(r.chapterIndex) ? r.chapterIndex : 0,
     chapterTitle: typeof r.chapterTitle === 'string' ? r.chapterTitle : '',

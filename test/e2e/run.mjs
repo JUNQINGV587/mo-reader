@@ -10129,6 +10129,434 @@ const CASES = [
       t.log('#t202f reader-notes-panel-gpu 全步骤通过(结构/滚动/键盘/跳转/删除/空态/适配/迟到回调,未改旧用例/旧断言/旧基线)');
     },
   },
+  // #t202g reader-note-edit-gpu: 笔记面板行编辑按钮(note-edit-i)与 edit 模式编辑器(updateNote)。
+  // 覆盖:编辑按钮结构(仅 note 行且有 id;≥44;裁在面板内;jump<edit<del;underline/无 id 行无按钮)、
+  // Tab 顺序(旧 note-jump-i/note-delete-i 前缀全保留,新编辑按钮追加到所有既有项之后)、
+  // 打开编辑器不调 RPC(草稿=记录 content、quote 显示、面板保持打开)、Escape/取消不调 RPC 面板保持打开、
+  // 保存成功(updateNote 恰一次且参数仅 {id,content:trim}/不调 saveNote/在飞重复点击忽略/
+  // 行摘要更新/notice「笔记已更新」/annotationRects 不变/滚动保留/焦点回被编辑行)、
+  // 保存失败(编辑器保持打开、草稿保留、「更新失败」、可重试)、create 模式不变(旧用例 reader-note-gpu 零改动)。
+  // firefox 无 WebGL2 → guard 早退不产图;chromium/webkit 产截图 reader-note-edit-gpu.png。
+  {
+    name: 'reader-note-edit-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      const BOOK = 'e2e-note-edit';
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 40; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0)];
+      const chapters = [{ index: 0, title: '第一章 觉醒', text: P[0].join('\n') }];
+      const openOpts = () => ({
+        order: [0],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 1,
+        tapZones: [-1, -1, -1, -1, -1, -1, -1, -1, -1],
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        notesBridge: { bookId: BOOK },
+      });
+      /** 笔记种子:id/段/引文/内容 + anchor(与假存储/壳层合法口径一致)。 */
+      const seed = (id, pi, start = 1, end = 6) => ({
+        id,
+        type: 'note',
+        chapterIndex: 0,
+        paragraphIndex: pi,
+        chapterTitle: '第一章 觉醒',
+        page: pi,
+        quote: '『第一章 觉醒』',
+        content: `内容${id}`,
+        anchor: { chapterIndex: 0, paragraphIndex: pi, start, end, ranges: [{ paragraphIndex: pi, start, end }] },
+      });
+      /** 划线种子(type=underline、带 id → 有删除按钮、无编辑按钮)。 */
+      const seedUnderline = (id, pi) => ({
+        id,
+        type: 'underline',
+        chapterIndex: 0,
+        paragraphIndex: pi,
+        chapterTitle: '第一章 觉醒',
+        page: pi,
+        quote: `『第一章 觉醒』划线${pi}`,
+        content: '',
+        anchor: { chapterIndex: 0, paragraphIndex: pi, start: 2, end: 8, ranges: [{ paragraphIndex: pi, start: 2, end: 8 }] },
+      });
+      // 排序(章↑ 首段↑ start↑ page↑ id):row 0..15 = n00..n15(pi 0..30 步长 2),row 16 = u00(划线),row 17 = 无 id 笔记(pi 34)。
+      const SEED = [
+        seed('n00', 0), seed('n01', 2), seed('n02', 4), seed('n03', 6), seed('n04', 8),
+        seed('n05', 10), seed('n06', 12), seed('n07', 14), seed('n08', 16), seed('n09', 18),
+        seed('n10', 20), seed('n11', 22), seed('n12', 24), seed('n13', 26), seed('n14', 28),
+        seed('n15', 30), seedUnderline('u00', 32), seed('', 34),
+      ];
+
+      const notesState = async () => (await shellState(t)).notes;
+      const notesCalls = async () => t.page.evaluate(() => window.__SHELL__.notesCalls());
+      const updateCalls = async () => (await notesCalls()).filter((c) => c.method === 'updateNote');
+      const saveCalls = async () => (await notesCalls()).filter((c) => c.method === 'saveNote');
+      const domNodes = async () => {
+        const sd = await shellSemantic(t);
+        return (sd && sd.container && sd.container.nodes) || [];
+      };
+      const nodeById = async (id) => (await domNodes()).find((n) => n.id === id) ?? null;
+      const hasNode = async (id) => (await domNodes()).some((n) => n.id === id);
+      const focusedId = async () => {
+        const f = (await domNodes()).find((n) => n.focused === 'true');
+        return f ? f.id : null;
+      };
+      const clickNode = async (id) => {
+        const pt = await shellNodeCenter(t, id);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(150);
+      };
+      const panelOpen = async () => (await notesState()).panelOpen === true;
+      const waitNotes = async (pred, timeout = 5000) =>
+        t.page.waitForFunction(pred, null, { timeout, polling: 50 });
+      const setNotesFail = async (m) => t.page.evaluate((mm) => window.__SHELL__.setNotesFailNext(mm), m);
+      const setNotesDelay = async (m, ms) =>
+        t.page.evaluate((a) => window.__SHELL__.setNotesDelayNext(a.m, a.ms), { m, ms });
+      const seedNotes = async (records) => t.page.evaluate((b) => window.__SHELL__.seedNotes(b.book, b.records), { book: BOOK, records });
+      /** 干净重开:清注入→种子→open(构造期首次 listNotes 读到种子且成功)。 */
+      const freshShell = async (records) => {
+        await setNotesFail(null);
+        await setNotesDelay(null, 0);
+        await seedNotes(records);
+        await shellOpen(t, openOpts());
+        await waitNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.status === 'ready');
+        return shellState(t);
+      };
+      /** 打开笔记面板:openMore → 点 shell-more-notes → 等面板开。 */
+      const openPanel = async () => {
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForFunction(
+          () => {
+            const sd = window.__SHELL__.semanticDom();
+            const nodes = (sd && sd.container && sd.container.nodes) || [];
+            return nodes.some((n) => n.id === 'shell-more-notes');
+          },
+          null,
+          { timeout: 3000, polling: 50 },
+        );
+        await clickNode('shell-more-notes');
+        await t.page.waitForFunction(() => window.__SHELL__.state().notes.panelOpen === true, null, {
+          timeout: 3000,
+          polling: 50,
+        });
+      };
+      const closePanel = async () => {
+        await clickNode('notes-close');
+        await t.page.waitForFunction(() => window.__SHELL__.state().notes.panelOpen === false, null, {
+          timeout: 3000,
+          polling: 50,
+        });
+      };
+      const anns = async () => t.page.evaluate(() => window.__SHELL__.annotationRects());
+      const taValue = async () => {
+        const d = await nativeFieldDom(t, 'note-content');
+        return d ? d.value : null;
+      };
+      /** 等语义节点出现且有 rect(列表视口内可见)。 */
+      const waitNodeRect = async (id) =>
+        t.page.waitForFunction(
+          (nid) => {
+            const n = (window.__SHELL__.semanticDom().container.nodes || []).find((x) => x.id === nid);
+            return !!n && n.left !== null && n.top !== null;
+          },
+          id,
+          { timeout: 5000, polling: 50 },
+        );
+      /** 面板行点击:先等节点 rect 恢复(编辑器开合会瞬时摘除面板语义节点)。 */
+      const clickNote = async (id) => {
+        await waitNodeRect(id);
+        await clickNode(id);
+      };
+      /** 等焦点到指定语义节点(Tab 步进用)。 */
+      const waitFocused = async (id) =>
+        {
+          try {
+            await t.page.waitForFunction(
+              (nid) => {
+                const f = (window.__SHELL__.semanticDom().container.nodes || []).find((n) => n.focused === 'true');
+                return f ? f.id === nid : false;
+              },
+              id,
+              { timeout: 3000, polling: 50 },
+            );
+          } catch (err) {
+            const cur = await focusedId();
+            const panelOpenNow = await panelOpen();
+            assert(false, `等焦点 ${id} 超时:当前焦点=${cur},面板开=${panelOpenNow}(${err && err.message})`);
+          }
+        };
+
+      // ---- e0) 探针与初始加载:注入 listNotes 失败开壳(WebGL2 探针)→ 重试 → ready 18 条 ----
+      await setNotesFail('listNotes');
+      await seedNotes(SEED);
+      await shellOpen(t, openOpts());
+      // firefox 等无 WebGL2 引擎:壳层出错误页,笔记面板不初始化 → guard 如实断言后早退(不截图)。
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      const st0 = await shellState(t);
+      if (!st0.webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      await waitNotes(() => window.__SHELL__.state().notes.status === 'error');
+      await openPanel();
+      await clickNote('notes-retry');
+      await waitNotes(() => window.__SHELL__.state().notes.status === 'ready');
+      const stReady = await notesState();
+      assert(stReady.status === 'ready' && stReady.error === null, `重试后应 ready(实际 ${JSON.stringify(stReady)})`);
+      assert(stReady.noteCount === 18, `重试后 noteCount 应为 18(实际 ${stReady.noteCount})`);
+      assert(await panelOpen(), '重试后面板应保持打开');
+
+      // ---- a) 结构:note 行(note 且有 id)加 note-edit-i(role/name/≥44/裁在面板内/jump<edit<del) ----
+      // 1280×800:行高 52、按钮 44 → scrollTop=0 完整可见 row 0..11,row 12 被视口裁到 32(裁剪口径同旧用例)。
+      for (const i of [0, 4, 8]) {
+        const n = await nodeById(`note-edit-${i}`);
+        assert(n !== null, `note 行 ${i} 应有 note-edit-${i}`);
+        assert(n.role === 'button' && n.name === '编辑笔记', `note-edit-${i} 应 role=button 名称「编辑笔记」(实际 ${JSON.stringify(n)})`);
+        assert(n.height >= 44, `note-edit-${i} 高应 ≥44(实际 ${n.height})`);
+        const j = await nodeById(`note-jump-${i}`);
+        const d = await nodeById(`note-delete-${i}`);
+        assert(
+          n.left >= j.left + j.width && n.left + n.width <= d.left,
+          `note-edit-${i} 应位于 jump 与 delete 之间(实际 ${JSON.stringify([j.left + j.width, n.left, n.left + n.width, d.left])})`,
+        );
+        const dlg = await nodeById('notes-dialog');
+        assert(
+          n.top >= dlg.top - 1 && n.top + n.height <= dlg.top + dlg.height + 1,
+          `note-edit-${i} 应裁在 notes-dialog 内(top=${n.top} dlg.top=${dlg.top} h=${dlg.height})`,
+        );
+      }
+      // row 12 部分可见:编辑按钮应被视口裁剪(高 < 44)且仍裁在 notes-dialog 内。
+      {
+        const n12 = await nodeById('note-edit-12');
+        const dlg12 = await nodeById('notes-dialog');
+        assert(n12 !== null, 'note 行 12 应有 note-edit-12');
+        assert(n12.height < 44 && n12.height >= 8, `row 12 编辑按钮应被视口裁剪(高 ${n12.height})`);
+        assert(
+          n12.top >= dlg12.top - 1 && n12.top + n12.height <= dlg12.top + dlg12.height + 1,
+          `note-edit-12 应裁在 notes-dialog 内(top=${n12.top} dlg.top=${dlg12.top} h=${dlg12.height})`,
+        );
+      }
+      // 滚动到底:划线行(row 16)与无 id 行(row 17)可见但都不得有编辑按钮。
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 900);
+      await waitNodeRect('note-jump-17');
+      assert(await hasNode('note-edit-16') === false, '划线行(u00)不应有编辑按钮');
+      assert(await hasNode('note-edit-17') === false, '无 id 笔记行不应有编辑按钮');
+      const d16 = await nodeById('note-delete-16');
+      assert(d16 && d16.disabled !== 'true', 'u00(带 id)删除按钮应可用');
+      const d17 = await nodeById('note-delete-17');
+      assert(d17 && d17.disabled === 'true', '无 id 行删除按钮应禁用');
+      await t.page.mouse.wheel(0, -900);
+      await t.page.waitForTimeout(150);
+      assert(await hasNode('note-jump-0'), '回顶后 note-jump-0 应复现');
+
+      // ---- a2) 打开编辑器:不调任何 RPC;草稿=记录 content;quote 显示;面板保持打开 ----
+      await clickNote('note-edit-3');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
+      const edNodes = await domNodes();
+      const edDlg = edNodes.find((n) => n.id === 'note-editor-dialog');
+      assert(edDlg && edDlg.role === 'dialog', 'edit 模式应有 note-editor-dialog');
+      const edTitle = edNodes.find((n) => n.id === 'note-editor-title');
+      assert(edTitle && edTitle.name === '编辑笔记', `edit 标题应为「编辑笔记」(实际 ${JSON.stringify(edTitle)})`);
+      const edQuote = edNodes.find((n) => n.id === 'note-editor-quote');
+      assert(edQuote && edQuote.name === '『第一章 觉醒』', `edit 引文应显示记录 quote(实际 ${JSON.stringify(edQuote)})`);
+      assert((await taValue()) === '内容n03', `textarea 草稿应为记录 content(实际 ${JSON.stringify(await taValue())})`);
+      assert(await panelOpen(), '编辑器背后面板应保持打开');
+      assert((await updateCalls()).length === 0 && (await saveCalls()).length === 0, '打开编辑编辑器不得调 RPC');
+      // Escape 关闭:不调 RPC、面板保持打开。
+      await t.page.keyboard.press('Escape');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false);
+      assert(await panelOpen(), 'Escape 关编辑器后面板应保持打开');
+      assert((await updateCalls()).length === 0, 'Escape 不得调 updateNote');
+      // 取消按钮关闭:同上。
+      await clickNote('note-edit-4');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
+      await clickNote('note-editor-cancel');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false);
+      assert(await panelOpen(), '取消关编辑器后面板应保持打开');
+      const callsAfterCancel = await notesCalls();
+      assert(
+        !callsAfterCancel.some((c) => c.method === 'updateNote' || c.method === 'saveNote'),
+        `取消不得调 updateNote/saveNote(实际 ${JSON.stringify(callsAfterCancel.map((c) => c.method))})`,
+      );
+      await closePanel();
+
+      // ---- b) 保存成功:恰一次 updateNote({id,content:trim})、不调 saveNote、在飞重复点击忽略 ----
+      await openPanel();
+      const annsBefore = await anns();
+      // 下滚使 row0 出视口(保存后滚动必须保留)。
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 260);
+      await t.page.waitForTimeout(150);
+      assert(!(await hasNode('note-jump-0')), '下滚后 note-jump-0 应滚出视口');
+      await waitNodeRect('note-edit-6');
+      await clickNote('note-edit-6');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
+      await t.page.fill('[data-native-field="note-content"]', '  改后的内容。\n  ');
+      await t.page.waitForTimeout(100);
+      // 本用例唯一新截图:edit 模式编辑器(引文/原生输入/按钮);firefox 已早退不产图。
+      await t.shot('reader-note-edit-gpu');
+      await setNotesDelay('updateNote', 250);
+      await clickNote('note-editor-save');
+      await t.page.waitForFunction(
+        () => {
+          const s = window.__SHELL__.state();
+          return s.notes && s.notes.saving === true && s.notes.savingKind === 'note';
+        },
+        null,
+        { timeout: 2000, polling: 30 },
+      );
+      const saveBusy = await nodeById('note-editor-save');
+      assert(saveBusy && saveBusy.disabled === 'true' && saveBusy.busy === 'true', `在飞保存应 aria-disabled/aria-busy=true(实际 ${JSON.stringify(saveBusy)})`);
+      await clickNote('note-editor-save'); // 在飞重复点击 → 必须被忽略(不得发第二次 RPC)
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false, 8000);
+      const uc = await updateCalls();
+      assert(uc.length === 1, `updateNote 应恰调一次(实际 ${uc.length})`);
+      assert(uc[0].ok === true, 'updateNote 应成功');
+      const up = uc[0].params;
+      assert(JSON.stringify(Object.keys(up).sort()) === '["content","id"]', `updateNote 参数应仅 {id,content}(实际 ${JSON.stringify(up)})`);
+      assert(up.id === 'n06' && up.content === '改后的内容。', `updateNote 参数应 {id:n06, content:trim 草稿}(实际 ${JSON.stringify(up)})`);
+      assert((await saveCalls()).length === 0, 'edit 保存不得调 saveNote');
+      const stAfter = await notesState();
+      assert(stAfter.notice === '笔记已更新', `保存后应 notice「笔记已更新」(实际 ${JSON.stringify(stAfter.notice)})`);
+      assert(await hasNode('notes-notice'), '应有 notes-notice 节点');
+      assert(await panelOpen(), '保存后面板应保持打开');
+      assert(stAfter.noteCount === 18, `noteCount 应保持 18(实际 ${stAfter.noteCount})`);
+      assert(!(await hasNode('note-jump-0')), '保存后滚动应保留(note-jump-0 仍应滚出视口)');
+      assert(await hasNode('note-edit-6'), '被编辑行编辑按钮应仍可见');
+      assert((await focusedId()) === 'note-edit-6', `焦点应回被编辑行编辑按钮(实际 ${await focusedId()})`);
+      const j6 = await nodeById('note-jump-6');
+      assert(
+        j6 && j6.name.includes('改后的内容。') && j6.name.includes('『第一章 觉醒』'),
+        `行摘要应更新(quote 保留、content 更新)(实际 ${JSON.stringify(j6 && j6.name)})`,
+      );
+      const annsAfter = await anns();
+      assert(JSON.stringify(annsBefore) === JSON.stringify(annsAfter), '保存后 annotationRects 应不变');
+      // 重开同行:草稿 = 已持久化新内容(anchor/quote/type/chapter/page 未动);重开/取消不加 RPC。
+      await clickNote('note-edit-6');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
+      assert((await taValue()) === '改后的内容。', `重开草稿应为持久化内容(实际 ${JSON.stringify(await taValue())})`);
+      await clickNote('note-editor-cancel');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false);
+      assert((await updateCalls()).length === 1, '重开/取消不应新增 RPC');
+
+      // ---- c) 保存失败:编辑器保持打开、草稿保留、「更新失败」、可重试 ----
+      await freshShell(SEED);
+      await openPanel();
+      await clickNote('note-edit-0');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
+      await t.page.fill('[data-native-field="note-content"]', '重试前的草稿');
+      await setNotesFail('updateNote');
+      await clickNote('note-editor-save');
+      await waitNotes(() => {
+        const s = window.__SHELL__.state();
+        return s.notes && s.notes.saving === false && s.notes.editorOpen === true;
+      });
+      assert(await panelOpen(), '失败后面板应保持打开');
+      assert((await taValue()) === '重试前的草稿', `失败后草稿应保留(实际 ${JSON.stringify(await taValue())})`);
+      const stFail = await nodeById('note-editor-status');
+      assert(stFail && stFail.name === '更新失败', `失败后应提示「更新失败」(实际 ${JSON.stringify(stFail)})`);
+      assert((await notesState()).notice === null, '失败不应改 notice');
+      const ucFail = await updateCalls();
+      assert(ucFail.length === 1 && ucFail[0].ok === false, `失败注入应记一次失败 updateNote(实际 ${JSON.stringify(ucFail)})`);
+      // 重试:清注入 → 再点保存 → 成功(草稿原样再发)。
+      await setNotesFail(null);
+      await clickNote('note-editor-save');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false, 8000);
+      const ucRetry = await updateCalls();
+      assert(ucRetry.length === 2 && ucRetry[1].ok === true, `重试后应成功(实际 ${JSON.stringify(ucRetry.map((c) => c.ok))})`);
+      assert(
+        ucRetry[1].params.id === 'n00' && ucRetry[1].params.content === '重试前的草稿',
+        `重试参数应与首次一致(实际 ${JSON.stringify(ucRetry[1].params)})`,
+      );
+      assert((await notesState()).notice === '笔记已更新', '重试成功后应 notice');
+
+      // ---- d) Tab 顺序:旧 note-jump-i/note-delete-i 前缀全保留,新编辑按钮追加到所有既有项之后 ----
+      // 焦点循环集 = 可见行(既有口径:仅视口内行参与绘制/命中/焦点)。1280×800 scrollTop=0:row 0..12 可见。
+      await freshShell(SEED);
+      await openPanel();
+      assert((await focusedId()) === null, `刚打开时不应有焦点(实际 ${await focusedId()})`);
+      // 期望序:notes-close → j0,d0,j1,d1,...,j12,d12(旧前缀逐项不变)→ e0..e12(追加在全部既有项之后)→ 回绕 notes-close。
+      const expectSeq = ['notes-close'];
+      for (let i = 0; i <= 12; i++) {
+        expectSeq.push(`note-jump-${i}`);
+        expectSeq.push(`note-delete-${i}`);
+      }
+      for (let i = 0; i <= 12; i++) expectSeq.push(`note-edit-${i}`);
+      expectSeq.push('notes-close'); // 正向到尾回绕
+      for (const want of expectSeq) {
+        await t.page.keyboard.press('Tab');
+        await waitFocused(want);
+      }
+      // 反向回绕:从 notes-close Shift+Tab → 最后一项(note-edit-12)。
+      await t.page.keyboard.press('Shift+Tab');
+      await waitFocused('note-edit-12');
+
+      // ---- e) 空内容保存:清空草稿 → content=''(trim 后)、行标签回退 quote、锚点/批注不变 ----
+      await freshShell(SEED);
+      await openPanel();
+      const annsEmpty = await anns();
+      await waitNodeRect('note-edit-0');
+      await clickNote('note-edit-0');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
+      await t.page.fill('[data-native-field="note-content"]', '   \n  '); // 仅空白 → trim 后 content=''
+      await clickNote('note-editor-save');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false, 8000);
+      const ucEmpty = await updateCalls();
+      assert(ucEmpty.length === 1 && ucEmpty[0].ok === true, `空内容保存应恰一次 updateNote 且成功(实际 ${ucEmpty.length})`);
+      assert(ucEmpty[0].params.id === 'n00' && ucEmpty[0].params.content === '', `空内容参数应 {id:n00, content:''}(实际 ${JSON.stringify(ucEmpty[0].params)})`);
+      assert((await saveCalls()).length === 0, '空内容保存不得调 saveNote');
+      await t.page.waitForTimeout(150);
+      const j0Empty = await nodeById('note-jump-0');
+      assert(j0Empty && j0Empty.name === '笔记：『第一章 觉醒』', `空内容后行标签应回退 quote(实际 ${j0Empty && j0Empty.name})`);
+      assert(JSON.stringify(annsEmpty) === JSON.stringify(await anns()), '空内容保存不应改 annotationRects');
+      assert((await notesState()).notice === '笔记已更新', '空内容保存后应有 notice');
+      assert(await panelOpen(), '空内容保存后面板应保持打开');
+
+      // ---- f) 窄视口 320×640:编辑按钮 ≥44 可点、行不越界;保存/取消 ≥44;断言后恢复 1280×800 ----
+      await freshShell(SEED);
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+      await t.page.waitForTimeout(150);
+      await openPanel();
+      const dlgNarrow = await nodeById('notes-dialog');
+      assert(dlgNarrow && dlgNarrow.width <= 320 && dlgNarrow.height <= 640, `320×640 下面板应不越视口(实际 ${JSON.stringify(dlgNarrow && { w: dlgNarrow.width, h: dlgNarrow.height })})`);
+      assert(await hasNode('note-edit-0'), '320×640 应有编辑按钮');
+      const editNarrow = await nodeById('note-edit-0');
+      assert(editNarrow.height >= 44 && editNarrow.width >= 44, `320×640 下编辑按钮应 ≥44(实际 ${JSON.stringify(editNarrow && { w: editNarrow.width, h: editNarrow.height })})`);
+      for (const n of await domNodes()) {
+        if (!n.id.startsWith('note-')) continue;
+        assert(
+          n.top >= dlgNarrow.top - 1 && n.top + n.height <= dlgNarrow.top + dlgNarrow.height + 1 &&
+          n.left >= dlgNarrow.left - 1 && n.left + n.width <= dlgNarrow.left + dlgNarrow.width + 1,
+          `320×640 下 ${n.id} 应裁在面板内不越界`,
+        );
+      }
+      await clickNote('note-edit-0'); // 窄视口下编辑按钮可点 → 打开编辑器
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
+      const saveNarrow = await nodeById('note-editor-save');
+      const cancelNarrow = await nodeById('note-editor-cancel');
+      assert(saveNarrow && saveNarrow.height >= 44 && saveNarrow.width >= 44, `320×640 下保存按钮应 ≥44(实际 ${JSON.stringify(saveNarrow && { w: saveNarrow.width, h: saveNarrow.height })})`);
+      assert(cancelNarrow && cancelNarrow.height >= 44 && cancelNarrow.width >= 44, `320×640 下取消按钮应 ≥44(实际 ${JSON.stringify(cancelNarrow && { w: cancelNarrow.width, h: cancelNarrow.height })})`);
+      await t.page.keyboard.press('Escape'); // 关闭编辑器(不调 RPC)
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false, 3000);
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await t.page.waitForTimeout(100);
+
+      // 收尾:卸载壳层(快照确定态);create 模式旧行为由旧用例 reader-note-gpu 零改动覆盖。
+      await t.page.evaluate(() => window.__SHELL__.destroy());
+      t.log('#t202g reader-note-edit-gpu 全步骤通过(编辑按钮结构/Tab 追加/打开无 RPC/保存恰一次 updateNote/记录保留/滚动批注保留/焦点回行/失败重试/取消 Escape,未改旧用例/旧断言/旧基线)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

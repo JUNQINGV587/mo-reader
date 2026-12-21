@@ -209,6 +209,8 @@ interface NotesRecord {
   page?: number
   quote?: string
   content?: string
+  /** #t202g 更新时间戳(updateNote 后服务端返回;更新成功随记录保留)。 */
+  updatedAt?: string
   anchor?: {
     chapterIndex?: number
     paragraphIndex?: number
@@ -258,6 +260,15 @@ function noteFromSaveResponse(res: unknown): NotesRecord | null {
   if (wrapped && typeof wrapped === 'object') return wrapped as NotesRecord
   const r = res as NotesRecord
   return typeof r.type === 'string' ? r : null
+}
+
+/** #t202g updateNote 响应 → 记录:只认 {note} 包裹且 id 匹配(卡片 B2:返回 note 必须 plain object 且 id 匹配);形状非法/id 不符/裸记录返回 null。 */
+function noteFromUpdateResponse(res: unknown, id: string): NotesRecord | null {
+  if (!res || typeof res !== 'object' || Array.isArray(res)) return null
+  const wrapped = (res as { note?: unknown }).note
+  if (!wrapped || typeof wrapped !== 'object' || Array.isArray(wrapped)) return null
+  const rec = wrapped as NotesRecord
+  return typeof rec.id === 'string' && rec.id === id ? rec : null
 }
 
 /** #t202d 笔记区间规范化:paragraphIndex 非负整数、start/end 有限且 end>start;非法返回 null。 */
@@ -564,6 +575,10 @@ export class ReaderShell implements RenderScene {
   private noteEditorError = false
   /** 编辑器打开瞬间的选区签名(保存成功仅当选区未变才写 notice)。 */
   private noteEditorSig: string | null = null
+  /** #t202g 编辑器模式:create = 选区新笔记(旧行为不变);edit = 面板编辑既有笔记(保存走 updateNote)。 */
+  private noteEditorMode: 'create' | 'edit' = 'create'
+  /** #t202g edit 模式被编辑记录 id(打开时置;关闭/清理时清)。 */
+  private noteEditId: string | null = null
   /** 原生叠层就绪后需聚焦 textarea(打开时置 true,focusField 后清)。 */
   private editorNeedFocus = false
   /** 编辑器本帧布局(绘制/命中/语义/原生字段规格同源);未打开 = null。 */
@@ -778,6 +793,8 @@ export class ReaderShell implements RenderScene {
     this.noteDraft = ''
     this.noteEditorError = false
     this.noteEditorSig = null
+    this.noteEditorMode = 'create'
+    this.noteEditId = null
     this.editorNeedFocus = false
     this.editorPress = null
     this.notesSaving = false
@@ -969,7 +986,8 @@ export class ReaderShell implements RenderScene {
       this.notesSwallowUp = false
       if (ev.type === 'pointerup' || ev.type === 'touchend') return
     }
-    if (this.notesPanelOpen) {
+    // #t202g edit 编辑器打开时输入归编辑器(模态盖面板);create 模式两态互斥,零影响。
+    if (this.notesPanelOpen && this.noteEditorSnapshot === null) {
       this.onNotesInput(ev)
       return
     }
@@ -1282,7 +1300,8 @@ export class ReaderShell implements RenderScene {
     // #t202e 书签面板打开:Tab 循环只有面板内按钮(关闭/重试/可见行跳转+删除;不落背景)。
     if (this.bookmarksPanelOpen) return this.bookmarksFocusable()
     // #t202f 笔记面板打开:Tab 循环只有面板内按钮(关闭/重试/可见行跳转+删除;不落背景)。
-    if (this.notesPanelOpen) return this.notesFocusable()
+    // #t202g edit 编辑器打开时 Tab 循环归编辑器(取消/保存两按钮)。
+    if (this.notesPanelOpen && this.noteEditorSnapshot === null) return this.notesFocusable()
     // #t202d 编辑器打开:只有取消/保存两按钮进循环(textarea 是原生焦点,不进 GPU 循环);
     // 保存在飞时取消按钮也不进循环(与复制在飞同口径)。
     if (this.noteEditorSnapshot !== null) {
@@ -1341,6 +1360,8 @@ export class ReaderShell implements RenderScene {
       this.bookmarksPress = null
       this.bookmarksDrag = null
       // #t202f 模式切换强制关闭笔记面板(同口径复位)。
+      // #t202g edit 编辑器仍开着一并清理(面板强制关闭也是面板关闭的一种)。
+      this.cleanupEditEditorState()
       this.notesPanelOpen = false
       this.notesScrollTop = 0
       this.notesPress = null
@@ -1980,18 +2001,64 @@ export class ReaderShell implements RenderScene {
     this.requestFrame()
   }
 
-  /** 关闭编辑器(保存成功/取消后):销毁原生层与宿主监听、复位快照/草稿/错误/焦点(选区保留)。 */
+  /**
+   * #t202g 打开编辑编辑器(卡片 B1):note 行且有效 id → 复用选区编辑器,mode='edit'。
+   * 守卫:面板打开、无保存在飞/删除/跳转在飞、编辑器未开;记录 type='note'、id 非空、≥1 有效区间。
+   * 草稿以记录现有内容初始化(不预 trim);引用区显示记录 quote(空 quote 显占位);不调任何 RPC;焦点归 textarea。
+   */
+  private openNoteEditEditor(index: number): void {
+    if (!this.notesBridge || !this.notesPanelOpen) return
+    if (this.notesSaving || this.notesBusy || this.notesJumping) return
+    if (this.noteEditorSnapshot !== null) return
+    const rec = this.notesRecords[index]
+    if (rec === undefined) return
+    if (rec.type !== 'note') return
+    if (typeof rec.id !== 'string' || rec.id.length === 0) return
+    const ranges = noteRangesOf(rec)
+    if (ranges.length === 0) return
+    this.noteEditorSnapshot = {
+      quote: typeof rec.quote === 'string' ? rec.quote : '',
+      chapterIndex: noteChapterOf(rec),
+      chapterTitle: typeof rec.chapterTitle === 'string' ? rec.chapterTitle : '',
+      paragraphIndex: ranges[0].paragraphIndex,
+      start: ranges[0].start,
+      end: ranges[0].end,
+      ranges: ranges.map((r) => ({ ...r })),
+    }
+    this.noteEditorMode = 'edit'
+    this.noteEditId = rec.id
+    this.noteEditorQuote = this.noteEditorSnapshot.quote
+    this.noteEditorSig = null
+    this.noteDraft = typeof rec.content === 'string' ? rec.content : ''
+    this.noteEditorError = false
+    this.editorNeedFocus = true
+    this.focusId = null
+    this.requestFrame()
+  }
+
+  /** 关闭编辑器(保存成功/取消后):销毁原生层与宿主监听、复位快照/草稿/错误/焦点(选区保留)。
+   * #t202g edit 模式:关闭后焦点回被编辑行的编辑按钮(该行不可见时回退面板关闭按钮)。 */
   private closeNoteEditorAfterSave(): void {
+    const editMode = this.noteEditorMode === 'edit'
+    const editId = this.noteEditId
     this.destroyEditorNativeLayer()
     this.noteEditorSnapshot = null
     this.noteEditorQuote = ''
     this.noteDraft = ''
     this.noteEditorError = false
     this.noteEditorSig = null
+    this.noteEditorMode = 'create'
+    this.noteEditId = null
     this.editorNeedFocus = false
     this.editorPress = null
     this.layoutEditor = null
     if (this.focusId === 'note-editor-cancel' || this.focusId === 'note-editor-save') this.focusId = null
+    if (editMode && editId !== null && this.notesPanelOpen) {
+      const idx = this.notesRecords.findIndex((r) => r.id === editId)
+      const visible =
+        idx >= 0 && this.layoutNotes !== null && this.layoutNotes.rows.some((row) => row.index === idx)
+      this.focusId = visible ? `note-edit-${idx}` : 'notes-close'
+    }
     // #t202d-fix F2:取消/Escape/保存成功三关闭后原生层已销毁,真实焦点若不归位
     // activeElement 会落 body、动作条无法键盘操作;把焦点交还画布,选区动作条保留,
     // 紧接的 Tab 可聚焦 selection-copy 并 Enter/Space 激活。
@@ -2019,11 +2086,76 @@ export class ReaderShell implements RenderScene {
     if (canvas instanceof HTMLCanvasElement) canvas.focus({ preventScroll: true })
   }
 
-  /** 保存草稿(卡片 E.5):content = draft.trim()(允许空串);在飞忽略重复点击。 */
+  /** 保存草稿(卡片 E.5):content = draft.trim()(允许空串);在飞忽略重复点击。
+   * #t202g edit 模式走 updateNote(仅 {id, content});create 模式保持旧 saveNote 路径。 */
   private commitNoteDraft(): void {
     if (this.noteEditorSnapshot === null) return
     if (this.notesSaving) return
-    this.startNoteSave('note', this.noteEditorSnapshot, this.noteEditorSig ?? '', this.noteDraft.trim())
+    const content = this.noteDraft.trim()
+    if (this.noteEditorMode === 'edit') {
+      const id = this.noteEditId
+      if (id === null) return
+      this.startNoteUpdate(id, content)
+      return
+    }
+    this.startNoteSave('note', this.noteEditorSnapshot, this.noteEditorSig ?? '', content)
+  }
+
+  /**
+   * #t202g 发起 updateNote(edit 模式保存):params 仅 {id, content}(卡片 B2);只发一次,不调 saveNote。
+   * 在飞标志与保存同构(notesSaving/kind='note');重复触发由 commitNoteDraft 守卫忽略。
+   */
+  private startNoteUpdate(id: string, content: string): void {
+    const bridge = this.notesBridge
+    if (!bridge) return
+    this.notesSaving = true
+    this.notesSavingKind = 'note'
+    this.notesSavingSig = null
+    this.noteEditorError = false
+    const gen = this.notesGen
+    let result: Promise<unknown>
+    try {
+      result = Promise.resolve(bridge.call('updateNote', { id, content }))
+    } catch {
+      this.settleNoteUpdate(gen, id, null)
+      return
+    }
+    result.then(
+      (res) => this.settleNoteUpdate(gen, id, noteFromUpdateResponse(res, id)),
+      () => this.settleNoteUpdate(gen, id, null),
+    )
+    this.requestFrame()
+  }
+
+  /**
+   * #t202g 更新结算:代际不符/已卸载 → 忽略(迟到响应安全结算)。
+   * 成功:仅把 content/updatedAt 并入原记录(其余字段全保留;不重排、不重注批注,
+   * 行 index 不变,annotationRects 不变);notice '笔记已更新';关编辑器,焦点回被编辑行。
+   * 失败:编辑器保持打开、草稿/错误/可重试(记录与 notice 不动)。
+   */
+  private settleNoteUpdate(gen: number, id: string, record: NotesRecord | null): void {
+    if (this.notesUnmounted || gen !== this.notesGen) return
+    this.notesSaving = false
+    this.notesSavingKind = null
+    this.notesSavingSig = null
+    if (record === null) {
+      if (this.noteEditorSnapshot !== null) this.noteEditorError = true
+      this.requestFrame()
+      return
+    }
+    const idx = this.notesRecords.findIndex((r) => r.id === id)
+    if (idx >= 0) {
+      const prev = this.notesRecords[idx]
+      const next: NotesRecord = {
+        ...prev,
+        content: typeof record.content === 'string' ? record.content : prev.content,
+      }
+      if (typeof record.updatedAt === 'string') next.updatedAt = record.updatedAt
+      this.notesRecords[idx] = next
+    }
+    this.notesNotice = '笔记已更新'
+    this.closeNoteEditorAfterSave()
+    this.requestFrame()
   }
 
   /** 编辑器按钮激活:保存在飞时忽略(取消/Escape 在飞同样忽略)。 */
@@ -2432,7 +2564,8 @@ export class ReaderShell implements RenderScene {
     if (text) {
       text.drawText(
         env,
-        '笔记',
+        // #t202g 标题文字与语义同源:edit 模式'编辑笔记';create 模式'笔记'不变。
+        this.noteEditorMode === 'edit' ? '编辑笔记' : '笔记',
         layout.title.x,
         layout.title.y + (EDITOR_TITLE_H - FONT_EDITOR_TITLE) / 2,
         FONT_EDITOR_TITLE,
@@ -2467,7 +2600,7 @@ export class ReaderShell implements RenderScene {
     if (this.noteEditorError && text) {
       text.drawText(
         env,
-        '保存失败',
+        this.noteEditorMode === 'edit' ? '更新失败' : '保存失败',
         layout.status.x,
         layout.status.y + (EDITOR_STATUS_H - FONT_EDITOR_STATUS) / 2,
         FONT_EDITOR_STATUS,
@@ -2503,9 +2636,10 @@ export class ReaderShell implements RenderScene {
     })
   }
 
-  /** 引用显示文字:超过 EDITOR_QUOTE_MAX 截断加省略号。 */
+  /** 引用显示文字:超过 EDITOR_QUOTE_MAX 截断加省略号;#t202g edit 模式空 quote 显占位(不崩)。 */
   private editorQuoteText(): string {
     const q = this.noteEditorQuote
+    if (q.length === 0) return this.noteEditorMode === 'edit' ? '(无引文)' : q
     return q.length > EDITOR_QUOTE_MAX ? q.slice(0, EDITOR_QUOTE_MAX - 1) + '…' : q
   }
 
@@ -2513,16 +2647,18 @@ export class ReaderShell implements RenderScene {
   private editorSemNodes(): SemanticNode[] {
     const layout = this.layoutEditor
     if (!layout) return []
+    // #t202g 标题语义与绘制同源:edit 模式'编辑笔记';create 模式'笔记'。
+    const titleName = this.noteEditorMode === 'edit' ? '编辑笔记' : '笔记'
     const nodes: SemanticNode[] = [
-      { id: 'note-editor-dialog', role: 'dialog', name: '笔记', bounds: layout.dialog, states: { modal: true } },
-      { id: 'note-editor-title', role: 'heading', name: '笔记', bounds: layout.title },
+      { id: 'note-editor-dialog', role: 'dialog', name: titleName, bounds: layout.dialog, states: { modal: true } },
+      { id: 'note-editor-title', role: 'heading', name: titleName, bounds: layout.title },
       { id: 'note-editor-quote', role: 'status', name: this.editorQuoteText(), bounds: layout.quote },
     ]
     if (this.noteEditorError) {
       nodes.push({
         id: 'note-editor-status',
         role: 'alert',
-        name: '保存失败',
+        name: this.noteEditorMode === 'edit' ? '更新失败' : '保存失败',
         bounds: layout.status,
         states: { error: true },
       })
@@ -3302,9 +3438,32 @@ export class ReaderShell implements RenderScene {
     this.requestFrame()
   }
 
+  /**
+   * #t202g edit 编辑器清理(面板强制关闭/模式切换路径):销毁原生层 + 复位编辑器状态与模式;
+   * 不动 notesSaving——迟到的 updateNote 结算由 settleNoteUpdate 的卸载守卫安全结算
+   * (记录/notice 仍按契约写;编辑器已清理,无副作用)。create 模式无操作。
+   */
+  private cleanupEditEditorState(): void {
+    if (this.noteEditorMode !== 'edit') return
+    this.destroyEditorNativeLayer()
+    this.noteEditorSnapshot = null
+    this.noteEditorQuote = ''
+    this.noteDraft = ''
+    this.noteEditorError = false
+    this.noteEditorSig = null
+    this.noteEditorMode = 'create'
+    this.noteEditId = null
+    this.editorNeedFocus = false
+    this.editorPress = null
+    this.layoutEditor = null
+    if (this.focusId === 'note-editor-cancel' || this.focusId === 'note-editor-save') this.focusId = null
+  }
+
   /** 关闭笔记面板:复位滚动/press/drag/吞up,真实焦点交还画布(与书签面板同口径)。 */
   private closeNotesPanel(): void {
     if (!this.notesPanelOpen) return
+    // #t202g 面板关闭(防御路径):edit 编辑器仍开着一并清理编辑器/原生层。
+    this.cleanupEditEditorState()
     this.notesPanelOpen = false
     this.notesScrollTop = 0
     this.notesPress = null
@@ -3315,11 +3474,13 @@ export class ReaderShell implements RenderScene {
     this.requestFrame()
   }
 
-  /** Tab 循环集:关闭 + 重试(错误态)+ 可见行跳转/删除(按行序;无有效 id 的行跳过删除)。 */
+  /** Tab 循环集:关闭 + 重试(错误态)+ 可见行跳转/删除(按行序;无有效 id 的行跳过删除);
+   * #t202g 编辑按钮追加在全部既有项之后(按行序;旧 note-jump-i/note-delete-i 前缀逐项不变)。 */
   private notesFocusable(): string[] {
     const layout = this.layoutNotes
     if (!layout) return ['notes-close']
     const list: string[] = ['notes-close']
+    const edits: string[] = []
     if (layout.retry) list.push('notes-retry')
     for (const row of layout.rows) {
       list.push(`note-jump-${row.index}`)
@@ -3327,7 +3488,9 @@ export class ReaderShell implements RenderScene {
       if (rec !== undefined && typeof rec.id === 'string' && rec.id.length > 0) {
         list.push(`note-delete-${row.index}`)
       }
+      if (row.edit !== null) edits.push(`note-edit-${row.index}`)
     }
+    list.push(...edits)
     return list
   }
 
@@ -3380,6 +3543,12 @@ export class ReaderShell implements RenderScene {
     for (const row of layout.rows) {
       if (this.rectHit(row.jump, x, y)) {
         this.notesPress = { id: `note-jump-${row.index}`, x0: x, y0: y, moved: false }
+        this.notesDrag = null
+        return
+      }
+      // #t202g 编辑按钮命中(仅 note 行且有效 id 才有 row.edit)。
+      if (row.edit !== null && this.rectHit(row.edit, x, y)) {
+        this.notesPress = { id: `note-edit-${row.index}`, x0: x, y0: y, moved: false }
         this.notesDrag = null
         return
       }
@@ -3491,6 +3660,7 @@ export class ReaderShell implements RenderScene {
     if (id === 'notes-retry' && layout.retry && this.rectHit(layout.retry, x, y)) return id
     for (const row of layout.rows) {
       if (id === `note-jump-${row.index}` && this.rectHit(row.jump, x, y)) return id
+      if (row.edit !== null && id === `note-edit-${row.index}` && this.rectHit(row.edit, x, y)) return id
       if (id === `note-delete-${row.index}` && this.rectHit(row.del, x, y)) return id
     }
     return null
@@ -3513,6 +3683,11 @@ export class ReaderShell implements RenderScene {
     }
     if (id.startsWith('note-delete-')) {
       this.activateNoteDelete(Number(id.slice('note-delete-'.length)))
+      return
+    }
+    // #t202g 编辑按钮:打开编辑编辑器(复用选区编辑器,mode='edit';不调任何 RPC)。
+    if (id.startsWith('note-edit-')) {
+      this.openNoteEditEditor(Number(id.slice('note-edit-'.length)))
     }
   }
 
@@ -3701,6 +3876,17 @@ export class ReaderShell implements RenderScene {
         states: { focused: this.focusId === `note-jump-${row.index}`, disabled: busy },
         parent: 'notes-dialog',
       })
+      // #t202g 编辑按钮(仅 note 行且有效 id;布局层已判定 row.edit)。
+      if (row.edit !== null) {
+        nodes.push({
+          id: `note-edit-${row.index}`,
+          role: 'button',
+          name: '编辑笔记',
+          bounds: row.edit,
+          states: { focused: this.focusId === `note-edit-${row.index}`, disabled: busy },
+          parent: 'notes-dialog',
+        })
+      }
       nodes.push({
         id: `note-delete-${row.index}`,
         role: 'button',
@@ -3734,6 +3920,10 @@ export class ReaderShell implements RenderScene {
     // 钳制后的滚动偏移回写(绘制/命中/语义/布局同源)。
     this.notesScrollTop = layout.scrollTop
     this.layoutNotes = layout
+    // #t202g edit 编辑器打开:编辑器模态盖面板(自绘遮罩),面板只保留布局
+    // (焦点回退/命中复核用),跳过遮罩/面板体绘制——绘制顺序面板在编辑器之后,
+    // 不跳会把编辑器盖住。
+    if (this.noteEditorMode === 'edit' && this.noteEditorSnapshot !== null) return
     const tokens = this.tokens
     const d = env.draw
     const text = this.text
@@ -3805,12 +3995,13 @@ export class ReaderShell implements RenderScene {
         { align: 'center', maxWidth: layout.message.width },
       )
     }
-    // 行(仅可见):跳转按钮(选文/内容摘要)+ 删除按钮。
+    // 行(仅可见):跳转按钮(选文/内容摘要)+ 编辑按钮(#t202g)+ 删除按钮。
     for (const row of layout.rows) {
       const rec = this.notesRecords[row.index]
       if (!rec) continue
       const hasId = typeof rec.id === 'string' && rec.id.length > 0
       this.drawNotesButton(env, `note-jump-${row.index}`, row.jump, notesPanelRowLabel(rec), false, busy, false)
+      if (row.edit !== null) this.drawNotesButton(env, `note-edit-${row.index}`, row.edit, '编辑', false, busy, false)
       this.drawNotesButton(env, `note-delete-${row.index}`, row.del, '删除', false, busy || !hasId, true)
     }
   }
@@ -4008,7 +4199,8 @@ export class ReaderShell implements RenderScene {
 
     // #t202f 笔记面板打开:语义注册表只保留 notes-*/note-* 节点
     // (模态;壳层/设置/动作条/书签/编辑器节点不残留)。
-    if (this.notesPanelOpen) {
+    // #t202g edit 编辑器打开时本分支让位给编辑器分支(编辑器分支会清掉面板节点)。
+    if (this.notesPanelOpen && this.noteEditorSnapshot === null) {
       const layout = this.layoutNotes
       const notesSig = JSON.stringify([
         'notes-panel',
@@ -4030,7 +4222,7 @@ export class ReaderShell implements RenderScene {
               rectSig(layout.error),
               rectSig(layout.retry),
               rectSig(layout.message),
-              layout.rows.map((r) => [r.index, rectSig(r.jump), rectSig(r.del)]),
+              layout.rows.map((r) => [r.index, rectSig(r.jump), rectSig(r.del), rectSig(r.edit)]),
             ]
           : null,
         // 行内容参与签名:记录集变化(增删/跳转后重算)→ 语义节点重建。

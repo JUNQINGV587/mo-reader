@@ -139,6 +139,8 @@ export const NP_PAD_X = 14
 export const NP_PAD_Y = 12
 /** 删除按钮宽。 */
 export const NP_DEL_W = 76
+/** 编辑按钮宽(#t202g:仅 note 行且有效 id 时出现)。 */
+export const NP_EDIT_W = 56
 /** 跳转/删除按钮间距。 */
 export const NP_GAP = 8
 /** notice 行高。 */
@@ -155,6 +157,8 @@ export interface NotesPanelRowLayout {
   index: number
   jump: SemanticRect
   del: SemanticRect
+  /** 编辑按钮(#t202g):仅 type='note' 且 id 非空的行;其余行为 null(几何与旧版逐项一致)。 */
+  edit: SemanticRect | null
 }
 
 /** 面板布局(绘制/命中/语义同源);视口非法或面板开不出时 null。 */
@@ -243,7 +247,7 @@ export function computeNotesPanelLayout(
     const first = Math.max(0, Math.floor(scrollTop / NP_ROW_H))
     const last = Math.min(count - 1, Math.ceil((scrollTop + list.height) / NP_ROW_H) - 1)
     const delW = NP_DEL_W
-    const jumpW = Math.max(80, list.width - delW - NP_GAP)
+    const editW = NP_EDIT_W
     for (let i = first; i <= last; i++) {
       const rowY = list.y + i * NP_ROW_H - scrollTop
       const top = Math.max(rowY, list.y)
@@ -252,10 +256,20 @@ export function computeNotesPanelLayout(
       const btnY = Math.max(rowY + (NP_ROW_H - NP_BTN_H) / 2, list.y)
       const btnH = Math.min(NP_BTN_H, bottom - btnY)
       if (btnH < 8) continue
+      // #t202g 编辑按钮:仅 note 行且有效 id;其余行 jump/delete 几何与旧版逐项一致。
+      const rec = records[i]
+      const editable =
+        rec !== undefined && rec.type === 'note' && typeof rec.id === 'string' && rec.id.length > 0
+      const jumpW = editable
+        ? Math.max(80, list.width - delW - editW - NP_GAP * 2)
+        : Math.max(80, list.width - delW - NP_GAP)
+      const edit = editable ? { x: list.x + jumpW + NP_GAP, y: btnY, width: editW, height: btnH } : null
+      const delX = list.x + jumpW + NP_GAP + (edit !== null ? editW + NP_GAP : 0)
       rows.push({
         index: i,
         jump: { x: list.x, y: btnY, width: jumpW, height: btnH },
-        del: { x: list.x + jumpW + NP_GAP, y: btnY, width: delW, height: btnH },
+        del: { x: delX, y: btnY, width: delW, height: btnH },
+        edit,
       })
     }
   }

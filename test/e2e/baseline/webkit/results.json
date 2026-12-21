@@ -2715,6 +2715,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "reader-note-edit-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 6783,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 6751,
+        "frameCount": 372,
+        "avgFrameMs": 18.13,
+        "p50FrameMs": 16,
+        "p95FrameMs": 31,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:57:16.174Z"
