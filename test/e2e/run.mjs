@@ -9533,6 +9533,167 @@ const CASES = [
       assert(b2r.noId === null, 'B2:缺 id 仍返回 null');
       assert(b2r.noAnchor.anchor === null, 'B2:paragraphIndex 非整数的 anchor 仍规范为 null');
       t.log('5d) ⑤ B2:bookmarksNormalize 透传顶层/anchor 未知字段(serverExtra/tags/futureField/extraNested/note/extra),受控字段仍规范化,非法记录仍 null');
+      // ============ 6) #t202e-fix2:加载中变更后列表结算(loading 卡死阻断修复) ============
+      // 旧缺陷:loadBookmarks 置 loading 后,面板内 save/delete 成功结算(mutationSeq++),
+      // 迟到的列表响应因快照不匹配在 settleBookmarks 直接 return,status 永久停在
+      // loading(openBookmarksPanel 对 loading 不发请求、toggleBookmark 要求 ready,
+      // 关闭重开也卡死)。修复:序号不匹配时不覆盖记录/不回退/不把过期响应的失败写成
+      // error,但 loading 必须结算 ready+error=null+requestFrame,交互恢复。
+      // 6a 加载中删除成功 + 延迟列表迟到:结算 ready、记录不被过期列表覆盖。
+      await bmSeed([
+        mkRec('bm-fix2-1', 0, 0, '第一章 划线之上'),
+        mkRec('bm-fix2-2', 0, 1, '第一章 划线之上'),
+      ]);
+      await openBookmarksViaMore();
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-count');
+        return !!n && n.name === '2 个';
+      }, 6000);
+      // 触发 error:failNext listBookmarks → 重开面板 refetch 失败 → 错误态(普通列表失败仍 error)。
+      await closeBookmarksPanel();
+      await bmSetFail('listBookmarks');
+      await openBookmarksViaMore();
+      await waitForBm(() => window.__SHELL__.state().bookmarks.status === 'error', 6000);
+      await shellWaitNode(t, 'bookmarks-error');
+      await shellWaitNode(t, 'bookmarks-retry');
+      // 重试进入 loading:列表延迟 1200ms(旧行仍可见,count=2)。
+      await bmSetDelay('listBookmarks', 1200);
+      await shellClickNode(t, 'bookmarks-retry');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.status === 'loading', 3000);
+      const loading6a = await bmState();
+      assert(loading6a.count === 2, `loading 期间旧行应仍可见(count=2;实际 ${loading6a.count})`);
+      await shellWaitNode(t, 'bookmark-delete-1'); // 行1 = bm-fix2-2(ch0 p0/p1 排序后)
+      // loading 中删除行 1(bm-fix2-2):删除结算成功——count 递减、busy 复位、提示「已删除」。
+      await shellClickNode(t, 'bookmark-delete-1');
+      await waitForBm(() => {
+        const s = window.__SHELL__.state().bookmarks;
+        return s.busy === false && s.count === 1 && s.notice === '已删除';
+      }, 6000);
+      // 删除结算成功但列表仍在飞(1200ms 延迟):状态应仍 loading(结算只由列表响应驱动)。
+      const mid6a = await bmState();
+      assert(mid6a.status === 'loading', `删除成功后、列表响应到达前应仍 loading(实际 ${mid6a.status})`);
+      // 轮询稳定态:延迟列表响应到达后必须离开 loading(旧代码在此直接 return,永久卡死→如实报红)。
+      const settled6a = await t.page
+        .waitForFunction(() => window.__SHELL__.state().bookmarks.status !== 'loading', null, { timeout: 4000, polling: 50 })
+        .then(() => true)
+        .catch(() => false);
+      assert(settled6a, '延迟列表响应必须结算 loading(旧缺陷:mutationSeq 不匹配直接 return,永久卡 loading)');
+      const b6a = await bmState();
+      assert(
+        b6a.status === 'ready' && b6a.error === null && b6a.busy === false,
+        `迟到列表响应必须结算 loading→ready(status=ready、error=null、busy=false;实际 status=${b6a.status} error=${JSON.stringify(b6a.error)} busy=${b6a.busy})`,
+      );
+      assert(b6a.count === 1, `迟到列表不得覆盖删除后的记录(count=1;实际 ${b6a.count})`);
+      const store6a = (await bmStore()) || [];
+      assert(
+        store6a.length === 1 && store6a[0].id === 'bm-fix2-1',
+        `迟到列表结算后记录与存储一致(1 条 bm-fix2-1;实际 ${JSON.stringify(store6a.map((r) => r.id))})`,
+      );
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-notice');
+        return !!n && n.name === '已删除';
+      }, 3000);
+      await shellWaitNode(t, 'bookmarks-error', false);
+      await shellWaitNode(t, 'bookmark-jump-0'); // 结算后面板仍可用:行节点仍在。
+      t.log('6a) ⑤ t202e-fix2 加载中变更后列表结算:loading 中删除成功+延迟列表迟到→ready/error=null/记录不被过期列表覆盖/notice 保留/面板可用');
+      // 6b 结算后关闭重开 more:加/取消书签点击产生 RPC(不再被静默禁用),关闭重开不卡 loading。
+      await closeBookmarksPanel();
+      await openMoreAt(640, 400);
+      await shellWaitNode(t, 'shell-more-bookmark');
+      const b6b0 = await bmState();
+      const want6b = b6b0.label === '取消书签' ? 'deleteBookmark' : 'saveBookmark';
+      const notice6b = b6b0.label === '取消书签' ? '已取消书签' : '已加书签';
+      const countBefore6b = b6b0.count;
+      const countAfter6b = want6b === 'deleteBookmark' ? countBefore6b - 1 : countBefore6b + 1;
+      const callsBefore6b = (await bmCalls()).length;
+      await shellClickNode(t, 'shell-more-bookmark');
+      // 必须产生新的成功 RPC(旧代码:status 卡 loading → toggleBookmark 静默 return,零调用)。
+      await t.page.waitForFunction(
+        (args) => {
+          const calls = window.__SHELL__.bookmarksCalls();
+          return calls.length > args.before && calls.some((c) => c.method === args.method && c.ok);
+        },
+        { before: callsBefore6b, method: want6b },
+        { timeout: 6000, polling: 50 },
+      );
+      await t.page.waitForFunction(
+        (args) => {
+          const s = window.__SHELL__.state().bookmarks;
+          return s.busy === false && s.notice === args.notice && s.count === args.count;
+        },
+        { notice: notice6b, count: countAfter6b },
+        { timeout: 6000, polling: 50 },
+      );
+      const b6b = await bmState();
+      assert(
+        b6b.label === (want6b === 'deleteBookmark' ? '加书签' : '取消书签'),
+        `切换结算后 label 应翻转(实际 ${b6b.label})`,
+      );
+      // 关闭重开:面板正常打开且 refetch 返回变更后列表——不卡 loading。
+      await openBookmarksViaMore();
+      await t.page.waitForFunction(
+        (args) => {
+          const s = window.__SHELL__.state().bookmarks;
+          return s.panelOpen === true && s.status === 'ready' && s.count === args.count;
+        },
+        { count: countAfter6b },
+        { timeout: 6000, polling: 50 },
+      );
+      await closeBookmarksPanel();
+      t.log(`6b) ⑤ t202e-fix2 加载中变更后列表结算:结算后 more 切换产生 ${want6b} RPC、关闭重开不卡 loading`);
+      // 6c 过期列表失败:loading 中删除成功后,迟到的列表失败响应不得置 error、保留删除后记录、结算 ready。
+      await bmSeed([
+        mkRec('bm-fix2-c1', 0, 2, '第一章 划线之上'),
+        mkRec('bm-fix2-c2', 0, 3, '第一章 划线之上'),
+      ]);
+      await openBookmarksViaMore();
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-count');
+        return !!n && n.name === '2 个';
+      }, 6000);
+      await closeBookmarksPanel();
+      await bmSetFail('listBookmarks');
+      await openBookmarksViaMore();
+      await waitForBm(() => window.__SHELL__.state().bookmarks.status === 'error', 6000);
+      await shellWaitNode(t, 'bookmarks-error');
+      await shellWaitNode(t, 'bookmarks-retry');
+      // 延迟+失败双槽就位:重试 → loading,列表延迟 1200ms 后 reject(过期响应)。
+      await bmSetDelay('listBookmarks', 1200);
+      await bmSetFail('listBookmarks');
+      await shellClickNode(t, 'bookmarks-retry');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.status === 'loading', 3000);
+      await shellWaitNode(t, 'bookmark-delete-1'); // 行1 = bm-fix2-c2
+      await shellClickNode(t, 'bookmark-delete-1');
+      await waitForBm(() => {
+        const s = window.__SHELL__.state().bookmarks;
+        return s.busy === false && s.count === 1 && s.notice === '已删除';
+      }, 6000);
+      const settled6c = await t.page
+        .waitForFunction(() => window.__SHELL__.state().bookmarks.status !== 'loading', null, { timeout: 4000, polling: 50 })
+        .then(() => true)
+        .catch(() => false);
+      assert(settled6c, '过期列表失败也必须结算 loading(旧缺陷:永久卡 loading)');
+      const b6c = await bmState();
+      assert(
+        b6c.status === 'ready' && b6c.error === null && b6c.busy === false,
+        `过期列表失败不得置 error、必须结算 ready(status=ready、error=null;实际 status=${b6c.status} error=${JSON.stringify(b6c.error)})`,
+      );
+      assert(b6c.count === 1, `过期列表失败不得回退记录(count=1;实际 ${b6c.count})`);
+      const store6c = (await bmStore()) || [];
+      assert(
+        store6c.length === 1 && store6c[0].id === 'bm-fix2-c1',
+        `删除后的记录应保留(1 条 bm-fix2-c1;实际 ${JSON.stringify(store6c.map((r) => r.id))})`,
+      );
+      await shellWaitNode(t, 'bookmarks-error', false); // 过期失败不置 error:无错误块。
+      // 普通列表失败仍 error + 重试可用:再注入失败 → error → 重试(无注入)→ ready。
+      await closeBookmarksPanel();
+      await bmSetFail('listBookmarks');
+      await openBookmarksViaMore();
+      await waitForBm(() => window.__SHELL__.state().bookmarks.status === 'error', 6000);
+      await shellClickNode(t, 'bookmarks-retry');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.status === 'ready', 6000);
+      assert((await bmState()).count === 1, `重试恢复后记录应 1 条(实际 ${(await bmState()).count})`);
+      t.log("6c) ⑤ t202e-fix2 加载中变更后列表结算:过期列表失败不置 error、保留删除后记录、结算 loading→ready;普通失败仍 error+重试可用");
       // ---------- 收尾:关面板、清存储与注入 ----------
       await closeBookmarksPanel();
       await clearBmStore();

@@ -2536,10 +2536,23 @@ export class ReaderShell implements RenderScene {
    * listBookmarks 结算:代际/卸载守卫;解析失败也按 error 处理(不假装成功)。
    * #t202e-fix B1:响应发起后已有成功 save/delete 结算(变更序号已变)→ 该响应早于变更,
    * 迟到不得覆盖变更后的记录/状态(成功与失败响应一并忽略;最新列请求结果仍可应用)。
+   * #t202e-fix2:B1 的「忽略」不得放任最新列请求的状态悬空——loadBookmarks 置 loading 后
+   * openBookmarksPanel 对 loading 不再发请求、toggleBookmark 要求 ready,此处直接 return
+   * 会让 status 永久停在 loading(关闭重开也卡死)。变更序号不匹配时:记录/notice/error
+   * 一律不动(过期响应既不覆盖也不把它的失败写成 error),但若当前仍是 loading 必须结算
+   * 为 ready(error=null + requestFrame),让面板交互恢复;已是 ready/error 等其他状态
+   * 则保持既有用户可见状态不破坏。
    */
   private settleBookmarks(gen: number, mutationSeq: number, error: string | null, res?: unknown): void {
     if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
-    if (mutationSeq !== this.bookmarksMutationSeq) return
+    if (mutationSeq !== this.bookmarksMutationSeq) {
+      if (this.bookmarksStatus === 'loading') {
+        this.bookmarksStatus = 'ready'
+        this.bookmarksError = null
+        this.requestFrame()
+      }
+      return
+    }
     if (error !== null) {
       this.bookmarksStatus = 'error'
       this.bookmarksError = error
