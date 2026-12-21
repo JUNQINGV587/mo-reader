@@ -88,6 +88,46 @@ import type {
   SearchResultItem,
   SearchLayout,
 } from './reader-search'
+// #t203c 词典:纯布局/响应解析/文案(无 dictBridge 时壳层不使用本模块任何状态)。
+import {
+  computeDictLayout,
+  dictErrorText,
+  dictResultCopyable,
+  dictResultOpenable,
+  dictResultText,
+  dictTabName,
+  parseDictRulesResponse,
+  DICT_BTN_CLOSE,
+  DICT_BTN_COPY,
+  DICT_BTN_LOOKUP,
+  DICT_BTN_OPEN,
+  DICT_BTN_RETRY,
+  DICT_EMPTY_DESC,
+  DICT_EMPTY_TITLE,
+  DICT_FONT_BODY,
+  DICT_GAP,
+  DICT_HEADER_H,
+  DICT_HINT_EMPTY_QUERY,
+  DICT_HINT_H,
+  DICT_HINT_LOADING,
+  DICT_INPUT_FIELD_ID,
+  DICT_INPUT_H,
+  DICT_INPUT_LABEL,
+  DICT_INPUT_PLACEHOLDER,
+  DICT_LOOKUP_FAILED,
+  DICT_MSG_H,
+  DICT_NOTICE_COPY_FAILED,
+  DICT_NOTICE_COPIED,
+  DICT_PAD_X,
+  DICT_PAD_Y,
+  DICT_PANEL_TITLE,
+  DICT_RESULT_LABEL,
+  DICT_RULES_ERROR,
+  DICT_SEL_LABEL,
+} from './reader-dict'
+import type { DictLayout, DictRule, ReaderDictBridge, ReaderDictView } from './reader-dict'
+import { enabledDictRules, lookupAll } from '../../core/dict/lookup-all'
+import type { DictLookupOutcome } from '../../core/dict/lookup-all'
 // #t202f 笔记面板:纯布局/行标签/排序(无 notesBridge 时壳层不使用本模块任何状态)。
 import {
   computeNotesPanelLayout,
@@ -106,6 +146,9 @@ type BookmarksPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | '
 
 /** #t203a 搜索面板指针事件收窄(含 pointerId;touch* 不进面板指针路径)。 */
 type SearchPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | 'pointermove' | 'pointerup' }>
+
+/** #t203c 词典面板指针事件收窄(含 pointerId;touch* 不进面板指针路径)。 */
+type DictPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | 'pointermove' | 'pointerup' }>
 
 // ---------- 布局常量(逻辑 CSS px) ----------
 
@@ -430,6 +473,12 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
    * 未注入或 nativeHost 缺失时保持 onSearch 旧行为(A.2/A.4)。
    */
   searchBridge?: ReaderSearchBridge
+  /**
+   * #t203c 词典桥:注入后选区动作条「复制」之后出现「查词」按钮,打开 GPU 词典
+   * 面板(call('listDictRules')/lookupAll 并发 call('lookupDict'));未注入时动作条
+   * 与全部旧行为逐字不变;nativeHost 缺失时查词按钮 disabled。
+   */
+  dictBridge?: ReaderDictBridge
 }
 
 /** #t202d 笔记桥:call RPC(listNotes/saveNote)+ 书籍上下文 + 原生 textarea 宿主。 */
@@ -488,6 +537,8 @@ export interface ReaderShellStateView {
   bookmarks: ReaderBookmarksView | null
   /** #t203a 书内搜索视图(实时);未注入 searchBridge 或缺 nativeHost = null。 */
   search: ReaderSearchView | null
+  /** #t203c 词典视图(实时);未注入 dictBridge = null。 */
+  dict: ReaderDictView | null
   reader: ReaderSceneStateView
 }
 
@@ -503,9 +554,10 @@ type ShellButtonId =
 
 // ---------- #t202b 选区动作条类型 ----------
 
-/** 动作条按钮 id(语义节点同名)。#t202d:注入 notesBridge 时含划线/笔记两按钮。 */
+/** 动作条按钮 id(语义节点同名)。#t202d:注入 notesBridge 时含划线/笔记两按钮;#t203c:注入 dictBridge 时含查词按钮。 */
 export type ReaderSelectionBarButtonId =
   | 'selection-copy'
+  | 'selection-dict'
   | 'selection-underline'
   | 'selection-note'
   | 'selection-close'
@@ -528,8 +580,8 @@ export interface ReaderSelectionBarButton {
 export interface ReaderSelectionBarView {
   bounds: SemanticRect
   /**
-   * 固定顺序:复制、划线、笔记、取消(#t202d 注入 notesBridge 时四按钮;
-   * 未注入时只有复制、取消两按钮——旧口径不变)。
+   * 固定顺序:复制、查词(#t203c 注入 dictBridge 时)、划线、笔记(#t202d 注入
+   * notesBridge 时)、取消(未注入对应桥时相应按钮不出现——旧口径不变)。
    */
   buttons: ReaderSelectionBarButton[]
   /** 条上状态文字(已复制/复制失败);null = 无状态。 */
@@ -753,6 +805,59 @@ export class ReaderShell implements RenderScene {
   /** document beforeinput 捕获守卫(按钮聚焦时拦截注入;关闭时摘除)。 */
   private searchBeforeInputHandler: ((ev: Event) => void) | null = null
 
+  // ---------- #t203c 词典状态 ----------
+
+  /** #t203c 词典桥;未注入 = null(词典视图/按钮/面板/语义/RPC 一律不创建)。 */
+  private readonly dictBridge: ReaderDictBridge | null
+  /** 词典请求代际:拉规则/查询/关面板/模式切换/卸载都递增,迟到响应作废。 */
+  private dictToken = 0
+  private dictUnmounted = false
+  /** 词典面板打开态;打开即模态(输入全给面板;背景吞掉;动作条隐藏)。 */
+  private dictPanelOpen = false
+  /** 规则列表加载中(加载期间不发起 lookup)。 */
+  private dictLoadingRules = false
+  /** 规则加载失败文案(「字典列表加载失败[:detail]」;非 null 时面板显示错误+重试)。 */
+  private dictRulesError: string | null = null
+  /** 规则列表(listDictRules 结果;enabledDictRules 过滤后决定标签页与空态)。 */
+  private dictRules: DictRule[] = []
+  /** 查询在飞(busy 时查询按钮禁用、Enter 忽略;不允许并发两轮)。 */
+  private dictBusy = false
+  /** 查询输入框当前值(原生 input 实时同步;打开时=选区 trim 前 40 字)。 */
+  private dictQuery = ''
+  /** 查询结果(lookupAll 输出顺序,含失败字典)。 */
+  private dictResults: DictLookupOutcome[] = []
+  /** 当前标签(默认 results[0].id;异常数据回退第一项)。 */
+  private dictActiveId: string | null = null
+  /** 提示文案(请输入要查的词/查询失败:…);新查询/关面板清。 */
+  private dictHint = ''
+  /** 复制提示(已复制/复制失败);切标签/新查询/关面板清。 */
+  private dictNotice: string | null = null
+  /** 释义区滚动偏移(px;布局内钳制;查询/切标签/resize 复位 0)。 */
+  private dictScrollTop = 0
+  /** 面板按钮 press 跟踪(同按钮 pointerup 才激活;拖出即废)。 */
+  private dictPress: { id: string; x0: number; y0: number; moved: boolean } | null = null
+  /** 释义区拖动滚动跟踪(pointerId + 起点 + 起始偏移)。 */
+  private dictDrag: { pointerId: number; startY: number; startScrollTop: number; moved: boolean } | null = null
+  /** 遮罩关闭后吞掉随后的 pointerup/touchend(不落到背景场景)。 */
+  private dictSwallowUp = false
+  /** 复制在飞(重复触发忽略;settle 时释放;复用 options.clipboard 注入)。 */
+  private dictCopying = false
+  /** 复制代际:关闭/新复制递增,迟到 settle 作废。 */
+  private dictCopyGen = 0
+  /** 词典面板本帧布局(绘制/命中/语义/原生字段规格同源);未打开 = null。 */
+  private layoutDict: DictLayout | null = null
+  /** 原生输入叠层(打开时创建;关闭/卸载移除)。 */
+  private dictNativeLayer: NativeInputLayer | null = null
+  /** 打开面板后需要聚焦输入框一次。 */
+  private dictNeedFocus = false
+  /** 宿主 keydown 监听(Enter/Escape/Tab;关闭时摘除)。 */
+  private dictHostKeyHandler: ((ev: KeyboardEvent) => void) | null = null
+  /** document beforeinput 捕获守卫(按钮聚焦时拦截注入;关闭时摘除)。 */
+  private dictBeforeInputHandler: ((ev: Event) => void) | null = null
+  /** 上次布局的环境宽高(resize 时复位释义区滚动)。 */
+  private dictLayoutW = 0
+  private dictLayoutH = 0
+
   constructor(options: ReaderShellOptions) {
     this.options = options
     this.bookName = options.bookName ?? ''
@@ -837,6 +942,8 @@ export class ReaderShell implements RenderScene {
     if (this.bookmarksBridge) this.loadBookmarks()
     // #t203a 书内搜索桥:注入即持有(打开面板不发 RPC;无桥/缺 nativeHost 保持 onSearch 旧行为)。
     this.searchBridge = options.searchBridge ?? null
+    // #t203c 词典桥:注入即持有(打开面板才拉规则/查询;无桥时查词按钮不出现,旧行为逐字不变)。
+    this.dictBridge = options.dictBridge ?? null
   }
 
   // ---------- 生命周期 ----------
@@ -923,6 +1030,17 @@ export class ReaderShell implements RenderScene {
     this.resetSearchRunState()
     this.searchSwallowUp = false
     this.destroySearchNativeLayer()
+    // #t203c 词典清理:代际递增作废全部在飞回调(迟到 resolve/reject 不触状态/不 pageerror);
+    // 面板/运行态/复制在飞复位;原生字段/监听移除;布局清空。
+    this.dictUnmounted = true
+    this.dictToken++
+    this.dictPanelOpen = false
+    this.resetDictRunState()
+    this.dictSwallowUp = false
+    this.dictCopying = false
+    this.dictCopyGen++
+    this.destroyDictNativeLayer()
+    this.layoutDict = null
     this.env = null
     this.text = null
     this.fonts = null
@@ -964,6 +1082,8 @@ export class ReaderShell implements RenderScene {
       bookmarks: this.bookmarksView(),
       // #t203a 书内搜索实时视图(未注入桥或缺 nativeHost = null)。
       search: this.searchView(),
+      // #t203c 词典实时视图(未注入桥 = null)。
+      dict: this.dictView(),
       reader: rs,
     }
   }
@@ -1006,12 +1126,14 @@ export class ReaderShell implements RenderScene {
     this.nativeEditorLayer?.setTokens(this.tokens)
     // #t203a 搜索原生输入样式随主题。
     this.searchNativeLayer?.setTokens(this.tokens)
+    // #t203c 词典原生输入样式随主题。
+    this.dictNativeLayer?.setTokens(this.tokens)
     this.requestFrame()
   }
 
   /** 打开 more 面板(幂等);bars 壳层隐藏时先显示壳层再打开。 */
   openMore(): void {
-    if (this.moreOpen || this.bookmarksPanelOpen || this.notesPanelOpen || this.searchPanelOpen) return
+    if (this.moreOpen || this.bookmarksPanelOpen || this.notesPanelOpen || this.searchPanelOpen || this.dictPanelOpen) return
     // bars 模式壳层隐藏时先显示:面板只画在可见 chrome 上,
     // 避免 chromeVisible=false + moreOpen=true 的死输入态(面板不可见、输入被吞)。
     if (this.currentMode() === 'bars') this.chromeVisible = true
@@ -1087,6 +1209,11 @@ export class ReaderShell implements RenderScene {
       this.searchSwallowUp = false
       if (ev.type === 'pointerup' || ev.type === 'touchend') return
     }
+    // #t203c 遮罩关闭词典面板后:吞掉随后的 pointerup/touchend(不落到背景场景)。
+    if (this.dictSwallowUp) {
+      this.dictSwallowUp = false
+      if (ev.type === 'pointerup' || ev.type === 'touchend') return
+    }
     // 设置面板打开:输入全给面板,背景 ReaderScene 不接收(touch* 也吞掉,激活走指针事件)。
     if (this.settingsPanel && this.settingsPanel.isOpen) {
       if (ev.type === 'pointerdown') this.settingsPanel.onPointerDown(ev)
@@ -1104,6 +1231,11 @@ export class ReaderShell implements RenderScene {
     // #t203a 搜索面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
     if (this.searchPanelOpen) {
       this.onSearchInput(ev)
+      return
+    }
+    // #t203c 词典面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
+    if (this.dictPanelOpen) {
+      this.onDictInput(ev)
       return
     }
     // #t202f 笔记面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
@@ -1163,6 +1295,8 @@ export class ReaderShell implements RenderScene {
     if (this.bookmarksPanelOpen) return true
     // #t203a 搜索面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
     if (this.searchPanelOpen) return true
+    // #t203c 词典面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
+    if (this.dictPanelOpen) return true
     // #t202f 笔记面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
     if (this.notesPanelOpen) return true
     // #t202d 笔记编辑器打开:全部 prevent(模态;Escape/Tab/Enter 由编辑器分支处理)。
@@ -1264,6 +1398,11 @@ export class ReaderShell implements RenderScene {
       this.handleSearchKey(ev)
       return
     }
+    // #t203c 词典面板打开:keydown 全给面板(Escape=关,Tab=循环,Enter/空格=激活聚焦按钮)。
+    if (this.dictPanelOpen) {
+      this.handleDictKey(ev)
+      return
+    }
     if (ev.key === 'Escape') {
       if (this.moreOpen) {
         this.closeMore()
@@ -1324,6 +1463,10 @@ export class ReaderShell implements RenderScene {
       case 'selection-copy':
         // #t202b 复制:文本取激活瞬间的选区;在飞时重复触发忽略。
         this.activateSelectionCopy()
+        return
+      case 'selection-dict':
+        // #t203c 查词:捕获选区文本打开词典面板(无桥/nativeHost 缺失时按钮已禁用)。
+        if (this.dictAvailable()) this.openDictPanel()
         return
       case 'selection-underline':
         // #t202d 划线:直接 saveNote 落盘(无编辑器);在飞/跨章/无选区时按钮已禁用。
@@ -1436,6 +1579,9 @@ export class ReaderShell implements RenderScene {
     // #t203a 搜索面板打开:Tab 循环只有面板控件(关闭/搜索/停止/继续;输入框是原生焦点,
     // 循环经 cycleSearchFocus 以 null 表示,不落背景)。
     if (this.searchPanelOpen) return this.searchFocusable()
+    // #t203c 词典面板打开:Tab 循环只有面板控件(关闭/查询/标签/复制/打开/重试;
+    // 输入框是原生焦点,循环经 cycleDictFocus 以 null 表示,不落背景)。
+    if (this.dictPanelOpen) return this.dictFocusable()
     // #t202f 笔记面板打开:Tab 循环只有面板内按钮(关闭/重试/可见行跳转+删除;不落背景)。
     // #t202g edit 编辑器打开时 Tab 循环归编辑器(取消/保存两按钮)。
     if (this.notesPanelOpen && this.noteEditorSnapshot === null) return this.notesFocusable()
@@ -1455,6 +1601,8 @@ export class ReaderShell implements RenderScene {
     // #t202b 动作条按钮:可见且未禁用才进循环。
     if (this.selectionBarVisible()) {
       if (!this.selectionCopying) list.push('selection-copy')
+      // #t203c 查词按钮(仅注入 dictBridge 且有 nativeHost 时存在;复制在飞不禁查词)。
+      if (this.dictAvailable()) list.push('selection-dict')
       // #t202d 划线/笔记按钮(仅注入 notesBridge 时存在)。
       if (this.notesActionEnabled('underline')) list.push('selection-underline')
       if (this.notesActionEnabled('note')) list.push('selection-note')
@@ -1504,6 +1652,11 @@ export class ReaderShell implements RenderScene {
       this.searchJumpToken++
       this.resetSearchRunState()
       this.searchSwallowUp = false
+      // #t203c 模式切换强制关闭词典面板(在飞规则/查询作废,运行态复位)。
+      this.dictPanelOpen = false
+      this.dictToken++
+      this.resetDictRunState()
+      this.dictSwallowUp = false
       // #t202f 模式切换强制关闭笔记面板(同口径复位)。
       // #t202g edit 编辑器仍开着一并清理(面板强制关闭也是面板关闭的一种)。
       this.cleanupEditEditorState()
@@ -1530,6 +1683,7 @@ export class ReaderShell implements RenderScene {
     this.layoutBookmarks = null
     this.layoutNotes = null
     this.layoutSearch = null
+    this.layoutDict = null
 
     // #t202b 选区变化检测:变化/清除时清 notice、作废在飞结果(选区身份按端点+文本)。
     this.syncSelectionChange()
@@ -1554,11 +1708,15 @@ export class ReaderShell implements RenderScene {
     this.drawNotesPanel(env)
     // #t203a 搜索面板:模态,画在最上层(打开时动作条/more/设置已隐藏,不重叠)。
     this.drawSearchPanel(env)
+    // #t203c 词典面板:模态,画在最上层(打开时动作条/more/设置/搜索已隐藏,不重叠)。
+    this.drawDictPanel(env)
     this.text?.flushQuads(env)
     // #t202d 原生 textarea 叠层:字段规格与几何同绘制同源(文字绘制之后)。
     this.syncEditorNativeLayer()
     // #t203a 搜索原生输入叠层:字段规格与 GPU 输入框几何同源(文字绘制之后)。
     this.syncSearchNativeLayer()
+    // #t203c 词典原生输入叠层:字段规格与 GPU 输入框几何同源(文字绘制之后)。
+    this.syncDictNativeLayer()
     // #t202b 焦点清理:原控件消失(隐藏/禁用)时清 focusId,不残留 selection-* 焦点。
     this.syncSelectionFocus()
     this.syncSemantics(mode)
@@ -1741,6 +1899,8 @@ export class ReaderShell implements RenderScene {
     if (this.notesPanelOpen) return false
     // #t202d 笔记编辑器打开:动作条隐藏(模态)。
     if (this.noteEditorSnapshot !== null) return false
+    // #t203c 词典面板打开:动作条隐藏(模态;词典是动作条的下游,关面板即恢复)。
+    if (this.dictPanelOpen) return false
     const sv = this.selectionSnapshot()
     return sv !== null && sv.rects.length > 0
   }
@@ -1764,8 +1924,11 @@ export class ReaderShell implements RenderScene {
     if (W <= 0 || H <= 0) return null
     const text = this.text
     const measure = (s: string): number => (text ? text.measure(s, FONT_SEL) : s.length * FONT_SEL)
-    // #t202d 按钮规格:复制/取消恒在;划线/笔记仅注入 notesBridge 时出现(顺序固定)。
+    // #t202d 按钮规格:复制/取消恒在;查词仅注入 dictBridge 时出现(顺序固定);
+    // 划线/笔记仅注入 notesBridge 时出现。
     const specs: Array<{ id: ReaderSelectionBarButtonId; label: string }> = [{ id: 'selection-copy', label: '复制' }]
+    // #t203c 查词按钮:在复制之后、划线/笔记之前(仅注入 dictBridge 时出现;无桥旧顺序不变)。
+    if (this.dictBridge !== null) specs.push({ id: 'selection-dict', label: DICT_SEL_LABEL })
     if (this.notesButtonsPresent()) {
       specs.push({ id: 'selection-underline', label: '划线' })
       specs.push({ id: 'selection-note', label: '笔记' })
@@ -1912,6 +2075,7 @@ export class ReaderShell implements RenderScene {
     }
     if (
       this.focusId !== 'selection-copy' &&
+      this.focusId !== 'selection-dict' &&
       this.focusId !== 'selection-underline' &&
       this.focusId !== 'selection-note' &&
       this.focusId !== 'selection-close'
@@ -1923,6 +2087,8 @@ export class ReaderShell implements RenderScene {
       return
     }
     if (this.focusId === 'selection-copy' && this.selectionCopying) this.focusId = null
+    // #t203c 查词:词典桥不可用(缺 nativeHost/桥被撤)时清焦点。
+    if (this.focusId === 'selection-dict' && !this.dictAvailable()) this.focusId = null
     // #t202d 划线/笔记:禁用(跨章/无宿主/保存在飞)时清焦点。
     if (this.focusId === 'selection-underline' && !this.notesActionEnabled('underline')) this.focusId = null
     if (this.focusId === 'selection-note' && !this.notesActionEnabled('note')) this.focusId = null
@@ -2029,15 +2195,17 @@ export class ReaderShell implements RenderScene {
     return true
   }
 
-  /** 动作条按钮 disabled(view/draw/语义同源):复制 = 复制在飞;划线/笔记 = 不可用(跨章/无宿主/保存在飞)。 */
+  /** 动作条按钮 disabled(view/draw/语义同源):复制 = 复制在飞;查词 = 词典桥不可用;划线/笔记 = 不可用(跨章/无宿主/保存在飞)。 */
   private selectionButtonDisabled(id: ReaderSelectionBarButtonId): boolean {
     if (id === 'selection-copy') return this.selectionCopying
+    // #t203c 查词:桥缺失或 nativeHost 缺失时禁用(按钮仍出现,给出可发现性)。
+    if (id === 'selection-dict') return !this.dictAvailable()
     if (id === 'selection-underline') return !this.notesActionEnabled('underline')
     if (id === 'selection-note') return !this.notesActionEnabled('note')
     return false
   }
 
-  /** 动作条按钮 busy(在飞):复制在飞 / 划线-笔记保存在飞。 */
+  /** 动作条按钮 busy(在飞):复制在飞 / 划线-笔记保存在飞。查词在面板内查询,动作条不 busy。 */
   private selectionButtonBusy(id: ReaderSelectionBarButtonId): boolean {
     if (id === 'selection-copy') return this.selectionCopying
     if (id === 'selection-underline' || id === 'selection-note') return this.notesSaving
@@ -2240,6 +2408,8 @@ export class ReaderShell implements RenderScene {
       this.notesBridge ? this.notesBridge.nativeHost : undefined,
       this.options.settingsBridge?.nativeHost,
       this.searchBridge ? this.searchBridge.nativeHost : undefined,
+      // #t203c 词典面板关闭后焦点回词典宿主画布(无桥时 undefined 跳过,不影响旧行为)。
+      this.dictBridge ? this.dictBridge.nativeHost : undefined,
     ]
     for (const host of hosts) {
       const canvas = host ? host.querySelector('canvas') : null
@@ -4460,6 +4630,958 @@ export class ReaderShell implements RenderScene {
     return nodes
   }
 
+  // ---------- #t203c 词典面板(模态;仅 dictBridge 注入时可达) ----------
+
+  /** 词典可用性:桥注入且有原生输入宿主(缺宿主时查词按钮 disabled,不打开面板)。 */
+  private dictAvailable(): boolean {
+    return this.dictBridge !== null && this.dictBridge.nativeHost !== undefined
+  }
+
+  /** 词典实时视图(statePublic 用;未注入 dictBridge = null)。 */
+  private dictView(): ReaderDictView | null {
+    if (!this.dictBridge) return null
+    return {
+      panelOpen: this.dictPanelOpen,
+      loadingRules: this.dictLoadingRules,
+      rulesError: this.dictRulesError,
+      rulesCount: enabledDictRules(this.dictRules).length,
+      busy: this.dictBusy,
+      query: this.dictQuery,
+      results: this.dictResults.map((r) => ({ ...r })),
+      activeId: this.dictActiveId,
+      hint: this.dictHint,
+      notice: this.dictNotice,
+      scrollTop: this.dictScrollTop,
+      copying: this.dictCopying,
+    }
+  }
+
+  /** 当前释义结果:activeId 失配(异常数据)回退第一项(卡 3.3 口径)。 */
+  private dictActive(): DictLookupOutcome | null {
+    if (this.dictResults.length === 0) return null
+    return this.dictResults.find((r) => r.id === this.dictActiveId) ?? this.dictResults[0]
+  }
+
+  /** 查询按钮可用:非加载/非在飞/无规则错误、有启用字典且查询词非空(空词只提示零 RPC)。 */
+  private dictLookupEnabled(): boolean {
+    return (
+      !this.dictLoadingRules &&
+      !this.dictBusy &&
+      this.dictRulesError === null &&
+      enabledDictRules(this.dictRules).length > 0 &&
+      this.dictQuery.trim().length > 0
+    )
+  }
+
+  /**
+   * 打开词典面板(幂等):关 more、捕获选区文本(trim 前 40 字)为初始查询词、
+   * 复位运行态;聚焦输入框一次;随后拉规则(有查询词则规则到位即自动查询)。
+   */
+  private openDictPanel(): void {
+    if (!this.dictAvailable() || this.dictPanelOpen) return
+    if (this.moreOpen) this.closeMore()
+    this.layoutPanel = null
+    const sv = this.selectionSnapshot()
+    const sel = sv !== null ? sv.text.trim() : ''
+    this.dictQuery = sel.slice(0, 40)
+    this.dictPanelOpen = true
+    this.dictScrollTop = 0
+    this.dictPress = null
+    this.dictDrag = null
+    this.dictSwallowUp = false
+    this.dictNotice = null
+    this.focusId = null
+    this.dictNeedFocus = true
+    this.requestFrame()
+    this.loadDictRules()
+  }
+
+  /**
+   * 关闭词典面板(幂等):代际递增作废在飞规则/查询(迟到丢弃,不改状态/不重开);
+   * 运行态复位(重开是全新面板:重拉规则+重取查询词);移除原生字段/监听;焦点回画布。
+   */
+  private closeDictPanel(): void {
+    if (!this.dictPanelOpen) return
+    this.dictPanelOpen = false
+    this.dictToken++
+    this.resetDictRunState()
+    this.destroyDictNativeLayer()
+    this.focusId = null
+    this.focusCanvas()
+    this.requestFrame()
+  }
+
+  /** 词典运行态复位(关闭/卸载/模式切换共用;不清桥本身;复制在飞一并作废)。 */
+  private resetDictRunState(): void {
+    this.dictLoadingRules = false
+    this.dictRulesError = null
+    this.dictRules = []
+    this.dictBusy = false
+    this.dictQuery = ''
+    this.dictResults = []
+    this.dictActiveId = null
+    this.dictHint = ''
+    this.dictNotice = null
+    this.dictScrollTop = 0
+    this.dictPress = null
+    this.dictDrag = null
+    this.dictCopying = false
+    this.dictCopyGen++
+    this.dictLayoutW = 0
+    this.dictLayoutH = 0
+    this.layoutDict = null
+  }
+
+  /** 移除原生输入叠层 + 宿主/document 监听(关闭/卸载路径;可重复调用)。 */
+  private destroyDictNativeLayer(): void {
+    const host = this.dictBridge ? this.dictBridge.nativeHost : undefined
+    if (host && this.dictHostKeyHandler) host.removeEventListener('keydown', this.dictHostKeyHandler)
+    if (this.dictBeforeInputHandler) document.removeEventListener('beforeinput', this.dictBeforeInputHandler, true)
+    this.dictHostKeyHandler = null
+    this.dictBeforeInputHandler = null
+    this.dictNativeLayer?.destroy()
+    this.dictNativeLayer = null
+    this.dictNeedFocus = false
+  }
+
+  /**
+   * 宿主级键盘(与搜索面板同口径):target 为词典 input 才处理;IME 组合期间不拦截;
+   * Tab 循环/Escape 关闭/Enter 启动查询。
+   */
+  private attachDictHostKeydown(): void {
+    const host = this.dictBridge ? this.dictBridge.nativeHost : undefined
+    if (!host || this.dictHostKeyHandler) return
+    const handler = (ev: KeyboardEvent): void => {
+      if (!this.dictPanelOpen) return
+      if (ev.isComposing) return // IME 组合期间不拦截。
+      const target = ev.target
+      if (!(target instanceof HTMLElement) || target.getAttribute('data-native-field') !== DICT_INPUT_FIELD_ID) return
+      if (ev.key === 'Tab') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.cycleDictFocus(ev.shiftKey)
+        return
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.closeDictPanel()
+        return
+      }
+      if (ev.key === 'Enter' && this.focusId === null) {
+        // 输入框聚焦时 Enter = 启动查询(与 dict-lookup 同逻辑);按钮聚焦时 Enter 走画布路径。
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.startDictLookup()
+      }
+    }
+    host.addEventListener('keydown', handler)
+    this.dictHostKeyHandler = handler
+    // GPU 按钮聚焦时拦截原生注入(编辑器 F1 同口径:防 IME 把键入重定向进输入框)。
+    const guard = (ev: Event): void => {
+      if (!this.dictPanelOpen || this.focusId === null) return
+      const t = ev.target
+      if (t instanceof HTMLElement && t.getAttribute('data-native-field') === DICT_INPUT_FIELD_ID) {
+        ev.preventDefault()
+        ev.stopPropagation()
+      }
+    }
+    document.addEventListener('beforeinput', guard, true)
+    this.dictBeforeInputHandler = guard
+  }
+
+  /**
+   * 每帧同步词典原生输入:创建/复用层、几何与 GPU 输入框同源(含 320×640)、值=查询镜像。
+   * 面板未打开/不可用 → 销毁层。
+   */
+  private syncDictNativeLayer(): void {
+    if (!this.dictPanelOpen || !this.dictAvailable()) {
+      if (this.dictNativeLayer) this.destroyDictNativeLayer()
+      return
+    }
+    const host = this.dictBridge ? this.dictBridge.nativeHost : undefined
+    if (!host) {
+      // 无宿主(不应发生——入口已拦截):防御性关闭。
+      this.closeDictPanel()
+      return
+    }
+    const layout = this.layoutDict
+    if (!layout) return // 本帧未布局(首帧前):等下一帧。
+    // 重建叠层前先捕获聚焦请求(destroyDictNativeLayer 会复位 dictNeedFocus)。
+    const needFocus = this.dictNeedFocus
+    if (!this.dictNativeLayer || this.dictNativeLayer.root.parentNode !== host) {
+      this.destroyDictNativeLayer()
+      this.dictNativeLayer = new NativeInputLayer({
+        container: host,
+        tokens: this.tokens,
+        onEvent: (rec) => this.onDictEvent(rec),
+      })
+      this.attachDictHostKeydown()
+    } else {
+      this.dictNativeLayer.setTokens(this.tokens)
+    }
+    const r = layout.input
+    this.dictNativeLayer.setFields([
+      {
+        id: DICT_INPUT_FIELD_ID,
+        name: DICT_INPUT_LABEL,
+        kind: 'input',
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+        value: this.dictQuery,
+        placeholder: DICT_INPUT_PLACEHOLDER,
+      },
+    ])
+    if (needFocus) {
+      this.dictNeedFocus = false
+      this.dictNativeLayer.focusField(DICT_INPUT_FIELD_ID)
+    }
+  }
+
+  /** 原生字段事件 → 查询镜像:input/change/blur/compositionend 都同步 DOM 值(组合期间也镜像)。 */
+  private onDictEvent(rec: NativeFieldEventRecord): void {
+    if (!this.dictPanelOpen) return
+    if (rec.fieldId !== DICT_INPUT_FIELD_ID) return
+    if (rec.type === 'focus') {
+      // 输入框拿回真实焦点时复位按钮语义焦点(按钮聚焦与真实焦点互斥)。
+      if (this.focusId !== null) this.focusId = null
+      this.requestFrame()
+      return
+    }
+    if (rec.type === 'input' || rec.type === 'change' || rec.type === 'blur' || rec.type === 'compositionend') {
+      this.dictQuery = rec.value
+      this.requestFrame()
+    }
+  }
+
+  /** 画布 keydown 路径(面板打开且画布聚焦):Escape 关/Tab 循环/Enter/空格激活聚焦按钮。 */
+  private handleDictKey(ev: RenderInputEvent & { type: 'keydown' }): void {
+    if (ev.key === 'Escape') {
+      this.closeDictPanel()
+      return
+    }
+    if (ev.key === 'Tab') {
+      this.cycleDictFocus(ev.shiftKey === true)
+      return
+    }
+    if ((ev.key === 'Enter' || ev.key === ' ') && this.focusId !== null) {
+      this.activateDictButton(this.focusId)
+    }
+  }
+
+  /**
+   * Tab 循环序(含输入框=null;禁用按钮不入循环;不落背景):
+   * 输入框 → 查询 → (重试) → 各标签 → 复制 → 打开原页 → 关闭 → 回输入框。
+   */
+  private dictFocusOrder(): Array<string | null> {
+    const order: Array<string | null> = [null]
+    if (this.dictLookupEnabled()) order.push('dict-lookup')
+    if (this.dictRulesError !== null) order.push('dict-retry')
+    if (this.layoutDict) {
+      for (const tab of this.layoutDict.tabs) order.push(`dict-tab-${tab.index}`)
+    }
+    const active = this.dictActive()
+    if (dictResultCopyable(active)) order.push('dict-copy')
+    if (dictResultOpenable(active)) order.push('dict-open')
+    order.push('dict-close')
+    return order
+  }
+
+  /** focusableButtons 用(仅按钮;输入框是原生焦点不进 GPU 循环)。 */
+  private dictFocusable(): string[] {
+    return this.dictFocusOrder().filter((id): id is string => id !== null)
+  }
+
+  /** 焦点循环:输入框(null)与按钮间往返;按钮聚焦→真实焦点回画布,输入框→focusField。 */
+  private cycleDictFocus(shiftKey: boolean): void {
+    const order = this.dictFocusOrder()
+    if (order.length === 0) return
+    const cur = this.focusId !== null ? order.indexOf(this.focusId) : order.indexOf(null)
+    const idx = cur < 0 ? 0 : cur
+    const next = shiftKey ? (idx <= 0 ? order.length - 1 : idx - 1) : (idx + 1) % order.length
+    this.setDictFocus(order[next])
+  }
+
+  private setDictFocus(id: string | null): void {
+    this.focusId = id
+    if (id === null) {
+      this.dictNativeLayer?.focusField(DICT_INPUT_FIELD_ID)
+    } else {
+      this.dictNativeLayer?.blurField()
+      this.focusCanvas()
+    }
+    this.requestFrame()
+  }
+
+  /** 面板指针路由(模态;touch* 一律吞掉,激活/滚动走 pointer 事件)。 */
+  private onDictInput(ev: RenderInputEvent): void {
+    switch (ev.type) {
+      case 'pointerdown':
+        this.onDictPointerDown(ev)
+        return
+      case 'pointermove':
+        this.onDictPointerMove(ev)
+        return
+      case 'pointerup':
+        this.onDictPointerUp(ev)
+        return
+      case 'wheel':
+        this.onDictWheel(ev)
+        return
+      case 'touchstart':
+      case 'touchmove':
+      case 'touchend':
+        return
+      case 'keydown':
+        this.handleDictKey(ev)
+        return
+      default:
+        return
+    }
+  }
+
+  private onDictPointerDown(ev: DictPointerEvent): void {
+    const layout = this.layoutDict
+    if (!layout) {
+      // 首帧未布局(极小窗口):按遮罩口径关闭。
+      this.closeDictPanel()
+      return
+    }
+    const x = ev.x
+    const y = ev.y
+    const btn = this.hitDictButton(x, y)
+    if (btn !== null) {
+      this.dictPress = { id: btn, x0: x, y0: y, moved: false }
+      return
+    }
+    if (this.rectHit(layout.panel, x, y)) {
+      // 面板内非按钮(释义区等):拖动滚动跟踪(不穿背景)。
+      this.dictDrag = { pointerId: ev.pointerId, startY: y, startScrollTop: this.dictScrollTop, moved: false }
+      this.dictPress = null
+      return
+    }
+    // 面板外(遮罩):关闭 + 吞掉随后的 pointerup/touchend(模态;背景不响应)。
+    this.dictSwallowUp = true
+    this.closeDictPanel()
+  }
+
+  private onDictPointerMove(ev: DictPointerEvent): void {
+    const press = this.dictPress
+    if (press) {
+      const dx = ev.x - press.x0
+      const dy = ev.y - press.y0
+      if (dx * dx + dy * dy > DRAG_SLOP * DRAG_SLOP) {
+        press.moved = true
+        this.dictPress = null
+      }
+    }
+    const drag = this.dictDrag
+    if (drag && ev.pointerId === drag.pointerId) {
+      const dy = ev.y - drag.startY
+      if (Math.abs(dy) > 2) drag.moved = true
+      this.dictScrollTop = drag.startScrollTop - dy
+      this.clampDictScroll()
+      this.requestFrame()
+    }
+  }
+
+  private onDictPointerUp(ev: DictPointerEvent): void {
+    const drag = this.dictDrag
+    if (drag) {
+      this.dictDrag = null
+      this.requestFrame()
+      if (drag.moved) return // 真实拖动只滚动不激活。
+    }
+    const press = this.dictPress
+    this.dictPress = null
+    if (!press || press.moved) return
+    // 同按钮释放才激活(与壳层按钮同口径)。
+    if (this.hitDictButtonAt(press.id, ev.x, ev.y) !== press.id) return
+    this.activateDictButton(press.id)
+  }
+
+  private onDictWheel(ev: RenderInputEvent): void {
+    if (ev.type !== 'wheel') return
+    const layout = this.layoutDict
+    if (!layout) return
+    // 仅面板内滚轮滚动释义区;遮罩上滚轮不滚动背景(模态屏蔽)。
+    if (!this.rectHit(layout.panel, ev.x, ev.y)) return
+    this.dictScrollTop += ev.deltaY
+    this.clampDictScroll()
+    this.requestFrame()
+  }
+
+  /** 滚动偏移钳制(布局同源;释义未超出时为 0)。 */
+  private clampDictScroll(): void {
+    const layout = this.layoutDict
+    if (!layout || !layout.list) return
+    const max = Math.max(0, layout.contentH - layout.list.height)
+    this.dictScrollTop = Math.min(Math.max(0, this.dictScrollTop), max)
+  }
+
+  /** 坐标命中按钮(面板内;释义文本区不是按钮,走拖动滚动)。 */
+  private hitDictButton(x: number, y: number): string | null {
+    const layout = this.layoutDict
+    if (!layout) return null
+    if (this.rectHit(layout.close, x, y)) return 'dict-close'
+    if (this.rectHit(layout.lookup, x, y)) return 'dict-lookup'
+    if (layout.retry && this.rectHit(layout.retry, x, y)) return 'dict-retry'
+    for (const tab of layout.tabs) {
+      if (this.rectHit(tab.rect, x, y)) return `dict-tab-${tab.index}`
+    }
+    if (layout.copy && this.rectHit(layout.copy, x, y)) return 'dict-copy'
+    if (layout.open && this.rectHit(layout.open, x, y)) return 'dict-open'
+    return null
+  }
+
+  /** 同按钮释放复核(id → 该按钮当前 rect 是否命中)。 */
+  private hitDictButtonAt(id: string, x: number, y: number): string | null {
+    const layout = this.layoutDict
+    if (!layout) return null
+    if (id === 'dict-close' && this.rectHit(layout.close, x, y)) return id
+    if (id === 'dict-lookup' && this.rectHit(layout.lookup, x, y)) return id
+    if (id === 'dict-retry' && layout.retry && this.rectHit(layout.retry, x, y)) return id
+    if (id.startsWith('dict-tab-')) {
+      const idx = Number(id.slice('dict-tab-'.length))
+      const tab = layout.tabs.find((t) => t.index === idx)
+      if (tab && this.rectHit(tab.rect, x, y)) return id
+    }
+    if (id === 'dict-copy' && layout.copy && this.rectHit(layout.copy, x, y)) return id
+    if (id === 'dict-open' && layout.open && this.rectHit(layout.open, x, y)) return id
+    return null
+  }
+
+  /** 面板按钮激活(禁用守卫在各自方法内:no-op)。 */
+  private activateDictButton(id: string): void {
+    switch (id) {
+      case 'dict-close':
+        this.closeDictPanel()
+        return
+      case 'dict-lookup':
+        this.startDictLookup()
+        return
+      case 'dict-retry':
+        // 重试:重拉规则(loadingRules 态;成功后按当前 query 自动查询)。
+        this.loadDictRules()
+        return
+      case 'dict-copy':
+        this.activateDictCopy()
+        return
+      case 'dict-open':
+        this.activateDictOpen()
+        return
+      default:
+        if (id.startsWith('dict-tab-')) {
+          this.setDictActiveIndex(Number(id.slice('dict-tab-'.length)))
+        }
+        return
+    }
+  }
+
+  /** 切标签(不重发 RPC;清 notice、释义滚回顶部;异常索引回退第一项)。 */
+  private setDictActiveIndex(index: number): void {
+    const outcome = this.dictResults[index]
+    const first = this.dictResults[0]
+    this.dictActiveId = outcome !== undefined ? outcome.id : first !== undefined ? first.id : null
+    this.dictNotice = null
+    this.dictScrollTop = 0
+    this.requestFrame()
+  }
+
+  /** 复制激活(复用 options.clipboard 注入;在飞重复触发忽略;notice 切标签/新查询/关闭清)。 */
+  private activateDictCopy(): void {
+    if (this.dictCopying) return // 复制在飞:重复触发忽略。
+    const active = this.dictActive()
+    if (active === null || !dictResultCopyable(active)) return
+    const text = active.text as string // copyable 保证非空字符串。
+    const activeId = this.dictActiveId
+    this.dictCopying = true
+    this.dictNotice = null
+    const gen = ++this.dictCopyGen
+    let result: Promise<void> | void
+    try {
+      result = this.options.clipboard ? this.options.clipboard(text) : defaultClipboardWrite(text)
+    } catch {
+      // 注入实现同步抛错:统一按失败处理。
+      this.settleDictCopy(gen, activeId, false)
+      return
+    }
+    Promise.resolve(result).then(
+      () => this.settleDictCopy(gen, activeId, true),
+      () => this.settleDictCopy(gen, activeId, false),
+    )
+    this.requestFrame()
+  }
+
+  /** 复制 settle:代不符忽略;释放在飞;面板仍开且激活项未变才写 notice。 */
+  private settleDictCopy(gen: number, activeId: string | null, ok: boolean): void {
+    if (gen !== this.dictCopyGen) return // 旧调用:已关闭/新复制,结果必须忽略。
+    this.dictCopying = false
+    if (!this.dictPanelOpen || this.dictActiveId !== activeId) return // 面板已关或已切标签:不写 notice。
+    this.dictNotice = ok ? DICT_NOTICE_COPIED : DICT_NOTICE_COPY_FAILED
+    this.requestFrame()
+  }
+
+  /** 打开原页(走 bridge.openUrl;缺省 window.open;不改面板状态)。 */
+  private activateDictOpen(): void {
+    const active = this.dictActive()
+    if (active === null || !dictResultOpenable(active)) return
+    const url = active.url as string // openable 保证非空字符串。
+    const bridge = this.dictBridge
+    if (!bridge) return
+    const open = bridge.openUrl ?? ((u: string) => window.open(u, '_blank', 'noopener'))
+    open(url)
+  }
+
+  /** 拉规则列表(listDictRules):代际递增作废迟到响应;失败进错误态(不关面板)。 */
+  private loadDictRules(): void {
+    const bridge = this.dictBridge
+    if (!bridge) return
+    const token = ++this.dictToken
+    this.dictLoadingRules = true
+    this.dictRulesError = null
+    this.dictRules = []
+    this.dictResults = []
+    this.dictActiveId = null
+    this.dictNotice = null
+    this.requestFrame()
+    let result: Promise<unknown>
+    try {
+      result = Promise.resolve(bridge.call('listDictRules', {}))
+    } catch (err) {
+      this.settleDictRulesError(token, err)
+      return
+    }
+    result.then(
+      (res) => this.settleDictRules(token, res),
+      (err) => this.settleDictRulesError(token, err),
+    )
+  }
+
+  /** 规则落地:解析(非法响应=空列表);有启用规则且有查询词 → 立即自动查询;否则按态提示。 */
+  private settleDictRules(token: number, res: unknown): void {
+    if (this.dictUnmounted || token !== this.dictToken || !this.dictPanelOpen) return
+    this.dictLoadingRules = false
+    this.dictRules = parseDictRulesResponse(res)
+    this.dictRulesError = null
+    const enabled = enabledDictRules(this.dictRules)
+    if (enabled.length === 0) {
+      // 无启用字典:空态由 rulesCount=0 驱动(不查询、零 RPC)。
+      this.dictHint = ''
+    } else if (this.dictQuery.trim().length > 0) {
+      this.startDictLookup() // 重试成功/打开即有选区词:按当前 query 自动查询。
+      return // startDictLookup 内部已 requestFrame。
+    } else {
+      this.dictHint = DICT_HINT_EMPTY_QUERY
+    }
+    this.requestFrame()
+  }
+
+  /** 规则失败结算:错误态(「字典列表加载失败[:detail]」)+重试;不关面板、不清 query。 */
+  private settleDictRulesError(token: number, err: unknown): void {
+    if (this.dictUnmounted || token !== this.dictToken || !this.dictPanelOpen) return
+    this.dictLoadingRules = false
+    this.dictRules = []
+    this.dictResults = []
+    this.dictActiveId = null
+    const detail = dictErrorText(err)
+    this.dictRulesError = detail.length > 0 ? `${DICT_RULES_ERROR}：${detail}` : DICT_RULES_ERROR
+    this.requestFrame()
+  }
+
+  /**
+   * 启动查询(dict-lookup/输入框 Enter/规则到位自动):空词只提示零 RPC;
+   * 清旧结果、busy 置位、代际递增;lookupAll 并发查全部启用规则(单本失败隔离在 lookupAll 内)。
+   */
+  private startDictLookup(): void {
+    if (!this.dictPanelOpen || this.dictBusy || this.dictLoadingRules || this.dictRulesError !== null) return
+    const key = this.dictQuery.trim()
+    if (key.length === 0) {
+      // 空词:只提示,零 RPC;清空旧结果,避免空词提示下仍显示过期释义。
+      this.dictHint = DICT_HINT_EMPTY_QUERY
+      this.dictResults = []
+      this.dictActiveId = null
+      this.dictNotice = null
+      this.dictScrollTop = 0
+      this.requestFrame()
+      return
+    }
+    const bridge = this.dictBridge
+    if (!bridge) return
+    const enabled = enabledDictRules(this.dictRules)
+    const token = ++this.dictToken
+    this.dictResults = []
+    this.dictActiveId = null
+    this.dictHint = ''
+    this.dictNotice = null
+    this.dictScrollTop = 0
+    this.dictBusy = true
+    this.requestFrame()
+    try {
+      Promise.resolve(lookupAll(enabled, key, (ruleId, k) => bridge.call('lookupDict', { ruleId, key: k }))).then(
+        (outcomes) => this.settleDictLookup(token, outcomes),
+        (err) => this.settleDictLookupError(token, err),
+      )
+    } catch (err) {
+      this.settleDictLookupError(token, err)
+    }
+  }
+
+  /** 查询落地:busy 释放;结果按 lookupAll 顺序;默认激活第一项。 */
+  private settleDictLookup(token: number, outcomes: readonly DictLookupOutcome[]): void {
+    if (this.dictUnmounted || token !== this.dictToken || !this.dictPanelOpen) return
+    this.dictBusy = false
+    this.dictResults = outcomes.map((o) => ({ ...o }))
+    this.dictActiveId = outcomes.length > 0 ? outcomes[0].id : null
+    this.requestFrame()
+  }
+
+  /** 查询失败结算(防御路径:lookupAll 用 allSettled 理论上不 reject):busy 释放+提示。 */
+  private settleDictLookupError(token: number, err: unknown): void {
+    if (this.dictUnmounted || token !== this.dictToken || !this.dictPanelOpen) return
+    this.dictBusy = false
+    this.dictHint = `${DICT_LOOKUP_FAILED}${dictErrorText(err)}`
+    this.requestFrame()
+  }
+
+  /** 词典面板绘制(模态:遮罩+面板;绘制/命中/语义/原生字段同源于 computeDictLayout)。 */
+  private drawDictPanel(env: SceneEnv): void {
+    if (!this.dictPanelOpen || !this.dictAvailable()) {
+      this.layoutDict = null
+      return
+    }
+    // resize 复位释义区滚动(卡 3.5:布局同源,尺寸变化旧偏移无意义)。
+    if (this.dictLayoutW !== env.width || this.dictLayoutH !== env.height) {
+      this.dictScrollTop = 0
+      this.dictLayoutW = env.width
+      this.dictLayoutH = env.height
+    }
+    const text = this.text
+    const layout = computeDictLayout(this.envWidth(), this.envHeight(), {
+      results: this.dictResults,
+      activeId: this.dictActiveId,
+      loadingRules: this.dictLoadingRules,
+      rulesError: this.dictRulesError,
+      rulesCount: enabledDictRules(this.dictRules).length,
+      busy: this.dictBusy,
+      hint: this.dictHint,
+      notice: this.dictNotice,
+      scrollTop: this.dictScrollTop,
+      measure: text ? (s: string, fs: number) => text.measure(s, fs) : undefined,
+    })
+    if (!layout) {
+      this.layoutDict = null
+      return
+    }
+    // 钳制后的滚动偏移回写(绘制/命中/语义同源)。
+    this.dictScrollTop = layout.scrollTop
+    this.layoutDict = layout
+    const tokens = this.tokens
+    const d = env.draw
+    // 遮罩:背景压暗(模态;与搜索面板同口径)。
+    d.rect(0, 0, env.width, env.height, rgba(tokens.ink, 120))
+    // 面板:外描边 + 纸色底。
+    d.roundRect(layout.panel.x, layout.panel.y, layout.panel.width, layout.panel.height, 12, rgba(tokens.line))
+    d.roundRect(layout.panel.x + 1, layout.panel.y + 1, layout.panel.width - 2, layout.panel.height - 2, 11, rgba(tokens.paper2))
+    // 标题(关闭按钮单独绘制)。
+    if (text) {
+      text.drawText(
+        env,
+        DICT_PANEL_TITLE,
+        layout.panel.x + DICT_PAD_X,
+        layout.panel.y + DICT_PAD_Y + (DICT_HEADER_H - FONT_TITLE) / 2,
+        FONT_TITLE,
+        css(tokens.ink),
+        { align: 'left', maxWidth: layout.heading.width },
+      )
+    }
+    this.drawDictButton(env, 'dict-close', layout.close, DICT_BTN_CLOSE, false, false)
+    // 输入框:GPU 底(描边+纸面);原生 input 叠层几何同源(placeholder 由原生字段渲染)。
+    d.roundRect(layout.input.x, layout.input.y, layout.input.width, layout.input.height, 8, rgba(tokens.line))
+    d.roundRect(layout.input.x + 1, layout.input.y + 1, layout.input.width - 2, layout.input.height - 2, 7, rgba(tokens.paper))
+    this.drawDictButton(env, 'dict-lookup', layout.lookup, DICT_BTN_LOOKUP, true, !this.dictLookupEnabled())
+    // 状态行(notice 优先于 hint)。
+    if (layout.status && layout.statusText !== null && text) {
+      text.drawText(
+        env,
+        layout.statusText,
+        layout.status.x,
+        layout.status.y + (DICT_HINT_H - FONT_PROGRESS) / 2,
+        FONT_PROGRESS,
+        css(tokens.accent),
+        { align: 'left', maxWidth: layout.status.width },
+      )
+    }
+    // body:规则加载失败(错误文字+重试)。
+    if (layout.error && this.dictRulesError !== null && text) {
+      text.drawText(
+        env,
+        this.dictRulesError,
+        layout.error.x,
+        layout.error.y + (DICT_MSG_H - FONT_PROGRESS) / 2,
+        FONT_PROGRESS,
+        css(tokens.danger),
+        { align: 'left', maxWidth: layout.error.width },
+      )
+    }
+    if (layout.retry) this.drawDictButton(env, 'dict-retry', layout.retry, DICT_BTN_RETRY, false, false)
+    // body:空态(无启用字典)。
+    if (layout.emptyTitle && text) {
+      text.drawText(
+        env,
+        DICT_EMPTY_TITLE,
+        layout.emptyTitle.x,
+        layout.emptyTitle.y + (DICT_HINT_H - FONT_ENTRY) / 2,
+        FONT_ENTRY,
+        css(tokens.ink3),
+        { align: 'center', maxWidth: layout.emptyTitle.width },
+      )
+    }
+    if (layout.emptyDesc && text) {
+      text.drawText(
+        env,
+        DICT_EMPTY_DESC,
+        layout.emptyDesc.x,
+        layout.emptyDesc.y,
+        FONT_PROGRESS,
+        css(tokens.ink3),
+        { align: 'center', maxWidth: layout.emptyDesc.width },
+      )
+    }
+    // body:加载中。
+    if (this.dictLoadingRules && text) {
+      text.drawText(
+        env,
+        DICT_HINT_LOADING,
+        layout.panel.x + DICT_PAD_X,
+        layout.panel.y + DICT_PAD_Y + DICT_HEADER_H + DICT_GAP + DICT_INPUT_H + DICT_GAP + (DICT_MSG_H - FONT_PROGRESS) / 2,
+        FONT_PROGRESS,
+        css(tokens.ink3),
+        { align: 'center', maxWidth: layout.panel.width - DICT_PAD_X * 2 },
+      )
+    }
+    // body:标签栏(换行布局,不溢出面板)。
+    for (const tab of layout.tabs) {
+      this.drawDictTab(env, tab.index, tab.rect)
+    }
+    // body:释义滚动区(底 + 完整可见行;裁切由布局保证)。
+    if (layout.list) {
+      d.roundRect(layout.list.x, layout.list.y, layout.list.width, layout.list.height, 8, rgba(tokens.line))
+      d.roundRect(layout.list.x + 1, layout.list.y + 1, layout.list.width - 2, layout.list.height - 2, 7, rgba(tokens.paper))
+      if (text) {
+        for (const line of layout.lines) {
+          text.drawText(env, line.text, layout.list.x + DICT_PAD_X, line.y, DICT_FONT_BODY, css(tokens.ink), {
+            align: 'left',
+            maxWidth: layout.list.width - DICT_PAD_X * 2,
+          })
+        }
+      }
+    }
+    // 操作行:复制/打开原页(按当前激活项可用性)。
+    const active = this.dictActive()
+    if (layout.copy) {
+      this.drawDictButton(env, 'dict-copy', layout.copy, DICT_BTN_COPY, false, !dictResultCopyable(active) || this.dictCopying)
+    }
+    if (layout.open) {
+      this.drawDictButton(env, 'dict-open', layout.open, DICT_BTN_OPEN, false, !dictResultOpenable(active))
+    }
+  }
+
+  /** 词典面板按钮绘制(主色/幽灵底 + 焦点环 accentSoft + 禁用 ink3;与搜索按钮同口径)。 */
+  private drawDictButton(
+    env: SceneEnv,
+    id: string,
+    rect: SemanticRect,
+    label: string,
+    primary: boolean,
+    disabled: boolean,
+  ): void {
+    const tokens = this.tokens
+    const d = env.draw
+    const focused = this.focusId === id && !disabled
+    const fill = primary ? tokens.accent : tokens.paper
+    if (focused) {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(tokens.accentSoft))
+      d.roundRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, 6, rgba(fill))
+    } else {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(primary ? tokens.accent : tokens.line))
+      d.roundRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2, 7, rgba(fill))
+    }
+    const text = this.text
+    if (!text) return
+    const color = disabled ? css(tokens.ink3) : css(primary ? tokens.paper : tokens.ink)
+    text.drawText(env, label, rect.x + rect.width / 2, rect.y + (rect.height - FONT_ENTRY) / 2, FONT_ENTRY, color, {
+      align: 'center',
+      maxWidth: rect.width - 8,
+    })
+  }
+
+  /** 标签绘制(选中 accent 底 paper 字;未选纸底 ink 字;焦点环同按钮口径)。 */
+  private drawDictTab(env: SceneEnv, index: number, rect: SemanticRect): void {
+    const outcome = this.dictResults[index]
+    const tokens = this.tokens
+    const d = env.draw
+    const selected = outcome !== undefined && outcome.id === this.dictActiveId
+    const focused = this.focusId === `dict-tab-${index}`
+    if (focused) {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(tokens.accentSoft))
+      d.roundRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, 6, rgba(selected ? tokens.accent : tokens.paper))
+    } else {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(selected ? tokens.accent : tokens.line))
+      d.roundRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2, 7, rgba(selected ? tokens.accent : tokens.paper))
+    }
+    const text = this.text
+    if (!text || !outcome) return
+    text.drawText(
+      env,
+      dictTabName(outcome),
+      rect.x + rect.width / 2,
+      rect.y + (rect.height - FONT_ENTRY) / 2,
+      FONT_ENTRY,
+      css(selected ? tokens.paper : tokens.ink),
+      { align: 'center', maxWidth: rect.width - 8 },
+    )
+  }
+
+  /** 词典面板语义节点(可见才注册;输入框不进注册表;失败标签名含「失败」)。 */
+  private dictSemNodes(): SemanticNode[] {
+    const layout = this.layoutDict
+    if (!layout) return []
+    const nodes: SemanticNode[] = [
+      { id: 'dict-dialog', role: 'dialog', name: DICT_PANEL_TITLE, bounds: layout.panel, states: { modal: true } },
+      {
+        id: 'dict-title',
+        role: 'heading',
+        name: DICT_PANEL_TITLE,
+        bounds: layout.heading,
+        parent: 'dict-dialog',
+      },
+      {
+        id: 'dict-close',
+        role: 'button',
+        name: DICT_BTN_CLOSE,
+        bounds: layout.close,
+        states: { focused: this.focusId === 'dict-close' },
+        parent: 'dict-dialog',
+      },
+      {
+        id: 'dict-lookup',
+        role: 'button',
+        name: DICT_BTN_LOOKUP,
+        bounds: layout.lookup,
+        states: { focused: this.focusId === 'dict-lookup', disabled: !this.dictLookupEnabled() },
+        parent: 'dict-dialog',
+      },
+    ]
+    if (layout.status && layout.statusText !== null) {
+      nodes.push({
+        id: 'dict-status',
+        role: 'status',
+        name: layout.statusText,
+        bounds: layout.status,
+        parent: 'dict-dialog',
+      })
+    }
+    if (layout.error && this.dictRulesError !== null) {
+      nodes.push({
+        id: 'dict-error',
+        role: 'alert',
+        name: this.dictRulesError,
+        bounds: layout.error,
+        states: { error: true },
+        parent: 'dict-dialog',
+      })
+      if (layout.retry) {
+        nodes.push({
+          id: 'dict-retry',
+          role: 'button',
+          name: DICT_BTN_RETRY,
+          bounds: layout.retry,
+          states: { focused: this.focusId === 'dict-retry' },
+          parent: 'dict-dialog',
+        })
+      }
+    }
+    if (layout.emptyTitle) {
+      nodes.push({
+        id: 'dict-empty',
+        role: 'status',
+        name: DICT_EMPTY_TITLE,
+        bounds: layout.emptyTitle,
+        parent: 'dict-dialog',
+      })
+      if (layout.emptyDesc) {
+        nodes.push({
+          id: 'dict-empty-desc',
+          role: 'status',
+          name: DICT_EMPTY_DESC,
+          bounds: layout.emptyDesc,
+          parent: 'dict-dialog',
+        })
+      }
+    }
+    if (layout.tablist) {
+      nodes.push({
+        id: 'dict-tablist',
+        role: 'tablist',
+        name: '字典',
+        bounds: layout.tablist,
+        parent: 'dict-dialog',
+      })
+      for (const tab of layout.tabs) {
+        const outcome = this.dictResults[tab.index]
+        if (!outcome) continue
+        nodes.push({
+          id: `dict-tab-${tab.index}`,
+          role: 'tab',
+          name: dictTabName(outcome),
+          bounds: tab.rect,
+          states: {
+            selected: outcome.id === this.dictActiveId,
+            focused: this.focusId === `dict-tab-${tab.index}`,
+          },
+          parent: 'dict-tablist',
+        })
+      }
+    }
+    if (layout.list) {
+      nodes.push({
+        id: 'dict-result',
+        role: 'scrollbox',
+        name: DICT_RESULT_LABEL,
+        bounds: layout.list,
+        parent: 'dict-dialog',
+      })
+    }
+    const active = this.dictActive()
+    if (layout.copy) {
+      nodes.push({
+        id: 'dict-copy',
+        role: 'button',
+        name: DICT_BTN_COPY,
+        bounds: layout.copy,
+        states: {
+          focused: this.focusId === 'dict-copy',
+          disabled: !dictResultCopyable(active) || this.dictCopying,
+        },
+        parent: 'dict-dialog',
+      })
+    }
+    if (layout.open) {
+      nodes.push({
+        id: 'dict-open',
+        role: 'button',
+        name: DICT_BTN_OPEN,
+        bounds: layout.open,
+        states: { focused: this.focusId === 'dict-open', disabled: !dictResultOpenable(active) },
+        parent: 'dict-dialog',
+      })
+    }
+    return nodes
+  }
+
   // ---------- #t202f 笔记面板(模态;仅 notesBridge 注入时可达) ----------
 
   /** 打开笔记面板(模态):关 more、复位滚动/焦点/press/drag;不主动重拉(ready 显示现有记录)。 */
@@ -5141,6 +6263,9 @@ export class ReaderShell implements RenderScene {
     // #t203a 搜索面板节点清理:面板关闭即整体移除 search-*(各分支 batch 不必重复;
     // 否则搜索面板关闭后旧节点会残留到其它分支 batch 恰好清理为止)。
     if (!this.searchPanelOpen) this.registry.removePrefix('search-')
+    // #t203c 词典面板节点清理:面板关闭即整体移除 dict-*(同口径;另最终分支 batch
+    // 亦带 removePrefix('dict-') 兜底 dictPanelOpen 但不可用的防御路径)。
+    if (!this.dictPanelOpen) this.registry.removePrefix('dict-')
     const visible = this.chromeVisibleNow()
     const entries = this.moreEntries()
     const title = visible ? this.currentTitle() : ''
@@ -5296,6 +6421,70 @@ export class ReaderShell implements RenderScene {
         this.registry.removePrefix('notes-')
         this.registry.removePrefix('note-')
         this.registry.removePrefix('search-')
+        this.registry.removePrefix('dict-')
+        for (const node of nodes) this.registry.upsert(node)
+      })
+      return
+    }
+
+    // #t203c 词典面板打开:语义注册表只保留 dict-* 节点
+    // (模态;壳层/设置/动作条/书签/笔记/搜索/编辑器节点不残留)。
+    if (this.dictPanelOpen && this.dictAvailable()) {
+      const layout = this.layoutDict
+      const dictSig = JSON.stringify([
+        'dict-panel',
+        this.dictLoadingRules,
+        this.dictRulesError,
+        enabledDictRules(this.dictRules).length,
+        this.dictBusy,
+        this.dictQuery,
+        this.dictActiveId,
+        this.dictHint,
+        this.dictNotice,
+        this.dictScrollTop,
+        this.focusId,
+        this.dictCopying,
+        this.envWidth(),
+        this.envHeight(),
+        layout
+          ? [
+              rectSig(layout.panel),
+              rectSig(layout.heading),
+              rectSig(layout.close),
+              rectSig(layout.input),
+              rectSig(layout.lookup),
+              rectSig(layout.status),
+              layout.statusText,
+              rectSig(layout.tablist),
+              layout.tabs.map((t) => [t.index, rectSig(t.rect)]),
+              rectSig(layout.list),
+              layout.lines.length,
+              layout.contentH,
+              rectSig(layout.error),
+              rectSig(layout.retry),
+              rectSig(layout.emptyTitle),
+              rectSig(layout.emptyDesc),
+              rectSig(layout.copy),
+              rectSig(layout.open),
+            ]
+          : null,
+        // 结果内容参与签名:结果/激活项/失败态变化 → 语义节点重建。
+        this.dictResults.map((r) => [r.id, r.name, r.ok, r.text ?? null, r.url ?? null, r.error ?? null]),
+      ])
+      if (dictSig === this.semSig) return
+      this.semSig = dictSig
+      const nodes = this.dictSemNodes()
+      this.registry.batch(() => {
+        this.registry.removePrefix('shell-')
+        this.registry.removePrefix('settings-')
+        this.registry.removePrefix('selection-')
+        this.registry.removePrefix('note-editor-')
+        this.registry.removePrefix('bookmarks-')
+        this.registry.removePrefix('bookmark-')
+        this.registry.removePrefix('notes-')
+        this.registry.removePrefix('note-')
+        this.registry.removePrefix('search-')
+        this.registry.removePrefix('dict-')
         for (const node of nodes) this.registry.upsert(node)
       })
       return
@@ -5465,6 +6654,8 @@ export class ReaderShell implements RenderScene {
         // #t202f 笔记面板节点同样全量重建:notes-*/note-* 不残留。
         this.registry.removePrefix('notes-')
         this.registry.removePrefix('note-')
+        // #t203c 词典节点兜底清理(防御路径:dictPanelOpen 但不可用时不残留)。
+        this.registry.removePrefix('dict-')
         for (const node of selNodes) this.registry.upsert(node)
       })
       return
@@ -5538,6 +6729,8 @@ export class ReaderShell implements RenderScene {
       // #t202f 笔记面板已关:notes-*/note-* 节点不得残留。
       this.registry.removePrefix('notes-')
       this.registry.removePrefix('note-')
+      // #t203c 词典节点兜底清理(防御路径:dictPanelOpen 但不可用时不残留)。
+      this.registry.removePrefix('dict-')
       for (const node of [...selNodes, ...nodes]) this.registry.upsert(node)
     })
   }

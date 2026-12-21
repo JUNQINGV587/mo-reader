@@ -12605,6 +12605,863 @@ const CASES = [
       t.log('#t203b reader-search-highlight-gpu 全步骤通过(无桥回归/同章跳转+像素/160 命中+滚动重算/字号行距主题宽度三类重排/手动切章清空+跨章+替换/键盘 Enter+Space/320 窄屏/失败与竞态;本用例注入 searchBridge,旧 61 条仅 reader-search-gpu 第4节按卡例外更新)');
     },
   },
+  {
+    name: 'reader-dict-gpu',
+    async run(t) {
+      // ---------- 夹具与工具(与 reader-selection-bar-gpu / reader-search-highlight-gpu 同形;t203c 词典查词) ----------
+      const BOOK = 'e2e-dict';
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 40; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1), mkParas(2), mkParas(3)];
+      const chapters = [
+        { index: 0, title: '第一章 觉醒', text: P[0].join('\n') },
+        { index: 1, title: '第二章 试炼', text: P[1].join('\n') },
+        { index: 2, title: '第三章 远行', text: P[2].join('\n') },
+        { index: 3, title: '第四章 归来', text: P[3].join('\n') },
+      ];
+      const openOpts = (withDict, withNotes) => ({
+        order: [0, 1, 2, 3],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 4,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        ...(withDict ? { dictBridge: { bookId: BOOK } } : {}),
+        ...(withNotes ? { notesBridge: { bookId: BOOK } } : {}),
+      });
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const waitS = (pred, timeout = 15000) => t.page.waitForFunction(pred, null, { timeout, polling: 50 });
+      const shellState = async () => (await t.page.evaluate(() => window.__SHELL__.state()));
+      const shellSemantic = async () => (await t.page.evaluate(() => window.__SHELL__.semanticDom()));
+      const dictState = async () => (await shellState(t)).dict;
+      const dictNodes = async () => (await shellSemantic(t)).container.nodes;
+      const nodeById = async (id) => (await dictNodes()).find((n) => n.id === id) || null;
+      const dictCalls = () => t.page.evaluate(() => window.__SHELL__.dictCalls());
+      const openUrlCalls = () => t.page.evaluate(() => window.__SHELL__.openUrlCalls());
+      const clipboardCalls = () => t.page.evaluate(() => window.__SHELL__.clipboardCalls());
+      const setClipboardFailNext = (f) => t.page.evaluate((x) => window.__SHELL__.setClipboardFailNext(x), f);
+      const setClipboardDelayNext = (ms) => t.page.evaluate((x) => window.__SHELL__.setClipboardDelayNext(x), ms);
+      const setDictRules = (rules) => t.page.evaluate((x) => window.__SHELL__.setDictRules(x), rules);
+      const setDictRulesFailNext = (f) => t.page.evaluate((x) => window.__SHELL__.setDictRulesFailNext(x), f);
+      const setDictLookupDelay = (ms) => t.page.evaluate((x) => window.__SHELL__.setDictLookupDelay(x), ms);
+      const setDictLookupFailRules = (ids) => t.page.evaluate((x) => window.__SHELL__.setDictLookupFailRules(x), ids);
+      const setDictLookupLongText = (n) => t.page.evaluate((x) => window.__SHELL__.setDictLookupLongText(x), n);
+      const setDictLookupNoTextRules = (ids) => t.page.evaluate((x) => window.__SHELL__.setDictLookupNoTextRules(x), ids);
+      const setDictLookupNoUrlRules = (ids) => t.page.evaluate((x) => window.__SHELL__.setDictLookupNoUrlRules(x), ids);
+      const clearDict = () => t.page.evaluate(() => window.__SHELL__.clearDict());
+      const setTestSelection = (sv) => t.page.evaluate((x) => window.__SHELL__.setTestSelection(x), sv);
+      const setHostSize = (w, h) => t.page.evaluate(([a, b]) => window.__SHELL__.setHostSize(a, b), [w, h]);
+      const activeIsDictInput = () =>
+        t.page.evaluate(() => {
+          const el = document.activeElement;
+          return !!el && el.getAttribute && el.getAttribute('data-native-field') === 'reader-dict-query';
+        });
+      // 等待原生词典输入框聚焦(waitForFunction 谓词必须自包含,不能引用 Node 侧闭包)。
+      const waitDictInputFocused = (timeout = 5000) =>
+        t.page.waitForFunction(
+          () => {
+            const el = document.activeElement;
+            return !!el && el.getAttribute && el.getAttribute('data-native-field') === 'reader-dict-query';
+          },
+          null,
+          { timeout, polling: 50 },
+        );
+      const activeIsCanvas = () =>
+        t.page.evaluate(() => document.activeElement === document.querySelector('canvas'));
+      const dictNativeFieldCount = () =>
+        t.page.evaluate(() => document.querySelectorAll('[data-native-field^="reader-dict-"]').length);
+      // h 段打开词典:点击未生效时带状态 dumps 重试(webkit 偶发点击未命中;断言口径不变)。
+      const openDictFromBar = async (label) => {
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          await shellWaitNode(t, 'selection-dict');
+          const pt = await shellNodeCenter(t, 'selection-dict');
+          await t.page.mouse.click(pt.x, pt.y);
+          const opened = await t.page
+            .waitForFunction(
+              () => !!document.querySelector('[data-semantic-id="dict-dialog"]'),
+              null,
+              { timeout: 2500, polling: 50 },
+            )
+            .then(() => true)
+            .catch(() => false);
+          if (opened) return;
+          const dump = await t.page.evaluate(() => {
+            const st = window.__SHELL__.state();
+            const sd = window.__SHELL__.semanticDom();
+            const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'selection-dict') : null;
+            const c = document.querySelector('canvas');
+            const box = c ? c.getBoundingClientRect() : { left: 0, top: 0 };
+            return {
+              panelOpen: st.dict ? st.dict.panelOpen : 'no-dict',
+              selBar: st.selectionBar !== null,
+              chromeMode: st.chromeMode,
+              chromeVisible: st.chromeVisible,
+              nodeRect: n ? { l: n.left, t: n.top, w: n.width, h: n.height } : null,
+              canvasBox: { l: box.left, t: box.top },
+              active: document.activeElement ? document.activeElement.tagName : null,
+            };
+          });
+          t.log(`h-diag: click miss attempt ${attempt} (${label}): ${JSON.stringify(dump)} pageErrors=${JSON.stringify(pageErrors)}`);
+        }
+        await shellWaitNode(t, 'dict-dialog');
+      };
+      const waitFocusedNode = (id) =>
+        t.page.waitForFunction(
+          (nid) => {
+            const nodes = window.__SHELL__.semanticDom().container.nodes;
+            const n = nodes.find((x) => x.id === nid);
+            return !!n && n.focused === 'true';
+          },
+          id,
+          { timeout: 5000, polling: 50 },
+        );
+      // 真实拖选:第 1 段 offset 8 起 → 第 2 段 offset 8 止(与 reader-selection-bar-gpu 同口径)。
+      const expectedText = `${P[0][0].slice(8)}\n${P[0][1].slice(0, 8)}`;
+      const ptA = { chapterIndex: 0, paragraphIndex: 0, offset: 8 };
+      const ptB = { chapterIndex: 0, paragraphIndex: 1, offset: 8 };
+      const dragSel = async () => {
+        const rectA = await t.page.evaluate((p) => window.__SHELL__.readerSelectionPoint(p), ptA);
+        const rectB = await t.page.evaluate((p) => window.__SHELL__.readerSelectionPoint(p), ptB);
+        assert(rectA && rectB, '选区点应已排版(返回非 null)');
+        await t.page.mouse.move(rectA.x + rectA.w / 2, rectA.y + rectA.h / 2);
+        await t.page.mouse.down();
+        await t.page.mouse.move(rectB.x + rectB.w / 2, rectB.y + rectB.h / 2, { steps: 12 });
+        await t.page.waitForTimeout(16 * 12);
+        await t.page.mouse.up();
+        await t.page.waitForFunction(
+          () => window.__SHELL__.state().selectionBar !== null,
+          null,
+          { timeout: 5000, polling: 100 },
+        );
+      };
+      // 真实键盘输入词典查询词:聚焦原生输入框 → 全选 → 键入(卡要求真实键盘,非直接 set value)。
+      const fillDictQuery = async (text) => {
+        const ok = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="reader-dict-query"]');
+          if (!el) return false;
+          el.focus();
+          return document.activeElement === el;
+        });
+        assert(ok, '原生词典输入框应存在且可聚焦([data-native-field="reader-dict-query"])');
+        await t.page.keyboard.press('Control+a');
+        await t.page.keyboard.press('Backspace');
+        if (text.length > 0) await t.page.keyboard.type(text);
+        await t.page.waitForTimeout(80);
+        const q = (await dictState()).query;
+        assert(q === text, `查询镜像应同步为 ${JSON.stringify(text)}(实际 ${JSON.stringify(q)})`);
+      };
+      // 画布像素采样(CSS 坐标入参;y 翻转;preserveDrawingBuffer 保证可读;与旧例同口径)。
+      const samplePx = (pts) =>
+        t.page.evaluate((pts) => {
+          const c = document.querySelector('canvas');
+          const gl = c.getContext('webgl2');
+          if (!gl) return null;
+          const dpr = c.clientWidth > 0 ? c.width / c.clientWidth : 1;
+          const h = c.clientHeight;
+          return pts.map(([x, y]) => {
+            const buf = new Uint8Array(4);
+            gl.readPixels(Math.round(x * dpr), Math.round((h - y) * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            return [buf[0], buf[1], buf[2]];
+          });
+        }, pts);
+
+      // ========== a) 无桥回归:旧 62 条行为逐字不变 ==========
+      await openShellSmoke(t);
+      await shellOpen(t, openOpts(false, true));
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      await dragSel();
+      {
+        const st = await shellState(t);
+        const bar = st.selectionBar;
+        assert(bar !== null, '拖选后动作条应出现');
+        const ids = bar.buttons.map((b) => b.id);
+        assert(
+          JSON.stringify(ids) === JSON.stringify(['selection-copy', 'selection-underline', 'selection-note', 'selection-close']),
+          `无桥时按钮应固定为 复制/划线/笔记/取消(实际 ${JSON.stringify(ids)})`,
+        );
+        assert(st.dict === null, `无 dictBridge 时 state.dict 应为 null(实际 ${JSON.stringify(st.dict)})`);
+        const nodes = await dictNodes();
+        const selDict = nodes.filter((n) => n.id === 'selection-dict');
+        const dictAny = nodes.filter((n) => n.id.startsWith('dict-'));
+        assert(selDict.length === 0, `无桥时不应有 selection-dict 节点(实际 ${selDict.length})`);
+        assert(dictAny.length === 0, `无桥时不应有 dict-* 节点(实际 ${dictAny.length})`);
+        // 复制旧行为不变:Enter 复制 → 假剪贴板收到拖选文本。
+        await t.page.keyboard.press('Tab'); // 聚焦第一个可聚焦按钮(复制)
+        await t.page.waitForFunction(
+          () => {
+            const st = window.__SHELL__.state();
+            return st.selectionBar !== null && st.selectionBar.buttons[0].focused === true;
+          },
+          null,
+          { timeout: 5000, polling: 50 },
+        );
+        const clipBefore = (await clipboardCalls()).length;
+        await t.page.keyboard.press('Enter');
+        await waitS(
+          (n) => {
+            const st = window.__SHELL__.state();
+            return st.selectionBar !== null && st.selectionBar.notice === '已复制';
+          },
+          5000,
+        );
+        const clip = await clipboardCalls();
+        assert(clip.length === clipBefore + 1, `复制应恰新增 1 次剪贴板调用`);
+        assert(clip[clip.length - 1].text === expectedText, '无桥复制文本应仍为拖选文本');
+      }
+      t.log('a) 无桥回归 OK:4 按钮旧顺序/无 selection-dict/无 dict-*/dict===null/复制旧行为不变');
+
+      // ========== 跨章选区:查词可用、划线/笔记禁用(笔记跨章限制不波及查词) ==========
+      await shellOpen(t, openOpts(true, true));
+      await waitS(() => window.__SHELL__.state().reader !== undefined, 5000);
+      await setTestSelection({
+        anchor: { chapterIndex: 0, paragraphIndex: 0, offset: 3 },
+        focus: { chapterIndex: 1, paragraphIndex: 0, offset: 3 },
+        start: { chapterIndex: 0, paragraphIndex: 0, offset: 0 },
+        end: { chapterIndex: 1, paragraphIndex: 0, offset: 3 },
+        text: '跨章词',
+        ranges: [
+          { chapterIndex: 0, paragraphIndex: 0, start: 0, end: 3 },
+          { chapterIndex: 1, paragraphIndex: 0, start: 0, end: 3 },
+        ],
+        rects: [{ x: 100, y: 300, w: 60, h: 22 }],
+      });
+      await waitS(() => window.__SHELL__.state().selectionBar !== null, 5000);
+      await shellWaitNode(t, 'selection-dict');
+      {
+        const st = await shellState(t);
+        const ids = st.selectionBar.buttons.map((b) => b.id);
+        assert(
+          JSON.stringify(ids) === JSON.stringify(['selection-copy', 'selection-dict', 'selection-underline', 'selection-note', 'selection-close']),
+          `有桥时按钮顺序应为 复制/查词/划线/笔记/取消(实际 ${JSON.stringify(ids)})`,
+        );
+        const byId = Object.fromEntries(st.selectionBar.buttons.map((b) => [b.id, b]));
+        assert(byId['selection-dict'].disabled === false, '跨章选区:查词应可用');
+        assert(byId['selection-underline'].disabled === true, '跨章选区:划线应禁用(笔记跨章限制)');
+        assert(byId['selection-note'].disabled === true, '跨章选区:笔记应禁用');
+        assert(byId['selection-copy'].disabled === false, '跨章选区:复制应可用');
+        // 点查词 → 模态词典面板:标题查词、原生输入框聚焦且初值=选区文本、规则+自动查询。
+        await shellClickNode(t, 'selection-dict');
+        await shellWaitNode(t, 'dict-dialog');
+        const dlg = await nodeById('dict-dialog');
+        assert(dlg !== null && dlg.role === 'dialog' && dlg.name === '查词' && dlg.modal === 'true', '应打开查词模态 dialog');
+        await waitDictInputFocused();
+        const domVal = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="reader-dict-query"]');
+          return el ? el.value : null;
+        });
+        assert(domVal === '跨章词', `输入框初值应为选区文本「跨章词」(实际 ${JSON.stringify(domVal)})`);
+        await waitS(
+          () => {
+            const d = window.__SHELL__.state().dict;
+            return d.busy === false && d.results.length === 2;
+          },
+          15000,
+        );
+        const calls = await dictCalls();
+        const listCalls = calls.filter((c) => c.method === 'listDictRules');
+        const lookupCalls = calls.filter((c) => c.method === 'lookupDict');
+        assert(listCalls.length === 1, `listDictRules 应恰 1 次(实际 ${listCalls.length})`);
+        assert(listCalls[0].params !== undefined && JSON.stringify(listCalls[0].params) === '{}', 'listDictRules 应以 {} 调用');
+        assert(lookupCalls.length === 2, `lookupDict 应恰 2 次(启用规则 dict-a/dict-b;实际 ${lookupCalls.length})`);
+        const lookupIds = lookupCalls.map((c) => c.params.ruleId).sort();
+        assert(JSON.stringify(lookupIds) === JSON.stringify(['dict-a', 'dict-b']), `查询应只发启用规则(实际 ${JSON.stringify(lookupIds)})`);
+        assert(
+          lookupCalls.every((c) => c.params.key === '跨章词'),
+          `查询 key 应为跨章词(实际 ${JSON.stringify(lookupCalls.map((c) => c.params.key))})`,
+        );
+        const d0 = await dictState();
+        assert(JSON.stringify(d0.results.map((r) => r.id)) === JSON.stringify(['dict-a', 'dict-b']), '结果应按规则顺序 dict-a/dict-b');
+        assert(d0.activeId === 'dict-a', '默认激活第一项');
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        await setTestSelection(null);
+      }
+      t.log('跨章选区 OK:5 按钮/查词可用+划线笔记禁用/打开即拉规则+自动查询/结果按启用规则');
+
+      // ========== b) 入口与打开:真实拖选 → 查词 → 面板/输入/截图 ==========
+      await dragSel();
+      await shellWaitNode(t, 'selection-dict');
+      {
+        const st = await shellState(t);
+        const bar = st.selectionBar;
+        const byId = Object.fromEntries(bar.buttons.map((b) => [b.id, b]));
+        const dictBtn = byId['selection-dict'];
+        assert(dictBtn !== undefined, '同章拖选后查词按钮应在动作条');
+        assert(dictBtn.bounds.width >= 44 && dictBtn.bounds.height >= 44, `查词按钮应 ≥44(实际 ${dictBtn.bounds.width}×${dictBtn.bounds.height})`);
+        // 与相邻按钮不重叠。
+        for (const b of bar.buttons) {
+          if (b.id === dictBtn.id) continue;
+          const a = dictBtn.bounds;
+          const c = b.bounds;
+          const overlap = a.x < c.x + c.width && a.x + a.width > c.x && a.y < c.y + c.height && a.y + a.height > c.y;
+          assert(!overlap, `查词按钮不应与 ${b.id} 重叠`);
+        }
+        const n = await nodeById('selection-dict');
+        assert(n !== null && n.role === 'button' && n.name === '查词', `selection-dict 语义应为 button/查词(实际 ${n && n.role}/${n && n.name})`);
+        assert(n.width >= 44 && n.height >= 44, 'selection-dict 语义 bounds 应 ≥44');
+        const callsBefore = (await dictCalls()).filter((c) => c.method === 'lookupDict').length;
+        await shellClickNode(t, 'selection-dict');
+        await shellWaitNode(t, 'dict-dialog');
+        const dlg = await nodeById('dict-dialog');
+        assert(dlg.modal === 'true', '词典面板应为模态');
+        // 模态:背景不应有可交互语义节点(只有 dict-* 与 dialog 本身)。
+        const nodes = await dictNodes();
+        const bgInteractive = nodes.filter((n2) => !n2.id.startsWith('dict-'));
+        assert(bgInteractive.length === 0, `面板打开时背景不应有交互节点(实际 ${JSON.stringify(bgInteractive.map((x) => x.id))})`);
+        // 原生输入框:存在、聚焦、初值=选区文本(单行输入会去掉换行)。
+        await waitDictInputFocused();
+        const q = expectedText.trim().slice(0, 40);
+        const domQ = q.replace(/\n/g, '');
+        const domVal = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="reader-dict-query"]');
+          return el ? el.value : null;
+        });
+        assert(domVal === domQ, `输入框初值应为选区词(实际 ${JSON.stringify(domVal)} vs ${JSON.stringify(domQ)})`);
+        assert((await dictState()).query === q, `状态 query 应为 ${JSON.stringify(q)}(实际 ${JSON.stringify((await dictState()).query)})`);
+        // 规则 + 自动查询:dict-a/dict-b 各一次,key=选区词(trim 后)。
+        await waitS(
+          () => {
+            const d = window.__SHELL__.state().dict;
+            return d.busy === false && d.results.length === 2;
+          },
+          15000,
+        );
+        const calls = await dictCalls();
+        const listCalls = calls.filter((c) => c.method === 'listDictRules');
+        const lookupCalls = calls.filter((c) => c.method === 'lookupDict');
+        assert(listCalls.length === 2, `累计 listDictRules 应为 2 次(实际 ${listCalls.length})`);
+        assert(lookupCalls.length === callsBefore + 2, `lookupDict 应新增 2 次(实际 ${callsBefore}→${lookupCalls.length})`);
+        const key = q.trim();
+        assert(
+          lookupCalls.slice(-2).every((c) => c.params.key === key),
+          `最近两次查询 key 应为 ${JSON.stringify(key)}(实际 ${JSON.stringify(lookupCalls.slice(-2).map((c) => c.params.key))})`,
+        );
+        const d1 = await dictState();
+        assert(JSON.stringify(d1.results.map((r) => r.id)) === JSON.stringify(['dict-a', 'dict-b']), '结果顺序 dict-a/dict-b');
+        assert(d1.activeId === 'dict-a', '默认激活第一项');
+        await t.shot('reader-dict-gpu');
+      }
+      t.log('b) 入口与打开 OK:查词按钮≥44/模态/输入框聚焦初值=选区词/规则2次+查询按启用规则/截图 reader-dict-gpu');
+
+      // ========== c) 结果与标签:字段完整/标签切换/释义 scrollbox/像素/边界 ==========
+      {
+        const d1 = await dictState();
+        const r0 = d1.results[0];
+        assert(r0.ok === true && typeof r0.name === 'string' && typeof r0.text === 'string' && typeof r0.url === 'string', '结果字段应完整(id/name/ok/text/url)');
+        assert(r0.name === '汉语字典' && r0.id === 'dict-a', 'dict-a 应为汉语字典');
+        assert(d1.results[1] !== undefined && d1.results[1].ok === true && d1.results[1].name === '古汉语', 'dict-b 应为古汉语');
+        const tab0 = await nodeById('dict-tab-0');
+        const tab1 = await nodeById('dict-tab-1');
+        assert(tab0 !== null && tab0.role === 'tab' && tab0.name === '汉语字典', `tab-0 语义应为 tab/汉语字典(实际 ${tab0 && tab0.name})`);
+        assert(tab0.selected === 'true' && tab1.selected !== 'true', `默认选中第一项(实际 tab0=${tab0.selected} tab1=${tab1.selected})`);
+        assert(tab0.height >= 44 && tab1.height >= 44, '标签应 ≥44 高');
+        const tablist = await nodeById('dict-tablist');
+        assert(tablist !== null && tablist.role === 'tablist', '标签容器应为 tablist');
+        const result = await nodeById('dict-result');
+        // scrollbox 在 DOM 层映射为 role=group(semantic-dom.ts 角色映射)。
+        assert(result !== null && result.role === 'group' && result.name === '释义', `释义区应为 scrollbox(DOM group)/释义(实际 ${result && result.role}/${result && result.name})`);
+        // 像素:释义首行应有墨迹(暗像素),证明文本真实绘制。
+        const pts = [];
+        for (let i = 0; i < 24; i++) pts.push([result.left + 12 + (result.width - 24) * ((i + 0.5) / 24), result.top + 20]);
+        const px = await samplePx(pts);
+        assert(px !== null, '画布应可采样(webgl2)');
+        const dark = px.filter(([r, g, b]) => r + g + b < 450).length;
+        assert(dark >= 3, `释义首行应有墨迹像素(暗像素 ${dark}/24)`);
+        // 切标签:激活切换、selected 互换、释义文本随之切换、不重发 RPC。
+        const callsBefore = (await dictCalls()).length;
+        await shellClickNode(t, 'dict-tab-1');
+        await waitS(() => window.__SHELL__.state().dict.activeId === 'dict-b', 5000);
+        let d = await dictState();
+        assert(d.results[1].text.includes('古汉语'), 'tab-1 释义应为古汉语字典内容');
+        const tab0n = await nodeById('dict-tab-0');
+        const tab1n = await nodeById('dict-tab-1');
+        assert(tab0n.selected !== 'true' && tab1n.selected === 'true', `selected 应随激活互换(实际 tab0=${tab0n.selected} tab1=${tab1n.selected})`);
+        assert((await dictCalls()).length === callsBefore, '切换标签不应重发 RPC');
+        await shellClickNode(t, 'dict-tab-0');
+        await waitS(() => window.__SHELL__.state().dict.activeId === 'dict-a', 5000);
+        // 边界:全部 dict 语义节点应落在 dialog 内。
+        const nodes = await dictNodes();
+        const dlg = nodes.find((n2) => n2.id === 'dict-dialog');
+        for (const n2 of nodes) {
+          if (n2.id === 'dict-dialog') continue;
+          assert(
+            n2.left >= dlg.left - 1 && n2.top >= dlg.top - 1 && n2.left + n2.width <= dlg.left + dlg.width + 1 && n2.top + n2.height <= dlg.top + dlg.height + 1,
+            `${n2.id} 应落在 dict-dialog 内(${JSON.stringify(n2)} vs ${JSON.stringify(dlg)})`,
+          );
+        }
+      }
+      t.log('c) 结果与标签 OK:字段完整/tablist+scrollbox/切标签不重发 RPC/像素墨迹/边界包含');
+
+      // ========== d) 编辑与滚动:真实键盘改词/空词零 RPC/长文滚动裁剪/钳制 ==========
+      {
+        // 改词 + Enter 重查:结果替换。
+        const callsBefore = (await dictCalls()).length;
+        await fillDictQuery('新词测试');
+        await t.page.keyboard.press('Enter');
+        await waitS(
+          () => {
+            const d = window.__SHELL__.state().dict;
+            return d.busy === false && d.results.length === 2 && d.results[0].text.includes('新词测试');
+          },
+          15000,
+        );
+        let calls = await dictCalls();
+        assert(calls.length === callsBefore + 2, `Enter 应新增 2 次 lookupDict(实际 ${calls.length - callsBefore})`);
+        assert(calls.slice(-2).every((c) => c.params.key === '新词测试'), '新查询 key 应为 新词测试');
+        let d = await dictState();
+        assert(d.results[0].text === '【汉语字典】新词测试:释义正文示例。', `dict-a 新结果应整体替换(实际 ${JSON.stringify(d.results[0].text)})`);
+        assert(d.results[1].text === '【古汉语】新词测试:释义正文示例。', `dict-b 新结果应整体替换(实际 ${JSON.stringify(d.results[1].text)})`);
+        // 空词:Enter 只提示,零 RPC。
+        await fillDictQuery('');
+        const emptyCallsBefore = (await dictCalls()).length;
+        await t.page.keyboard.press('Enter');
+        await waitS(() => window.__SHELL__.state().dict.hint === '请输入要查的词', 5000);
+        assert((await dictCalls()).length === emptyCallsBefore, '空词查询应零 RPC');
+        d = await dictState();
+        assert(d.results.length === 0 && d.busy === false, '空词后应清空结果且不查询');
+        // 重新查询恢复。
+        await fillDictQuery('恢复词');
+        await t.page.keyboard.press('Enter');
+        await waitS(
+          () => {
+            const st = window.__SHELL__.state().dict;
+            return st.busy === false && st.results.length === 2 && st.hint === '';
+          },
+          15000,
+        );
+        // 长文滚动:100 行释义 → 滚动条 > 0 → 大幅滚动钳制 → 按钮不动/激活不变。
+        await setDictLookupLongText(100);
+        await shellClickNode(t, 'dict-lookup');
+        await waitS(
+          () => {
+            const st = window.__SHELL__.state().dict;
+            return st.busy === false && st.results.length === 2 && st.results[0].text.split('\n').length >= 100;
+          },
+          15000,
+        );
+        const copyNode = await nodeById('dict-copy');
+        assert(copyNode !== null, '复制按钮应存在');
+        const result = await nodeById('dict-result');
+        assert(result !== null && result.height > 100, `释义区应有足够高度(实际 ${result && result.height})`);
+        const cx = result.left + result.width / 2;
+        const cy = result.top + result.height / 2;
+        await t.page.mouse.move(cx, cy);
+        await t.page.mouse.wheel(0, 400);
+        await waitS(() => window.__SHELL__.state().dict.scrollTop > 0, 5000);
+        const st1 = (await dictState()).scrollTop;
+        await t.page.mouse.wheel(0, 5000);
+        await t.page.waitForTimeout(200);
+        const st2 = (await dictState()).scrollTop;
+        await t.page.mouse.wheel(0, 5000);
+        await t.page.waitForTimeout(200);
+        const st3 = (await dictState()).scrollTop;
+        assert(st2 === st3 && st2 > 0, `大幅滚动应钳制在底部(实际 ${st1}→${st2}→${st3})`);
+        const copyNode2 = await nodeById('dict-copy');
+        assert(
+          copyNode2.left === copyNode.left && copyNode2.top === copyNode.top,
+          '滚动不应移动复制按钮',
+        );
+        assert((await dictState()).activeId === 'dict-a', '滚动不应改变激活标签');
+        assert((await dictState()).panelOpen === true, '滚动不应关闭面板');
+        // 先滚回顶部,再测拖动滚动(pointer down + move 上拖→内容上移)。
+        await t.page.mouse.wheel(0, -5000);
+        await waitS(() => window.__SHELL__.state().dict.scrollTop === 0, 5000);
+        const dragBefore = (await dictState()).scrollTop;
+        await t.page.mouse.move(cx, cy);
+        await t.page.mouse.down();
+        await t.page.mouse.move(cx, cy - 150, { steps: 10 });
+        await t.page.mouse.up();
+        await t.page.waitForTimeout(150);
+        const dragAfter = (await dictState()).scrollTop;
+        assert(dragAfter > dragBefore, `拖动释义区应滚动(实际 ${dragBefore}→${dragAfter})`);
+        // 滚到底后点击释义区顶部:不激活任何按钮(纯滚动区)。
+        const activeBefore = (await dictState()).activeId;
+        await t.page.mouse.click(result.left + 20, result.top + 10);
+        await t.page.waitForTimeout(150);
+        const dAfter = await dictState();
+        assert(dAfter.activeId === activeBefore && dAfter.panelOpen === true, '点击释义区不应激活/关闭');
+        assert(pageErrors.length === 0, `滚动段不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      }
+      t.log('d) 编辑与滚动 OK:改词重查/空词零 RPC/长文滚动+钳制/按钮不动/拖动滚动/点击不激活');
+
+      // ========== e) 复制/打开原页/单本失败隔离 ==========
+      {
+        // 复制成功:notice=已复制,剪贴板收到激活释义。
+        await shellClickNode(t, 'dict-copy');
+        await waitS(() => window.__SHELL__.state().dict.notice === '已复制', 5000);
+        let d = await dictState();
+        assert(d.results[0].text.length > 0, '应有可复制释义');
+        let clip = await clipboardCalls();
+        assert(clip[clip.length - 1].text === d.results[0].text, '复制内容应为激活释义全文');
+        // 复制失败:notice=复制失败;再点恢复已复制。
+        await setClipboardFailNext(true);
+        await shellClickNode(t, 'dict-copy');
+        await waitS(() => window.__SHELL__.state().dict.notice === '复制失败', 5000);
+        await shellClickNode(t, 'dict-copy');
+        await waitS(() => window.__SHELL__.state().dict.notice === '已复制', 5000);
+        // 复制在飞锁:延迟 300ms,在飞期间再点不增加调用。
+        await setClipboardDelayNext(500);
+        const clipBefore = (await clipboardCalls()).length;
+        await shellClickNode(t, 'dict-copy');
+        await waitS(() => window.__SHELL__.state().dict.copying === true, 5000);
+        const copyNodeBusy = await nodeById('dict-copy');
+        assert(copyNodeBusy.disabled === 'true', '复制在飞时按钮应 disabled');
+        await shellClickNode(t, 'dict-copy'); // 在飞期间再点:应被忽略
+        await waitS(() => window.__SHELL__.state().dict.notice === '已复制', 8000);
+        clip = await clipboardCalls();
+        assert(clip.length === clipBefore + 1, `在飞锁应阻止重复复制(实际新增 ${clip.length - clipBefore})`);
+        // 打开原页:openUrl 桥记录。
+        await shellClickNode(t, 'dict-open');
+        await t.page.waitForTimeout(150);
+        let urls = await openUrlCalls();
+        assert(urls.length === 1 && urls[0] === d.results[0].url, `openUrl 应记录激活释义 url(实际 ${JSON.stringify(urls)})`);
+        // 无释义字典:dict-b 空 text → 复制禁用、打开原页仍可用。
+        await setDictLookupNoTextRules(['dict-b']);
+        await shellClickNode(t, 'dict-lookup');
+        await waitS(() => window.__SHELL__.state().dict.busy === false, 15000);
+        await shellClickNode(t, 'dict-tab-1');
+        await waitS(() => window.__SHELL__.state().dict.activeId === 'dict-b', 5000);
+        d = await dictState();
+        assert(d.results[1].ok === true && d.results[1].text === '', 'dict-b 应返回空释义');
+        let copyN = await nodeById('dict-copy');
+        let openN = await nodeById('dict-open');
+        assert(copyN.disabled === 'true', '空释义时复制应禁用');
+        assert(openN.disabled !== 'true', '空释义但有 url 时打开原页应可用');
+        // 无 url 字典:dict-a 无 url → 打开原页禁用、复制可用。
+        await setDictLookupNoUrlRules(['dict-a']);
+        await shellClickNode(t, 'dict-lookup');
+        await waitS(() => window.__SHELL__.state().dict.busy === false, 15000);
+        await shellClickNode(t, 'dict-tab-0');
+        await waitS(() => window.__SHELL__.state().dict.activeId === 'dict-a', 5000);
+        copyN = await nodeById('dict-copy');
+        openN = await nodeById('dict-open');
+        assert(copyN.disabled !== 'true', '有释义时复制应可用');
+        assert(openN.disabled === 'true', '无 url 时打开原页应禁用');
+        // 单本失败隔离:dict-b 失败 → 标签含「失败」、内容「查询失败：」、复制禁用;dict-a 仍成功。
+        await setDictLookupNoUrlRules(null);
+        await setDictLookupFailRules(['dict-b']);
+        await shellClickNode(t, 'dict-lookup');
+        await waitS(() => window.__SHELL__.state().dict.busy === false, 15000);
+        d = await dictState();
+        assert(d.results[0].ok === true, 'dict-a 应仍成功(失败隔离)');
+        assert(d.results[1].ok === false && typeof d.results[1].error === 'string' && d.results[1].error.length > 0, 'dict-b 应失败且带 error');
+        const tab1f = await nodeById('dict-tab-1');
+        assert(tab1f.name.includes('失败'), `失败标签应含「失败」(实际 ${tab1f.name})`);
+        await shellClickNode(t, 'dict-tab-1');
+        await waitS(() => window.__SHELL__.state().dict.activeId === 'dict-b', 5000);
+        const resultNode = await nodeById('dict-result');
+        assert(resultNode !== null, '失败时释义区应渲染');
+        copyN = await nodeById('dict-copy');
+        assert(copyN.disabled === 'true', '失败结果复制应禁用');
+        // 失败释义像素:「查询失败：」文字应绘制(暗像素)。
+        const pts = [];
+        for (let i = 0; i < 24; i++) pts.push([resultNode.left + 12 + (resultNode.width - 24) * ((i + 0.5) / 24), resultNode.top + 20]);
+        const px = await samplePx(pts);
+        assert(px.filter(([r, g, b]) => r + g + b < 450).length >= 3, '失败释义应有墨迹像素');
+        // dict-a 仍可复制(隔离)。
+        await shellClickNode(t, 'dict-tab-0');
+        await waitS(() => window.__SHELL__.state().dict.activeId === 'dict-a', 5000);
+        await shellClickNode(t, 'dict-copy');
+        await waitS(() => window.__SHELL__.state().dict.notice === '已复制', 5000);
+        // 恢复:失败注入撤销 → 两本均成功。
+        await setDictLookupFailRules(null);
+        await shellClickNode(t, 'dict-lookup');
+        await waitS(
+          () => {
+            const st = window.__SHELL__.state().dict;
+            return st.busy === false && st.results.length === 2 && st.results.every((r) => r.ok === true);
+          },
+          15000,
+        );
+      }
+      t.log('e) 复制/打开/失败隔离 OK:已复制+复制失败+在飞锁/openUrl 记录/空释义与无 url 禁用/单本失败隔离');
+
+      // ========== f) 列表失败/空态/重试 ==========
+      {
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        await shellWaitNode(t, 'selection-dict');
+        // 列表失败:错误提示 + 重试;无标签/无空态/查询禁用。
+        await setDictRulesFailNext(true);
+        await shellClickNode(t, 'selection-dict');
+        await shellWaitNode(t, 'dict-dialog');
+        await waitS(() => (window.__SHELL__.state().dict.rulesError || '').includes('字典列表加载失败'), 8000);
+        let d = await dictState();
+        assert(d.rulesError.includes('字典列表加载失败'), `应提示列表加载失败(实际 ${JSON.stringify(d.rulesError)})`);
+        assert(d.loadingRules === false, '失败后 loadingRules 应释放');
+        let retry = await nodeById('dict-retry');
+        assert(retry !== null && retry.role === 'button' && retry.name === '重试' && retry.disabled !== 'true', '应提供可用重试按钮');
+        const tabs = (await dictNodes()).filter((n2) => n2.id.startsWith('dict-tab-'));
+        assert(tabs.length === 0, '列表失败时不应有标签');
+        const lookup = await nodeById('dict-lookup');
+        assert(lookup.disabled === 'true', '列表失败时查询应禁用');
+        const empty = await nodeById('dict-empty');
+        assert(empty === null, '列表失败时不应显示空态');
+        // 重试成功:自动按当前查询词查询。
+        await shellClickNode(t, 'dict-retry');
+        await waitS(
+          () => {
+            const st = window.__SHELL__.state().dict;
+            return st.busy === false && st.results.length === 2 && st.rulesError === null;
+          },
+          15000,
+        );
+        let calls = await dictCalls();
+        assert(calls.filter((c) => c.method === 'listDictRules').length === 4, `重试应再拉一次规则(跨章/b/重开/重试 累计 4 次;实际 ${calls.filter((c) => c.method === 'listDictRules').length})`);
+        // 重试仍失败:结果态下无重试节点 → 重开面板(注入生效 → 错误态)→ 再注入 → 点重试 → 仍失败。
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        await shellWaitNode(t, 'selection-dict');
+        await setDictRulesFailNext(true);
+        await shellClickNode(t, 'selection-dict');
+        await shellWaitNode(t, 'dict-dialog');
+        await waitS(() => (window.__SHELL__.state().dict.rulesError || '').includes('字典列表加载失败'), 8000);
+        const beforeRetry = (await dictCalls()).filter((c) => c.method === 'listDictRules').length;
+        await setDictRulesFailNext(true);
+        await shellWaitNode(t, 'dict-retry');
+        await shellClickNode(t, 'dict-retry');
+        await t.page.waitForTimeout(300);
+        const afterRetry = (await dictCalls()).filter((c) => c.method === 'listDictRules').length;
+        assert(afterRetry === beforeRetry + 1, `重试应再拉一次规则(实际 ${beforeRetry}→${afterRetry})`);
+        d = await dictState();
+        assert((d.rulesError || '').includes('字典列表加载失败'), '重试仍失败应维持错误提示');
+        retry = await nodeById('dict-retry');
+        assert(retry !== null, '重试失败后仍应有重试按钮');
+        assert(pageErrors.length === 0, `列表失败段不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        // 空规则表:空态标题+说明;无标签/无释义;查询禁用;零查询 RPC。
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        const lookupBefore = (await dictCalls()).filter((c) => c.method === 'lookupDict').length;
+        await setDictRules([]);
+        await shellWaitNode(t, 'selection-dict');
+        await shellClickNode(t, 'selection-dict');
+        await waitS(() => window.__SHELL__.state().dict.rulesCount === 0, 8000);
+        d = await dictState();
+        assert(d.rulesError === null && d.loadingRules === false, '空规则表不是错误态');
+        const emptyN = await nodeById('dict-empty');
+        const emptyD = await nodeById('dict-empty-desc');
+        assert(emptyN !== null && emptyN.name === '还没有启用的字典', `空态标题应为「还没有启用的字典」(实际 ${emptyN && emptyN.name})`);
+        assert(emptyD !== null && emptyD.name === '添加并启用字典后，选词即可查词', `空态说明不符(实际 ${emptyD && emptyD.name})`);
+        const tabs2 = (await dictNodes()).filter((n2) => n2.id.startsWith('dict-tab-'));
+        assert(tabs2.length === 0 && (await nodeById('dict-result')) === null, '空态不应有标签/释义区');
+        assert((await nodeById('dict-lookup')).disabled === 'true', '空态查询应禁用');
+        assert((await dictCalls()).filter((c) => c.method === 'lookupDict').length === lookupBefore, '空态应零查询 RPC');
+        // 全停用规则:同样空态。
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        await setDictRules([{ id: 'dict-x', name: '停用字典', enabled: false }]);
+        await shellWaitNode(t, 'selection-dict');
+        await shellClickNode(t, 'selection-dict');
+        await waitS(() => window.__SHELL__.state().dict.rulesCount === 0, 8000);
+        assert((await nodeById('dict-empty')) !== null, '全停用规则也应空态');
+        await setDictRules(null); // 恢复默认规则表。
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+      }
+      t.log('f) 列表失败/空态/重试 OK:错误+重试/重试成功自动查询/重试仍失败/空规则与全停用空态零 RPC');
+
+      // ========== g) 键盘/焦点循环/Escape/遮罩/重开重置/320×640 ==========
+      {
+        // 重开(默认规则):重新拉规则 + 查询词重取选区文本 + 自动查询。
+        await fillDictQueryBeforeReopen();
+        async function fillDictQueryBeforeReopen() {
+          // 先在当前面板改词,验证重开后被重置。
+        await shellWaitNode(t, 'selection-dict');
+          await shellClickNode(t, 'selection-dict');
+          await shellWaitNode(t, 'dict-dialog');
+          await waitDictInputFocused();
+          await fillDictQuery('重置前词');
+          await t.page.keyboard.press('Enter');
+          await waitS(() => window.__SHELL__.state().dict.busy === false, 15000);
+          await t.page.keyboard.press('Escape');
+          await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        }
+        await shellWaitNode(t, 'selection-dict');
+        await shellClickNode(t, 'selection-dict');
+        await shellWaitNode(t, 'dict-dialog');
+        await waitDictInputFocused();
+        await waitS(
+          () => {
+            const st = window.__SHELL__.state().dict;
+            return st.busy === false && st.results.length === 2;
+          },
+          15000,
+        );
+        const dq = (await dictState()).query;
+        assert(dq === expectedText.trim().slice(0, 40), `重开后查询词应重取选区文本(实际 ${JSON.stringify(dq)})`);
+        // Tab 循环:输入框 → 查询 → tab-0 → tab-1 → 复制 → 打开原页 → 关闭 → 回输入框。
+        const cycle = ['dict-lookup', 'dict-tab-0', 'dict-tab-1', 'dict-copy', 'dict-open', 'dict-close'];
+        for (const id of cycle) {
+          await t.page.keyboard.press('Tab');
+          await waitFocusedNode(id);
+        }
+        await t.page.keyboard.press('Tab');
+        await waitDictInputFocused();
+        // Escape:关闭 + 焦点回画布 + 原生字段移除 + 状态复位。
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        // 语义节点增删发生在下一次 draw 帧:等 dict-* 节点全部移除再断言(原生字段是同步销毁的)。
+        await t.page.waitForFunction(
+          () => !Array.from(document.querySelectorAll('[data-semantic-id^="dict-"]')).length,
+          null,
+          { timeout: 5000, polling: 50 },
+        );
+        assert(await activeIsCanvas(), 'Escape 后焦点应回画布');
+        assert((await dictNativeFieldCount()) === 0, '关闭后应移除原生输入字段');
+        const dictLeft = (await dictNodes()).filter((n2) => n2.id.startsWith('dict-'));
+        assert(dictLeft.length === 0, `关闭后应移除 dict-* 语义节点(实际 ${dictLeft.length})`);
+        const dClosed = await dictState();
+        assert(dClosed.panelOpen === false && dClosed.query === '' && dClosed.results.length === 0, '关闭后状态应复位');
+        // 遮罩点击关闭。
+        await shellWaitNode(t, 'selection-dict');
+        await shellClickNode(t, 'selection-dict');
+        await shellWaitNode(t, 'dict-dialog');
+        await t.page.mouse.click(16, 16);
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        // 320×640 窄屏:面板/按钮/原生字段全在视口内且 ≥44、互不重叠。
+        await setHostSize(320, 640);
+        await setTestSelection({
+          anchor: { chapterIndex: 0, paragraphIndex: 0, offset: 3 },
+          focus: { chapterIndex: 0, paragraphIndex: 0, offset: 6 },
+          start: { chapterIndex: 0, paragraphIndex: 0, offset: 0 },
+          end: { chapterIndex: 0, paragraphIndex: 0, offset: 6 },
+          text: '窄屏词',
+          ranges: [{ chapterIndex: 0, paragraphIndex: 0, start: 0, end: 6 }],
+          rects: [{ x: 40, y: 200, w: 60, h: 22 }],
+        });
+        await waitS(() => window.__SHELL__.state().selectionBar !== null, 5000);
+        await shellWaitNode(t, 'selection-dict');
+        await shellClickNode(t, 'selection-dict');
+        await shellWaitNode(t, 'dict-dialog');
+        await waitS(
+          () => {
+            const st = window.__SHELL__.state().dict;
+            return st.busy === false && st.results.length === 2;
+          },
+          15000,
+        );
+        const nodes = await dictNodes();
+        const dlg = nodes.find((n2) => n2.id === 'dict-dialog');
+        assert(dlg.left >= 7 && dlg.top >= 7 && dlg.left + dlg.width <= 313 && dlg.top + dlg.height <= 633, `320×640 面板应在视口内且留边(实际 ${JSON.stringify(dlg)})`);
+        for (const id of ['dict-close', 'dict-lookup', 'dict-copy', 'dict-open', 'dict-tab-0', 'dict-tab-1']) {
+          const n2 = nodes.find((x) => x.id === id);
+          assert(n2 !== undefined, `${id} 应存在`);
+          assert(n2.height >= 44, `${id} 高度应 ≥44(实际 ${n2.height})`);
+        }
+        // 两两不重叠(排除容器 dialog/tablist)。
+        const leaves = nodes.filter((n2) => !n2.id.startsWith('dict-') === false && n2.id !== 'dict-dialog' && n2.id !== 'dict-tablist' && n2.id !== 'dict-title');
+        for (let i = 0; i < leaves.length; i++) {
+          for (let j = i + 1; j < leaves.length; j++) {
+            const a = leaves[i];
+            const b = leaves[j];
+            const overlap = a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height && a.top + a.height > b.top;
+            assert(!overlap, `${a.id} 与 ${b.id} 不应重叠(${JSON.stringify(a)} vs ${JSON.stringify(b)})`);
+          }
+        }
+        // 原生字段几何应在面板内。
+        const fieldRect = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="reader-dict-query"]');
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { left: r.left, top: r.top, width: r.width, height: r.height };
+        });
+        assert(fieldRect !== null, '原生输入字段应存在');
+        assert(
+          fieldRect.left >= dlg.left - 1 && fieldRect.top >= dlg.top - 1 && fieldRect.left + fieldRect.width <= dlg.left + dlg.width + 1 && fieldRect.top + fieldRect.height <= dlg.top + dlg.height + 1,
+          `原生字段应在面板内(${JSON.stringify(fieldRect)} vs ${JSON.stringify(dlg)})`,
+        );
+        // 所有 dict 节点不溢出视口。
+        for (const n2 of nodes) {
+          assert(n2.left >= -1 && n2.top >= -1 && n2.left + n2.width <= 321 && n2.top + n2.height <= 641, `${n2.id} 不应溢出 320×640(实际 ${JSON.stringify(n2)})`);
+        }
+        // 恢复尺寸前先关面板(模态态会遮动作条,残留会卡后续用例的 selectionBar 等待)。
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        await t.page.waitForFunction(
+          () => !Array.from(document.querySelectorAll('[data-semantic-id^="dict-"]')).length,
+          null,
+          { timeout: 5000, polling: 50 },
+        );
+        await setHostSize(1280, 800);
+        await setTestSelection(null);
+      }
+      t.log('g) 键盘/焦点/关闭/320 OK:Tab 全循环/Escape 复位+焦点回画布/遮罩关闭/重开重置/320×640 布局');
+
+      // ========== h) 竞态与清理:在飞关闭丢弃/模式切换强制关/字段清理 ==========
+      {
+        await setTestSelection({
+          anchor: { chapterIndex: 0, paragraphIndex: 0, offset: 3 },
+          focus: { chapterIndex: 0, paragraphIndex: 1, offset: 3 },
+          start: { chapterIndex: 0, paragraphIndex: 0, offset: 0 },
+          end: { chapterIndex: 0, paragraphIndex: 1, offset: 3 },
+          text: '竞态词',
+          ranges: [
+            { chapterIndex: 0, paragraphIndex: 0, start: 0, end: 3 },
+            { chapterIndex: 0, paragraphIndex: 1, start: 0, end: 3 },
+          ],
+          rects: [{ x: 400, y: 300, w: 60, h: 22 }],
+        });
+        await waitS(() => window.__SHELL__.state().selectionBar !== null, 5000);
+        await openDictFromBar('h-first');
+        await waitDictInputFocused();
+        await waitS(
+          () => {
+            const st = window.__SHELL__.state().dict;
+            return st.busy === false && st.results.length === 2;
+          },
+          15000,
+        );
+        // 在飞关闭:查询途中 Escape → 迟到结果丢弃、状态不复活动、不重开。
+        await setDictLookupDelay(400);
+        await shellClickNode(t, 'dict-lookup');
+        await t.page.waitForTimeout(80);
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        await t.page.waitForTimeout(700);
+        let d = await dictState();
+        assert(d.panelOpen === false && d.results.length === 0 && d.query === '', `迟到结果不应复活状态(实际 ${JSON.stringify(d)})`);
+        assert((await dictNativeFieldCount()) === 0, '关闭后不应有原生字段');
+        // 模式切换强制关:查询在飞时 bars→rail → 面板强制关闭、无残留。
+        await openDictFromBar('h-second');
+        await waitDictInputFocused();
+        await waitS(() => window.__SHELL__.state().dict.busy === false && window.__SHELL__.state().dict.results.length === 2, 15000);
+        await setDictLookupDelay(400);
+        await shellClickNode(t, 'dict-lookup');
+        await t.page.waitForTimeout(80);
+        await t.page.evaluate(() => window.__SHELL__.setPointerCoarse(false));
+        await waitS(
+          () => {
+            const st = window.__SHELL__.state();
+            return st.chromeMode === 'rail' && st.dict.panelOpen === false;
+          },
+          8000,
+        );
+        await t.page.waitForTimeout(700);
+        d = await dictState();
+        assert(d.panelOpen === false && d.results.length === 0, `模式切换后不应残留词典状态(实际 ${JSON.stringify(d)})`);
+        assert((await dictNativeFieldCount()) === 0, '模式切换后应清理原生字段');
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      }
+      t.log('h) 竞态与清理 OK:在飞关闭丢弃迟到结果/模式切换强制关/原生字段零残留');
+
+      // ---------- 收尾 ----------
+      await clearDict();
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
+      t.log('#t203c reader-dict-gpu 全步骤通过(无桥回归/跨章查词/入口+输入+截图/标签切换+像素/编辑+滚动裁剪+钳制/复制+打开原页+失败隔离/列表失败+空态+重试/键盘循环+Escape+遮罩+320窄屏/竞态+清理;本用例注入 dictBridge,旧 62 条零改)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

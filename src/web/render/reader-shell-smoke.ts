@@ -65,6 +65,10 @@ export interface ShellOpenOptions {
   searchBridge?: {
     bookId?: string
   }
+  /** #t203c E2E:注入词典桥(假字典存储 + 调用记录 + 失败/延迟/形态注入 + openUrl 记录);不注入时壳层动作条无查词按钮(旧行为)。 */
+  dictBridge?: {
+    bookId?: string
+  }
 }
 
 /** 壳层回调事件日志(供 E2E 断言按钮/条目动作确实转发)。 */
@@ -756,6 +760,183 @@ function clearSearch(): void {
   chapterLoadDelayNextMs = null
 }
 
+// ---- #t203c 词典假存储:镜像 listDictRules/lookupDict 契约(规则表 + 按规则查询)。----
+// 存储形态:模块级内存 store(词典无需跨页持久;每个 E2E 用例独立 page,天然隔离;clearDict 收尾)。
+// 调用记录 dictCallLog:按调用顺序记每次 listDictRules/lookupDict 的实参,成功失败都记。
+/** 一条假字典规则(id/name 必填;enabled 缺省视为启用,与 core enabledDictRules 同口径)。 */
+export interface FakeDictRule {
+  id: string
+  name: string
+  enabled?: boolean
+}
+/** 一次假词典调用的记录(params 为调用瞬间的实参原样;壳层固定传 listDictRules({}) / lookupDict({ruleId,key}))。 */
+export interface FakeDictCall {
+  method: string
+  params: Record<string, unknown>
+  ok: boolean
+}
+/** #t203c 默认规则表:dict-a 汉语字典(启用)/dict-b 古汉语(启用)/dict-off 停用字典(停用,查询不应触达)。 */
+const DICT_DEFAULT_RULES: FakeDictRule[] = [
+  { id: 'dict-a', name: '汉语字典', enabled: true },
+  { id: 'dict-b', name: '古汉语', enabled: true },
+  { id: 'dict-off', name: '停用字典', enabled: false },
+]
+const dictCallLog: FakeDictCall[] = []
+/** 规则表:null = 用 DICT_DEFAULT_RULES;setDictRules 覆盖(空数组=无规则;全停用=空态)。 */
+let dictRulesData: FakeDictRule[] | null = null
+/** #t203c 注入:下一次 listDictRules 失败一次(reject;只作用一次,命中即清除)。 */
+let dictRulesFailNext = false
+/** #t203c 注入:lookupDict 延迟 ms(基础 16ms 之上叠加;只作用一次,命中即清除;竞态测试用)。 */
+let dictLookupDelayMs: number | null = null
+/** #t203c 注入:指定 ruleId 的 lookupDict 失败(reject;单本失败隔离测试用);null = 不注入失败。 */
+let dictLookupFailRules: string[] | null = null
+/** #t203c 注入:lookupDict 释义行数(>0 时生成多行长文,滚动裁剪测试用);只作用一次,命中后归 0。 */
+let dictLookupLongLines = 0
+/** #t203c 注入:指定 ruleId 的 lookupDict 返回空释义(text:'');null = 不注入。 */
+let dictLookupNoTextRules: string[] | null = null
+/** #t203c 注入:指定 ruleId 的 lookupDict 不返回原页 url;null = 不注入。 */
+let dictLookupNoUrlRules: string[] | null = null
+/** #t203c openUrl 桥记录:E2E 点「打开原页」后壳层转给 bridge.openUrl 的 url 列表。 */
+const dictOpenUrlLog: string[] = []
+
+function fakeDictRules(): FakeDictRule[] {
+  return dictRulesData === null ? DICT_DEFAULT_RULES.map((r) => ({ ...r })) : dictRulesData.map((r) => ({ ...r }))
+}
+
+/**
+ * listDictRules/lookupDict 假:参数校验与契约同口径(ruleId/key 必填),
+ * listDictRules 返回 {rules:[...]}(含停用规则,过滤是壳层职责);
+ * lookupDict 按规则表取名,返回 {name,text,url}(单本失败经 dictLookupFailRules 注入 reject)。
+ */
+function fakeDictDispatch(method: string, params: Record<string, unknown>): unknown {
+  if (method === 'listDictRules') return { rules: fakeDictRules() }
+  if (method === 'lookupDict') {
+    const ruleId = typeof params.ruleId === 'string' ? params.ruleId : ''
+    const key = typeof params.key === 'string' ? params.key : ''
+    if (!ruleId) throw new Error('缺少 ruleId')
+    if (!key) throw new Error('缺少 key')
+    if (dictLookupFailRules !== null && dictLookupFailRules.includes(ruleId)) {
+      throw new Error(`字典「${ruleId}」查询失败(E2E 注入)`)
+    }
+    const rule = fakeDictRules().find((r) => r.id === ruleId)
+    const name = rule?.name ?? ruleId
+    const noText = dictLookupNoTextRules !== null && dictLookupNoTextRules.includes(ruleId)
+    if (noText) {
+      dictLookupNoTextRules = dictLookupNoTextRules!.filter((id) => id !== ruleId)
+      const rec: Record<string, unknown> = { name, text: '' }
+      if (!(dictLookupNoUrlRules !== null && dictLookupNoUrlRules.includes(ruleId))) {
+        rec.url = `https://dict.example.com/${ruleId}/${encodeURIComponent(key)}`
+      }
+      return rec
+    }
+    const text =
+      dictLookupLongLines > 0
+        ? `【${name}】${key}:\n` +
+          Array.from({ length: dictLookupLongLines }, (_, i) => `第${i + 1}行:${key}的释义内容示例,用于滚动裁剪验证。`).join('\n')
+        : `【${name}】${key}:释义正文示例。`
+    dictLookupLongLines = 0
+    const rec: Record<string, unknown> = { name, text }
+    if (!(dictLookupNoUrlRules !== null && dictLookupNoUrlRules.includes(ruleId))) {
+      rec.url = `https://dict.example.com/${ruleId}/${encodeURIComponent(key)}`
+    }
+    return rec
+  }
+  throw new Error(`未知词典方法: ${method}`)
+}
+
+function fakeDictCall<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    // 与假搜索存储同款:延迟叠加、失败优先;调用记录成功失败都记。
+    let delayMs = 16
+    if (method === 'lookupDict' && dictLookupDelayMs !== null) {
+      delayMs += Math.max(0, dictLookupDelayMs)
+      dictLookupDelayMs = null
+    }
+    setTimeout(() => {
+      if (method === 'listDictRules' && dictRulesFailNext) {
+        dictRulesFailNext = false
+        dictCallLog.push({ method, params: { ...params }, ok: false })
+        reject(new Error('字典服务暂不可用(E2E 注入)'))
+        return
+      }
+      try {
+        const res = fakeDictDispatch(method, params)
+        dictCallLog.push({ method, params: { ...params }, ok: true })
+        resolve(res as T)
+      } catch (err) {
+        dictCallLog.push({ method, params: { ...params }, ok: false })
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    }, delayMs)
+  })
+}
+
+/** #t203c 返回词典调用记录副本(调用顺序;params 为各次调用瞬间的实参)。 */
+function dictCalls(): FakeDictCall[] {
+  return dictCallLog.map((c) => ({ ...c, params: { ...c.params } }))
+}
+
+/** #t203c 返回 openUrl 桥记录副本(「打开原页」点击转给 bridge.openUrl 的 url 顺序)。 */
+function openUrlCalls(): string[] {
+  return dictOpenUrlLog.slice()
+}
+
+/** #t203c 测试缝:覆盖规则表(传 null 回到默认三规则;数组逐项规范化,非法项安全缺省)。 */
+function setDictRules(rules: Array<Record<string, unknown>> | null): void {
+  if (rules === null) {
+    dictRulesData = null
+    return
+  }
+  dictRulesData = (Array.isArray(rules) ? rules : []).map((r) => ({
+    id: typeof r.id === 'string' ? r.id : '',
+    name: typeof r.name === 'string' ? r.name : '',
+    ...(typeof r.enabled === 'boolean' ? { enabled: r.enabled } : {}),
+  }))
+}
+
+/** #t203c 测试缝:让下一次 listDictRules 失败一次(传 false 清除)。 */
+function setDictRulesFailNext(fail: boolean): void {
+  dictRulesFailNext = fail === true
+}
+
+/** #t203c 测试缝:让下一次 lookupDict 延迟 ms(只一次;传 null 清除;竞态测试用)。 */
+function setDictLookupDelay(ms: number | null): void {
+  dictLookupDelayMs = ms === null ? null : Number.isFinite(ms) ? Math.max(0, Number(ms)) : 0
+}
+
+/** #t203c 测试缝:指定 ruleId 的 lookupDict 失败(单本失败隔离;传 null 清除全部注入)。 */
+function setDictLookupFailRules(ruleIds: string[] | null): void {
+  dictLookupFailRules = ruleIds === null ? null : (Array.isArray(ruleIds) ? ruleIds : []).filter((id) => typeof id === 'string')
+}
+
+/** #t203c 测试缝:下一次 lookupDict 生成长释义(行数;滚动裁剪测试用;命中后归 0)。 */
+function setDictLookupLongText(lines: number): void {
+  dictLookupLongLines = Number.isFinite(lines) ? Math.max(0, Math.trunc(lines)) : 0
+}
+
+/** #t203c 测试缝:指定 ruleId 的 lookupDict 返回空释义(复制按钮禁用;命中后该项移除)。 */
+function setDictLookupNoTextRules(ruleIds: string[] | null): void {
+  dictLookupNoTextRules = ruleIds === null ? null : (Array.isArray(ruleIds) ? ruleIds : []).filter((id) => typeof id === 'string')
+}
+
+/** #t203c 测试缝:指定 ruleId 的 lookupDict 不返回原页 url(打开按钮禁用;粘滞至改变)。 */
+function setDictLookupNoUrlRules(ruleIds: string[] | null): void {
+  dictLookupNoUrlRules = ruleIds === null ? null : (Array.isArray(ruleIds) ? ruleIds : []).filter((id) => typeof id === 'string')
+}
+
+/** #t203c 测试缝:清空词典假存储、调用记录、openUrl 记录与全部注入(用例收尾用)。 */
+function clearDict(): void {
+  dictRulesData = null
+  dictCallLog.length = 0
+  dictOpenUrlLog.length = 0
+  dictRulesFailNext = false
+  dictLookupDelayMs = null
+  dictLookupFailRules = null
+  dictLookupLongLines = 0
+  dictLookupNoTextRules = null
+  dictLookupNoUrlRules = null
+}
+
 /** #t202d 测试缝:场景当前可见区的批注矩形(underline/note 分类 + 几何)。 */
 function annotationRects(): unknown {
   return shell ? shell.reader.annotationRects() : []
@@ -964,6 +1145,10 @@ async function open(options: ShellOpenOptions): Promise<void> {
   // #t203a 搜索调用记录随 open 重置;失败/延迟/分页/形态注入同样不在 open 重置(搜索 RPC 只在
   // 用户点搜索/继续时发生,不在构造期),由用例自行 clearSearch() 收尾。
   searchCallLog.length = 0
+  // #t203c 词典调用/openUrl 记录随 open 重置;规则/失败/延迟/形态注入不在 open 重置
+  // (词典 RPC 只在用户点查词/查询时发生,不在构造期),由用例自行 clearDict() 收尾。
+  dictCallLog.length = 0
+  dictOpenUrlLog.length = 0
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const loadDelayMs = Number.isFinite(options.loadDelayMs) ? (options.loadDelayMs as number) : 0
@@ -1032,6 +1217,16 @@ async function open(options: ShellOpenOptions): Promise<void> {
       call: fakeSearchCall,
       nativeHost: host,
       bookId: options.searchBridge.bookId ?? 'e2e-book',
+    }
+  }
+  // #t203c 词典桥注入点(假字典存储 + 调用记录 + openUrl 记录 + nativeHost;默认不注入,旧用例动作条无查词按钮)。
+  if (options.dictBridge) {
+    shellOptions.dictBridge = {
+      call: fakeDictCall,
+      nativeHost: host,
+      openUrl: (url: string) => {
+        dictOpenUrlLog.push(url)
+      },
     }
   }
   if (options.settingsBridge) {
@@ -1285,6 +1480,17 @@ const api = {
   setSearchPageSize,
   setSearchResponseMode,
   clearSearch,
+  // #t203c 词典测试 API(假字典存储 + 调用/openUrl 记录 + 失败/延迟/形态注入)。
+  dictCalls,
+  openUrlCalls,
+  setDictRules,
+  setDictRulesFailNext,
+  setDictLookupDelay,
+  setDictLookupFailRules,
+  setDictLookupLongText,
+  setDictLookupNoTextRules,
+  setDictLookupNoUrlRules,
+  clearDict,
   setTestSelection,
   annotationRects,
   searchHighlightRects,

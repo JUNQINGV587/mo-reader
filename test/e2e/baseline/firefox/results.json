@@ -1945,6 +1945,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "reader-dict-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 361,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 341,
+        "frameCount": 18,
+        "avgFrameMs": 18.4,
+        "p50FrameMs": 17.119999999999997,
+        "p95FrameMs": 33.22000000000003,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:58:59.747Z"
