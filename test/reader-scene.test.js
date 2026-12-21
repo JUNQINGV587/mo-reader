@@ -253,3 +253,88 @@ test('t202h selectionHandlesFromRects:空选区/不可见 → null(无手柄);�
   assert.deepEqual(two.start, { x: -12, y: -2, w: 44, h: 44 })
   assert.deepEqual(two.end, { x: 58, y: 38, w: 44, h: 44 })
 })
+
+// ---------- #t202h-fix 手柄重叠归属 + 不可见簇判定:纯函数单测(新增,不改旧断言) ----------
+
+const { resolveHandleHit, isVisibleCluster } = await import('../dist/test/reader-scene.js')
+
+test('t202h-fix resolveHandleHit:无手柄/盒外 → null;仅单盒内 → 该盒归属(多簇远距零回归)', () => {
+  assert.equal(resolveHandleHit(null, 100, 50), null)
+  // 多簇宽选区:两盒相距远,不重叠 → 与旧「start 先判」行为完全一致。
+  const wide = selectionHandlesFromRects([{ x: 100, y: 50, w: 300, h: 22 }])
+  assert.equal(resolveHandleHit(wide, 110, 50), 'start', '仅 start 盒内(左端)')
+  assert.equal(resolveHandleHit(wide, 410, 50), 'end', '仅 end 盒内(右端)')
+  assert.equal(resolveHandleHit(wide, 250, 50), null, '两盒之间 → null')
+  assert.equal(resolveHandleHit(wide, 110, 200), null, '盒外(垂直远离)→ null')
+})
+
+test('t202h-fix resolveHandleHit:窄选区(单簇 17px)重叠区——end 中心归 end(旧代码被 start 盒吞掉)', () => {
+  // 复现 review-202h-online FAIL K17:单簇「乙」fontSize 17,rect w=17;
+  // start 盒中心 (100,50)、end 盒中心 (117,50),两 44×44 盒重叠 27px。
+  const narrow = selectionHandlesFromRects([{ x: 100, y: 50, w: 17, h: 22 }])
+  assert.deepEqual(narrow.start, { x: 78, y: 28, w: 44, h: 44 })
+  assert.deepEqual(narrow.end, { x: 95, y: 28, w: 44, h: 44 })
+  // end 手柄视觉圆心 (117,50) 同时落在两盒内:旧实现先判 start → 'start'(bug);
+  // 新实现按距离最近 → 距 end 中心 0px → 'end'。
+  assert.equal(resolveHandleHit(narrow, 117, 50), 'end', 'end 手柄中心必须可拖 end')
+  // 对称:start 手柄视觉圆心 (100,50) 距 start 中心 0px → 'start'。
+  assert.equal(resolveHandleHit(narrow, 100, 50), 'start', 'start 手柄中心仍归 start')
+  // 仅单盒内的点不受重叠规则影响。
+  assert.equal(resolveHandleHit(narrow, 80, 50), 'start', '仅 start 盒内')
+  assert.equal(resolveHandleHit(narrow, 135, 50), 'end', '仅 end 盒内')
+})
+
+test('t202h-fix resolveHandleHit:重叠区距离最近者胜;差 <0.5px 确定性优先 end', () => {
+  const narrow = selectionHandlesFromRects([{ x: 100, y: 50, w: 17, h: 22 }])
+  // 中点偏 start 侧 0.5px 以上:start 中心距更近(8.0 < 9.0)→ 'start'。
+  assert.equal(resolveHandleHit(narrow, 108, 50), 'start')
+  // 中点偏 end 侧:de 更近(8.2 < 8.8)→ 'end'。
+  assert.equal(resolveHandleHit(narrow, 108.8, 50), 'end')
+  // 精确中点(距离相等)→ 确定性优先 end。
+  assert.equal(resolveHandleHit(narrow, 108.5, 50), 'end', '浮点相等 → end')
+  // 差 <0.5px 的近 tie(108.4:ds=8.4 de=8.6,虽 start 更近 0.2px)→ 仍确定性 end。
+  assert.equal(resolveHandleHit(narrow, 108.4, 50), 'end', '差 <0.5px → end')
+  // 垂直方向的重叠区同理:纵向偏移后仍按距离最近归属。
+  assert.equal(resolveHandleHit(narrow, 90, 60), 'start', '偏 start 侧下方')
+  assert.equal(resolveHandleHit(narrow, 110, 60), 'end', '偏 end 侧下方')
+})
+
+test('t202h-fix resolveHandleHit:窄拉丁 i(fontSize 22,簇宽 ~6px)end 中心不被吞(FAIL J)', () => {
+  // 拉丁小写 i 簇宽约 6px(探针实测 6.05):两盒重叠 38px,end 中心深在 start 盒内。
+  const latin = selectionHandlesFromRects([{ x: 100, y: 50, w: 6.05, h: 22 }])
+  assert.equal(resolveHandleHit(latin, 106.05, 50), 'end', 'i 簇 end 手柄中心必须归 end')
+  assert.equal(resolveHandleHit(latin, 100, 50), 'start', 'i 簇 start 手柄中心仍归 start')
+  // 重叠区内近中点(103.02):ds≈3.02、de≈3.03,差 <0.5px → 确定性 end。
+  assert.equal(resolveHandleHit(latin, 103.02, 50), 'end')
+  // 明确偏 start 侧(101):ds=1、de=5.05 → start。
+  assert.equal(resolveHandleHit(latin, 101, 50), 'start')
+})
+
+test('t202h-fix isVisibleCluster:纯空白/零宽格式簇 → false(空格/全角空格/制表/换行/ZWSP/ZWJ/词连接符/BOM/软连字符)', () => {
+  assert.equal(isVisibleCluster(' '), false, '半角空格(FAIL I 的 " ")')
+  assert.equal(isVisibleCluster('\u3000'), false, '全角空格')
+  assert.equal(isVisibleCluster('\t'), false)
+  assert.equal(isVisibleCluster('\n'), false)
+  assert.equal(isVisibleCluster('  '), false, '多空格簇')
+  assert.equal(isVisibleCluster('\u200B'), false, 'ZWSP')
+  assert.equal(isVisibleCluster('\u200B\u200C\u200D'), false, '零宽连写')
+  assert.equal(isVisibleCluster('\u2060'), false, '词连接符')
+  assert.equal(isVisibleCluster('\uFEFF'), false, 'BOM/ZWNBSP')
+  assert.equal(isVisibleCluster('\u00AD'), false, '软连字符')
+  assert.equal(isVisibleCluster(' \u3000\u200B'), false, '空白+零宽混合仍纯不可见')
+  assert.equal(isVisibleCluster(''), false, '空串')
+})
+
+test('t202h-fix isVisibleCluster:含可见字形的簇 → true(CJK/拉丁/数字/标点/emoji/ZWJ 组合)', () => {
+  assert.equal(isVisibleCluster('甲'), true, 'CJK 单字')
+  assert.equal(isVisibleCluster('i'), true, '窄拉丁 i')
+  assert.equal(isVisibleCluster('1'), true, '数字')
+  assert.equal(isVisibleCluster(','), true, '拉丁逗号')
+  assert.equal(isVisibleCluster('。'), true, '全角句号')
+  assert.equal(isVisibleCluster('👍'), true, 'emoji')
+  assert.equal(isVisibleCluster('👨‍👩‍👧'), true, 'ZWJ 家庭组合 emoji:ZWJ 不可见但含可见基字符,不得误杀')
+  assert.equal(isVisibleCluster('👩‍💻'), true, 'ZWJ 职业组合 emoji')
+  assert.equal(isVisibleCluster('a '), true, '混合簇(字母+空格):含可见字符即 true,不用 trim 误杀')
+  assert.equal(isVisibleCluster('\u200B甲'), true, '零宽前缀+CJK')
+  assert.equal(isVisibleCluster('\u2060\na'), true, '词连接符+换行+字母混合')
+})

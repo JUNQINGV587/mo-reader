@@ -3368,6 +3368,9 @@ const CASES = [
   // 触屏拖动(>10px)走既有滚动(scrollTop 变)、无选区、tap 不触发。
   // firefox 无 WebGL2 走错误页 guard 早退如实 pass 不出图;chromium/webkit 各追加 1 张截图(选区高亮+两枚手柄)。
   // 旧鼠标拖选(reader-selection-gpu)/动作条(reader-selection-bar-gpu)同次全量保持通过;旧 59 条/基线/截图零改,仅追加本条。
+  // #t202h-fix 追加覆盖(review-202h-online BLOCK 两项红证 FAIL I/J/K17/K20):
+  //  单簇 CJK end 手柄中心拖动(fontSize 22/17)、窄拉丁 i end 手柄中心拖动、空格/全角空格/行尾空格长按不选中;
+  //  夹具仅在第 0 章追加两段(旧 12 段 offset/文本/既有 13 步零变化)。
   {
     name: 'reader-selection-touch-gpu',
     async run(t) {
@@ -3376,6 +3379,14 @@ const CASES = [
       const mkParas = (ci) => {
         const paras = [];
         for (let pi = 0; pi < 12; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        // #t202h-fix 新夹具(仅第 0 章,追加在旧 12 段之后;旧 12 段的段号/offset/文本零变化):
+        // P12:窄拉丁 i + 字内空格 + 全角空格 U+3000(单行不换行;fontSize 22 探针实测宽 i≈6.05/空格≈4.93/U+3000≈22);
+        // P13:34 个 CJK + 空格 + 40 个 CJK —— fontSize 22 下 34×22+4.93=752.93 ≤ 760 且再加一字 774.9 > 760,
+        //      offset 34 的空格恰为第 1 行行尾簇(右缘=contentWidth 760,chromium/webkit 双引擎探针实测一致)。
+        if (ci === 0) {
+          paras.push('Latin i aix i ix, full width\u3000CJK test.');
+          paras.push('乙'.repeat(34) + ' ' + '丙'.repeat(40));
+        }
         return paras;
       };
       const P = [mkParas(0), mkParas(1)];
@@ -3729,6 +3740,216 @@ const CASES = [
       assert(st.selection === null, `9px 竖拖不应产生选区(实际 ${JSON.stringify(st.selection)})`);
       assert(st.tapActionCount === drag9Tap0, `9px 竖拖不应触发 tap(计数应仍 ${drag9Tap0},实际 ${st.tapActionCount})`);
       t.log('9px 竖拖滚动 + 长按定时器不打断 OK');
+
+      // #t202h-fix: 清除选区并等重绘落定。无选区时 clearSelection 是 no-op、不产帧(等帧必超时),
+      // 只在确有选区要清时才等;有选区时 clearSelection 无条件 requestFrame,等帧安全。
+      const clearSelSettled = async () => {
+        const cur = await readerState(t);
+        if (cur.selection === null) return;
+        await t.page.evaluate(() => window.__READER__.clearSelection());
+        await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, cur.frameCount, { timeout: 5000 });
+      };
+
+      // 14) #t202h-fix 单簇 CJK end/start 手柄中心拖动(fontSize 22,FAIL J/K 红转绿):
+      //     单簇 [8,9) 簇宽 22px < 44px 命中盒半宽 → end 手柄视觉中心落在 start 盒内(探针:两盒中心距 22px)。
+      //     旧实现 hitHandle 固定先判 start → 中心拖动被 start 盒吞掉,updateHandleFocus('start') 拒绝向后拖 → 拖动无效;
+      //     新实现 resolveHandleHit 按距视觉圆心最近归属 → end。先拖 end 中心到 offset 10 → 终点更新、起点不变;
+      //     再拖 start 中心到 offset 6 → 起点更新、终点不变。scrollTop/tap 全程不变,手柄几何随新选区重算。
+      const s14TopFrame = (await readerState(t)).frameCount;
+      await t.page.evaluate(() => window.__READER__.scrollToStart());
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s14TopFrame, { timeout: 5000 });
+      await clearSelSettled();
+      await t.page.waitForTimeout(80);
+      const s14Pt = await selPoint({ chapterIndex: 0, paragraphIndex: 0, offset: 8 });
+      assert(s14Pt && s14Pt.w > 0 && s14Pt.h > 0, `步骤14 长按目标应可定位(实际 ${JSON.stringify(s14Pt)})`);
+      const s14Before = await readerState(t);
+      const s14Tap0 = s14Before.tapActionCount;
+      const s14C = rectCenterClient(s14Pt);
+      await touchAt('pointerdown', s14C.x, s14C.y);
+      await t.page.waitForTimeout(700); // ≥500ms 长按触发:单簇 [8,9)
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s14Before.frameCount, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.selection && st.selection.text === P[0][0].slice(8, 9), `步骤14 长按应选中单簇(实际 ${JSON.stringify(st.selection && st.selection.text)})`);
+      // 拖 END 手柄视觉中心 → offset 10:选区 [8,9) → [8,10),起点不变。
+      const s14h1 = await getHandles();
+      assert(s14h1 && s14h1.end, `步骤14 拖前应取到 end 手柄(实际 ${JSON.stringify(s14h1)})`);
+      const s14EndC = rectCenterClient(s14h1.end);
+      const s14Tgt10 = await selPoint({ chapterIndex: 0, paragraphIndex: 0, offset: 10 });
+      assert(s14Tgt10 && s14Tgt10.w > 0, `步骤14 end 拖动目标应可定位(实际 ${JSON.stringify(s14Tgt10)})`);
+      const s14Tgt10C = rectCenterClient(s14Tgt10);
+      const s14Drag1 = (await readerState(t)).frameCount;
+      await touchAt('pointerdown', s14EndC.x, s14EndC.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointermove', s14Tgt10C.x, s14Tgt10C.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointerup', s14Tgt10C.x, s14Tgt10C.y);
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s14Drag1, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.selection && st.selection.text === P[0][0].slice(8, 10), `步骤14 单簇 CJK end 手柄中心拖动应更新终点到 [8,10)(实际 ${JSON.stringify(st.selection && st.selection.text)})`);
+      assert(st.selection.ranges.length === 1 && st.selection.ranges[0].start === 8 && st.selection.ranges[0].end === 10, `步骤14 ranges 应精确 [8,10)(实际 ${JSON.stringify(st.selection.ranges)})`);
+      assert(JSON.stringify(st.selection.start) === JSON.stringify({ chapterIndex: 0, paragraphIndex: 0, offset: 8 }), `步骤14 end 拖动起点应不变(实际 ${JSON.stringify(st.selection.start)})`);
+      assert(Math.abs(st.scrollTop - s14Before.scrollTop) <= 0.5, `步骤14 end 手柄拖动不应滚动(${s14Before.scrollTop} → ${st.scrollTop})`);
+      assert(st.tapActionCount === s14Tap0, `步骤14 end 手柄拖动不应触发 tap(计数应仍 ${s14Tap0},实际 ${st.tapActionCount})`);
+      const s14h2 = await getHandles();
+      assert(s14h2 && s14h2.end && JSON.stringify(s14h2.end) !== JSON.stringify(s14h1.end), `步骤14 end 手柄几何应随新选区重算(实际 ${JSON.stringify(s14h2 && s14h2.end)})`);
+      // 拖 START 手柄视觉中心 → offset 6:选区 [8,10) → [6,10),终点不变。
+      const s14h3 = await getHandles();
+      assert(s14h3 && s14h3.start, `步骤14 二次拖前应取到 start 手柄(实际 ${JSON.stringify(s14h3)})`);
+      const s14StartC = rectCenterClient(s14h3.start);
+      const s14Tgt6 = await selPoint({ chapterIndex: 0, paragraphIndex: 0, offset: 6 });
+      assert(s14Tgt6 && s14Tgt6.w > 0, `步骤14 start 拖动目标应可定位(实际 ${JSON.stringify(s14Tgt6)})`);
+      const s14Tgt6C = rectCenterClient(s14Tgt6);
+      const s14Drag2 = (await readerState(t)).frameCount;
+      await touchAt('pointerdown', s14StartC.x, s14StartC.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointermove', s14Tgt6C.x, s14Tgt6C.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointerup', s14Tgt6C.x, s14Tgt6C.y);
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s14Drag2, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.selection && st.selection.text === P[0][0].slice(6, 10), `步骤14 start 手柄中心拖动应更新起点到 [6,10)(实际 ${JSON.stringify(st.selection && st.selection.text)})`);
+      assert(JSON.stringify(st.selection.end) === JSON.stringify({ chapterIndex: 0, paragraphIndex: 0, offset: 10 }), `步骤14 start 拖动终点应不变(实际 ${JSON.stringify(st.selection.end)})`);
+      assert(Math.abs(st.scrollTop - s14Before.scrollTop) <= 0.5, `步骤14 start 手柄拖动不应滚动(${s14Before.scrollTop} → ${st.scrollTop})`);
+      assert(st.tapActionCount === s14Tap0, `步骤14 start 手柄拖动不应触发 tap(计数应仍 ${s14Tap0},实际 ${st.tapActionCount})`);
+      t.log('单簇 CJK end/start 手柄中心拖动(fontSize 22)OK');
+
+      // 15) #t202h-fix 窄拉丁 i 单簇 end 手柄中心拖动(FAIL J 红转绿):
+      //     P12 offset 6 的 i 簇宽仅 6.05px ≪ 44px 命中盒 → end 手柄中心深埋 start 盒内(旧实现必判 start → 拖动无效)。
+      //     长按单簇 "i" → 拖 end 手柄视觉中心到 offset 8 → 选区 [6,8),起点不变。
+      const s15AnchorFrame = (await readerState(t)).frameCount;
+      await t.page.evaluate(() => window.__READER__.scrollToAnchor({ chapterIndex: 0, paragraphIndex: 12, offset: 0 }));
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s15AnchorFrame, { timeout: 5000 });
+      await t.page.waitForTimeout(80);
+      await clearSelSettled();
+      await t.page.waitForTimeout(80);
+      const s15Pt = await selPoint({ chapterIndex: 0, paragraphIndex: 12, offset: 6 });
+      assert(s15Pt && s15Pt.w > 0 && s15Pt.h > 0, `步骤15 i 长按目标应可定位(实际 ${JSON.stringify(s15Pt)})`);
+      assert(s15Pt.w < 44, `步骤15 i 簇应为窄簇(<44px 才会被 start 盒吞,实际宽 ${s15Pt.w})`);
+      const s15Before = await readerState(t);
+      const s15Tap0 = s15Before.tapActionCount;
+      const s15C = rectCenterClient(s15Pt);
+      await touchAt('pointerdown', s15C.x, s15C.y);
+      await t.page.waitForTimeout(700);
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s15Before.frameCount, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.selection && st.selection.text === P[0][12].slice(6, 7), `步骤15 长按应选中窄拉丁 i 单簇(实际 ${JSON.stringify(st.selection && st.selection.text)})`);
+      const s15h1 = await getHandles();
+      assert(s15h1 && s15h1.end, `步骤15 拖前应取到 end 手柄(实际 ${JSON.stringify(s15h1)})`);
+      const s15EndC = rectCenterClient(s15h1.end);
+      const s15Tgt8 = await selPoint({ chapterIndex: 0, paragraphIndex: 12, offset: 8 });
+      assert(s15Tgt8 && s15Tgt8.w > 0, `步骤15 end 拖动目标应可定位(实际 ${JSON.stringify(s15Tgt8)})`);
+      const s15Tgt8C = rectCenterClient(s15Tgt8);
+      const s15Drag = (await readerState(t)).frameCount;
+      await touchAt('pointerdown', s15EndC.x, s15EndC.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointermove', s15Tgt8C.x, s15Tgt8C.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointerup', s15Tgt8C.x, s15Tgt8C.y);
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s15Drag, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.selection && st.selection.text === P[0][12].slice(6, 8), `步骤15 窄拉丁 i end 手柄中心拖动应更新终点到 [6,8)(实际 ${JSON.stringify(st.selection && st.selection.text)})`);
+      assert(st.selection.ranges.length === 1 && st.selection.ranges[0].start === 6 && st.selection.ranges[0].end === 8, `步骤15 ranges 应精确 [6,8)(实际 ${JSON.stringify(st.selection.ranges)})`);
+      assert(JSON.stringify(st.selection.start) === JSON.stringify({ chapterIndex: 0, paragraphIndex: 12, offset: 6 }), `步骤15 end 拖动起点应不变(实际 ${JSON.stringify(st.selection.start)})`);
+      assert(Math.abs(st.scrollTop - s15Before.scrollTop) <= 0.5, `步骤15 end 手柄拖动不应滚动(${s15Before.scrollTop} → ${st.scrollTop})`);
+      assert(st.tapActionCount === s15Tap0, `步骤15 end 手柄拖动不应触发 tap(计数应仍 ${s15Tap0},实际 ${st.tapActionCount})`);
+      t.log('窄拉丁 i end 手柄中心拖动 OK');
+
+      // 16) #t202h-fix 空格长按不选中(FAIL I 红转绿):字内空格(P12 off5)、全角空格 U+3000(P12 off28)、
+      //     行尾空格(P13 off34,fontSize 22 下恰为第 1 行行尾簇,右缘=contentWidth)。
+      //     长按任一空格:hitTextCluster 的 isVisibleCluster 拦截 → 不产生新选区、旧选区保留、tap 不增、scrollTop 不变。
+      const s16SelFrame = (await readerState(t)).frameCount;
+      await t.page.evaluate(() => window.__READER__.setSelection(
+        { chapterIndex: 0, paragraphIndex: 0, offset: 8 },
+        { chapterIndex: 0, paragraphIndex: 0, offset: 12 },
+      ));
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s16SelFrame, { timeout: 5000 });
+      const s16AnchorFrame = (await readerState(t)).frameCount;
+      await t.page.evaluate(() => window.__READER__.scrollToAnchor({ chapterIndex: 0, paragraphIndex: 12, offset: 0 }));
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s16AnchorFrame, { timeout: 5000 });
+      await t.page.waitForTimeout(80);
+      const s16Before = await readerState(t);
+      assert(s16Before.selection !== null, `步骤16 空格长按前应有旧选区(实际 ${JSON.stringify(s16Before.selection)})`);
+      const s16Tap0 = s16Before.tapActionCount;
+      for (const [s16Label, s16Para, s16Off] of [['字内空格', 12, 5], ['全角空格 U+3000', 12, 28], ['行尾空格', 13, 34]]) {
+        const s16Pt = await selPoint({ chapterIndex: 0, paragraphIndex: s16Para, offset: s16Off });
+        assert(s16Pt && s16Pt.w > 0 && s16Pt.h > 0, `步骤16 ${s16Label}应可定位(实际 ${JSON.stringify(s16Pt)})`);
+        const s16C = rectCenterClient(s16Pt);
+        assert(s16C.y >= box.y && s16C.y <= box.y + box.h, `步骤16 ${s16Label}应在视口内(实际 y=${s16C.y})`);
+        await touchAt('pointerdown', s16C.x, s16C.y);
+        await t.page.waitForTimeout(700); // 长按触发:空格簇不可命中 → 手势被消费,不产生新选区
+        await touchAt('pointerup', s16C.x, s16C.y);
+        await t.page.waitForTimeout(120);
+        st = await readerState(t);
+        assert(JSON.stringify(st.selection) === JSON.stringify(s16Before.selection), `步骤16 ${s16Label}长按不应改变旧选区(前 ${JSON.stringify(s16Before.selection)} 后 ${JSON.stringify(st.selection)})`);
+        assert(st.tapActionCount === s16Tap0, `步骤16 ${s16Label}长按不应触发 tap(计数应仍 ${s16Tap0},实际 ${st.tapActionCount})`);
+        assert(Math.abs(st.scrollTop - s16Before.scrollTop) <= 0.5, `步骤16 ${s16Label}长按不应滚动(${s16Before.scrollTop} → ${st.scrollTop})`);
+      }
+      t.log('空格长按(字内/全角/行尾)不选中 OK');
+
+      // 17) #t202h-fix fontSize 17 单簇 CJK end 手柄中心拖动(FAIL K17/K20 真红转绿):
+      //     17px 簇宽 < 44px 命中盒半宽 → end 手柄视觉中心严格落在 start 盒内,旧实现必判 start(拖动无效);
+      //     新实现按距视觉圆心最近 → end。先经 setSettings({fontSize:17}) 重排,再滚顶清选区,重复步骤14 的双向拖动。
+      // 基准帧必须在 setSettings 之前取:smoke setSettings 是 async 且内部 await flush(),
+      // evaluate 返回时重排帧已被计入,取晚了等帧必超时(同步骤9注释的陷阱)。
+      const s17FontFrame = (await readerState(t)).frameCount;
+      await t.page.evaluate(() => window.__READER__.setSettings({ fontSize: 17 }));
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s17FontFrame, { timeout: 8000 });
+      const s17TopFrame = (await readerState(t)).frameCount;
+      await t.page.evaluate(() => window.__READER__.scrollToStart());
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s17TopFrame, { timeout: 5000 });
+      await clearSelSettled();
+      await t.page.waitForTimeout(80);
+      const s17Pt = await selPoint({ chapterIndex: 0, paragraphIndex: 0, offset: 8 });
+      assert(s17Pt && s17Pt.w > 0 && s17Pt.h > 0, `步骤17 长按目标应可定位(实际 ${JSON.stringify(s17Pt)})`);
+      assert(s17Pt.w < 44, `步骤17 fontSize17 簇应为窄簇(<44px,实际宽 ${s17Pt.w})`);
+      const s17Before = await readerState(t);
+      const s17Tap0 = s17Before.tapActionCount;
+      const s17C = rectCenterClient(s17Pt);
+      await touchAt('pointerdown', s17C.x, s17C.y);
+      await t.page.waitForTimeout(700);
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s17Before.frameCount, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.selection && st.selection.text === P[0][0].slice(8, 9), `步骤17 长按应选中单簇(实际 ${JSON.stringify(st.selection && st.selection.text)})`);
+      // 拖 END 手柄视觉中心(严格在 start 盒内)→ offset 10:[8,9) → [8,10)。
+      const s17h1 = await getHandles();
+      assert(s17h1 && s17h1.end, `步骤17 拖前应取到 end 手柄(实际 ${JSON.stringify(s17h1)})`);
+      const s17EndC = rectCenterClient(s17h1.end);
+      const s17Tgt10 = await selPoint({ chapterIndex: 0, paragraphIndex: 0, offset: 10 });
+      assert(s17Tgt10 && s17Tgt10.w > 0, `步骤17 end 拖动目标应可定位(实际 ${JSON.stringify(s17Tgt10)})`);
+      const s17Tgt10C = rectCenterClient(s17Tgt10);
+      const s17Drag1 = (await readerState(t)).frameCount;
+      await touchAt('pointerdown', s17EndC.x, s17EndC.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointermove', s17Tgt10C.x, s17Tgt10C.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointerup', s17Tgt10C.x, s17Tgt10C.y);
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s17Drag1, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.selection && st.selection.text === P[0][0].slice(8, 10), `步骤17 fontSize17 end 手柄中心拖动应更新终点到 [8,10)(实际 ${JSON.stringify(st.selection && st.selection.text)})`);
+      assert(st.selection.ranges.length === 1 && st.selection.ranges[0].start === 8 && st.selection.ranges[0].end === 10, `步骤17 ranges 应精确 [8,10)(实际 ${JSON.stringify(st.selection.ranges)})`);
+      assert(JSON.stringify(st.selection.start) === JSON.stringify({ chapterIndex: 0, paragraphIndex: 0, offset: 8 }), `步骤17 end 拖动起点应不变(实际 ${JSON.stringify(st.selection.start)})`);
+      assert(Math.abs(st.scrollTop - s17Before.scrollTop) <= 0.5, `步骤17 end 手柄拖动不应滚动(${s17Before.scrollTop} → ${st.scrollTop})`);
+      assert(st.tapActionCount === s17Tap0, `步骤17 end 手柄拖动不应触发 tap(计数应仍 ${s17Tap0},实际 ${st.tapActionCount})`);
+      // 拖 START 手柄视觉中心 → offset 6:[8,10) → [6,10)。
+      const s17h3 = await getHandles();
+      assert(s17h3 && s17h3.start, `步骤17 二次拖前应取到 start 手柄(实际 ${JSON.stringify(s17h3)})`);
+      const s17StartC = rectCenterClient(s17h3.start);
+      const s17Tgt6 = await selPoint({ chapterIndex: 0, paragraphIndex: 0, offset: 6 });
+      assert(s17Tgt6 && s17Tgt6.w > 0, `步骤17 start 拖动目标应可定位(实际 ${JSON.stringify(s17Tgt6)})`);
+      const s17Tgt6C = rectCenterClient(s17Tgt6);
+      const s17Drag2 = (await readerState(t)).frameCount;
+      await touchAt('pointerdown', s17StartC.x, s17StartC.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointermove', s17Tgt6C.x, s17Tgt6C.y);
+      await t.page.waitForTimeout(60);
+      await touchAt('pointerup', s17Tgt6C.x, s17Tgt6C.y);
+      await t.page.waitForFunction((f) => window.__READER__.state().frameCount > f, s17Drag2, { timeout: 5000 });
+      st = await readerState(t);
+      assert(st.selection && st.selection.text === P[0][0].slice(6, 10), `步骤17 start 手柄中心拖动应更新起点到 [6,10)(实际 ${JSON.stringify(st.selection && st.selection.text)})`);
+      assert(JSON.stringify(st.selection.end) === JSON.stringify({ chapterIndex: 0, paragraphIndex: 0, offset: 10 }), `步骤17 start 拖动终点应不变(实际 ${JSON.stringify(st.selection.end)})`);
+      assert(Math.abs(st.scrollTop - s17Before.scrollTop) <= 0.5, `步骤17 start 手柄拖动不应滚动(${s17Before.scrollTop} → ${st.scrollTop})`);
+      assert(st.tapActionCount === s17Tap0, `步骤17 start 手柄拖动不应触发 tap(计数应仍 ${s17Tap0},实际 ${st.tapActionCount})`);
+      t.log('单簇 CJK end/start 手柄中心拖动(fontSize 17)OK');
 
       t.log('触屏选区与手柄验收通过:轻点/长按单簇/长按拖动扩展/双手柄拖动/非法 setSelection/轻点清除/像素/滚动 全部符合预期');
     },

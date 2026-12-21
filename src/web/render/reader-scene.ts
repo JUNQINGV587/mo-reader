@@ -131,6 +131,58 @@ export function selectionHandlesFromRects(
 }
 
 /**
+ * #t202h-fix 零宽/不可见格式字符集:软连字符、双向/方向控制字符、词连接符、BOM 等。
+ * 这些字符不产生可见字形,纯由它们组成的 cluster 不得被长按选中。
+ */
+const INVISIBLE_FORMAT_RE = /[\u00AD\u200B-\u200F\u2060-\u2064\u206A-\u206F\uFEFF]/
+
+/**
+ * #t202h-fix 不可见字形簇可见性判定(纯函数):cluster 至少含一个可见字形才可命中。
+ * 纯空白(\s:空格/全角空格/制表/换行等)与零宽格式字符(U+00AD、U+200B–U+200F、
+ * U+2060–U+2064、U+206A–U+206F、U+FEFF)组成的 cluster → false(不可命中;
+ * review-202h-online FAIL I:长按空格会选中 " ")。含可见字符的 cluster(CJK/拉丁/
+ * 数字/标点/emoji,含 ZWJ 组合 emoji——ZWJ 本身不可见但簇内有可见基字符)→ true。
+ * 逐字符判定(for...of,含代理对),不用 trim——避免对混合簇误判。
+ */
+export function isVisibleCluster(text: string): boolean {
+  if (typeof text !== 'string' || text.length === 0) return false
+  for (const ch of text) {
+    if (/\s/.test(ch)) continue
+    if (INVISIBLE_FORMAT_RE.test(ch)) continue
+    return true
+  }
+  return false
+}
+
+/**
+ * #t202h-fix 手柄命中归属(纯函数):pointer 落点在两手柄 44×44 命中盒重叠区时,
+ * 按 pointer 到各手柄视觉圆心(命中矩形中心)的距离最近者归属——旧实现固定先判
+ * start,窄选区(单簇 CJK fontSize 17/20/22、窄拉丁 i)下 end 手柄中心被 start 盒
+ * 吞掉(review-202h-online FAIL I/J/K17/K20)。距离差 <0.5px(含精确浮点相等)时
+ * 确定性优先 end,保证窄选区右侧中心与 start 中心均可拖动。盒外 → null。
+ */
+export function resolveHandleHit(
+  handles: { start: SelectionRectProbe; end: SelectionRectProbe } | null,
+  x: number,
+  y: number,
+): 'start' | 'end' | null {
+  if (!handles) return null
+  const inside = (b: SelectionRectProbe): boolean =>
+    x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
+  const inStart = inside(handles.start)
+  const inEnd = inside(handles.end)
+  if (inStart && !inEnd) return 'start'
+  if (!inStart && !inEnd) return null
+  // 重叠区:距视觉圆心(命中矩形中心)最近者胜;差 <0.5px 确定性优先 end。
+  const distToCenter = (b: SelectionRectProbe): number =>
+    Math.hypot(x - (b.x + b.w / 2), y - (b.y + b.h / 2))
+  const ds = distToCenter(handles.start)
+  const de = distToCenter(handles.end)
+  if (Math.abs(ds - de) < 0.5) return 'end'
+  return ds < de ? 'start' : 'end'
+}
+
+/**
  * #201b5 版心宽(纯函数):视口宽减去左右页边距,钳到 120..760。
  * 默认边距(24/24)下与旧固定 48 总边距完全一致(零回归);单测直接调用。
  */
@@ -683,10 +735,11 @@ export class ReaderScene implements RenderScene {
     /** #202a 选区手势:最近一次映射成功的 focus(null = 从未映射成功,保持旧选区)。 */
     selFocus: ReaderTextPoint | null
     /**
-     * #t202h 触屏/笔长按候选:{ t = 按下时刻(performance.now), fired = 是否已触发 }。
+     * #t202h 触屏/笔长按候选:{ t = 按下时刻(performance.now), fired = 是否已触发,
+     * pointerType = 'touch'/'pen'(运行时经 resolveLongPressSelection 同源复核,#t202h-fix) }。
      * 仅 touch/pen 且未命中手柄时建立;鼠标/手柄拖动/第二指为 null。null = 非长按候选。
      */
-    touchSel: { t: number; fired: boolean } | null
+    touchSel: { t: number; fired: boolean; pointerType: 'touch' | 'pen' } | null
     /** #t202h 手柄拖动:'start'/'end' = 正在拖动该端手柄(不滚动/不惯性/不长按候选/不 tap);null = 非手柄拖动。 */
     handle: 'start' | 'end' | null
     /** #t202h 长按单簇 focus:触屏拖回锚点时恢复用(鼠标路径恒 null,旧语义零影响)。 */
@@ -1050,7 +1103,7 @@ export class ReaderScene implements RenderScene {
     // 鼠标保持既有拖选语义;手柄拖动/第二指不进候选。
     const touchSel =
       (ev.pointerType === 'touch' || ev.pointerType === 'pen') && handle === null
-        ? { t: performance.now(), fired: false }
+        ? { t: performance.now(), fired: false, pointerType: ev.pointerType }
         : null
     const selAnchor = ev.pointerType === 'mouse' && handle === null ? this.hitTextPoint(ev.x, ev.y) : null
     this.inertia = null
@@ -1072,11 +1125,19 @@ export class ReaderScene implements RenderScene {
     // #t202h 长按定时器:500ms 触发;移动超容差/抬起/卸载都会清除,不留悬挂状态。
     if (touchSel) {
       const st = this.pointerState
-      this.longPressTimer = setTimeout(() => {
-        this.longPressTimer = null
+      const timer = setTimeout(() => {
+        // #t202h-fix:仅当仍是当前定时器时才置空引用(防旧回调清掉新建立的定时器);
+        // 指针身份守卫保留。
+        if (this.longPressTimer === timer) this.longPressTimer = null
         if (this.pointerState !== st) return // 指针已换:不触发
+        // #t202h-fix:运行时复用 resolveLongPressSelection(与单测同源)复核时长/位移;
+        // 位移 ≥10px 已被 move 事件取消并清定时器,此处以 0 为下限复核。
+        const ts = st.touchSel
+        if (!ts) return
+        if (resolveLongPressSelection(ts.pointerType, performance.now() - ts.t, 0) !== 'longpress') return
         this.fireLongPressSelection()
       }, LONG_PRESS_MS)
+      this.longPressTimer = timer
     }
   }
 
@@ -1529,6 +1590,9 @@ export class ReaderScene implements RenderScene {
     if (this.autoScrollCtl.status !== 'idle') this.autoScrollCtl.stop()
     this.inertia = null
     this.pointerState = null
+    // #t202h-fix:切章清理未触发的长按定时器(定时器身份守卫下,旧回调既不会清掉
+    // 新定时器,也不会在新会话上触发)。
+    this.clearLongPressTimer()
     this.pendingClampRestore = null
     this.loadIntent = null
     this.scrollTop = 0
@@ -2383,17 +2447,13 @@ export class ReaderScene implements RenderScene {
   }
 
   /**
-   * #t202h 手柄命中判定:pointer 落点在某手柄 44×44 命中盒内 → 'start'/'end'(start 先判),
+   * #t202h 手柄命中判定:pointer 落点在某手柄 44×44 命中盒内 → 'start'/'end',
    * 否则 null(无选区/盒外)。命中优先于正文拖选/滚动/轻点。
+   * #t202h-fix:重叠区归属交 resolveHandleHit(距视觉圆心最近者胜,差 <0.5px
+   * 确定性优先 end),修复旧「start 先判」导致窄选区 end 手柄中心被吞的问题。
    */
   private hitHandle(x: number, y: number): 'start' | 'end' | null {
-    const handles = this.selectionHandles()
-    if (!handles) return null
-    const inside = (b: ReaderSelectionRect): boolean =>
-      x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
-    if (inside(handles.start)) return 'start'
-    if (inside(handles.end)) return 'end'
-    return null
+    return resolveHandleHit(this.selectionHandles(), x, y)
   }
 
   /**
@@ -2450,6 +2510,8 @@ export class ReaderScene implements RenderScene {
       if (localY < line.top || localY >= line.top + line.height) return null
       const cluster = line.clusters[hit.clusterIndex]
       if (!cluster || cluster.length <= 0) return null
+      // #t202h-fix:纯空白/零宽格式字符组成的簇一律不可命中(长按空格不得选中 " ")。
+      if (!isVisibleCluster(cluster.text)) return null
       // 窗口文本偏移 → 绝对段号 + 段内偏移;边界偏移(offset==p.end)归前一段末尾。
       let best: { abs: number; text: string; offset: number } | null = null
       for (const p of cs.layout.paragraphs) {
