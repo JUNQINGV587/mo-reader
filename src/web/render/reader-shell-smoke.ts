@@ -61,6 +61,10 @@ export interface ShellOpenOptions {
     chapterUrl?: string
     page?: number
   }
+  /** #t203a E2E:注入搜索桥(假存储 + 调用记录 + 失败/延迟/分页/响应形态注入);不注入时壳层保持旧 onSearch 行为。 */
+  searchBridge?: {
+    bookId?: string
+  }
 }
 
 /** 壳层回调事件日志(供 E2E 断言按钮/条目动作确实转发)。 */
@@ -578,6 +582,172 @@ function setTestSelection(sv: ReaderSelectionView | null): void {
   shell?.setTestSelection(sv)
 }
 
+// ---- #t203a 搜索假存储:镜像 src/server/service.ts 的 searchInBook 契约(章表切片分页)。----
+// 存储形态:模块级内存 store(搜索无需跨页持久;每个 E2E 用例 seedSearch 预置,clearSearch 收尾)。
+// 调用记录 searchCallLog:按调用顺序记每次 searchInBook 的实参(bookId/key/fromIndex/maxChapters),成功失败都记。
+/** 一章假数据:hits 为该章命中段(空数组=该章无命中;count 为各命中 count 之和,0 不进 results);fail=搜索该章时失败。 */
+export interface FakeSearchChapter {
+  index: number
+  title: string
+  hits?: Array<{ count: number; snippet: string; pageHint?: number }>
+  fail?: boolean
+}
+/** 搜索假存储:bookId 定书,chapters 为全书章表(searchInBook 按 fromIndex/maxChapters 切片)。 */
+export interface FakeSearchStore {
+  bookId: string
+  chapters: FakeSearchChapter[]
+}
+/** 一次假搜索调用的记录(params 为调用瞬间的实参原样;壳层固定传 bookId/key/fromIndex/maxChapters)。 */
+export interface FakeSearchCall {
+  method: string
+  params: Record<string, unknown>
+  ok: boolean
+}
+const searchCallLog: FakeSearchCall[] = []
+let searchStoreData: FakeSearchStore | null = null
+/** #t203a 注入:下一次 searchInBook 延迟 ms(基础 16ms 之上叠加;只作用一次,命中即清除)。 */
+let searchDelayNextMs: number | null = null
+/** #t203a 注入:下一次 searchInBook 失败一次(reject;只作用一次,命中即清除)。 */
+let searchFailNext = false
+/** #t203a 注入:分页大小覆盖;null=按请求 maxChapters(真实契约),number=强制切片宽(分页测试用)。 */
+let searchPageSize: number | null = null
+/** #t203a 注入:响应形态;normal=按契约分页,empty=空结果+done,errors-only=切片内章节全进 errors,
+ *  malformed=非对象响应(壳层应提示「响应格式异常」),bad-fields=对象但字段全非法(壳层应安全缺省)。粘滞至改变。 */
+let searchResponseMode: 'normal' | 'empty' | 'errors-only' | 'malformed' | 'bad-fields' = 'normal'
+
+/**
+ * searchInBook 假:参数校验与 service 同口径(bookId/key 必填,fromIndex 缺省 0,maxChapters 1..200 缺省 200),
+ * 按 fromIndex/maxChapters 切章表,返回 {results,nextIndex,done,errors};无命中章不进 results,失败章进 errors。
+ */
+function fakeSearchSearchInBook(params: Record<string, unknown>): unknown {
+  const bookId = typeof params.bookId === 'string' ? params.bookId : ''
+  const key = typeof params.key === 'string' ? params.key : ''
+  if (!bookId) throw new Error('缺少 bookId')
+  if (!key) throw new Error('缺少 key')
+  const rawFrom = params.fromIndex
+  const fromIndex = typeof rawFrom === 'number' && Number.isFinite(rawFrom) ? Math.max(0, Math.trunc(rawFrom)) : 0
+  const rawMax = params.maxChapters
+  const maxChapters = typeof rawMax === 'number' && Number.isFinite(rawMax) ? Math.min(200, Math.max(1, Math.trunc(rawMax))) : 200
+  const store = searchStoreData
+  if (store === null || store.bookId !== bookId) throw new Error(`书籍不存在: ${bookId}`)
+  const chapters = store.chapters
+  const size = searchPageSize === null ? maxChapters : Math.min(maxChapters, Math.max(1, searchPageSize))
+  const slice = chapters.slice(fromIndex, fromIndex + size)
+  // 形态注入在切片之后、命中统计之前:malformed/bad-fields 不依赖章内容。
+  if (searchResponseMode === 'malformed') return 'not-an-object'
+  if (searchResponseMode === 'bad-fields') {
+    return { results: [null, 'x', 42, { chapterTitle: 5 }], errors: 'nope', nextIndex: -3, done: 'yes' }
+  }
+  const results: Array<Record<string, unknown>> = []
+  const errors: Array<Record<string, unknown>> = []
+  for (const ch of slice) {
+    if (searchResponseMode === 'empty') continue // empty 形态:纯空结果(无 results、无 errors);done/nextIndex 仍由章表切片决定。
+    if (searchResponseMode === 'errors-only' || ch.fail === true) {
+      errors.push({ chapterIndex: ch.index, chapterTitle: ch.title, message: '章节内容加载失败(E2E 注入)' })
+      continue
+    }
+    const hits = Array.isArray(ch.hits) ? ch.hits : []
+    const count = hits.reduce((s, h) => s + (Number.isFinite(h.count) ? h.count : 0), 0)
+    if (count > 0) {
+      const first = hits[0]
+      const rec: Record<string, unknown> = {
+        chapterIndex: ch.index,
+        chapterTitle: ch.title,
+        count,
+        snippet: first && typeof first.snippet === 'string' ? first.snippet : '',
+      }
+      if (first && Number.isFinite(first.pageHint)) rec.pageHint = first.pageHint
+      results.push(rec)
+    }
+  }
+  const nextIndex = Math.min(chapters.length, fromIndex + slice.length)
+  return { results, nextIndex, done: nextIndex >= chapters.length, errors }
+}
+
+function fakeSearchDispatch(method: string, params: Record<string, unknown>): unknown {
+  if (method === 'searchInBook') return fakeSearchSearchInBook(params)
+  throw new Error(`未知搜索方法: ${method}`)
+}
+
+function fakeSearchCall<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    // 与假书签/笔记存储同款:延迟叠加、失败优先;调用记录成功失败都记。
+    let delayMs = 16
+    if (searchDelayNextMs !== null) {
+      delayMs += Math.max(0, searchDelayNextMs)
+      searchDelayNextMs = null
+    }
+    setTimeout(() => {
+      if (searchFailNext) {
+        searchFailNext = false
+        searchCallLog.push({ method, params: { ...params }, ok: false })
+        reject(new Error('搜索服务暂不可用(E2E 注入)'))
+        return
+      }
+      try {
+        const res = fakeSearchDispatch(method, params)
+        searchCallLog.push({ method, params: { ...params }, ok: true })
+        resolve(res as T)
+      } catch (err) {
+        searchCallLog.push({ method, params: { ...params }, ok: false })
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+    }, delayMs)
+  })
+}
+
+/** #t203a 返回搜索调用记录副本(调用顺序;params 为各次调用瞬间的实参)。 */
+function searchCalls(): FakeSearchCall[] {
+  return searchCallLog.map((c) => ({ ...c, params: { ...c.params } }))
+}
+
+/** #t203a 测试缝:预置搜索假存储(E2E 摆章表/命中/失败章用);字段非法时安全缺省。 */
+function seedSearch(store: FakeSearchStore): void {
+  searchStoreData = {
+    bookId: typeof store.bookId === 'string' ? store.bookId : '',
+    chapters: (Array.isArray(store.chapters) ? store.chapters : []).map((ch) => ({
+      index: Number.isFinite(ch.index) ? ch.index : 0,
+      title: typeof ch.title === 'string' ? ch.title : '',
+      hits: (Array.isArray(ch.hits) ? ch.hits : []).map((h) => ({
+        count: Number.isFinite(h.count) ? h.count : 0,
+        snippet: typeof h.snippet === 'string' ? h.snippet : '',
+        ...(Number.isFinite(h.pageHint) ? { pageHint: h.pageHint } : {}),
+      })),
+      fail: ch.fail === true,
+    })),
+  }
+}
+
+/** #t203a 测试缝:让下一次 searchInBook 延迟 ms(只一次;传 null 清除)。 */
+function setSearchDelayNext(ms: number | null): void {
+  searchDelayNextMs = ms === null ? null : Number.isFinite(ms) ? Number(ms) : 0
+}
+
+/** #t203a 测试缝:让下一次 searchInBook 失败一次(传 false 清除)。 */
+function setSearchFailNext(fail: boolean): void {
+  searchFailNext = fail === true
+}
+
+/** #t203a 测试缝:覆盖分页大小(传 null 回到按请求 maxChapters;分页测试用小页)。 */
+function setSearchPageSize(n: number | null): void {
+  searchPageSize = n === null ? null : Number.isFinite(n) ? Math.max(1, Math.trunc(n)) : null
+}
+
+/** #t203a 测试缝:注入响应形态(normal/empty/errors-only/malformed/bad-fields;粘滞至改变)。 */
+function setSearchResponseMode(mode: 'normal' | 'empty' | 'errors-only' | 'malformed' | 'bad-fields'): void {
+  searchResponseMode = mode
+}
+
+/** #t203a 测试缝:清空搜索假存储、调用记录与全部注入(用例收尾用,避免污染后续用例)。 */
+function clearSearch(): void {
+  searchStoreData = null
+  searchCallLog.length = 0
+  searchDelayNextMs = null
+  searchFailNext = false
+  searchPageSize = null
+  searchResponseMode = 'normal'
+}
+
 /** #t202d 测试缝:场景当前可见区的批注矩形(underline/note 分类 + 几何)。 */
 function annotationRects(): unknown {
   return shell ? shell.reader.annotationRects() : []
@@ -778,6 +948,9 @@ async function open(options: ShellOpenOptions): Promise<void> {
   // 失败/延迟注入不在 open 重置:构造期首次 listBookmarks 就要吃到 open 前注入的延迟/失败
   // (加载态/错误态断言用),由用例自行 setBookmarksFailNext(null)/setBookmarksDelayNext(null) 收尾。
   bookmarksCallLog.length = 0
+  // #t203a 搜索调用记录随 open 重置;失败/延迟/分页/形态注入同样不在 open 重置(搜索 RPC 只在
+  // 用户点搜索/继续时发生,不在构造期),由用例自行 clearSearch() 收尾。
+  searchCallLog.length = 0
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const loadDelayMs = Number.isFinite(options.loadDelayMs) ? (options.loadDelayMs as number) : 0
@@ -832,6 +1005,14 @@ async function open(options: ShellOpenOptions): Promise<void> {
       bookId: options.bookmarksBridge.bookId ?? 'e2e-book',
       chapterUrl: options.bookmarksBridge.chapterUrl,
       page: options.bookmarksBridge.page,
+    }
+  }
+  // #t203a 搜索桥注入点(假存储 + 调用记录 + nativeHost;默认不注入,旧用例保持旧 onSearch 行为)。
+  if (options.searchBridge) {
+    shellOptions.searchBridge = {
+      call: fakeSearchCall,
+      nativeHost: host,
+      bookId: options.searchBridge.bookId ?? 'e2e-book',
     }
   }
   if (options.settingsBridge) {
@@ -1038,6 +1219,13 @@ const api = {
   setBookmarksDelayNext,
   bookmarksStore,
   seedBookmarks,
+  searchCalls,
+  seedSearch,
+  setSearchDelayNext,
+  setSearchFailNext,
+  setSearchPageSize,
+  setSearchResponseMode,
+  clearSearch,
   setTestSelection,
   annotationRects,
   flush,

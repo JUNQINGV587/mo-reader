@@ -2773,6 +2773,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "reader-search-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 11028,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 10978,
+        "frameCount": 644,
+        "avgFrameMs": 17.02,
+        "p50FrameMs": 16,
+        "p95FrameMs": 22,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:57:16.174Z"

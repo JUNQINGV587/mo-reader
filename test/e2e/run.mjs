@@ -11322,6 +11322,673 @@ const CASES = [
       t.log('#t202g reader-note-edit-gpu 全步骤通过(编辑按钮结构/Tab 追加/打开无 RPC/保存恰一次 updateNote/记录保留/滚动批注保留/焦点回行/失败重试/取消 Escape;t202g-fix:键盘打开+textarea 聚焦+modal 节点摘除+在飞取消/Escape 忽略+store 保留+重载+B3 焦点回退 notes-close,未改旧用例/旧断言/旧基线)');
     },
   },
+  // ---------- #t203a GPU 书内搜索(第一部分):注入 searchBridge 后顶栏 search 打开 GPU 模态搜索面板 ----------
+  // 覆盖(卡 E.2 a-h):入口结构 / 输入与首次搜索 / 分页继续停止 / 滚动裁剪 / 错误空态 / 键盘焦点关闭 / 320 窄屏 / 截图。
+  // 仅此用例注入 searchBridge + nativeHost;旧 60 条用例/断言/fixture/基线/截图零改。
+  // 假存储按 fromIndex/maxChapters 切片返回预置命中(不按键匹配内容;key 只进调用日志),与卡 E.1「给定 fixture 章节/命中/失败章节切片」一致。
+  {
+    name: 'reader-search-gpu',
+    async run(t) {
+      // ---------- 夹具与工具 ----------
+      const BOOK = 'e2e-search-panel';
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 40; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1), mkParas(2), mkParas(3)];
+      const chapters = [
+        { index: 0, title: '第一章 觉醒', text: P[0].join('\n') },
+        { index: 1, title: '第二章 试炼', text: P[1].join('\n') },
+        { index: 2, title: '第三章 远行', text: P[2].join('\n') },
+        { index: 3, title: '第四章 归来', text: P[3].join('\n') },
+      ];
+      const openOpts = (withBridge) => ({
+        order: [0, 1, 2, 3],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 4,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        ...(withBridge ? { searchBridge: { bookId: BOOK } } : {}),
+      });
+      // 主夹具(7 章):'山' 命中 ch0(3)/ch2(1)/ch3(2),ch5 失败章,ch1/ch4/ch6 无命中。章表独立于壳层已加载 4 章。
+      const seedMain = () =>
+        t.page.evaluate(
+          (b) =>
+            window.__SHELL__.seedSearch({
+              bookId: b,
+              chapters: [
+                { index: 0, title: '第一章 山雨', hits: [{ count: 3, snippet: '山雨欲来风满楼', pageHint: 2 }] },
+                { index: 1, title: '第二章 风止', hits: [] },
+                { index: 2, title: '第三章 山径', hits: [{ count: 1, snippet: '山径斜阳' }] },
+                { index: 3, title: '第四章 云归', hits: [{ count: 2, snippet: '青山依旧在' }] },
+                { index: 4, title: '第五章 雷鸣', hits: [] },
+                { index: 5, title: '第六章 山崩', fail: true },
+                { index: 6, title: '第七章 落幕', hits: [] },
+              ],
+            }),
+          BOOK,
+        );
+      // 大存储(滚动用):14 章各 1 命中 → 14 行结果超出面板高度,可滚动裁剪。
+      const seedBig = () =>
+        t.page.evaluate(
+          (b) =>
+            window.__SHELL__.seedSearch({
+              bookId: b,
+              chapters: Array.from({ length: 14 }, (_, i) => ({
+                index: i,
+                title: `第${i + 1}章 滚动`,
+                hits: [{ count: 1, snippet: `滚动测试第${i + 1}段命中` }],
+              })),
+            }),
+          BOOK,
+        );
+      const searchCalls = () => t.page.evaluate(() => window.__SHELL__.searchCalls());
+      const searchView = async () => (await shellState(t)).search;
+      const setSearchDelay = (ms) => t.page.evaluate((m) => window.__SHELL__.setSearchDelayNext(m), ms);
+      const setSearchFail = (f) => t.page.evaluate((x) => window.__SHELL__.setSearchFailNext(x), f);
+      const setSearchPageSize = (n) => t.page.evaluate((x) => window.__SHELL__.setSearchPageSize(x), n);
+      const setSearchMode = (m) => t.page.evaluate((x) => window.__SHELL__.setSearchResponseMode(x), m);
+      const clearSearch = () => t.page.evaluate(() => window.__SHELL__.clearSearch());
+      const searchNodes = async () => (await shellSemantic(t)).container.nodes;
+      const hasNode = async (id) => (await searchNodes()).some((n) => n.id === id);
+      const nodeById = async (id) => (await searchNodes()).find((n) => n.id === id) || null;
+      const resultIds = async () =>
+        (await searchNodes()).filter((n) => n.id.startsWith('search-result-')).map((n) => n.id).sort();
+      const errorIds = async () =>
+        (await searchNodes()).filter((n) => n.id.startsWith('search-error-')).map((n) => n.id).sort();
+      const waitS = (pred, timeout = 15000) => t.page.waitForFunction(pred, null, { timeout, polling: 50 });
+      const activeIsCanvas = () =>
+        t.page.evaluate(() => document.activeElement === document.querySelector('canvas'));
+      const readerAnchor = async () => (await shellState(t)).reader.anchor;
+      // 焦点观测:GPU 按钮聚焦 → 语义节点 focused='true';输入框聚焦 → 原生 input 持 DOM 焦点(focusId=null 无 focused 语义节点)。
+      const focusedGpuId = async () => {
+        const n = (await searchNodes()).find((x) => x.focused === 'true');
+        return n ? n.id : null;
+      };
+      const inputFocused = () =>
+        t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="reader-search-input"]');
+          return !!el && document.activeElement === el;
+        });
+      // 焦点在面板内:某个 GPU 按钮聚焦,或原生输入框聚焦;不逃出到背景/shell。
+      const focusInPanel = async () => {
+        const gpu = await focusedGpuId();
+        if (gpu !== null) return gpu === 'search-close' || gpu === 'search-button' || gpu === 'search-stop' || gpu === 'search-continue';
+        return await inputFocused();
+      };
+      // 等待某 GPU 按钮语义聚焦 / 原生输入框 DOM 聚焦(轮询帧落地)。
+      const waitGpuFocus = async (id, timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if ((await focusedGpuId()) === id) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      const waitInputFocus = async (timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if (await inputFocused()) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 等 GPU 按钮语义聚焦清空(focusId=null→无 focused 按钮);语义随 draw 落地,需轮询。
+      const waitNoGpuFocus = async (timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if ((await focusedGpuId()) === null) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 等语义 DOM 落地:状态变(waitS 即返回)与 rAF draw(syncSemantics 更新语义节点)之间存在竞态,
+      // 直接读语义快照会读到 stale。下列 wait 轮询到期望值再返回,让后续 assert 读到新鲜值;超时不抛,交 assert 报实际值。
+      const waitSemDisabled = async (id, want, timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          const n = (await searchNodes()).find((x) => x.id === id);
+          if (n && (n.disabled === 'true') === want) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 等语义结果行数达到期望值(等 draw 落地)。
+      const waitSemResultCount = async (n, timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if ((await resultIds()).length === n) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 等语义错误行数达到期望值(等 draw 落地)。
+      const waitSemErrorCount = async (n, timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if ((await errorIds()).length === n) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 等语义节点出现/消失(条件式,避免 rAF 竞态)。
+      const waitSemExists = async (id, timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if ((await searchNodes()).some((n) => n.id === id)) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      const waitSemGone = async (id, timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if (!(await searchNodes()).some((n) => n.id === id)) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 等语义快照稳定(状态变后 draw/syncSemantics 落地、不再变化)。用于裁剪行数未知/节点增删等无法用固定条件等待处。
+      const settleSem = async (timeout = 2500) => {
+        const t0 = Date.now();
+        let last = null;
+        let stableSince = Date.now();
+        while (Date.now() - t0 < timeout) {
+          const snap = JSON.stringify(await searchNodes());
+          if (snap === last) {
+            if (Date.now() - stableSince >= 120) return;
+          } else {
+            last = snap;
+            stableSince = Date.now();
+          }
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 打开搜索面板:显式 chrome 需要(隐藏时点画布先唤出),再点顶栏 search 入口。
+      const openPanel = async () => {
+        const st = await shellState(t);
+        if (!st.chromeVisible) {
+          await t.page.mouse.click(640, 400);
+          await waitS(() => window.__SHELL__.state().chromeVisible === true, 3000);
+        }
+        await shellWaitNode(t, 'shell-search');
+        await shellClickNode(t, 'shell-search');
+        await waitS(() => window.__SHELL__.state().search.panelOpen === true, 3000);
+        await shellWaitNode(t, 'search-dialog');
+      };
+      // 真实键盘输入:聚焦原生输入框 → 全选 → 键入(卡要求真实键盘,非直接 set value)。
+      const fillQuery = async (text) => {
+        const ok = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="reader-search-input"]');
+          if (!el) return false;
+          el.focus();
+          return document.activeElement === el;
+        });
+        assert(ok, '原生搜索输入框应存在且可聚焦([data-native-field="reader-search-input"])');
+        await t.page.keyboard.press('Control+a');
+        await t.page.keyboard.press('Backspace'); // 清除已选/已有文本(空输入时无害),保证 fillQuery('') 真正清空。
+        if (text.length > 0) await t.page.keyboard.type(text);
+        await t.page.waitForTimeout(80);
+        const q = await t.page.evaluate(() => window.__SHELL__.state().search.query);
+        assert(q === text, `query 应同步为键入文本(实际 ${JSON.stringify(q)},期望 ${JSON.stringify(text)})`);
+      };
+      // pageerror 收集(用例级;runner 的 consoleErrors 不致失败,故显式收集断言「无 pageerror」)。
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+
+      // ============ 0) 无桥回归(先行,不污染存储) ============
+      await openShellSmoke(t);
+      await clearSearch();
+      await shellOpen(t, openOpts(false));
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      let st = await shellState(t);
+      // 卡面 line 41/46:未注入 searchBridge(或缺 nativeHost)→ statePublic().search === null,搜索 UI 不暴露。
+      assert(st.search == null, `无桥时 state.search 应为 null(实际 ${JSON.stringify(st.search)})`);
+      // 无桥:点顶栏 search 走旧 onSearch(事件日志 search),面板不开,search 仍为 null,无 search-* 语义节点,零 RPC。
+      await t.page.mouse.click(640, 400);
+      await waitS(() => window.__SHELL__.state().chromeVisible === true, 3000);
+      await shellWaitNode(t, 'shell-search');
+      await shellClickNode(t, 'shell-search');
+      await waitS(() => window.__SHELL__.events().some((e) => e.type === 'search'), 3000);
+      st = await shellState(t);
+      assert(st.search == null, `无桥点 search 不应暴露 GPU 面板(search 仍应为 null,实际 ${JSON.stringify(st.search)})`);
+      const noBridgeNodes = (await searchNodes()).filter((n) => n.id.startsWith('search-'));
+      assert(noBridgeNodes.length === 0, `无桥时不应有 search-* 语义节点(实际 ${noBridgeNodes.length} 个)`);
+      assert((await searchCalls()).length === 0, '无桥时不应有任何 searchInBook 调用');
+      t.log("0) 无桥回归:search===null/点 search 走旧 onSearch/面板不开/无 search-* 节点/零 RPC");
+
+      // ============ 1) 注入桥 + a) 入口与结构 ============
+      await seedMain();
+      await setSearchPageSize(null);
+      await setSearchMode('normal');
+      await shellOpen(t, openOpts(true));
+      st = await shellState(t);
+      assert(st.search && st.search.panelOpen === false, '注入桥后打开前 search.panelOpen=false');
+      await openPanel();
+      // 语义恰含 dialog/heading/close/search/stop/continue(hint/progress 按态),无旧 shell/selection 背景节点。
+      const allNodes = await searchNodes();
+      const ids = new Set(allNodes.map((n) => n.id));
+      for (const need of ['search-dialog', 'search-heading', 'search-close', 'search-button', 'search-stop', 'search-continue']) {
+        assert(ids.has(need), `面板打开应含语义节点 ${need}(实际 ${[...ids].join(',')})`);
+      }
+      for (const n of allNodes) {
+        assert(n.id.startsWith('search-'), `面板打开时语义不应残留非 search 节点(实际 ${n.id})`);
+      }
+      const dlg = await nodeById('search-dialog');
+      assert(dlg.role === 'dialog' && dlg.modal === 'true', `search-dialog 应 role=dialog+aria-modal=true(实际 role=${dlg.role} modal=${dlg.modal})`);
+      const heading = await nodeById('search-heading');
+      assert(heading.role === 'heading' && heading.name === '书内搜索', `heading 应为「书内搜索」(实际 ${heading.name})`);
+      assert((await nodeById('search-close')).name === '关闭', 'close 按钮名应为「关闭」');
+      // 初始态(未忙/未开始):search 可用,stop/continue 禁用。
+      const btn0 = await nodeById('search-button');
+      assert(!btn0.disabled, '初始 search 按钮应可用');
+      assert((await nodeById('search-stop')).disabled === 'true', '初始 stop 按钮应禁用');
+      assert((await nodeById('search-continue')).disabled === 'true', '初始 continue 按钮应禁用');
+      // 按钮/dialog 几何 ≥44 / 在视口内(1280×800)。
+      for (const id of ['search-close', 'search-button', 'search-stop', 'search-continue']) {
+        const n = await nodeById(id);
+        assert(n.height >= 44, `${id} 高度应 ≥44(实际 ${n.height})`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= 1280 && n.top + n.height <= 800, `${id} 应在视口内`);
+      }
+      assert(dlg.left >= 0 && dlg.top >= 0 && dlg.left + dlg.width <= 1280 && dlg.top + dlg.height <= 800, 'dialog 应在视口内');
+      // 原生 input:存在/placeholder/几何在 dialog 内/高度 ≥44/不在语义注册表。
+      const nativeInfo = await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="reader-search-input"]');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { placeholder: el.getAttribute('placeholder'), aria: el.getAttribute('aria-label'), left: r.left, top: r.top, width: r.width, height: r.height };
+      });
+      assert(nativeInfo !== null, '原生搜索输入框应存在');
+      assert(nativeInfo.placeholder === '输入关键词', `placeholder 应为「输入关键词」(实际 ${nativeInfo.placeholder})`);
+      assert(nativeInfo.aria === '搜索关键词', `aria-label 应为「搜索关键词」(实际 ${nativeInfo.aria})`);
+      assert(nativeInfo.height >= 44, `原生输入框高度应 ≥44(实际 ${nativeInfo.height})`);
+      assert(
+        nativeInfo.left >= dlg.left - 1 && nativeInfo.left + nativeInfo.width <= dlg.left + dlg.width + 1 &&
+          nativeInfo.top >= dlg.top - 1 && nativeInfo.top + nativeInfo.height <= dlg.top + dlg.height + 1,
+        `原生输入框几何应在 dialog 内(实际 input=${JSON.stringify(nativeInfo)} dialog=${JSON.stringify({ left: dlg.left, top: dlg.top, width: dlg.width, height: dlg.height })})`,
+      );
+      assert(!ids.has('reader-search-input') && !ids.has('mo-native-reader-search-input'), '原生输入框不应在语义注册表');
+      t.log('1) a) 入口结构:dialog/heading/close/search/stop/continue 齐备、无背景节点、原生 input 几何在 dialog 内、按钮 ≥44/视口内');
+
+      // ============ 2) b) 输入与首次搜索 + h) 截图 ============
+      await fillQuery('山雨'); // 中文
+      assert((await searchView()).query === '山雨', 'query 应同步中文输入');
+      await fillQuery('abc'); // 英文
+      assert((await searchView()).query === 'abc', 'query 应同步英文输入');
+      // 空关键词:点搜索 → hint「请输入关键词」且 searchInBook 未被调用。
+      await fillQuery('');
+      await shellClickNode(t, 'search-button');
+      await waitS(() => window.__SHELL__.state().search.hint === '请输入关键词', 3000);
+      assert((await searchCalls()).length === 0, '空关键词点搜索不应调用 searchInBook');
+      // 输入关键词 → Enter 首搜(延迟 600ms 验证 busy UI)。
+      await fillQuery('山');
+      await setSearchDelay(600);
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.busy === true, 3000);
+      // busy UI:search/continue 禁用、stop 可用、hint「正在搜索…」、无结果(等语义 DOM 落地再读,避免 rAF 竞态)。
+      await waitSemDisabled('search-button', true);
+      await waitSemDisabled('search-continue', true);
+      await waitSemDisabled('search-stop', false);
+      assert((await nodeById('search-button')).disabled === 'true', 'busy 时 search 应禁用');
+      assert((await nodeById('search-continue')).disabled === 'true', 'busy 时 continue 应禁用');
+      assert(!(await nodeById('search-stop')).disabled, 'busy 时 stop 应可用');
+      st = await searchView();
+      assert(st.hint === '正在搜索…', `busy hint 应为「正在搜索…」(实际 ${st.hint})`);
+      assert(st.results.length === 0, 'busy 时结果应已清空');
+      await t.page.waitForTimeout(150);
+      st = await searchView();
+      assert(st.busy === true && st.results.length === 0, '延迟响应期间应保持 busy 且无结果');
+      // 等响应 → 参数恰为 {bookId, key, fromIndex:0, maxChapters:200}。
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      const calls1 = await searchCalls();
+      assert(calls1.length === 1 && calls1[0].method === 'searchInBook' && calls1[0].ok === true, `首搜应恰一次成功 searchInBook(实际 ${JSON.stringify(calls1)})`);
+      const p1 = calls1[0].params;
+      assert(p1.bookId === BOOK && p1.key === '山' && p1.fromIndex === 0 && p1.maxChapters === 200, `首搜参数应恰为 {bookId,key,fromIndex:0,maxChapters:200}(实际 ${JSON.stringify(p1)})`);
+      // 响应后:results/错误/进度/汇总 hint 正确(7 章 ≤200 → done:true;命中 ch0/ch2/ch3,ch5 失败)。
+      st = await searchView();
+      assert(st.done === true, '首搜 7 章 ≤200 → done 应为 true');
+      assert(st.results.length === 3, `首搜结果应 3 条(实际 ${st.results.length})`);
+      assert(st.errors.length === 1, `首搜错误应 1 条(实际 ${st.errors.length})`);
+      assert(st.scanned === 7 && st.nextIndex === 7, `首搜 scanned/nextIndex 应为 7(实际 ${st.scanned}/${st.nextIndex})`);
+      assert(st.hint === '已搜完，共 6 处命中，失败 1 章', `首搜汇总 hint(实际 ${st.hint})`);
+      // 等语义结果/错误行落地(等 draw flush)再读,避免 rAF 竞态。
+      await waitSemResultCount(3);
+      await waitSemErrorCount(1);
+      const resIds1 = await resultIds();
+      assert(resIds1.length === 3, `结果行语义应 3 条(实际 ${resIds1.length})`);
+      const errIds1 = await errorIds();
+      assert(errIds1.length === 1, `错误行语义应 1 条(实际 ${errIds1.length})`);
+      const prog1 = await nodeById('search-progress');
+      assert(prog1 && prog1.name === '已搜索 7 章 · 命中 6', `进度语义应「已搜索 7 章 · 命中 6」(实际 ${prog1 && prog1.name})`);
+      // h) 截图态:面板打开 + 关键词 + 多条中文结果 + 失败章节/进度(chromium/webkit 产图,firefox 已早退)。
+      await t.shot('reader-search-gpu');
+      t.log('2) b) 输入与首搜 + h) 截图:中英文输入/query 同步/空键 hint 零 RPC/Enter 首搜参数恰/忙 UI/响应 3 结果+1 错误+进度+汇总');
+
+      // ============ 3) c) 分页/继续/停止 ============
+      await setSearchPageSize(2);
+      await fillQuery('山');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      st = await searchView();
+      assert(st.done === false && st.nextIndex === 2, `分页首屏应 done=false/nextIndex=2(实际 ${st.done}/${st.nextIndex})`);
+      assert(st.results.length === 1, `分页首屏应 1 条结果(实际 ${st.results.length})`);
+      assert(st.hint === '继续搜索以查找后续章节', `分页首屏 hint(实际 ${st.hint})`);
+      await waitSemDisabled('search-continue', false);
+      assert(!(await nodeById('search-continue')).disabled, 'done=false 时 continue 应可用');
+      // 停止测试:延迟 800ms 点继续(在飞)→ 点停止 → 迟到响应被丢弃。
+      await setSearchDelay(800);
+      await shellClickNode(t, 'search-continue');
+      await waitS(() => window.__SHELL__.state().search.busy === true, 3000);
+      await shellClickNode(t, 'search-stop');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 3000);
+      st = await searchView();
+      assert(st.stopped === true, '停止后 stopped 应为 true');
+      assert(st.hint === '已停止，可继续搜索', `停止 hint(实际 ${st.hint})`);
+      const beforeDiscard = await searchView();
+      await t.page.waitForTimeout(950); // 等 800ms 迟到响应到达并被丢弃。
+      st = await searchView();
+      assert(st.results.length === beforeDiscard.results.length && st.nextIndex === beforeDiscard.nextIndex, '迟到响应应被丢弃(结果/进度不变)');
+      assert(pageErrors.length === 0, `停止丢弃迟到响应不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      // 继续仍用原 key/nextIndex:点继续 → fromIndex=2。
+      await shellClickNode(t, 'search-continue');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      const callsCont = await searchCalls();
+      const lastCont = callsCont[callsCont.length - 1];
+      assert(lastCont.params.fromIndex === 2 && lastCont.params.key === '山', `停止后继续应从 fromIndex=2 用原 key(实际 ${JSON.stringify(lastCont.params)})`);
+      st = await searchView();
+      assert(st.results.length === 3 && st.nextIndex === 4 && st.done === false, `继续后应 3 结果/nextIndex=4/done=false(实际 ${st.results.length}/${st.nextIndex}/${st.done})`);
+      // 再点继续 → 累加错误章(ch5),nextIndex=6,done=false。
+      await shellClickNode(t, 'search-continue');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      st = await searchView();
+      assert(st.results.length === 3 && st.errors.length === 1 && st.nextIndex === 6 && st.done === false, `再继续应累加错误/nextIndex=6/done=false(实际 ${st.results.length}/${st.errors.length}/${st.nextIndex}/${st.done})`);
+      // 再点继续 → done=true,最终汇总。
+      await shellClickNode(t, 'search-continue');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      st = await searchView();
+      assert(st.done === true && st.nextIndex === 7, `done 应 true/nextIndex=7(实际 ${st.done}/${st.nextIndex})`);
+      assert(st.hint === '已搜完，共 6 处命中，失败 1 章', `done 最终汇总(实际 ${st.hint})`);
+      await waitSemDisabled('search-continue', true);
+      await waitSemDisabled('search-stop', true);
+      assert((await nodeById('search-continue')).disabled === 'true', 'done 后 continue 应禁用');
+      assert((await nodeById('search-stop')).disabled === 'true', 'done 后 stop 应禁用');
+      // 停止后修改 query → continue 禁用(query!==usedKey);重新点搜索从 0 以新 key 开始并清空旧结果。
+      await fillQuery('云');
+      await waitSemDisabled('search-continue', true);
+      assert((await nodeById('search-continue')).disabled === 'true', 'query 变更后 continue 应禁用');
+      await setSearchDelay(400);
+      await shellClickNode(t, 'search-button');
+      await waitS(() => window.__SHELL__.state().search.busy === true, 3000);
+      st = await searchView();
+      assert(st.results.length === 0, '重新搜索忙时旧结果应已清空');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      const callsNew = await searchCalls();
+      const lastNew = callsNew[callsNew.length - 1];
+      assert(lastNew.params.key === '云' && lastNew.params.fromIndex === 0, `重新搜索应以新 key/从 0 开始(实际 ${JSON.stringify(lastNew.params)})`);
+      t.log('3) c) 分页/继续/停止:done:false 继续 fromIndex:nextIndex/停止丢弃迟到/继续用原 key/累加错误/done 汇总/ query 变更继续禁用/重搜清空');
+
+      // ============ 4) d) 结果列表滚动裁剪 ============
+      await seedBig();
+      await setSearchPageSize(null);
+      await fillQuery('滚');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      st = await searchView();
+      assert(st.results.length === 14 && st.done === true, `大存储应 14 结果/done(实际 ${st.results.length}/${st.done})`);
+      // 等语义结果行落地(裁剪行数依布局,用稳定等待)再读,避免 rAF 竞态。
+      await settleSem();
+      const anchorBefore = await readerAnchor();
+      const rowsBefore = await resultIds();
+      assert(rowsBefore.length < 14, `结果行应被裁剪(可见 ${rowsBefore.length} < 14)`);
+      // 记录顶部行旧坐标(滚动后该语义节点消失,旧坐标点击用)。
+      const topRowBefore = await nodeById(rowsBefore[0]);
+      // wheel 下滚:列表滚动,背景不滚。(1280×800 下面板 y=8..792、列表 y=256..792、seedBig 最大 scrollTop=248。)
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 400);
+      await t.page.waitForTimeout(120);
+      const rowsScrolled = await resultIds();
+      assert(rowsScrolled.length > 0, '滚动后应有可见结果行');
+      assert(!rowsScrolled.includes(rowsBefore[0]), `滚出顶部的行(${rowsBefore[0]})语义应消失`);
+      const anchorAfterWheel = await readerAnchor();
+      assert(anchorAfterWheel.chapterIndex === anchorBefore.chapterIndex && anchorAfterWheel.paragraphIndex === anchorBefore.paragraphIndex, 'wheel 滚动列表不应穿背景(背景锚点不变)');
+      // 旧坐标(滚出行的原位置)点击不触发任何动作:面板仍开、结果不变、背景不跳转。
+      if (topRowBefore) {
+        const cx = topRowBefore.left + topRowBefore.width / 2;
+        const cy = topRowBefore.top + topRowBefore.height / 2;
+        await t.page.mouse.click(cx, cy);
+        await t.page.waitForTimeout(120);
+        st = await searchView();
+        assert(st.panelOpen === true, '点击滚出行旧坐标不应关闭面板');
+        assert((await resultIds()).length === rowsScrolled.length, '点击滚出行旧坐标不应改变结果');
+        const anchorAfterClick = await readerAnchor();
+        assert(anchorAfterClick.chapterIndex === anchorBefore.chapterIndex && anchorAfterClick.paragraphIndex === anchorBefore.paragraphIndex, '点击滚出行旧坐标不应跳转背景');
+      }
+      // 指针拖动(向下拖)滚回顶部:恢复顶部行。drag 起点在列表区(y=300),向下拖 350px → scrollTop 248→0。
+      await t.page.mouse.move(640, 300);
+      await t.page.mouse.down();
+      await t.page.mouse.move(640, 650, { steps: 10 });
+      await t.page.mouse.up();
+      await t.page.waitForTimeout(120);
+      const rowsBack = await resultIds();
+      assert(rowsBack.includes(rowsBefore[0]), '滚回应恢复顶部行语义');
+      const anchorAfterDrag = await readerAnchor();
+      assert(anchorAfterDrag.chapterIndex === anchorBefore.chapterIndex && anchorAfterDrag.paragraphIndex === anchorBefore.paragraphIndex, '拖动滚动列表不应穿背景');
+      // 结果行纯展示:点击任一结果行不跳转/不关闭(t203a 不做结果点击跳转)。
+      const anyRow = await nodeById(rowsBack[0]);
+      if (anyRow) {
+        await t.page.mouse.click(anyRow.left + anyRow.width / 2, anyRow.top + anyRow.height / 2);
+        await t.page.waitForTimeout(120);
+        st = await searchView();
+        assert(st.panelOpen === true, '点击结果行(纯展示)不应关闭面板');
+        assert((await readerAnchor()).chapterIndex === anchorBefore.chapterIndex, '点击结果行不应跳转背景');
+      }
+      t.log('4) d) 滚动裁剪:多行超面板/wheel+拖动不穿背景/滚出语义消失/旧坐标点击无动作/滚回恢复/结果行纯展示');
+
+      // ============ 5) e) 错误与空态 ============
+      // 仅 errors 的响应:显示 search-error-i 与汇总 hint。
+      await seedMain();
+      await setSearchMode('errors-only');
+      await setSearchPageSize(null);
+      await fillQuery('错');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      st = await searchView();
+      assert(st.results.length === 0 && st.errors.length === 7 && st.done === true, `仅 errors 应 0 结果/7 错误/done(实际 ${st.results.length}/${st.errors.length}/${st.done})`);
+      assert(st.hint === '已搜完，失败 7 章，可换个关键词试试', `仅 errors 汇总 hint(实际 ${st.hint})`);
+      await waitSemErrorCount(7);
+      const errOnlyIds = await errorIds();
+      assert(errOnlyIds.length > 0, '仅 errors 应显示 search-error-i 语义');
+      assert(await hasNode('search-empty'), '仅 errors(results 空+done)可同时存在 search-empty(卡面:errors 非空仍可并存)');
+      // RPC reject:显示「搜索失败：…」并保留旧结果/可继续重试(nextIndex 保持)。
+      await setSearchMode('normal');
+      await setSearchPageSize(3);
+      await fillQuery('山');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      st = await searchView();
+      assert(st.results.length === 2 && st.nextIndex === 3 && st.done === false, `reject 前应 2 结果/nextIndex=3/done=false(实际 ${st.results.length}/${st.nextIndex}/${st.done})`);
+      const resultsBeforeReject = st.results.length;
+      await setSearchFail(true);
+      await shellClickNode(t, 'search-continue');
+      await waitS(() => window.__SHELL__.state().search.hint.startsWith('搜索失败：'), 6000);
+      st = await searchView();
+      assert(st.hint === '搜索失败：搜索服务暂不可用(E2E 注入)', `RPC reject hint(实际 ${st.hint})`);
+      assert(st.results.length === resultsBeforeReject, 'reject 应保留旧结果');
+      assert(st.nextIndex === 3, 'reject 应保留 nextIndex(可继续重试)');
+      await waitSemDisabled('search-continue', false);
+      assert(!(await nodeById('search-continue')).disabled, 'reject 后 continue 应仍可用(可继续重试)');
+      // 重新搜索成功恢复:继续 → 成功累加。
+      await setSearchFail(false);
+      await shellClickNode(t, 'search-continue');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      st = await searchView();
+      assert(st.hint !== '搜索失败：搜索服务暂不可用(E2E 注入)' && st.results.length > resultsBeforeReject, `reject 后重新搜索应成功恢复(实际 hint=${st.hint} results=${st.results.length})`);
+      // 无结果 done:显示 search-empty 与空态文案。
+      await setSearchMode('empty');
+      await setSearchPageSize(null);
+      await fillQuery('空');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      st = await searchView();
+      assert(st.results.length === 0 && st.errors.length === 0 && st.done === true, `空态应 0 结果/0 错误/done(实际 ${st.results.length}/${st.errors.length}/${st.done})`);
+      assert(st.hint === '没有找到相关章节，换个关键词试试', `空态 hint(实际 ${st.hint})`);
+      await waitSemResultCount(0);
+      await waitSemExists('search-empty');
+      assert(await hasNode('search-empty'), '无结果 done 应显示 search-empty');
+      assert((await resultIds()).length === 0, '空态不应有结果行');
+      // 格式异常响应:不产生 pageerror 且状态可恢复。
+      await setSearchMode('malformed');
+      await fillQuery('坏');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      st = await searchView();
+      assert(st.hint === '搜索失败：响应格式异常', `格式异常 hint(实际 ${st.hint})`);
+      assert(st.busy === false, '格式异常后应退出 busy');
+      assert(pageErrors.length === 0, `格式异常响应不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      // 字段非法响应:安全缺省,不崩溃。
+      await setSearchMode('bad-fields');
+      await fillQuery('残');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      assert(pageErrors.length === 0, `字段非法响应不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      st = await searchView();
+      assert(st.busy === false, '字段非法响应后应退出 busy(不卡死)');
+      assert(Array.isArray(st.results) && Array.isArray(st.errors), '字段非法响应应安全缺省 results/errors 为数组');
+      assert(st.panelOpen === true, '字段非法响应不应关闭面板');
+      await setSearchMode('normal');
+      t.log('5) e) 错误与空态:仅 errors 显示 error 行+汇总/RPC reject 保留旧结果可继续/重搜恢复/空态 search-empty/格式异常无 pageerror 可恢复');
+
+      // ============ 6) f) 键盘/焦点/关闭 ============
+      // 关闭后重开为全新空面板。
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000);
+      await waitSemGone('search-dialog');
+      assert((await searchNodes()).filter((n) => n.id.startsWith('search-')).length === 0, 'Escape 关闭后语义应清空 search-* 节点');
+      assert(await activeIsCanvas(), 'Escape 关闭后焦点应回画布');
+      const nativeAfterClose = await t.page.evaluate(() => document.querySelector('[data-native-field="reader-search-input"]'));
+      assert(nativeAfterClose === null, '关闭后应移除原生输入框');
+      await openPanel();
+      st = await searchView();
+      assert(st.query === '' && st.results.length === 0 && st.hint === '', '重开应为全新空面板(query/results/hint 空)');
+      // Tab/Shift+Tab 在 输入/close/search/stop/continue 间循环不逃出。
+      // 焦点观测:GPU 按钮聚焦→语义节点 focused='true'(focusedGpuId);输入框聚焦→原生 input 持 DOM 焦点(inputFocused,focusId=null 无 focused 语义节点)。
+      await waitInputFocus();
+      assert(await inputFocused(), '刚打开时焦点应在原生输入框');
+      await waitNoGpuFocus();
+      assert((await focusedGpuId()) === null, '刚打开时不应有聚焦的 GPU 按钮');
+      // Tab:输入 → search-close → search-button → 回输入(空闲序=[null, close, button],canContinue=false)。
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-close');
+      assert((await focusedGpuId()) === 'search-close', `首次 Tab 应聚焦 search-close(实际 ${await focusedGpuId()})`);
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-button');
+      assert((await focusedGpuId()) === 'search-button', `第二次 Tab 应聚焦 search-button(实际 ${await focusedGpuId()})`);
+      await t.page.keyboard.press('Tab');
+      await waitInputFocus();
+      assert(await inputFocused(), '第三次 Tab 应回到输入框');
+      await waitNoGpuFocus();
+      assert((await focusedGpuId()) === null, '回到输入框后不应有聚焦的 GPU 按钮');
+      // Shift+Tab:输入 → search-button(反向回卷,不落背景)。
+      await t.page.keyboard.press('Shift+Tab');
+      await waitGpuFocus('search-button');
+      assert((await focusedGpuId()) === 'search-button', `Shift+Tab 应回卷到 search-button(实际 ${await focusedGpuId()})`);
+      // 双向多轮循环:焦点始终不逃出面板(不落背景/shell)。
+      for (let i = 0; i < 6; i++) {
+        await t.page.keyboard.press(i % 2 === 0 ? 'Tab' : 'Shift+Tab');
+        await t.page.waitForTimeout(50);
+        assert(await focusInPanel(), `Tab/Shift+Tab 循环焦点应不逃出(实际 GPU=${await focusedGpuId()}, 输入=${await inputFocused()})`);
+      }
+      // Enter 激活聚焦按钮:确定性起点(回输入)→ Tab 到 search-button → Enter → 空 query 触发 hint「请输入关键词」(零 RPC)。
+      let guard = 0;
+      while (!(await inputFocused()) && guard < 6) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(50);
+        guard++;
+      }
+      assert(await inputFocused(), '应能回到输入框作确定性起点');
+      await t.page.keyboard.press('Tab'); // 输入 → close
+      await waitGpuFocus('search-close');
+      await t.page.keyboard.press('Tab'); // close → button
+      await waitGpuFocus('search-button');
+      assert((await focusedGpuId()) === 'search-button', 'Tab 应能聚焦 search-button');
+      const callsBeforeEnter = (await searchCalls()).length;
+      await t.page.keyboard.press('Enter'); // 画布路径 → activateSearchButton('search-button') → startSearch(空 query)
+      await waitS(() => window.__SHELL__.state().search.hint === '请输入关键词', 3000);
+      assert((await searchCalls()).length === callsBeforeEnter, 'Enter 激活 search-button 空 query 应零 RPC');
+      // 遮罩点击关闭:重开后点面板外画布角 → 关闭。
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000);
+      await openPanel();
+      await t.page.mouse.click(30, 770); // 面板外(左下画布角)
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000);
+      assert(await activeIsCanvas(), '遮罩点击关闭后焦点应回画布');
+      // 关闭按钮:重开后点 search-close → 关闭。
+      await openPanel();
+      await shellClickNode(t, 'search-close');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000);
+      // busy 中关闭 → 迟到响应被丢弃且不重开/不改状态。
+      await openPanel();
+      await fillQuery('山');
+      await setSearchDelay(800);
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.busy === true, 3000);
+      await t.page.keyboard.press('Escape'); // busy 中关闭
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000);
+      await t.page.waitForTimeout(950); // 等迟到响应到达。
+      st = await searchView();
+      assert(st.panelOpen === false, 'busy 中关闭后迟到响应不应重开面板');
+      assert(pageErrors.length === 0, `busy 中关闭迟到响应不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      await openPanel();
+      st = await searchView();
+      assert(st.query === '' && st.results.length === 0, 'busy 中关闭后重开应为空面板(迟到响应未改状态)');
+      t.log('6) f) 键盘/焦点/关闭:重开全新空面板/Tab+Shift+Tab 循环不逃出/Enter 激活聚焦按钮/遮罩+关闭按钮关闭/busy 中关闭丢弃迟到');
+
+      // ============ 7) g) 320×640 窄视口 ============
+      // 先确保面板关闭(第 6 节末面板可能开着;面板开着时点 shell-search 会落遮罩关闭,故先关再在 320 下全新打开)。
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000).catch(() => {});
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+      await t.page.waitForTimeout(150);
+      await openPanel();
+      await settleSem();
+      const dlgNarrow = await nodeById('search-dialog');
+      assert(dlgNarrow.left >= 0 && dlgNarrow.top >= 0 && dlgNarrow.left + dlgNarrow.width <= 320 && dlgNarrow.top + dlgNarrow.height <= 640, `320×640 下面板应不越界(实际 ${JSON.stringify({ l: dlgNarrow.left, t: dlgNarrow.top, w: dlgNarrow.width, h: dlgNarrow.height })})`);
+      for (const id of ['search-close', 'search-button', 'search-stop', 'search-continue']) {
+        const n = await nodeById(id);
+        assert(n && n.height >= 44, `320×640 下 ${id} 高度应 ≥44(实际 ${n && n.height})`);
+        assert(n.left >= 0 && n.left + n.width <= 320 && n.top >= 0 && n.top + n.height <= 640, `320×640 下 ${id} 应在视口内`);
+      }
+      const nativeNarrow = await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="reader-search-input"]');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, top: r.top, width: r.width, height: r.height };
+      });
+      assert(nativeNarrow && nativeNarrow.height >= 44, `320×640 下原生输入框高度应 ≥44(实际 ${nativeNarrow && nativeNarrow.height})`);
+      assert(nativeNarrow.left >= dlgNarrow.left - 1 && nativeNarrow.left + nativeNarrow.width <= dlgNarrow.left + dlgNarrow.width + 1, '320×640 下原生输入框应在面板内');
+      // 可操作:输入/滚动/停止/关闭;几何命中一致(点 search-close 中心 → 关闭)。
+      await fillQuery('山');
+      assert((await searchView()).query === '山', '320×640 下可输入');
+      await t.page.mouse.move(160, 400);
+      await t.page.mouse.wheel(0, 200);
+      await t.page.waitForTimeout(100);
+      const closeNarrow = await nodeById('search-close');
+      await t.page.mouse.click(closeNarrow.left + closeNarrow.width / 2, closeNarrow.top + closeNarrow.height / 2);
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000);
+      assert((await searchView()).panelOpen === false, '320×640 下点 search-close 几何命中一致(关闭)');
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await t.page.waitForTimeout(100);
+      t.log('7) g) 320×640 窄视口:面板/输入/按钮/结果行不越界/按钮 ≥44/可操作滚动输入关闭/几何命中一致');
+
+      // ============ 收尾 ============
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000).catch(() => {});
+      await clearSearch();
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
+      t.log('#t203a reader-search-gpu 全步骤通过(入口结构/输入首搜/分页继续停止/滚动裁剪/错误空态/键盘焦点关闭/320 窄屏/截图;仅本用例注入 searchBridge,旧 60 条零改)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

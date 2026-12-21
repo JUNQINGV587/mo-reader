@@ -55,6 +55,39 @@ import type {
   ReaderBookmarksBridge,
   ReaderBookmarksView,
 } from './reader-bookmarks'
+// #t203a 书内搜索:纯布局/响应规范化/文案(无 searchBridge 时壳层不使用本模块任何状态)。
+import {
+  computeSearchLayout,
+  parseSearchResponse,
+  searchDoneHint,
+  searchErrorMessage,
+  searchErrorText,
+  searchProgressText,
+  searchResultTitle,
+  totalSearchHits,
+  SEARCH_EMPTY_TEXT,
+  SEARCH_HEADER_H,
+  SEARCH_HINT_BAD_RESPONSE,
+  SEARCH_HINT_CONTINUE,
+  SEARCH_HINT_EMPTY_KEY,
+  SEARCH_HINT_H,
+  SEARCH_HINT_SEARCHING,
+  SEARCH_HINT_STOPPED,
+  SEARCH_INPUT_FIELD_ID,
+  SEARCH_INPUT_LABEL,
+  SEARCH_INPUT_PLACEHOLDER,
+  SEARCH_MSG_H,
+  SEARCH_PAD_X,
+  SEARCH_PAD_Y,
+  SEARCH_PANEL_TITLE,
+} from './reader-search'
+import type {
+  ReaderSearchBridge,
+  ReaderSearchView,
+  SearchErrorItem,
+  SearchResultItem,
+  SearchLayout,
+} from './reader-search'
 // #t202f 笔记面板:纯布局/行标签/排序(无 notesBridge 时壳层不使用本模块任何状态)。
 import {
   computeNotesPanelLayout,
@@ -70,6 +103,9 @@ import type { NotesPanelLayout } from './reader-notes-panel'
 
 /** #t202e 书签面板指针事件收窄(含 pointerId;touch* 不进面板指针路径)。 */
 type BookmarksPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | 'pointermove' | 'pointerup' }>
+
+/** #t203a 搜索面板指针事件收窄(含 pointerId;touch* 不进面板指针路径)。 */
+type SearchPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | 'pointermove' | 'pointerup' }>
 
 // ---------- 布局常量(逻辑 CSS px) ----------
 
@@ -384,6 +420,12 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
    * onMoreAction(t201a/t202 行为逐字不变)。
    */
   bookmarksBridge?: ReaderBookmarksBridge
+  /**
+   * #t203a 书内搜索桥:注入后顶栏 shell-search 打开 GPU 搜索面板
+   * (call('searchInBook') 分页搜索,NativeInputLayer 原生输入关键词);
+   * 未注入或 nativeHost 缺失时保持 onSearch 旧行为(A.2/A.4)。
+   */
+  searchBridge?: ReaderSearchBridge
 }
 
 /** #t202d 笔记桥:call RPC(listNotes/saveNote)+ 书籍上下文 + 原生 textarea 宿主。 */
@@ -440,6 +482,8 @@ export interface ReaderShellStateView {
   notes: ReaderNotesView | null
   /** #t202e 书签视图(实时);未注入 bookmarksBridge = null。 */
   bookmarks: ReaderBookmarksView | null
+  /** #t203a 书内搜索视图(实时);未注入 searchBridge 或缺 nativeHost = null。 */
+  search: ReaderSearchView | null
   reader: ReaderSceneStateView
 }
 
@@ -653,6 +697,54 @@ export class ReaderShell implements RenderScene {
   /** 遮罩点击关闭后吞掉随后的 pointerup/touchend(不透传背景,防误触发 tap)。 */
   private bookmarksSwallowUp = false
 
+  // ---------- #t203a 书内搜索状态 ----------
+
+  /** #t203a 搜索桥;未注入 = null(搜索视图/面板/语义一律不创建)。 */
+  private searchBridge: ReaderSearchBridge | null = null
+  /** 搜索请求代际:start/continue/stop/close/卸载都递增,迟到响应作废。 */
+  private searchToken = 0
+  private searchUnmounted = false
+  /** 搜索面板打开态;打开即模态(输入全给面板;背景吞掉)。 */
+  private searchPanelOpen = false
+  /** 输入框当前值(原生 input 实时同步)。 */
+  private searchQuery = ''
+  /** 本次搜索发起时的 key(query.trim())。 */
+  private searchUsedKey = ''
+  /** 搜索在飞(busy 时 search/continue 禁用、stop 可用)。 */
+  private searchBusy = false
+  /** 已发起过搜索(首次 startSearch 起;progress/空态/继续的前提)。 */
+  private searchStarted = false
+  /** 最近一次成功响应 done===true。 */
+  private searchDone = false
+  /** 用户停止(在飞时点停止;继续可用)。 */
+  private searchStopped = false
+  /** 已搜索章数(最近一次成功响应的 nextIndex;初始 0)。 */
+  private searchScanned = 0
+  /** 分页游标(继续搜索 fromIndex;与 scanned 同值同源)。 */
+  private searchNextIndex = 0
+  private searchResults: SearchResultItem[] = []
+  private searchErrors: SearchErrorItem[] = []
+  /** 提示文案(进度/空态/停止/错误/请输入关键词)。 */
+  private searchHint = ''
+  /** 结果列表滚动偏移(px;布局内钳制)。 */
+  private searchScrollTop = 0
+  /** 面板按钮 press 跟踪(同按钮 pointerup 才激活;拖出即废)。 */
+  private searchPress: { id: string; x0: number; y0: number; moved: boolean } | null = null
+  /** 面板列表拖动滚动跟踪(超过 DRAG_SLOP 即滚动)。 */
+  private searchDrag: { pointerId: number; startY: number; startScrollTop: number; moved: boolean } | null = null
+  /** 遮罩关闭后吞掉随后的 pointerup/touchend(不落到背景场景)。 */
+  private searchSwallowUp = false
+  /** 搜索面板本帧布局(绘制/命中/语义/原生字段规格同源);未打开 = null。 */
+  private layoutSearch: SearchLayout | null = null
+  /** 原生输入叠层(打开时创建;关闭/卸载移除)。 */
+  private searchNativeLayer: NativeInputLayer | null = null
+  /** 打开面板后需要聚焦输入框一次。 */
+  private searchNeedFocus = false
+  /** 宿主 keydown 监听(Enter/Escape/Tab;关闭时摘除)。 */
+  private searchHostKeyHandler: ((ev: KeyboardEvent) => void) | null = null
+  /** document beforeinput 捕获守卫(按钮聚焦时拦截注入;关闭时摘除)。 */
+  private searchBeforeInputHandler: ((ev: Event) => void) | null = null
+
   constructor(options: ReaderShellOptions) {
     this.options = options
     this.bookName = options.bookName ?? ''
@@ -735,6 +827,8 @@ export class ReaderShell implements RenderScene {
     // #t202e 书签桥:注入即加载书签列表(失败置 error 可重试,不阻塞阅读)。
     this.bookmarksBridge = options.bookmarksBridge ?? null
     if (this.bookmarksBridge) this.loadBookmarks()
+    // #t203a 书内搜索桥:注入即持有(打开面板不发 RPC;无桥/缺 nativeHost 保持 onSearch 旧行为)。
+    this.searchBridge = options.searchBridge ?? null
   }
 
   // ---------- 生命周期 ----------
@@ -812,6 +906,13 @@ export class ReaderShell implements RenderScene {
     this.bookmarksPress = null
     this.bookmarksDrag = null
     this.layoutBookmarks = null
+    // #t203a 搜索清理:代际递增作废全部在飞回调;面板/运行态复位;原生字段/监听移除。
+    this.searchUnmounted = true
+    this.searchToken++
+    this.searchPanelOpen = false
+    this.resetSearchRunState()
+    this.searchSwallowUp = false
+    this.destroySearchNativeLayer()
     this.env = null
     this.text = null
     this.fonts = null
@@ -851,6 +952,8 @@ export class ReaderShell implements RenderScene {
       // #t202d 笔记状态实时视图(未注入桥 = null)。
       notes: this.notesView(),
       bookmarks: this.bookmarksView(),
+      // #t203a 书内搜索实时视图(未注入桥或缺 nativeHost = null)。
+      search: this.searchView(),
       reader: rs,
     }
   }
@@ -891,12 +994,14 @@ export class ReaderShell implements RenderScene {
     this.tokens = resolveUiTheme(theme)
     // #t202d 编辑器原生 textarea 样式随主题。
     this.nativeEditorLayer?.setTokens(this.tokens)
+    // #t203a 搜索原生输入样式随主题。
+    this.searchNativeLayer?.setTokens(this.tokens)
     this.requestFrame()
   }
 
   /** 打开 more 面板(幂等);bars 壳层隐藏时先显示壳层再打开。 */
   openMore(): void {
-    if (this.moreOpen || this.bookmarksPanelOpen || this.notesPanelOpen) return
+    if (this.moreOpen || this.bookmarksPanelOpen || this.notesPanelOpen || this.searchPanelOpen) return
     // bars 模式壳层隐藏时先显示:面板只画在可见 chrome 上,
     // 避免 chromeVisible=false + moreOpen=true 的死输入态(面板不可见、输入被吞)。
     if (this.currentMode() === 'bars') this.chromeVisible = true
@@ -967,6 +1072,11 @@ export class ReaderShell implements RenderScene {
       this.bookmarksSwallowUp = false
       if (ev.type === 'pointerup' || ev.type === 'touchend') return
     }
+    // #t203a 遮罩关闭搜索面板后:吞掉随后的 pointerup/touchend(不落到背景场景)。
+    if (this.searchSwallowUp) {
+      this.searchSwallowUp = false
+      if (ev.type === 'pointerup' || ev.type === 'touchend') return
+    }
     // 设置面板打开:输入全给面板,背景 ReaderScene 不接收(touch* 也吞掉,激活走指针事件)。
     if (this.settingsPanel && this.settingsPanel.isOpen) {
       if (ev.type === 'pointerdown') this.settingsPanel.onPointerDown(ev)
@@ -979,6 +1089,11 @@ export class ReaderShell implements RenderScene {
     // #t202e 书签面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
     if (this.bookmarksPanelOpen) {
       this.onBookmarksInput(ev)
+      return
+    }
+    // #t203a 搜索面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
+    if (this.searchPanelOpen) {
+      this.onSearchInput(ev)
       return
     }
     // #t202f 笔记面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
@@ -1036,6 +1151,8 @@ export class ReaderShell implements RenderScene {
     if (this.settingsPanel && this.settingsPanel.isOpen) return true
     // #t202e 书签面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
     if (this.bookmarksPanelOpen) return true
+    // #t203a 搜索面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
+    if (this.searchPanelOpen) return true
     // #t202f 笔记面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
     if (this.notesPanelOpen) return true
     // #t202d 笔记编辑器打开:全部 prevent(模态;Escape/Tab/Enter 由编辑器分支处理)。
@@ -1132,6 +1249,11 @@ export class ReaderShell implements RenderScene {
       this.handleEditorKey(ev)
       return
     }
+    // #t203a 搜索面板打开:keydown 全给面板(Escape=关,Tab=循环,Enter/空格=激活聚焦按钮)。
+    if (this.searchPanelOpen) {
+      this.handleSearchKey(ev)
+      return
+    }
     if (ev.key === 'Escape') {
       if (this.moreOpen) {
         this.closeMore()
@@ -1167,7 +1289,9 @@ export class ReaderShell implements RenderScene {
         this.options.onBack?.()
         return
       case 'shell-search':
-        this.options.onSearch?.()
+        // #t203a 有搜索桥(且 nativeHost 存在):打开 GPU 搜索面板;无桥:只打事件(旧行为不变)。
+        if (this.searchAvailable()) this.openSearchPanel()
+        else this.options.onSearch?.()
         return
       case 'shell-toc':
         this.options.onToc?.()
@@ -1299,6 +1423,9 @@ export class ReaderShell implements RenderScene {
   private focusableButtons(): string[] {
     // #t202e 书签面板打开:Tab 循环只有面板内按钮(关闭/重试/可见行跳转+删除;不落背景)。
     if (this.bookmarksPanelOpen) return this.bookmarksFocusable()
+    // #t203a 搜索面板打开:Tab 循环只有面板控件(关闭/搜索/停止/继续;输入框是原生焦点,
+    // 循环经 cycleSearchFocus 以 null 表示,不落背景)。
+    if (this.searchPanelOpen) return this.searchFocusable()
     // #t202f 笔记面板打开:Tab 循环只有面板内按钮(关闭/重试/可见行跳转+删除;不落背景)。
     // #t202g edit 编辑器打开时 Tab 循环归编辑器(取消/保存两按钮)。
     if (this.notesPanelOpen && this.noteEditorSnapshot === null) return this.notesFocusable()
@@ -1359,6 +1486,11 @@ export class ReaderShell implements RenderScene {
       this.bookmarksScrollTop = 0
       this.bookmarksPress = null
       this.bookmarksDrag = null
+      // #t203a 模式切换强制关闭搜索面板(运行态复位;原生层随 syncSearchNativeLayer 移除)。
+      this.searchPanelOpen = false
+      this.searchToken++
+      this.resetSearchRunState()
+      this.searchSwallowUp = false
       // #t202f 模式切换强制关闭笔记面板(同口径复位)。
       // #t202g edit 编辑器仍开着一并清理(面板强制关闭也是面板关闭的一种)。
       this.cleanupEditEditorState()
@@ -1384,6 +1516,7 @@ export class ReaderShell implements RenderScene {
     this.layoutEditor = null
     this.layoutBookmarks = null
     this.layoutNotes = null
+    this.layoutSearch = null
 
     // #t202b 选区变化检测:变化/清除时清 notice、作废在飞结果(选区身份按端点+文本)。
     this.syncSelectionChange()
@@ -1406,9 +1539,13 @@ export class ReaderShell implements RenderScene {
     this.drawBookmarksPanel(env)
     // #t202f 笔记面板:模态,画在最上层(打开时动作条/more 已隐藏,不重叠)。
     this.drawNotesPanel(env)
+    // #t203a 搜索面板:模态,画在最上层(打开时动作条/more/设置已隐藏,不重叠)。
+    this.drawSearchPanel(env)
     this.text?.flushQuads(env)
     // #t202d 原生 textarea 叠层:字段规格与几何同绘制同源(文字绘制之后)。
     this.syncEditorNativeLayer()
+    // #t203a 搜索原生输入叠层:字段规格与 GPU 输入框几何同源(文字绘制之后)。
+    this.syncSearchNativeLayer()
     // #t202b 焦点清理:原控件消失(隐藏/禁用)时清 focusId,不残留 selection-* 焦点。
     this.syncSelectionFocus()
     this.syncSemantics(mode)
@@ -2089,6 +2226,7 @@ export class ReaderShell implements RenderScene {
     const hosts: Array<HTMLElement | undefined> = [
       this.notesBridge ? this.notesBridge.nativeHost : undefined,
       this.options.settingsBridge?.nativeHost,
+      this.searchBridge ? this.searchBridge.nativeHost : undefined,
     ]
     for (const host of hosts) {
       const canvas = host ? host.querySelector('canvas') : null
@@ -3433,6 +3571,793 @@ export class ReaderShell implements RenderScene {
     })
   }
 
+  // ---------- #t203a 书内搜索面板(模态;仅 searchBridge 注入且 nativeHost 存在时可达) ----------
+
+  /** 搜索可用(桥 + nativeHost 都在);缺一无搜索面板/语义/视图(顶栏 search 保持旧行为)。 */
+  private searchAvailable(): boolean {
+    return this.searchBridge !== null && this.searchBridge.nativeHost !== undefined
+  }
+
+  /** statePublic().search 视图(实时;未注入桥 = null)。 */
+  private searchView(): ReaderSearchView | null {
+    if (!this.searchAvailable()) return null
+    return {
+      panelOpen: this.searchPanelOpen,
+      query: this.searchQuery,
+      usedKey: this.searchUsedKey,
+      busy: this.searchBusy,
+      started: this.searchStarted,
+      done: this.searchDone,
+      stopped: this.searchStopped,
+      scanned: this.searchScanned,
+      nextIndex: this.searchNextIndex,
+      results: this.searchResults.map((r) => ({ ...r })),
+      errors: this.searchErrors.map((e) => ({ ...e })),
+      hint: this.searchHint,
+    }
+  }
+
+  /** 打开搜索面板(幂等):关 more、复位滚动/press/drag;不发 RPC(A.3);聚焦输入框一次。 */
+  private openSearchPanel(): void {
+    if (!this.searchAvailable() || this.searchPanelOpen) return
+    if (this.moreOpen) this.closeMore()
+    this.layoutPanel = null
+    this.searchPanelOpen = true
+    this.searchScrollTop = 0
+    this.searchPress = null
+    this.searchDrag = null
+    this.searchSwallowUp = false
+    this.focusId = null
+    this.searchNeedFocus = true
+    this.requestFrame()
+  }
+
+  /**
+   * 关闭搜索面板(幂等):代际递增作废在飞响应(迟到丢弃,不改状态/不重开/不 requestFrame);
+   * 运行态复位(重开是全新空面板);移除原生字段/监听;焦点回画布(若仍挂载)。
+   */
+  private closeSearchPanel(): void {
+    if (!this.searchPanelOpen) return
+    this.searchPanelOpen = false
+    this.searchToken++
+    this.resetSearchRunState()
+    this.destroySearchNativeLayer()
+    this.focusId = null
+    this.focusCanvas()
+    this.requestFrame()
+  }
+
+  /** 搜索运行态复位(关闭/卸载/模式切换共用;不清桥本身)。 */
+  private resetSearchRunState(): void {
+    this.searchBusy = false
+    this.searchStopped = false
+    this.searchQuery = ''
+    this.searchUsedKey = ''
+    this.searchStarted = false
+    this.searchDone = false
+    this.searchScanned = 0
+    this.searchNextIndex = 0
+    this.searchResults = []
+    this.searchErrors = []
+    this.searchHint = ''
+    this.searchScrollTop = 0
+    this.searchPress = null
+    this.searchDrag = null
+    this.layoutSearch = null
+  }
+
+  /** 移除原生输入叠层 + 宿主/document 监听(关闭/卸载路径;可重复调用)。 */
+  private destroySearchNativeLayer(): void {
+    const host = this.searchBridge ? this.searchBridge.nativeHost : undefined
+    if (host && this.searchHostKeyHandler) host.removeEventListener('keydown', this.searchHostKeyHandler)
+    if (this.searchBeforeInputHandler) document.removeEventListener('beforeinput', this.searchBeforeInputHandler, true)
+    this.searchHostKeyHandler = null
+    this.searchBeforeInputHandler = null
+    this.searchNativeLayer?.destroy()
+    this.searchNativeLayer = null
+    this.searchNeedFocus = false
+  }
+
+  /**
+   * 宿主级键盘(与 note editor attachEditorHostKeydown 同口径):
+   * target 为搜索 input 才处理;IME 组合期间不拦截;Tab 循环/Escape 关闭/Enter 启动搜索。
+   */
+  private attachSearchHostKeydown(): void {
+    const host = this.searchBridge ? this.searchBridge.nativeHost : undefined
+    if (!host || this.searchHostKeyHandler) return
+    const handler = (ev: KeyboardEvent): void => {
+      if (!this.searchPanelOpen) return
+      if (ev.isComposing) return // IME 组合期间不拦截。
+      const target = ev.target
+      if (!(target instanceof HTMLElement) || target.getAttribute('data-native-field') !== SEARCH_INPUT_FIELD_ID) return
+      if (ev.key === 'Tab') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.cycleSearchFocus(ev.shiftKey)
+        return
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.closeSearchPanel()
+        return
+      }
+      if (ev.key === 'Enter' && this.focusId === null) {
+        // 输入框聚焦时 Enter = 启动搜索(与 search-button 同逻辑);按钮聚焦时 Enter 走画布路径。
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.startSearch()
+      }
+    }
+    host.addEventListener('keydown', handler)
+    this.searchHostKeyHandler = handler
+    // GPU 按钮聚焦时拦截原生注入(编辑器 F1 同口径:防 IME 把键入重定向进输入框)。
+    const guard = (ev: Event): void => {
+      if (!this.searchPanelOpen || this.focusId === null) return
+      const t = ev.target
+      if (t instanceof HTMLElement && t.getAttribute('data-native-field') === SEARCH_INPUT_FIELD_ID) {
+        ev.preventDefault()
+        ev.stopPropagation()
+      }
+    }
+    document.addEventListener('beforeinput', guard, true)
+    this.searchBeforeInputHandler = guard
+  }
+
+  /**
+   * 每帧同步搜索原生输入:创建/复用层、几何与 GPU 输入框同源(含 320×640)、值=查询镜像。
+   * shouldAdoptExternalValue 保证聚焦/组合期间不覆盖 DOM 值(native-input.ts 约束);
+   * 面板未打开 → 销毁层。
+   */
+  private syncSearchNativeLayer(): void {
+    if (!this.searchPanelOpen || !this.searchAvailable()) {
+      if (this.searchNativeLayer) this.destroySearchNativeLayer()
+      return
+    }
+    const host = this.searchBridge ? this.searchBridge.nativeHost : undefined
+    if (!host) {
+      // 无宿主(不应发生——入口已拦截):防御性关闭。
+      this.closeSearchPanel()
+      return
+    }
+    const layout = this.layoutSearch
+    if (!layout) return // 本帧未布局(首帧前):等下一帧。
+    // 重建叠层前先捕获聚焦请求:destroySearchNativeLayer 会复位 searchNeedFocus,而首次打开/重开
+    // 都必走 destroy→new 重建(3726),先捕获可避免聚焦请求被重建吞掉(否则输入框永不自动聚焦)。
+    const needFocus = this.searchNeedFocus
+    if (!this.searchNativeLayer || this.searchNativeLayer.root.parentNode !== host) {
+      this.destroySearchNativeLayer()
+      this.searchNativeLayer = new NativeInputLayer({
+        container: host,
+        tokens: this.tokens,
+        onEvent: (rec) => this.onSearchEvent(rec),
+      })
+      this.attachSearchHostKeydown()
+    } else {
+      this.searchNativeLayer.setTokens(this.tokens)
+    }
+    const r = layout.input
+    this.searchNativeLayer.setFields([
+      {
+        id: SEARCH_INPUT_FIELD_ID,
+        name: SEARCH_INPUT_LABEL,
+        kind: 'input',
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+        value: this.searchQuery,
+        placeholder: SEARCH_INPUT_PLACEHOLDER,
+      },
+    ])
+    if (needFocus) {
+      this.searchNeedFocus = false
+      this.searchNativeLayer.focusField(SEARCH_INPUT_FIELD_ID)
+    }
+  }
+
+  /** 原生字段事件 → 查询镜像:input/change/blur/compositionend 都同步 DOM 值(组合期间也镜像)。 */
+  private onSearchEvent(rec: NativeFieldEventRecord): void {
+    if (!this.searchPanelOpen) return
+    if (rec.fieldId !== SEARCH_INPUT_FIELD_ID) return
+    if (rec.type === 'focus') {
+      // 输入框拿回真实焦点时复位按钮语义焦点(按钮聚焦与真实焦点互斥;编辑器 F1 同口径)。
+      if (this.focusId !== null) this.focusId = null
+      this.requestFrame()
+      return
+    }
+    if (rec.type === 'input' || rec.type === 'change' || rec.type === 'blur' || rec.type === 'compositionend') {
+      this.searchQuery = rec.value
+      this.requestFrame()
+    }
+  }
+
+  /** 画布 keydown 路径(面板打开且画布聚焦):Escape 关/Tab 循环/Enter/空格激活聚焦按钮。 */
+  private handleSearchKey(ev: RenderInputEvent & { type: 'keydown' }): void {
+    if (ev.key === 'Escape') {
+      this.closeSearchPanel()
+      return
+    }
+    if (ev.key === 'Tab') {
+      this.cycleSearchFocus(ev.shiftKey === true)
+      return
+    }
+    if ((ev.key === 'Enter' || ev.key === ' ') && this.focusId !== null) {
+      this.activateSearchButton(this.focusId)
+    }
+  }
+
+  /** Tab 循环序(含输入框=null;禁用按钮不入循环;不落背景)。 */
+  private searchFocusOrder(): Array<string | null> {
+    const order: Array<string | null> = [null, 'search-close']
+    if (!this.searchBusy) order.push('search-button')
+    if (this.searchBusy) order.push('search-stop')
+    if (this.searchCanContinue()) order.push('search-continue')
+    return order
+  }
+
+  /** focusableButtons 用(仅按钮;输入框是原生焦点不进 GPU 循环)。 */
+  private searchFocusable(): string[] {
+    return this.searchFocusOrder().filter((id): id is string => id !== null)
+  }
+
+  /** 焦点循环:输入框(null)与按钮间往返;按钮聚焦→真实焦点回画布,输入框→focusField。 */
+  private cycleSearchFocus(shiftKey: boolean): void {
+    const order = this.searchFocusOrder()
+    if (order.length === 0) return
+    const cur = this.focusId !== null ? order.indexOf(this.focusId) : order.indexOf(null)
+    const idx = cur < 0 ? 0 : cur
+    const next = shiftKey ? (idx <= 0 ? order.length - 1 : idx - 1) : (idx + 1) % order.length
+    this.setSearchFocus(order[next])
+  }
+
+  private setSearchFocus(id: string | null): void {
+    this.focusId = id
+    if (id === null) {
+      this.searchNativeLayer?.focusField(SEARCH_INPUT_FIELD_ID)
+    } else {
+      this.searchNativeLayer?.blurField()
+      this.focusCanvas()
+    }
+    this.requestFrame()
+  }
+
+  /** 面板指针路由(模态;touch* 一律吞掉,激活/滚动走 pointer 事件)。 */
+  private onSearchInput(ev: RenderInputEvent): void {
+    switch (ev.type) {
+      case 'pointerdown':
+        this.onSearchPointerDown(ev)
+        return
+      case 'pointermove':
+        this.onSearchPointerMove(ev)
+        return
+      case 'pointerup':
+        this.onSearchPointerUp(ev)
+        return
+      case 'wheel':
+        this.onSearchWheel(ev)
+        return
+      case 'touchstart':
+      case 'touchmove':
+      case 'touchend':
+        return
+      case 'keydown':
+        this.handleSearchKey(ev)
+        return
+      default:
+        return
+    }
+  }
+
+  private onSearchPointerDown(ev: SearchPointerEvent): void {
+    const layout = this.layoutSearch
+    if (!layout) {
+      // 首帧未布局(极小窗口):按遮罩口径关闭。
+      this.closeSearchPanel()
+      return
+    }
+    const x = ev.x
+    const y = ev.y
+    const btn = this.hitSearchButton(x, y)
+    if (btn !== null) {
+      this.searchPress = { id: btn, x0: x, y0: y, moved: false }
+      this.searchDrag = null
+      return
+    }
+    if (this.rectHit(layout.panel, x, y)) {
+      // 面板内非按钮:拖动滚动跟踪(结果/失败列表;不穿背景)。
+      this.searchDrag = { pointerId: ev.pointerId, startY: y, startScrollTop: this.searchScrollTop, moved: false }
+      this.searchPress = null
+      return
+    }
+    // 面板外(遮罩):关闭 + 吞掉随后的 pointerup/touchend(模态;背景不响应)。
+    this.searchSwallowUp = true
+    this.closeSearchPanel()
+  }
+
+  private onSearchPointerMove(ev: SearchPointerEvent): void {
+    const press = this.searchPress
+    if (press) {
+      const dx = ev.x - press.x0
+      const dy = ev.y - press.y0
+      if (dx * dx + dy * dy > DRAG_SLOP * DRAG_SLOP) {
+        press.moved = true
+        // press 交棒给 drag:后续 move 才走拖动滚动分支(press 仍在会挡住)。
+        this.searchPress = null
+      }
+    }
+    const drag = this.searchDrag
+    if (drag && ev.pointerId === drag.pointerId) {
+      const dy = ev.y - drag.startY
+      if (Math.abs(dy) > 2) drag.moved = true
+      this.searchScrollTop = drag.startScrollTop - dy
+      this.clampSearchScroll()
+      this.requestFrame()
+    }
+  }
+
+  private onSearchPointerUp(ev: SearchPointerEvent): void {
+    if (this.searchDrag) {
+      this.searchDrag = null
+      this.requestFrame()
+      return
+    }
+    const press = this.searchPress
+    this.searchPress = null
+    if (!press || press.moved) return
+    // 同按钮释放才激活(与壳层按钮同口径)。
+    if (this.hitSearchButtonAt(press.id, ev.x, ev.y) !== press.id) return
+    this.activateSearchButton(press.id)
+  }
+
+  private onSearchWheel(ev: RenderInputEvent): void {
+    if (ev.type !== 'wheel') return
+    const layout = this.layoutSearch
+    if (!layout) return
+    // 仅面板内滚轮滚动列表;遮罩上滚轮不滚动背景(模态屏蔽)。
+    if (!this.rectHit(layout.panel, ev.x, ev.y)) return
+    this.searchScrollTop += ev.deltaY
+    this.clampSearchScroll()
+    this.requestFrame()
+  }
+
+  /** 滚动偏移钳制(布局同源;列表未超出时为 0)。 */
+  private clampSearchScroll(): void {
+    const layout = this.layoutSearch
+    if (!layout) return
+    const max = Math.max(0, layout.contentH - layout.list.height)
+    this.searchScrollTop = Math.min(Math.max(0, this.searchScrollTop), max)
+  }
+
+  /** 坐标命中按钮(面板内;结果行纯展示不命中)。 */
+  private hitSearchButton(x: number, y: number): string | null {
+    const layout = this.layoutSearch
+    if (!layout) return null
+    if (this.rectHit(layout.close, x, y)) return 'search-close'
+    if (this.rectHit(layout.search, x, y)) return 'search-button'
+    if (this.rectHit(layout.stop, x, y)) return 'search-stop'
+    if (this.rectHit(layout.continue, x, y)) return 'search-continue'
+    return null
+  }
+
+  /** 同按钮释放复核(id → 该按钮当前 rect 是否命中)。 */
+  private hitSearchButtonAt(id: string, x: number, y: number): string | null {
+    const layout = this.layoutSearch
+    if (!layout) return null
+    if (id === 'search-close' && this.rectHit(layout.close, x, y)) return id
+    if (id === 'search-button' && this.rectHit(layout.search, x, y)) return id
+    if (id === 'search-stop' && this.rectHit(layout.stop, x, y)) return id
+    if (id === 'search-continue' && this.rectHit(layout.continue, x, y)) return id
+    return null
+  }
+
+  /** 面板按钮激活(禁用守卫在各自方法内:no-op)。 */
+  private activateSearchButton(id: string): void {
+    switch (id) {
+      case 'search-close':
+        this.closeSearchPanel()
+        return
+      case 'search-button':
+        this.startSearch()
+        return
+      case 'search-stop':
+        this.stopSearch()
+        return
+      case 'search-continue':
+        this.continueSearch()
+        return
+      default:
+        return
+    }
+  }
+
+  /** 启动搜索(search-button/输入框 Enter):空关键词只提示;busy 忽略;清旧结果从 0 续新 key。 */
+  private startSearch(): void {
+    if (!this.searchPanelOpen || this.searchBusy) return
+    const key = this.searchQuery.trim()
+    if (key.length === 0) {
+      this.searchHint = SEARCH_HINT_EMPTY_KEY
+      this.requestFrame()
+      return
+    }
+    this.searchToken++
+    const token = this.searchToken
+    this.searchUsedKey = key
+    this.searchResults = []
+    this.searchErrors = []
+    this.searchStarted = true
+    this.searchDone = false
+    this.searchStopped = false
+    this.searchBusy = true
+    this.searchScanned = 0
+    this.searchNextIndex = 0
+    this.searchScrollTop = 0
+    this.searchHint = SEARCH_HINT_SEARCHING
+    this.requestFrame()
+    this.dispatchSearch(token, key, 0)
+  }
+
+  /** 继续搜索(仅 searchCanContinue 可激活时;fromIndex=nextIndex;不自动循环)。 */
+  private continueSearch(): void {
+    if (!this.searchCanContinue()) return
+    this.searchToken++
+    const token = this.searchToken
+    this.searchBusy = true
+    this.searchStopped = false
+    this.searchHint = SEARCH_HINT_SEARCHING
+    this.requestFrame()
+    this.dispatchSearch(token, this.searchUsedKey, this.searchNextIndex)
+  }
+
+  /** 发起 searchInBook RPC:同步抛错包进 Promise 走同一结算路径(卡 D.1/D.5)。 */
+  private dispatchSearch(token: number, key: string, fromIndex: number): void {
+    const bridge = this.searchBridge
+    if (!bridge) return
+    try {
+      const call = Promise.resolve(
+        bridge.call('searchInBook', { bookId: bridge.bookId, key, fromIndex, maxChapters: 200 }),
+      )
+      call.then(
+        (res) => this.settleSearch(token, res),
+        (err) => this.settleSearchError(token, err),
+      )
+    } catch (err) {
+      this.settleSearchError(token, err)
+    }
+  }
+
+  /** 停止(仅 busy 时):代际递增作废在飞响应;不清已有 results/errors/nextIndex;不取消底层 RPC。 */
+  private stopSearch(): void {
+    if (!this.searchBusy) return
+    this.searchToken++
+    this.searchBusy = false
+    this.searchStopped = true
+    this.searchDone = false
+    this.searchHint = SEARCH_HINT_STOPPED
+    this.requestFrame()
+  }
+
+  /** 继续可激活条件(C.4):started && !done && !busy && query.trim()===usedKey && nextIndex>0。 */
+  private searchCanContinue(): boolean {
+    return (
+      this.searchStarted &&
+      !this.searchDone &&
+      !this.searchBusy &&
+      this.searchQuery.trim() === this.searchUsedKey &&
+      this.searchNextIndex > 0
+    )
+  }
+
+  /** 成功响应结算(守卫:卸载/代际不符/面板已关 → 完全忽略,不 requestFrame)。 */
+  private settleSearch(token: number, res: unknown): void {
+    if (this.searchUnmounted || token !== this.searchToken || !this.searchPanelOpen) return
+    const parsed = parseSearchResponse(res)
+    if (parsed === null) {
+      // 非对象/形状不符响应:按失败提示处理(卡 D.5 允许;不出 pageerror,状态可恢复)。
+      this.searchBusy = false
+      this.searchHint = SEARCH_HINT_BAD_RESPONSE
+      this.requestFrame()
+      return
+    }
+    // 追加本次结果/失败(非法项已在 parse 中过滤/给安全默认)。
+    this.searchResults = [...this.searchResults, ...parsed.results]
+    this.searchErrors = [...this.searchErrors, ...parsed.errors]
+    if (parsed.nextIndex !== null) this.searchNextIndex = parsed.nextIndex
+    this.searchScanned = this.searchNextIndex
+    this.searchBusy = false
+    this.searchStopped = false
+    this.searchDone = parsed.done
+    this.searchHint = parsed.done
+      ? searchDoneHint(this.searchResults, this.searchErrors)
+      : SEARCH_HINT_CONTINUE
+    this.requestFrame()
+  }
+
+  /** 失败结算(RPC reject/throw):busy=false;保留 results/errors/usedKey/nextIndex;started 保持(可继续重试)。 */
+  private settleSearchError(token: number, err: unknown): void {
+    if (this.searchUnmounted || token !== this.searchToken || !this.searchPanelOpen) return
+    this.searchBusy = false
+    this.searchDone = false
+    this.searchHint = `搜索失败：${searchErrorMessage(err)}`
+    this.requestFrame()
+  }
+
+  private drawSearchPanel(env: SceneEnv): void {
+    if (!this.searchPanelOpen || !this.searchAvailable()) {
+      this.layoutSearch = null
+      return
+    }
+    const layout = computeSearchLayout(this.envWidth(), this.envHeight(), {
+      results: this.searchResults,
+      errors: this.searchErrors,
+      started: this.searchStarted,
+      done: this.searchDone,
+      busy: this.searchBusy,
+      hint: this.searchHint,
+      scrollTop: this.searchScrollTop,
+    })
+    if (!layout) {
+      this.layoutSearch = null
+      return
+    }
+    // 钳制后的滚动偏移回写(绘制/命中/语义同源)。
+    this.searchScrollTop = layout.scrollTop
+    this.layoutSearch = layout
+    const tokens = this.tokens
+    const d = env.draw
+    const text = this.text
+    // 遮罩:背景压暗(模态;与书签面板同口径)。
+    d.rect(0, 0, env.width, env.height, rgba(tokens.ink, 120))
+    // 面板:外描边 + 纸色底(与 more 面板/笔记编辑器同手法)。
+    d.roundRect(layout.panel.x, layout.panel.y, layout.panel.width, layout.panel.height, 12, rgba(tokens.line))
+    d.roundRect(layout.panel.x + 1, layout.panel.y + 1, layout.panel.width - 2, layout.panel.height - 2, 11, rgba(tokens.paper2))
+    // 标题行(关闭按钮单独绘制)。
+    if (text) {
+      text.drawText(
+        env,
+        SEARCH_PANEL_TITLE,
+        layout.panel.x + SEARCH_PAD_X,
+        layout.panel.y + SEARCH_PAD_Y + (SEARCH_HEADER_H - FONT_TITLE) / 2,
+        FONT_TITLE,
+        css(tokens.ink),
+        { align: 'left', maxWidth: layout.heading.width },
+      )
+    }
+    this.drawSearchButton(env, 'search-close', layout.close, '关闭', false, false)
+    // 输入框:GPU 底(描边+纸面);原生 input 叠层几何同源(placeholder 由原生字段渲染,不重复画)。
+    d.roundRect(layout.input.x, layout.input.y, layout.input.width, layout.input.height, 8, rgba(tokens.line))
+    d.roundRect(layout.input.x + 1, layout.input.y + 1, layout.input.width - 2, layout.input.height - 2, 7, rgba(tokens.paper))
+    // 按钮行(busy 态:搜索/继续禁用,停止可用;!busy:停止禁用)。
+    this.drawSearchButton(env, 'search-button', layout.search, '搜索', true, this.searchBusy)
+    this.drawSearchButton(env, 'search-stop', layout.stop, '停止', false, !this.searchBusy)
+    this.drawSearchButton(env, 'search-continue', layout.continue, '继续搜索', false, !this.searchCanContinue())
+    // hint 行。
+    if (layout.hint && this.searchHint.length > 0 && text) {
+      text.drawText(
+        env,
+        this.searchHint,
+        layout.hint.x,
+        layout.hint.y + (SEARCH_HINT_H - FONT_PROGRESS) / 2,
+        FONT_PROGRESS,
+        css(tokens.accent),
+        { align: 'left', maxWidth: layout.hint.width },
+      )
+    }
+    // 进度行(started 时;服务端 nextIndex 为已搜章数,不伪造总章数)。
+    if (layout.progress && this.searchStarted && text) {
+      text.drawText(
+        env,
+        searchProgressText(this.searchNextIndex, totalSearchHits(this.searchResults)),
+        layout.progress.x,
+        layout.progress.y + (SEARCH_HINT_H - FONT_PROGRESS) / 2,
+        FONT_PROGRESS,
+        css(tokens.ink3),
+        { align: 'left', maxWidth: layout.progress.width },
+      )
+    }
+    // 结果行(仅可见):章节名 + N 处 + 单行截断 snippet。
+    for (const row of layout.rows) {
+      const rec = this.searchResults[row.index]
+      if (rec) this.drawSearchResultRow(env, row.rect, rec)
+    }
+    // 失败行(仅可见):章节名 + message。
+    if (text) {
+      for (const row of layout.errorRows) {
+        const err = this.searchErrors[row.index]
+        if (!err) continue
+        text.drawText(
+          env,
+          searchErrorText(err),
+          row.rect.x + 10,
+          row.rect.y + (row.rect.height - FONT_PROGRESS) / 2,
+          FONT_PROGRESS,
+          css(tokens.danger),
+          { align: 'left', maxWidth: row.rect.width - 20 },
+        )
+      }
+    }
+    // 空态(started && done && results 空;errors 非空时可并存)。
+    if (layout.empty && text) {
+      text.drawText(
+        env,
+        SEARCH_EMPTY_TEXT,
+        layout.empty.x,
+        layout.empty.y + (SEARCH_MSG_H - FONT_ENTRY) / 2,
+        FONT_ENTRY,
+        css(tokens.ink3),
+        { align: 'center', maxWidth: layout.empty.width },
+      )
+    }
+  }
+
+  /** 结果行绘制(纯展示:无焦点环/无激活;裁切时只画视口内部分,不溢出列表底)。 */
+  private drawSearchResultRow(env: SceneEnv, rect: SemanticRect, rec: SearchResultItem): void {
+    const d = env.draw
+    const tokens = this.tokens
+    const text = this.text
+    d.roundRect(rect.x, rect.y, rect.width, rect.height, 6, rgba(tokens.paper))
+    if (!text) return
+    const titleY = rect.y + 6
+    if (titleY + FONT_ENTRY <= rect.y + rect.height) {
+      text.drawText(env, searchResultTitle(rec), rect.x + 10, titleY, FONT_ENTRY, css(tokens.ink), {
+        align: 'left',
+        maxWidth: rect.width - 86,
+      })
+      text.drawText(env, `${rec.count} 处`, rect.x + rect.width - 10, titleY + 2, FONT_PROGRESS, css(tokens.accent), {
+        align: 'right',
+      })
+    }
+    const snippetY = rect.y + 32
+    if (rec.snippet.length > 0 && snippetY + FONT_PROGRESS <= rect.y + rect.height) {
+      text.drawText(env, rec.snippet, rect.x + 10, snippetY, FONT_PROGRESS, css(tokens.ink2), {
+        align: 'left',
+        maxWidth: rect.width - 20,
+      })
+    }
+  }
+
+  /** 搜索面板按钮绘制(主色/幽灵底 + 焦点环 accentSoft + 禁用 ink3;与书签按钮同口径)。 */
+  private drawSearchButton(
+    env: SceneEnv,
+    id: string,
+    rect: SemanticRect,
+    label: string,
+    primary: boolean,
+    disabled: boolean,
+  ): void {
+    const tokens = this.tokens
+    const d = env.draw
+    const focused = this.focusId === id && !disabled
+    const fill = primary ? tokens.accent : tokens.paper
+    if (focused) {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(tokens.accentSoft))
+      d.roundRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, 6, rgba(fill))
+    } else {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(primary ? tokens.accent : tokens.line))
+      d.roundRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2, 7, rgba(fill))
+    }
+    const text = this.text
+    if (!text) return
+    const color = disabled ? css(tokens.ink3) : css(primary ? tokens.paper : tokens.ink)
+    text.drawText(env, label, rect.x + rect.width / 2, rect.y + (rect.height - FONT_ENTRY) / 2, FONT_ENTRY, color, {
+      align: 'center',
+      maxWidth: rect.width - 8,
+    })
+  }
+
+  /** 搜索面板语义节点(可见才注册;结果/失败行仅可见行;输入框不进注册表)。 */
+  private searchSemNodes(): SemanticNode[] {
+    const layout = this.layoutSearch
+    if (!layout) return []
+    const busy = this.searchBusy
+    const canContinue = this.searchCanContinue()
+    const total = totalSearchHits(this.searchResults)
+    const nodes: SemanticNode[] = [
+      { id: 'search-dialog', role: 'dialog', name: SEARCH_PANEL_TITLE, bounds: layout.panel, states: { modal: true } },
+      {
+        id: 'search-heading',
+        role: 'heading',
+        name: SEARCH_PANEL_TITLE,
+        bounds: layout.heading,
+        parent: 'search-dialog',
+      },
+      {
+        id: 'search-close',
+        role: 'button',
+        name: '关闭',
+        bounds: layout.close,
+        states: { focused: this.focusId === 'search-close' },
+        parent: 'search-dialog',
+      },
+      {
+        id: 'search-button',
+        role: 'button',
+        name: '搜索',
+        bounds: layout.search,
+        states: { focused: this.focusId === 'search-button', disabled: busy },
+        parent: 'search-dialog',
+      },
+      {
+        id: 'search-stop',
+        role: 'button',
+        name: '停止',
+        bounds: layout.stop,
+        states: { focused: this.focusId === 'search-stop', disabled: !busy },
+        parent: 'search-dialog',
+      },
+      {
+        id: 'search-continue',
+        role: 'button',
+        name: '继续搜索',
+        bounds: layout.continue,
+        states: { focused: this.focusId === 'search-continue', disabled: !canContinue },
+        parent: 'search-dialog',
+      },
+    ]
+    if (layout.hint && this.searchHint.length > 0) {
+      nodes.push({
+        id: 'search-hint',
+        role: 'status',
+        name: this.searchHint,
+        bounds: layout.hint,
+        parent: 'search-dialog',
+      })
+    }
+    if (layout.progress && this.searchStarted) {
+      nodes.push({
+        id: 'search-progress',
+        role: 'status',
+        name: searchProgressText(this.searchNextIndex, total),
+        bounds: layout.progress,
+        parent: 'search-dialog',
+      })
+    }
+    if (this.searchResults.length > 0) {
+      nodes.push({
+        id: 'search-results',
+        role: 'list',
+        name: '搜索结果',
+        bounds: layout.list,
+        parent: 'search-dialog',
+      })
+      for (const row of layout.rows) {
+        const rec = this.searchResults[row.index]
+        if (!rec) continue
+        const title = searchResultTitle(rec)
+        const name = rec.snippet.length > 0 ? `${title} · ${rec.count} 处 · ${rec.snippet}` : `${title} · ${rec.count} 处`
+        nodes.push({
+          id: `search-result-${row.index}`,
+          role: 'listitem',
+          name,
+          bounds: row.rect,
+          parent: 'search-results',
+        })
+      }
+    }
+    for (const row of layout.errorRows) {
+      const err = this.searchErrors[row.index]
+      if (!err) continue
+      nodes.push({
+        id: `search-error-${row.index}`,
+        role: 'alert',
+        name: searchErrorText(err),
+        bounds: row.rect,
+        states: { error: true },
+        parent: 'search-dialog',
+      })
+    }
+    if (layout.empty) {
+      nodes.push({
+        id: 'search-empty',
+        role: 'status',
+        name: SEARCH_EMPTY_TEXT,
+        bounds: layout.empty,
+        parent: 'search-dialog',
+      })
+    }
+    return nodes
+  }
+
   // ---------- #t202f 笔记面板(模态;仅 notesBridge 注入时可达) ----------
 
   /** 打开笔记面板(模态):关 more、复位滚动/焦点/press/drag;不主动重拉(ready 显示现有记录)。 */
@@ -4111,6 +5036,9 @@ export class ReaderShell implements RenderScene {
   }
 
   private syncSemantics(mode: 'bars' | 'rail'): void {
+    // #t203a 搜索面板节点清理:面板关闭即整体移除 search-*(各分支 batch 不必重复;
+    // 否则搜索面板关闭后旧节点会残留到其它分支 batch 恰好清理为止)。
+    if (!this.searchPanelOpen) this.registry.removePrefix('search-')
     const visible = this.chromeVisibleNow()
     const entries = this.moreEntries()
     const title = visible ? this.currentTitle() : ''
@@ -4207,6 +5135,65 @@ export class ReaderShell implements RenderScene {
         // #t202f 笔记面板节点同样全量重建:notes-*/note-* 不残留。
         this.registry.removePrefix('notes-')
         this.registry.removePrefix('note-')
+        for (const node of nodes) this.registry.upsert(node)
+      })
+      return
+    }
+
+    // #t203a 搜索面板打开:语义注册表只保留 search-* 节点
+    // (模态;壳层/设置/动作条/书签/笔记/编辑器节点不残留)。
+    if (this.searchPanelOpen && this.searchAvailable()) {
+      const layout = this.layoutSearch
+      const searchSig = JSON.stringify([
+        'search-panel',
+        this.searchBusy,
+        this.searchStarted,
+        this.searchDone,
+        this.searchStopped,
+        this.searchHint,
+        this.searchUsedKey,
+        // query 本身不进语义节点;只有 query.trim()===usedKey(继续可激活条件之一)影响语义。
+        this.searchQuery.trim() === this.searchUsedKey,
+        this.searchScanned,
+        this.searchNextIndex,
+        this.searchCanContinue(),
+        this.focusId,
+        this.searchScrollTop,
+        this.envWidth(),
+        this.envHeight(),
+        layout
+          ? [
+              rectSig(layout.panel),
+              rectSig(layout.close),
+              rectSig(layout.input),
+              rectSig(layout.search),
+              rectSig(layout.stop),
+              rectSig(layout.continue),
+              rectSig(layout.hint),
+              rectSig(layout.progress),
+              rectSig(layout.list),
+              layout.rows.map((r) => [r.index, rectSig(r.rect)]),
+              layout.errorRows.map((r) => [r.index, rectSig(r.rect)]),
+              rectSig(layout.empty),
+            ]
+          : null,
+        // 行内容参与签名:结果/失败集变化 → 语义节点重建。
+        this.searchResults.map((r) => [r.chapterIndex, r.chapterTitle, r.count, r.snippet]),
+        this.searchErrors.map((e) => [e.chapterIndex, e.chapterTitle, e.message]),
+      ])
+      if (searchSig === this.semSig) return
+      this.semSig = searchSig
+      const nodes = this.searchSemNodes()
+      this.registry.batch(() => {
+        this.registry.removePrefix('shell-')
+        this.registry.removePrefix('settings-')
+        this.registry.removePrefix('selection-')
+        this.registry.removePrefix('note-editor-')
+        this.registry.removePrefix('bookmarks-')
+        this.registry.removePrefix('bookmark-')
+        this.registry.removePrefix('notes-')
+        this.registry.removePrefix('note-')
+        this.registry.removePrefix('search-')
         for (const node of nodes) this.registry.upsert(node)
       })
       return
