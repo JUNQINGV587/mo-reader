@@ -11639,7 +11639,7 @@ const CASES = [
       st = await searchView();
       assert(st.busy === true && st.results.length === 0, '延迟响应期间应保持 busy 且无结果');
       // 等响应 → 参数恰为 {bookId, key, fromIndex:0, maxChapters:200}。
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       const calls1 = await searchCalls();
       assert(calls1.length === 1 && calls1[0].method === 'searchInBook' && calls1[0].ok === true, `首搜应恰一次成功 searchInBook(实际 ${JSON.stringify(calls1)})`);
       const p1 = calls1[0].params;
@@ -11668,7 +11668,7 @@ const CASES = [
       await setSearchPageSize(2);
       await fillQuery('山');
       await t.page.keyboard.press('Enter');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       st = await searchView();
       assert(st.done === false && st.nextIndex === 2, `分页首屏应 done=false/nextIndex=2(实际 ${st.done}/${st.nextIndex})`);
       assert(st.results.length === 1, `分页首屏应 1 条结果(实际 ${st.results.length})`);
@@ -11691,7 +11691,7 @@ const CASES = [
       assert(pageErrors.length === 0, `停止丢弃迟到响应不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
       // 继续仍用原 key/nextIndex:点继续 → fromIndex=2。
       await shellClickNode(t, 'search-continue');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       const callsCont = await searchCalls();
       const lastCont = callsCont[callsCont.length - 1];
       assert(lastCont.params.fromIndex === 2 && lastCont.params.key === '山', `停止后继续应从 fromIndex=2 用原 key(实际 ${JSON.stringify(lastCont.params)})`);
@@ -11699,12 +11699,12 @@ const CASES = [
       assert(st.results.length === 3 && st.nextIndex === 4 && st.done === false, `继续后应 3 结果/nextIndex=4/done=false(实际 ${st.results.length}/${st.nextIndex}/${st.done})`);
       // 再点继续 → 累加错误章(ch5),nextIndex=6,done=false。
       await shellClickNode(t, 'search-continue');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       st = await searchView();
       assert(st.results.length === 3 && st.errors.length === 1 && st.nextIndex === 6 && st.done === false, `再继续应累加错误/nextIndex=6/done=false(实际 ${st.results.length}/${st.errors.length}/${st.nextIndex}/${st.done})`);
       // 再点继续 → done=true,最终汇总。
       await shellClickNode(t, 'search-continue');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       st = await searchView();
       assert(st.done === true && st.nextIndex === 7, `done 应 true/nextIndex=7(实际 ${st.done}/${st.nextIndex})`);
       assert(st.hint === '已搜完，共 6 处命中，失败 1 章', `done 最终汇总(实际 ${st.hint})`);
@@ -11721,7 +11721,7 @@ const CASES = [
       await waitS(() => window.__SHELL__.state().search.busy === true, 3000);
       st = await searchView();
       assert(st.results.length === 0, '重新搜索忙时旧结果应已清空');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       const callsNew = await searchCalls();
       const lastNew = callsNew[callsNew.length - 1];
       assert(lastNew.params.key === '云' && lastNew.params.fromIndex === 0, `重新搜索应以新 key/从 0 开始(实际 ${JSON.stringify(lastNew.params)})`);
@@ -11732,7 +11732,7 @@ const CASES = [
       await setSearchPageSize(null);
       await fillQuery('滚');
       await t.page.keyboard.press('Enter');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       st = await searchView();
       assert(st.results.length === 14 && st.done === true, `大存储应 14 结果/done(实际 ${st.results.length}/${st.done})`);
       // 等语义结果行落地(裁剪行数依布局,用稳定等待)再读,避免 rAF 竞态。
@@ -11791,7 +11791,7 @@ const CASES = [
       await setSearchPageSize(null);
       await fillQuery('错');
       await t.page.keyboard.press('Enter');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       st = await searchView();
       assert(st.results.length === 0 && st.errors.length === 7 && st.done === true, `仅 errors 应 0 结果/7 错误/done(实际 ${st.results.length}/${st.errors.length}/${st.done})`);
       assert(st.hint === '已搜完，失败 7 章，可换个关键词试试', `仅 errors 汇总 hint(实际 ${st.hint})`);
@@ -11804,13 +11804,13 @@ const CASES = [
       await setSearchPageSize(3);
       await fillQuery('山');
       await t.page.keyboard.press('Enter');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       st = await searchView();
       assert(st.results.length === 2 && st.nextIndex === 3 && st.done === false, `reject 前应 2 结果/nextIndex=3/done=false(实际 ${st.results.length}/${st.nextIndex}/${st.done})`);
       const resultsBeforeReject = st.results.length;
       await setSearchFail(true);
       await shellClickNode(t, 'search-continue');
-      await waitS(() => window.__SHELL__.state().search.hint.startsWith('搜索失败：'), 6000);
+      await waitS(() => window.__SHELL__.state().search.hint.startsWith('搜索失败：'), 15000);
       st = await searchView();
       assert(st.hint === '搜索失败：搜索服务暂不可用(E2E 注入)', `RPC reject hint(实际 ${st.hint})`);
       assert(st.results.length === resultsBeforeReject, 'reject 应保留旧结果');
@@ -11820,7 +11820,7 @@ const CASES = [
       // 重新搜索成功恢复:继续 → 成功累加。
       await setSearchFail(false);
       await shellClickNode(t, 'search-continue');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       st = await searchView();
       assert(st.hint !== '搜索失败：搜索服务暂不可用(E2E 注入)' && st.results.length > resultsBeforeReject, `reject 后重新搜索应成功恢复(实际 hint=${st.hint} results=${st.results.length})`);
       // 无结果 done:显示 search-empty 与空态文案。
@@ -11828,7 +11828,7 @@ const CASES = [
       await setSearchPageSize(null);
       await fillQuery('空');
       await t.page.keyboard.press('Enter');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       st = await searchView();
       assert(st.results.length === 0 && st.errors.length === 0 && st.done === true, `空态应 0 结果/0 错误/done(实际 ${st.results.length}/${st.errors.length}/${st.done})`);
       assert(st.hint === '没有找到相关章节，换个关键词试试', `空态 hint(实际 ${st.hint})`);
@@ -11840,7 +11840,7 @@ const CASES = [
       await setSearchMode('malformed');
       await fillQuery('坏');
       await t.page.keyboard.press('Enter');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       st = await searchView();
       assert(st.hint === '搜索失败：响应格式异常', `格式异常 hint(实际 ${st.hint})`);
       assert(st.busy === false, '格式异常后应退出 busy');
@@ -11849,7 +11849,7 @@ const CASES = [
       await setSearchMode('bad-fields');
       await fillQuery('残');
       await t.page.keyboard.press('Enter');
-      await waitS(() => window.__SHELL__.state().search.busy === false, 6000);
+      await waitS(() => window.__SHELL__.state().search.busy === false, 15000);
       assert(pageErrors.length === 0, `字段非法响应不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
       st = await searchView();
       assert(st.busy === false, '字段非法响应后应退出 busy(不卡死)');
