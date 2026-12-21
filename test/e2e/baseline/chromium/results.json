@@ -1800,6 +1800,35 @@
         "maxLongTaskMs": 85,
         "longTaskTotalMs": 548
       }
+    },
+    {
+      "name": "reader-notes-panel-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 12808,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 12788,
+        "frameCount": 597,
+        "avgFrameMs": 21.41,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 50,
+        "longTaskCount": 28,
+        "maxLongTaskMs": 125,
+        "longTaskTotalMs": 2053
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

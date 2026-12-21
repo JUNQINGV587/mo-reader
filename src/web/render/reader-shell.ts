@@ -55,6 +55,18 @@ import type {
   ReaderBookmarksBridge,
   ReaderBookmarksView,
 } from './reader-bookmarks'
+// #t202f 笔记面板:纯布局/行标签/排序(无 notesBridge 时壳层不使用本模块任何状态)。
+import {
+  computeNotesPanelLayout,
+  noteRowLabel as notesPanelRowLabel,
+  sortNotesPanelRecords,
+  NP_HEADER_H,
+  NP_MSG_H,
+  NP_NOTICE_H,
+  NP_PAD_X,
+  NP_PAD_Y,
+} from './reader-notes-panel'
+import type { NotesPanelLayout } from './reader-notes-panel'
 
 /** #t202e 书签面板指针事件收窄(含 pointerId;touch* 不进面板指针路径)。 */
 type BookmarksPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | 'pointermove' | 'pointerup' }>
@@ -389,6 +401,14 @@ export interface ReaderNotesView {
   editorOpen: boolean
   /** 编辑器打开瞬间捕获的选文摘要(quote = 选区 trim 前 500 字)。 */
   editorQuote: string
+  /** #t202f 笔记面板打开(模态)。 */
+  panelOpen: boolean
+  /** #t202f 删除/跳转在飞(在飞时面板按钮禁用)。 */
+  busy: boolean
+  /** #t202f 行跳转在飞。 */
+  jumping: boolean
+  /** #t202f 最近一次面板操作提示(已删除/删除失败/跳转失败);无提示为 null。 */
+  notice: string | null
 }
 
 /** statePublic() 返回形状;reader 为内层 ReaderScene 的状态原样透出。 */
@@ -555,6 +575,27 @@ export class ReaderShell implements RenderScene {
   private editorBeforeInputGuard: ((ev: Event) => void) | null = null
   /** 编辑器按钮 press 跟踪(同按钮 pointerup 才激活;拖出即废)。 */
   private editorPress: { id: string; x0: number; y0: number; moved: boolean } | null = null
+  // #t202f 笔记面板状态(仅 notesBridge 注入时可达;与书签面板同构)。
+  /** 笔记面板打开(模态)。 */
+  private notesPanelOpen = false
+  /** 删除在飞(在飞时面板按钮禁用;重复触发忽略)。 */
+  private notesBusy = false
+  /** 行跳转在飞(防重入)。 */
+  private notesJumping = false
+  /** 最近一次面板操作提示(已删除/删除失败/跳转失败);无提示为 null。 */
+  private notesNotice: string | null = null
+  /** 列表滚动偏移(布局同源;关闭复位 0)。 */
+  private notesScrollTop = 0
+  /** 面板按钮 press 跟踪(同按钮 pointerup 才激活;拖出即废)。 */
+  private notesPress: { id: string; x0: number; y0: number; moved: boolean } | null = null
+  /** 列表拖动滚动跟踪(pointerId + 起点 + 起始偏移)。 */
+  private notesDrag: { pointerId: number; startY: number; startScrollTop: number; moved: boolean } | null = null
+  /** 遮罩关闭后吞掉随后的 pointerup/touchend(不落到背景场景)。 */
+  private notesSwallowUp = false
+  /** 面板本帧布局(绘制/命中/语义同源);未打开/不可布局 = null。 */
+  private layoutNotes: NotesPanelLayout | null = null
+  /** 笔记列表请求代际:unmount 递增,迟到列表响应作废(删除成功也递增,作废更早的迟到响应)。 */
+  private notesMutationSeq = 0
 
   // ---------- #t202e 书签桥状态 ----------
 
@@ -721,6 +762,16 @@ export class ReaderShell implements RenderScene {
     // #t202d 笔记清理:代际递增作废全部在飞回调;原生字段/宿主监听移除;状态复位。
     this.notesUnmounted = true
     this.notesGen++
+    // #t202f 笔记面板清理:面板/滚动/press/drag/在飞标志/提示复位(迟到结算只认卸载守卫)。
+    this.notesPanelOpen = false
+    this.notesBusy = false
+    this.notesJumping = false
+    this.notesNotice = null
+    this.notesScrollTop = 0
+    this.notesPress = null
+    this.notesDrag = null
+    this.notesSwallowUp = false
+    this.layoutNotes = null
     this.destroyEditorNativeLayer()
     this.noteEditorSnapshot = null
     this.noteEditorQuote = ''
@@ -828,7 +879,7 @@ export class ReaderShell implements RenderScene {
 
   /** 打开 more 面板(幂等);bars 壳层隐藏时先显示壳层再打开。 */
   openMore(): void {
-    if (this.moreOpen || this.bookmarksPanelOpen) return
+    if (this.moreOpen || this.bookmarksPanelOpen || this.notesPanelOpen) return
     // bars 模式壳层隐藏时先显示:面板只画在可见 chrome 上,
     // 避免 chromeVisible=false + moreOpen=true 的死输入态(面板不可见、输入被吞)。
     if (this.currentMode() === 'bars') this.chromeVisible = true
@@ -913,6 +964,15 @@ export class ReaderShell implements RenderScene {
       this.onBookmarksInput(ev)
       return
     }
+    // #t202f 笔记面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
+    if (this.notesSwallowUp) {
+      this.notesSwallowUp = false
+      if (ev.type === 'pointerup' || ev.type === 'touchend') return
+    }
+    if (this.notesPanelOpen) {
+      this.onNotesInput(ev)
+      return
+    }
     // #t202d 笔记编辑器打开:输入全给编辑器(模态;textarea 文字输入走原生事件,
     // 这里只接壳层指针/滚轮/键盘,按钮激活与滚动都按编辑器口径处理)。
     if (this.noteEditorSnapshot !== null) {
@@ -958,6 +1018,8 @@ export class ReaderShell implements RenderScene {
     if (this.settingsPanel && this.settingsPanel.isOpen) return true
     // #t202e 书签面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
     if (this.bookmarksPanelOpen) return true
+    // #t202f 笔记面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
+    if (this.notesPanelOpen) return true
     // #t202d 笔记编辑器打开:全部 prevent(模态;Escape/Tab/Enter 由编辑器分支处理)。
     if (this.noteEditorSnapshot !== null) return true
     if (ev.type === 'keydown') {
@@ -1142,6 +1204,13 @@ export class ReaderShell implements RenderScene {
         this.openBookmarksPanel()
         return
       }
+      // #t202f 笔记桥注入时:notes 由壳层内部处理(先关 more 面板再开面板);
+      // 无桥保持旧行为(onMoreAction('notes') 照发)。
+      if (this.notesBridge && action === 'notes') {
+        this.closeMore()
+        this.openNotesPanel()
+        return
+      }
       this.options.onMoreAction?.(entry.action)
       this.closeMore()
     }
@@ -1212,6 +1281,8 @@ export class ReaderShell implements RenderScene {
   private focusableButtons(): string[] {
     // #t202e 书签面板打开:Tab 循环只有面板内按钮(关闭/重试/可见行跳转+删除;不落背景)。
     if (this.bookmarksPanelOpen) return this.bookmarksFocusable()
+    // #t202f 笔记面板打开:Tab 循环只有面板内按钮(关闭/重试/可见行跳转+删除;不落背景)。
+    if (this.notesPanelOpen) return this.notesFocusable()
     // #t202d 编辑器打开:只有取消/保存两按钮进循环(textarea 是原生焦点,不进 GPU 循环);
     // 保存在飞时取消按钮也不进循环(与复制在飞同口径)。
     if (this.noteEditorSnapshot !== null) {
@@ -1269,6 +1340,12 @@ export class ReaderShell implements RenderScene {
       this.bookmarksScrollTop = 0
       this.bookmarksPress = null
       this.bookmarksDrag = null
+      // #t202f 模式切换强制关闭笔记面板(同口径复位)。
+      this.notesPanelOpen = false
+      this.notesScrollTop = 0
+      this.notesPress = null
+      this.notesDrag = null
+      this.notesSwallowUp = false
       this.focusId = null
     }
     this.lastMode = mode
@@ -1285,6 +1362,7 @@ export class ReaderShell implements RenderScene {
     this.layoutSelectionNotice = null
     this.layoutEditor = null
     this.layoutBookmarks = null
+    this.layoutNotes = null
 
     // #t202b 选区变化检测:变化/清除时清 notice、作废在飞结果(选区身份按端点+文本)。
     this.syncSelectionChange()
@@ -1305,6 +1383,8 @@ export class ReaderShell implements RenderScene {
     this.drawNoteEditor(env)
     // #t202e 书签面板:模态,画在最上层(打开时动作条/more 已隐藏,不重叠)。
     this.drawBookmarksPanel(env)
+    // #t202f 笔记面板:模态,画在最上层(打开时动作条/more 已隐藏,不重叠)。
+    this.drawNotesPanel(env)
     this.text?.flushQuads(env)
     // #t202d 原生 textarea 叠层:字段规格与几何同绘制同源(文字绘制之后)。
     this.syncEditorNativeLayer()
@@ -1486,6 +1566,8 @@ export class ReaderShell implements RenderScene {
     if (this.moreOpen) return false
     // #t202e 书签面板打开:动作条隐藏(模态)。
     if (this.bookmarksPanelOpen) return false
+    // #t202f 笔记面板打开:动作条隐藏(模态)。
+    if (this.notesPanelOpen) return false
     // #t202d 笔记编辑器打开:动作条隐藏(模态)。
     if (this.noteEditorSnapshot !== null) return false
     const sv = this.selectionSnapshot()
@@ -1744,6 +1826,11 @@ export class ReaderShell implements RenderScene {
       savingKind: this.notesSavingKind,
       editorOpen: this.noteEditorSnapshot !== null,
       editorQuote: this.noteEditorQuote,
+      // #t202f 面板视图字段(无桥时整个 notes 为 null,旧用例不读这些字段)。
+      panelOpen: this.notesPanelOpen,
+      busy: this.notesBusy || this.notesJumping,
+      jumping: this.notesJumping,
+      notice: this.notesNotice,
     }
   }
 
@@ -1815,7 +1902,9 @@ export class ReaderShell implements RenderScene {
       this.requestFrame()
       return
     }
-    this.notesRecords = validNoteRecords(notesListFromResponse(res))
+    // #t202f 按展示口径排序(章号→首段 paragraphIndex→start→page→id;内部先按合法口径过滤);
+    // 行 index 与 notesRecords 同源(面板跳转/删除按行下标取记录)。
+    this.notesRecords = sortNotesPanelRecords(notesListFromResponse(res))
     this.notesStatus = 'ready'
     this.notesError = null
     this.reader.setAnnotations(this.mapRecordsToAnnotations(this.notesRecords))
@@ -2051,6 +2140,8 @@ export class ReaderShell implements RenderScene {
     }
     if (idx >= 0) this.notesRecords[idx] = record
     else this.notesRecords.push(record)
+    // #t202f 并入后按展示口径重排(行 index 与面板布局同源)。
+    this.notesRecords = sortNotesPanelRecords(this.notesRecords)
     this.reader.setAnnotations(this.mapRecordsToAnnotations(this.notesRecords))
   }
 
@@ -3191,6 +3282,574 @@ export class ReaderShell implements RenderScene {
     })
   }
 
+  // ---------- #t202f 笔记面板(模态;仅 notesBridge 注入时可达) ----------
+
+  /** 打开笔记面板(模态):关 more、复位滚动/焦点/press/drag;不主动重拉(ready 显示现有记录)。 */
+  private openNotesPanel(): void {
+    if (!this.notesBridge) return
+    this.moreOpen = false
+    this.layoutPanel = null
+    // 防御:两面板互斥(openMore 已在面板打开时拦截);此处只清标志不动对方在飞状态。
+    this.bookmarksPanelOpen = false
+    this.notesPanelOpen = true
+    this.notesScrollTop = 0
+    // 卡片组 d:notice 只属本次打开(不残留上次打开期间的失败/成功提示)。
+    this.notesNotice = null
+    this.focusId = null
+    this.notesPress = null
+    this.notesDrag = null
+    this.notesSwallowUp = false
+    this.requestFrame()
+  }
+
+  /** 关闭笔记面板:复位滚动/press/drag/吞up,真实焦点交还画布(与书签面板同口径)。 */
+  private closeNotesPanel(): void {
+    if (!this.notesPanelOpen) return
+    this.notesPanelOpen = false
+    this.notesScrollTop = 0
+    this.notesPress = null
+    this.notesDrag = null
+    this.notesSwallowUp = false
+    this.focusId = null
+    this.focusCanvas()
+    this.requestFrame()
+  }
+
+  /** Tab 循环集:关闭 + 重试(错误态)+ 可见行跳转/删除(按行序;无有效 id 的行跳过删除)。 */
+  private notesFocusable(): string[] {
+    const layout = this.layoutNotes
+    if (!layout) return ['notes-close']
+    const list: string[] = ['notes-close']
+    if (layout.retry) list.push('notes-retry')
+    for (const row of layout.rows) {
+      list.push(`note-jump-${row.index}`)
+      const rec = this.notesRecords[row.index]
+      if (rec !== undefined && typeof rec.id === 'string' && rec.id.length > 0) {
+        list.push(`note-delete-${row.index}`)
+      }
+    }
+    return list
+  }
+
+  private onNotesInput(ev: RenderInputEvent): void {
+    switch (ev.type) {
+      case 'pointerdown':
+        this.onNotesPointerDown(ev)
+        return
+      case 'pointermove':
+        this.onNotesPointerMove(ev)
+        return
+      case 'pointerup':
+        this.onNotesPointerUp(ev)
+        return
+      case 'wheel':
+        this.onNotesWheel(ev)
+        return
+      case 'touchstart':
+      case 'touchmove':
+      case 'touchend':
+        // 触摸激活/滚动走 pointer 事件;touch* 一律吞掉(避免双触发)。
+        return
+      case 'keydown':
+        this.onNotesKeyDown(ev)
+        return
+      default:
+        return
+    }
+  }
+
+  private onNotesPointerDown(ev: BookmarksPointerEvent): void {
+    const layout = this.layoutNotes
+    if (!layout) {
+      // 首帧未布局(极小窗口):按遮罩口径关闭。
+      this.closeNotesPanel()
+      return
+    }
+    const x = ev.x
+    const y = ev.y
+    if (this.rectHit(layout.close, x, y)) {
+      this.notesPress = { id: 'notes-close', x0: x, y0: y, moved: false }
+      this.notesDrag = null
+      return
+    }
+    if (layout.retry && this.rectHit(layout.retry, x, y)) {
+      this.notesPress = { id: 'notes-retry', x0: x, y0: y, moved: false }
+      this.notesDrag = null
+      return
+    }
+    for (const row of layout.rows) {
+      if (this.rectHit(row.jump, x, y)) {
+        this.notesPress = { id: `note-jump-${row.index}`, x0: x, y0: y, moved: false }
+        this.notesDrag = null
+        return
+      }
+      if (this.rectHit(row.del, x, y)) {
+        this.notesPress = { id: `note-delete-${row.index}`, x0: x, y0: y, moved: false }
+        this.notesDrag = null
+        return
+      }
+    }
+    if (this.rectHit(layout.panel, x, y)) {
+      // 面板内非按钮区(列表空白/消息区):启动拖动滚动跟踪。
+      this.notesPress = null
+      this.notesDrag = { pointerId: ev.pointerId, startY: y, startScrollTop: this.notesScrollTop, moved: false }
+      return
+    }
+    // 面板外(遮罩):关闭面板;吞掉随后的 pointerup/touchend(不透传背景)。
+    this.notesSwallowUp = true
+    this.closeNotesPanel()
+  }
+
+  private onNotesPointerMove(ev: BookmarksPointerEvent): void {
+    if (this.notesPress) {
+      const dx = ev.x - this.notesPress.x0
+      const dy = ev.y - this.notesPress.y0
+      if (!this.notesPress.moved && dx * dx + dy * dy > DRAG_SLOP * DRAG_SLOP) {
+        // 拖出按钮:取消 press;起点在列表区则转为拖动滚动。
+        const layout = this.layoutNotes
+        this.notesPress.moved = true
+        if (layout && this.rectHit(layout.list, this.notesPress.x0, this.notesPress.y0)) {
+          this.notesDrag = {
+            pointerId: ev.pointerId,
+            startY: this.notesPress.y0,
+            startScrollTop: this.notesScrollTop,
+            moved: true,
+          }
+          // press 交棒给 drag:后续 move 才走拖动滚动分支(press 仍在会挡住)。
+          this.notesPress = null
+        }
+      }
+      return
+    }
+    if (this.notesDrag && ev.pointerId === this.notesDrag.pointerId) {
+      const dy = ev.y - this.notesDrag.startY
+      if (Math.abs(dy) > 2) this.notesDrag.moved = true
+      this.notesScrollTop = this.notesDrag.startScrollTop - dy
+      this.clampNotesScroll()
+      this.requestFrame()
+    }
+  }
+
+  private onNotesPointerUp(ev: BookmarksPointerEvent): void {
+    if (this.notesDrag) {
+      this.notesDrag = null
+      this.requestFrame()
+      return
+    }
+    const press = this.notesPress
+    this.notesPress = null
+    if (!press || press.moved) return
+    // 同按钮释放才激活(与壳层按钮同口径)。
+    if (this.hitAtNotes(press.id, ev.x, ev.y) !== press.id) return
+    this.activateNotesId(press.id)
+  }
+
+  private onNotesWheel(ev: RenderInputEvent): void {
+    if (ev.type !== 'wheel') return
+    const layout = this.layoutNotes
+    if (!layout) return
+    // 仅面板内滚轮滚动列表;遮罩上滚轮不滚动背景(模态屏蔽)。
+    if (!this.rectHit(layout.panel, ev.x, ev.y)) return
+    this.notesScrollTop += ev.deltaY
+    this.clampNotesScroll()
+    this.requestFrame()
+  }
+
+  private onNotesKeyDown(ev: RenderInputEvent): void {
+    if (ev.type !== 'keydown') return
+    if (ev.key === 'Escape') {
+      this.closeNotesPanel()
+      return
+    }
+    if (ev.key === 'Tab') {
+      const list = this.notesFocusable()
+      if (list.length === 0) return
+      const cur = this.focusId !== null && list.includes(this.focusId) ? list.indexOf(this.focusId) : -1
+      const next = ev.shiftKey ? (cur <= 0 ? list.length - 1 : cur - 1) : (cur + 1) % list.length
+      this.focusId = list[next]
+      this.requestFrame()
+      return
+    }
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      if (this.focusId !== null) this.activateNotesId(this.focusId)
+    }
+  }
+
+  /** 滚动偏移钳制(布局同源;列表未超出时为 0)。 */
+  private clampNotesScroll(): void {
+    const layout = this.layoutNotes
+    if (!layout) return
+    const max = Math.max(0, layout.contentH - layout.list.height)
+    this.notesScrollTop = Math.min(Math.max(0, this.notesScrollTop), max)
+  }
+
+  /** 面板按钮命中复核(同按钮释放才激活)。 */
+  private hitAtNotes(id: string, x: number, y: number): string | null {
+    const layout = this.layoutNotes
+    if (!layout) return null
+    if (id === 'notes-close' && this.rectHit(layout.close, x, y)) return id
+    if (id === 'notes-retry' && layout.retry && this.rectHit(layout.retry, x, y)) return id
+    for (const row of layout.rows) {
+      if (id === `note-jump-${row.index}` && this.rectHit(row.jump, x, y)) return id
+      if (id === `note-delete-${row.index}` && this.rectHit(row.del, x, y)) return id
+    }
+    return null
+  }
+
+  private activateNotesId(id: string): void {
+    if (id === 'notes-close') {
+      this.closeNotesPanel()
+      return
+    }
+    if (id === 'notes-retry') {
+      // A.5:重试在飞/busy 时禁用(语义 disabled 之外的激活路径守卫)。
+      if (this.notesBusy || this.notesJumping) return
+      this.loadNotes()
+      return
+    }
+    if (id.startsWith('note-jump-')) {
+      this.activateNoteJump(Number(id.slice('note-jump-'.length)))
+      return
+    }
+    if (id.startsWith('note-delete-')) {
+      this.activateNoteDelete(Number(id.slice('note-delete-'.length)))
+    }
+  }
+
+  /**
+   * 行跳转:首段 range → 同章 scrollToAnchor(同步即成功)/跨章 await openChapter(目标锚点)。
+   * 成功关面板 + focusCanvas;失败/openChapter false/抛错 → 面板保留并提示(不得静默关闭)。
+   */
+  private activateNoteJump(index: number): void {
+    if (this.notesBusy || this.notesJumping) return
+    const rec = this.notesRecords[index]
+    if (!rec) return
+    const range = noteRangesOf(rec)[0]
+    if (!range) return // 无有效 range:不应出现(合法口径已过滤),防御性 no-op。
+    const target = {
+      chapterIndex: noteChapterOf(rec),
+      paragraphIndex: range.paragraphIndex,
+      charOffset: range.start,
+    }
+    this.notesJumping = true
+    this.requestFrame()
+    const fail = (): void => {
+      // 结算只认卸载守卫(与书签面板同口径)。
+      if (this.notesUnmounted) return
+      this.notesJumping = false
+      // 跳转失败/openChapter false/抛错:面板保留并提示(不得静默关闭)。
+      this.notesNotice = '跳转失败'
+      this.requestFrame()
+    }
+    void (async () => {
+      try {
+        const rs = this.reader.statePublic()
+        const currentChapter = rs.anchor
+          ? rs.anchor.chapterIndex
+          : (this.reader.currentAnchor()?.chapterIndex ?? -1)
+        if (target.chapterIndex === currentChapter) {
+          this.reader.scrollToAnchor(target) // 同章:同步滚动,视为成功。
+        } else {
+          const ok = await this.reader.openChapter(target.chapterIndex, target)
+          if (!ok) {
+            fail()
+            return
+          }
+        }
+        if (this.notesUnmounted) return
+        this.notesJumping = false
+        this.closeNotesPanel()
+      } catch {
+        fail()
+      }
+    })()
+  }
+
+  /** 行删除:deleteNote({id});无有效 id 防御性 no-op;成功删行/计数递减,失败保留行并提示。 */
+  private activateNoteDelete(index: number): void {
+    const rec = this.notesRecords[index]
+    if (!rec) return
+    if (typeof rec.id !== 'string' || rec.id.length === 0) return
+    this.deleteNoteRecord(rec, index, '已删除', '删除失败')
+  }
+
+  /** deleteNote RPC:在飞拒绝重入;同步抛错按失败结算;响应显式 deleted=false 也按失败。 */
+  private deleteNoteRecord(rec: NotesRecord, index: number, successNotice: string, failureNotice: string): void {
+    const bridge = this.notesBridge
+    if (!bridge || this.notesBusy || this.notesJumping) return
+    this.notesBusy = true
+    let result: Promise<unknown>
+    try {
+      result = Promise.resolve(bridge.call('deleteNote', { id: rec.id }))
+    } catch {
+      this.settleNoteDelete(false, rec, index, failureNotice)
+      return
+    }
+    result.then(
+      (res) => {
+        // 响应显式 deleted=false 才按失败;deleted:0/缺失按成功(service 幂等口径)。
+        const failed =
+          typeof res === 'object' && res !== null && 'deleted' in res && (res as Record<string, unknown>).deleted === false
+        this.settleNoteDelete(!failed, rec, index, successNotice)
+      },
+      () => this.settleNoteDelete(false, rec, index, failureNotice),
+    )
+    this.requestFrame()
+  }
+
+  /**
+   * deleteNote 结算:只认卸载守卫,不走列表代际;成功移除记录+annotations 并递增变更序号
+   * (作废发起于此前的迟到列表响应);失败保留行并提示;busy 必复位。
+   */
+  private settleNoteDelete(ok: boolean, rec: NotesRecord, index: number, notice: string): void {
+    if (this.notesUnmounted) return
+    this.notesBusy = false
+    if (!ok) {
+      // 删除失败:保留行并提示;busy 必复位。
+      this.notesNotice = notice
+      this.requestFrame()
+      return
+    }
+    const id = typeof rec.id === 'string' ? rec.id : null
+    this.notesRecords = this.notesRecords.filter((r) => (id !== null ? r.id !== id : r !== rec))
+    this.notesMutationSeq++
+    // 删除成功:焦点若在该行按钮 → 移下一可见行主按钮(或无记录时关闭按钮),不落已删行。
+    if (
+      this.focusId === `note-jump-${index}` ||
+      this.focusId === `note-delete-${index}`
+    ) {
+      this.focusId =
+        this.notesRecords.length > 0 ? `note-jump-${Math.min(index, this.notesRecords.length - 1)}` : 'notes-close'
+    }
+    this.notesNotice = notice
+    this.reader.setAnnotations(this.mapRecordsToAnnotations(this.notesRecords))
+    this.requestFrame()
+  }
+
+  /** 笔记面板语义节点(绘制/命中同源;仅可见行与消息块;name 必填)。 */
+  private notesSemNodes(): SemanticNode[] {
+    const layout = this.layoutNotes
+    if (!layout) return []
+    const busy = this.notesBusy || this.notesJumping
+    const nodes: SemanticNode[] = [
+      { id: 'notes-dialog', role: 'dialog', name: '笔记', bounds: layout.panel, states: { modal: true } },
+      { id: 'notes-heading', role: 'heading', name: '笔记', parent: 'notes-dialog' },
+      {
+        id: 'notes-count',
+        role: 'status',
+        name: `${this.notesRecords.length} 条`,
+        parent: 'notes-dialog',
+      },
+      {
+        id: 'notes-close',
+        role: 'button',
+        name: '关闭',
+        bounds: layout.close,
+        states: { focused: this.focusId === 'notes-close' },
+        parent: 'notes-dialog',
+      },
+    ]
+    if (layout.notice && this.notesNotice) {
+      nodes.push({
+        id: 'notes-notice',
+        role: 'status',
+        name: this.notesNotice,
+        bounds: layout.notice,
+        parent: 'notes-dialog',
+      })
+    }
+    if (layout.error) {
+      nodes.push({
+        id: 'notes-error',
+        role: 'alert',
+        name: this.notesError ?? '笔记加载失败',
+        bounds: layout.error,
+        states: { error: true },
+        parent: 'notes-dialog',
+      })
+    }
+    if (layout.retry) {
+      nodes.push({
+        id: 'notes-retry',
+        role: 'button',
+        name: '重试',
+        bounds: layout.retry,
+        states: { focused: this.focusId === 'notes-retry', disabled: busy },
+        parent: 'notes-dialog',
+      })
+    }
+    if (layout.message) {
+      const loading = this.notesStatus === 'loading'
+      nodes.push({
+        id: loading ? 'notes-loading' : 'notes-empty',
+        role: 'status',
+        name: loading ? '正在加载笔记…' : '还没有笔记',
+        bounds: layout.message,
+        states: loading ? { busy: true } : {},
+        parent: 'notes-dialog',
+      })
+    }
+    for (const row of layout.rows) {
+      const rec = this.notesRecords[row.index]
+      if (!rec) continue
+      const hasId = typeof rec.id === 'string' && rec.id.length > 0
+      nodes.push({
+        id: `note-jump-${row.index}`,
+        role: 'button',
+        name: notesPanelRowLabel(rec),
+        bounds: row.jump,
+        states: { focused: this.focusId === `note-jump-${row.index}`, disabled: busy },
+        parent: 'notes-dialog',
+      })
+      nodes.push({
+        id: `note-delete-${row.index}`,
+        role: 'button',
+        name: '删除笔记',
+        bounds: row.del,
+        states: {
+          focused: this.focusId === `note-delete-${row.index}`,
+          disabled: busy || !hasId,
+        },
+        parent: 'notes-dialog',
+      })
+    }
+    return nodes
+  }
+
+  /** 笔记面板绘制:遮罩 + 居中面板 + 头部/notice/错误/消息/可见行(几何同源)。 */
+  private drawNotesPanel(env: SceneEnv): void {
+    if (!this.notesPanelOpen || !this.notesBridge) {
+      this.layoutNotes = null
+      return
+    }
+    const layout = computeNotesPanelLayout(this.envWidth(), this.envHeight(), this.notesRecords, {
+      status: this.notesStatus === 'idle' ? 'loading' : this.notesStatus,
+      notice: this.notesNotice,
+      scrollTop: this.notesScrollTop,
+    })
+    if (!layout) {
+      this.layoutNotes = null
+      return
+    }
+    // 钳制后的滚动偏移回写(绘制/命中/语义/布局同源)。
+    this.notesScrollTop = layout.scrollTop
+    this.layoutNotes = layout
+    const tokens = this.tokens
+    const d = env.draw
+    const text = this.text
+    const busy = this.notesBusy || this.notesJumping
+    // 遮罩:背景压暗(模态;与书签面板/笔记编辑器同口径)。
+    d.rect(0, 0, env.width, env.height, rgba(tokens.ink, 120))
+    // 面板:外描边 + 纸色底(与 more 面板/书签面板同手法)。
+    d.roundRect(layout.panel.x, layout.panel.y, layout.panel.width, layout.panel.height, 12, rgba(tokens.line))
+    d.roundRect(
+      layout.panel.x + 1,
+      layout.panel.y + 1,
+      layout.panel.width - 2,
+      layout.panel.height - 2,
+      11,
+      rgba(tokens.paper2),
+    )
+    // 头部:标题 + 计数。
+    if (text) {
+      const titleX = layout.panel.x + NP_PAD_X
+      const titleY = layout.panel.y + NP_PAD_Y + (NP_HEADER_H - FONT_TITLE) / 2
+      text.drawText(env, '笔记', titleX, titleY, FONT_TITLE, css(tokens.ink), { align: 'left' })
+      const titleW = text.measure('笔记', FONT_TITLE)
+      text.drawText(
+        env,
+        `${this.notesRecords.length} 条`,
+        titleX + titleW + 12,
+        layout.panel.y + NP_PAD_Y + (NP_HEADER_H - FONT_PROGRESS) / 2,
+        FONT_PROGRESS,
+        css(tokens.ink3),
+        { align: 'left' },
+      )
+    }
+    this.drawNotesButton(env, 'notes-close', layout.close, '关闭', false, busy, false)
+    // notice 行(操作提示)。
+    if (layout.notice && this.notesNotice && text) {
+      text.drawText(
+        env,
+        this.notesNotice,
+        layout.notice.x,
+        layout.notice.y + (NP_NOTICE_H - FONT_PROGRESS) / 2,
+        FONT_PROGRESS,
+        css(tokens.accent),
+        { align: 'left', maxWidth: layout.notice.width },
+      )
+    }
+    // 错误块:文案 + 重试按钮。
+    if (layout.error && text) {
+      text.drawText(
+        env,
+        this.notesError ?? '笔记加载失败',
+        layout.error.x,
+        layout.error.y + (NP_MSG_H - FONT_ENTRY) / 2,
+        FONT_ENTRY,
+        css(tokens.danger),
+        { align: 'left', maxWidth: layout.error.width },
+      )
+    }
+    if (layout.retry) this.drawNotesButton(env, 'notes-retry', layout.retry, '重试', true, busy, false)
+    // 空/加载消息。
+    if (layout.message && text) {
+      const loading = this.notesStatus !== 'ready'
+      text.drawText(
+        env,
+        loading ? '正在加载笔记…' : '还没有笔记',
+        layout.message.x,
+        layout.message.y + (NP_MSG_H - FONT_ENTRY) / 2,
+        FONT_ENTRY,
+        css(tokens.ink3),
+        { align: 'center', maxWidth: layout.message.width },
+      )
+    }
+    // 行(仅可见):跳转按钮(选文/内容摘要)+ 删除按钮。
+    for (const row of layout.rows) {
+      const rec = this.notesRecords[row.index]
+      if (!rec) continue
+      const hasId = typeof rec.id === 'string' && rec.id.length > 0
+      this.drawNotesButton(env, `note-jump-${row.index}`, row.jump, notesPanelRowLabel(rec), false, busy, false)
+      this.drawNotesButton(env, `note-delete-${row.index}`, row.del, '删除', false, busy || !hasId, true)
+    }
+  }
+
+  /** 笔记面板按钮绘制:主色/幽灵底 + 焦点环(accentSoft)+ 禁用 ink3(与书签面板按钮同口径)。 */
+  private drawNotesButton(
+    env: SceneEnv,
+    id: string,
+    rect: SemanticRect,
+    label: string,
+    primary: boolean,
+    busy: boolean,
+    danger: boolean,
+  ): void {
+    const tokens = this.tokens
+    const d = env.draw
+    const disabled = busy
+    const focused = this.focusId === id && !disabled
+    const fill = primary ? tokens.accent : tokens.paper
+    if (focused) {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(tokens.accentSoft))
+      d.roundRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, 6, rgba(fill))
+    } else {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(primary ? tokens.accent : tokens.line))
+      d.roundRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2, 7, rgba(fill))
+    }
+    const text = this.text
+    if (!text) return
+    const color = disabled
+      ? css(tokens.ink3)
+      : danger
+        ? css(tokens.danger)
+        : css(primary ? tokens.paper : tokens.ink)
+    text.drawText(env, label, rect.x + rect.width / 2, rect.y + (rect.height - FONT_ENTRY) / 2, FONT_ENTRY, color, {
+      align: 'center',
+      maxWidth: rect.width - 8,
+    })
+  }
+
   private currentTitle(): string {
     const rs = this.reader.statePublic()
     const chapterIndex = rs.anchor ? rs.anchor.chapterIndex : rs.start >= 0 ? rs.start : null
@@ -3284,6 +3943,9 @@ export class ReaderShell implements RenderScene {
         // #t202e 书签面板/行节点同样全量重建:bookmarks-*/bookmark-* 不残留。
         this.registry.removePrefix('bookmarks-')
         this.registry.removePrefix('bookmark-')
+        // #t202f 笔记面板节点同样全量重建:notes-*/note-* 不残留。
+        this.registry.removePrefix('notes-')
+        this.registry.removePrefix('note-')
         for (const node of nodes) this.registry.upsert(node)
       })
       return
@@ -3336,6 +3998,65 @@ export class ReaderShell implements RenderScene {
         this.registry.removePrefix('note-editor-')
         this.registry.removePrefix('bookmarks-')
         this.registry.removePrefix('bookmark-')
+        // #t202f 笔记面板节点同样全量重建:notes-*/note-* 不残留。
+        this.registry.removePrefix('notes-')
+        this.registry.removePrefix('note-')
+        for (const node of nodes) this.registry.upsert(node)
+      })
+      return
+    }
+
+    // #t202f 笔记面板打开:语义注册表只保留 notes-*/note-* 节点
+    // (模态;壳层/设置/动作条/书签/编辑器节点不残留)。
+    if (this.notesPanelOpen) {
+      const layout = this.layoutNotes
+      const notesSig = JSON.stringify([
+        'notes-panel',
+        this.notesStatus,
+        this.notesError,
+        this.notesNotice,
+        this.notesBusy,
+        this.notesJumping,
+        this.focusId,
+        this.notesScrollTop,
+        this.envWidth(),
+        this.envHeight(),
+        layout
+          ? [
+              rectSig(layout.panel),
+              rectSig(layout.close),
+              rectSig(layout.list),
+              rectSig(layout.notice),
+              rectSig(layout.error),
+              rectSig(layout.retry),
+              rectSig(layout.message),
+              layout.rows.map((r) => [r.index, rectSig(r.jump), rectSig(r.del)]),
+            ]
+          : null,
+        // 行内容参与签名:记录集变化(增删/跳转后重算)→ 语义节点重建。
+        this.notesRecords.map((r) => [
+          r.id,
+          r.type,
+          r.chapterIndex,
+          r.page,
+          r.quote,
+          r.content,
+          r.anchor ? [r.anchor.chapterIndex, r.anchor.paragraphIndex, r.anchor.start, r.anchor.end] : null,
+          r.anchor?.ranges?.map((rg) => [rg.paragraphIndex, rg.start, rg.end]) ?? null,
+        ]),
+      ])
+      if (notesSig === this.semSig) return
+      this.semSig = notesSig
+      const nodes = this.notesSemNodes()
+      this.registry.batch(() => {
+        this.registry.removePrefix('shell-')
+        this.registry.removePrefix('settings-')
+        this.registry.removePrefix('selection-')
+        this.registry.removePrefix('note-editor-')
+        this.registry.removePrefix('bookmarks-')
+        this.registry.removePrefix('bookmark-')
+        this.registry.removePrefix('notes-')
+        this.registry.removePrefix('note-')
         for (const node of nodes) this.registry.upsert(node)
       })
       return
@@ -3371,6 +4092,9 @@ export class ReaderShell implements RenderScene {
         // #t202e 书签面板/行节点同样全量重建:bookmarks-*/bookmark-* 不残留。
         this.registry.removePrefix('bookmarks-')
         this.registry.removePrefix('bookmark-')
+        // #t202f 笔记面板节点同样全量重建:notes-*/note-* 不残留。
+        this.registry.removePrefix('notes-')
+        this.registry.removePrefix('note-')
         for (const node of nodes) this.registry.upsert(node)
       })
       return
@@ -3442,6 +4166,9 @@ export class ReaderShell implements RenderScene {
         // #t202e 书签面板/行节点同样全量重建:bookmarks-*/bookmark-* 不残留。
         this.registry.removePrefix('bookmarks-')
         this.registry.removePrefix('bookmark-')
+        // #t202f 笔记面板节点同样全量重建:notes-*/note-* 不残留。
+        this.registry.removePrefix('notes-')
+        this.registry.removePrefix('note-')
         for (const node of selNodes) this.registry.upsert(node)
       })
       return
@@ -3512,6 +4239,9 @@ export class ReaderShell implements RenderScene {
       // #t202e 书签面板已关:bookmarks-*/bookmark-* 节点不得残留。
       this.registry.removePrefix('bookmarks-')
       this.registry.removePrefix('bookmark-')
+      // #t202f 笔记面板已关:notes-*/note-* 节点不得残留。
+      this.registry.removePrefix('notes-')
+      this.registry.removePrefix('note-')
       for (const node of [...selNodes, ...nodes]) this.registry.upsert(node)
     })
   }

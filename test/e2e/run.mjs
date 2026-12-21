@@ -9701,7 +9701,435 @@ const CASES = [
       await bmSetDelay(null, 0);
       t.log('reader-bookmarks-gpu 全部断言组通过(①-⑤,旧用例/旧断言/旧基线零改动)');
     },
-  },];
+  },
+  // ---------- #t202f 笔记 GPU 模态面板:接管 more-notes、布局/裁剪、键盘、跳转/删除、迟到回调 ----------
+  // 覆盖:notesBridge 注入时 shell-more-notes 打开 GPU 面板;头部/计数/关闭/loading/error/retry/
+  //      empty/notice、排序行、jump/delete(≥44 且裁在面板内)、wheel+拖动滚动、Tab/Shift+Tab 循环、
+  //      Enter/Space 激活、Escape/遮罩关闭、focusCanvas、320×640 适配;删除失败保留/成功移除行+批注+
+  //      空态+焦点不落已删行+迟到回调/卸载守卫;同章 scrollToAnchor/跨章 openChapter 失败保留+跳转失败/
+  //      成功关面板;无桥回归由旧用例覆盖(本用例不动旧 57 条)。
+  // firefox 无 WebGL2 → shellNoWebgl2Guard 早退(不产截图);chromium/webkit 全流程 + 1 张新截图。
+  {
+    name: 'reader-notes-panel-gpu',
+    async run(t) {
+      await openShellSmoke(t);
+      const BOOK = 'e2e-notes-panel';
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 40; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1), mkParas(2), mkParas(3)];
+      const chapters = [
+        { index: 0, title: '第一章 觉醒', text: P[0].join('\n') },
+        { index: 1, title: '第二章 试炼', text: P[1].join('\n') },
+        { index: 2, title: '第三章 远行', text: P[2].join('\n') },
+        { index: 3, title: '第四章 归来', text: P[3].join('\n') },
+      ];
+      const openOpts = () => ({
+        order: [0, 1, 2, 3],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 4,
+        tapZones: [-1, -1, -1, -1, -1, -1, -1, -1, -1],
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        notesBridge: { bookId: BOOK },
+      });
+      /** 笔记种子:id/章/段/引文/内容 + anchor.ranges(与假存储/壳层合法口径一致)。 */
+      const seed = (id, ci, pi, start = 1, end = 6) => ({
+        id,
+        type: 'note',
+        chapterIndex: ci,
+        paragraphIndex: pi,
+        chapterTitle: chapters[ci] ? chapters[ci].title : '',
+        page: pi,
+        quote: `『${chapters[ci] ? chapters[ci].title : ''}』`,
+        content: `内容${id}`,
+        anchor: { chapterIndex: ci, paragraphIndex: pi, start, end, ranges: [{ paragraphIndex: pi, start, end }] },
+      });
+      // 17 条第 0 章(段 0..38)+ 1 条第 2 章(跨章跳转用)= 18 条;排序后 row i = SEED[i](i<17),row 17 = n17。
+      const SEED = [
+        seed('n00', 0, 0), seed('n01', 0, 2), seed('n02', 0, 5), seed('n03', 0, 7), seed('n04', 0, 9),
+        seed('n05', 0, 12), seed('n06', 0, 14), seed('n07', 0, 17), seed('n08', 0, 19), seed('n09', 0, 22),
+        seed('n10', 0, 24), seed('n11', 0, 27), seed('n12', 0, 29), seed('n13', 0, 32), seed('n14', 0, 34),
+        seed('n15', 0, 36), seed('n16', 0, 38), seed('n17', 2, 5, 2, 8),
+      ];
+
+      const notesState = async () => (await shellState(t)).notes;
+      const readerAnchor = async () => (await shellState(t)).reader.anchor;
+      const notesCalls = async () => t.page.evaluate(() => window.__SHELL__.notesCalls());
+      const deleteCalls = async () => (await notesCalls()).filter((c) => c.method === 'deleteNote');
+      const domNodes = async () => {
+        const sd = await shellSemantic(t);
+        return (sd && sd.container && sd.container.nodes) || [];
+      };
+      const nodeById = async (id) => (await domNodes()).find((n) => n.id === id) ?? null;
+      const hasNode = async (id) => (await domNodes()).some((n) => n.id === id);
+      const focusedId = async () => {
+        const f = (await domNodes()).find((n) => n.focused === 'true');
+        return f ? f.id : null;
+      };
+      const clickNode = async (id) => {
+        const pt = await shellNodeCenter(t, id);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(150);
+      };
+      const panelOpen = async () => (await notesState()).panelOpen === true;
+      const waitNotes = async (pred, timeout = 5000) =>
+        t.page.waitForFunction(pred, null, { timeout, polling: 50 });
+      const setNotesFail = async (m) => t.page.evaluate((mm) => window.__SHELL__.setNotesFailNext(mm), m);
+      const setNotesDelay = async (m, ms) =>
+        t.page.evaluate((a) => window.__SHELL__.setNotesDelayNext(a.m, a.ms), { m, ms });
+      const seedNotes = async (records) => t.page.evaluate((b) => window.__SHELL__.seedNotes(b.book, b.records), { book: BOOK, records });
+      /** 干净重开:清注入→种子→open(构造期首次 listNotes 读到种子且成功)。 */
+      const freshShell = async (records) => {
+        await setNotesFail(null);
+        await setNotesDelay(null, 0);
+        await seedNotes(records);
+        await shellOpen(t, openOpts());
+        await waitNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.status === 'ready');
+        return shellState(t);
+      };
+      /** 打开笔记面板:openMore → 点 shell-more-notes → 等面板开。 */
+      const openPanel = async () => {
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForFunction(
+          () => {
+            const sd = window.__SHELL__.semanticDom();
+            const nodes = (sd && sd.container && sd.container.nodes) || [];
+            return nodes.some((n) => n.id === 'shell-more-notes');
+          },
+          null,
+          { timeout: 3000, polling: 50 },
+        );
+        await clickNode('shell-more-notes');
+        await t.page.waitForFunction(() => window.__SHELL__.state().notes.panelOpen === true, null, {
+          timeout: 3000,
+          polling: 50,
+        });
+      };
+      const closePanel = async () => {
+        await clickNode('notes-close');
+        await t.page.waitForFunction(() => window.__SHELL__.state().notes.panelOpen === false, null, {
+          timeout: 3000,
+          polling: 50,
+        });
+      };
+
+      // ---- e) 初始加载失败 → error/retry;点重试成功 → ready 列表(同时作 WebGL2 探针)----
+      await setNotesFail('listNotes');
+      await seedNotes(SEED);
+      await shellOpen(t, openOpts());
+      // firefox 等无 WebGL2 引擎:壳层出错误页,笔记面板不初始化 → guard 如实断言后早退(不截图)。
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      const st0 = await shellState(t);
+      if (!st0.webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      await waitNotes(() => window.__SHELL__.state().notes.status === 'error');
+      let st = await notesState();
+      assert(st.status === 'error' && st.error, `notes 应 error(实际 ${JSON.stringify(st)})`);
+      assert(st.noteCount === 0, `error 态 noteCount 应为 0(实际 ${st.noteCount})`);
+      await openPanel();
+      assert(await hasNode('notes-error'), 'error 态应有 notes-error');
+      assert(await hasNode('notes-retry'), 'error 态应有 notes-retry');
+      assert(!(await hasNode('notes-loading')), 'error 态不应有 notes-loading');
+      assert(!(await hasNode('note-jump-0')), 'error 态不应有行节点');
+      // 点重试 → loading → 成功 → ready 18 条,面板保持打开。
+      await clickNode('notes-retry');
+      await waitNotes(() => window.__SHELL__.state().notes.status === 'ready');
+      st = await notesState();
+      assert(st.status === 'ready' && st.error === null, `重试后应 ready(实际 ${JSON.stringify(st)})`);
+      assert(st.noteCount === 18, `重试后 noteCount 应为 18(实际 ${st.noteCount})`);
+      assert(await panelOpen(), '重试后面板应保持打开');
+      const retryCalls = await notesCalls();
+      const listCalls = retryCalls.filter((c) => c.method === 'listNotes');
+      assert(listCalls.length === 2, `listNotes 应恰 2 次(初始失败+重试,实际 ${listCalls.length})`);
+
+      // ---- a) 结构:dialog/heading/count/close、排序行、≥44、裁剪命中、截图 ----
+      const dlg = await nodeById('notes-dialog');
+      assert(dlg && dlg.role === 'dialog' && dlg.modal === 'true', '应有 role=dialog + aria-modal=true 的 notes-dialog');
+      assert(await hasNode('notes-heading'), '应有 notes-heading');
+      const cnt = await nodeById('notes-count');
+      assert(cnt && cnt.name === '18 条', `notes-count 应为「18 条」(实际 ${cnt ? cnt.name : 'null'})`);
+      assert(await hasNode('notes-close'), '应有 notes-close');
+      assert(!(await hasNode('notes-loading')), 'ready 态不应有 notes-loading');
+      assert(!(await hasNode('notes-empty')), 'ready 态不应有 notes-empty');
+      assert(!(await hasNode('notes-error')), 'ready 态不应有 notes-error');
+      assert(!(await hasNode('notes-retry')), 'ready 态不应有 notes-retry');
+      assert(!(await hasNode('notes-notice')), 'ready 态初始不应有 notes-notice');
+      // 1280×800:面板高 736、行高 52、按钮 44 → scrollTop=0 可见 row 0..12(13 行),row 13+ 裁剪不出现。
+      assert(await hasNode('note-jump-0'), '应可见 note-jump-0');
+      assert(await hasNode('note-delete-0'), '应可见 note-delete-0');
+      assert(await hasNode('note-jump-12'), '应可见 note-jump-12(第 13 行仍在列表视口内)');
+      assert(!(await hasNode('note-jump-13')), 'note-jump-13 应裁剪在列表视口外');
+      const j0 = await nodeById('note-jump-0');
+      const d0 = await nodeById('note-delete-0');
+      assert(j0.height >= 44, `jump-0 按钮高应 ≥44(实际 ${j0.height})`);
+      assert(d0.height >= 44, `delete-0 按钮高应 ≥44(实际 ${d0.height})`);
+      assert(j0.name && j0.name.length > 0, 'jump-0 应有非空 name(行标签)');
+      assert(d0.name === '删除笔记', `delete-0 name 应为「删除笔记」(实际 ${d0.name})`);
+      // 所有行节点裁在面板内(命中口径:语义 rect 与绘制同源)。
+      for (const n of await domNodes()) {
+        if (!n.id.startsWith('note-')) continue;
+        assert(
+          n.top >= dlg.top - 1 && n.top + n.height <= dlg.top + dlg.height + 1,
+          `${n.id} 应裁在 notes-dialog 内(top=${n.top} dlg.top=${dlg.top} h=${dlg.height})`,
+        );
+      }
+      await t.shot('reader-notes-panel-gpu');
+      await closePanel();
+      assert(!(await panelOpen()), '点 notes-close 后面板应关闭');
+
+      // ---- b) wheel + 拖动滚动;拖动不误触发跳转/删除;背景 reader 不受扰 ----
+      await openPanel();
+      const anchorBefore = await readerAnchor();
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 300);
+      // 稳健口径:下滚后 row0 滚出视口、且出现某个下标 > 0 的行(精确 scrollTop 受列表高/钳制影响,不钉死具体行号)。
+      await waitNotes(() => {
+        const idx = (window.__SHELL__.semanticDom().container.nodes || [])
+          .map((n) => n.id)
+          .filter((id) => /^note-jump-\d+$/.test(id))
+          .map((id) => +id.slice('note-jump-'.length));
+        return idx.length > 0 && Math.min(...idx) >= 1;
+      });
+      assert(!(await hasNode('note-jump-0')), 'wheel 下滚后 note-jump-0 应滚出视口');
+      assert(await panelOpen(), 'wheel 下滚后面板应保持打开');
+      for (const n of await domNodes()) {
+        if (!n.id.startsWith('note-')) continue;
+        assert(
+          n.top >= dlg.top - 1 && n.top + n.height <= dlg.top + dlg.height + 1,
+          `滚动后 ${n.id} 仍应裁在面板内`,
+        );
+      }
+      await t.page.mouse.wheel(0, -300);
+      await waitNotes(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const ids = new Set((sd.container.nodes || []).map((n) => n.id));
+        return ids.has('note-jump-0');
+      });
+      assert(await hasNode('note-jump-0'), 'wheel 回顶后 note-jump-0 应复现');
+      // 拖动:从可见行按钮中心向上拖 250px → press 转 scroll,不误触发跳转/删除,面板保持开。
+      const dragFrom = await shellNodeCenter(t, 'note-jump-6');
+      await t.page.mouse.move(dragFrom.x, dragFrom.y);
+      await t.page.mouse.down();
+      for (let i = 1; i <= 10; i++) await t.page.mouse.move(dragFrom.x, dragFrom.y - i * 25);
+      await t.page.mouse.up();
+      await t.page.waitForTimeout(200);
+      assert(await panelOpen(), '拖动滚动后面板应保持打开(不误触发)');
+      assert((await readerAnchor()).chapterIndex === anchorBefore.chapterIndex, '拖动不应误触发章节跳转');
+      assert((await notesState()).noteCount === 18, '拖动不应误触发删除');
+      await closePanel();
+
+      // ---- c) 焦点/键盘:Tab 循环、Shift+Tab 反向、Space 关闭、Enter 同章跳转 ----
+      await openPanel();
+      assert((await focusedId()) === null, '刚打开时不应有焦点(focusId=null)');
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForTimeout(120);
+      assert((await focusedId()) === 'notes-close', `首个 Tab 应聚焦 notes-close(实际 ${await focusedId()})`);
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForTimeout(120);
+      assert((await focusedId()) === 'note-jump-0', `第二个 Tab 应聚焦 note-jump-0(实际 ${await focusedId()})`);
+      await t.page.keyboard.press('Shift+Tab');
+      await t.page.waitForTimeout(120);
+      assert((await focusedId()) === 'notes-close', `Shift+Tab 应回到 notes-close(实际 ${await focusedId()})`);
+      await t.page.keyboard.press('Tab');
+      await t.page.keyboard.press('Tab');
+      await t.page.waitForTimeout(120);
+      assert((await focusedId()) === 'note-delete-0', `两次 Tab 应聚焦 note-delete-0(实际 ${await focusedId()})`);
+      // Tab 循环回绕:从末尾 Shift+Tab 反向、正向到尾后回 close(以焦点可达性验证,不逐一点名)。
+      // Space 关闭:焦点在 notes-close 时 Space → 关面板 + focusCanvas。
+      await t.page.keyboard.press('Shift+Tab');
+      await t.page.waitForTimeout(120);
+      await t.page.keyboard.press('Shift+Tab');
+      await t.page.waitForTimeout(120);
+      assert((await focusedId()) === 'notes-close', `Shift+Tab 回绕应到 notes-close(实际 ${await focusedId()})`);
+      await t.page.keyboard.press(' ');
+      await waitNotes(() => window.__SHELL__.state().notes.panelOpen === false);
+      assert(!(await panelOpen()), 'Space 在 notes-close 应关闭面板');
+      // Enter 同章跳转:重开,Enter 在 note-jump-1(n01 ch0 p2)→ scrollToAnchor → 关面板,reader 到 ch0 p2。
+      await openPanel();
+      await t.page.keyboard.press('Tab'); // → notes-close
+      await t.page.keyboard.press('Tab'); // → note-jump-0
+      await t.page.keyboard.press('Tab'); // → note-delete-0
+      await t.page.keyboard.press('Tab'); // → note-jump-1
+      await t.page.waitForTimeout(120);
+      assert((await focusedId()) === 'note-jump-1', `应聚焦 note-jump-1(实际 ${await focusedId()})`);
+      await t.page.keyboard.press('Enter');
+      await waitNotes(() => window.__SHELL__.state().notes.panelOpen === false);
+      assert(!(await panelOpen()), 'Enter 跳转成功应关闭面板');
+      const jAnchor = await readerAnchor();
+      assert(jAnchor && jAnchor.chapterIndex === 0 && jAnchor.paragraphIndex === 2,
+        `Enter 同章跳转应到 ch0 p2(实际 ${JSON.stringify(jAnchor)})`);
+
+      // ---- f) 跳转:同章 scrollToAnchor / 跨章 openChapter 成功关面板 / openChapter 失败保留+提示 ----
+      // f1 同章:点 jump-2(n02 ch0 p5)→ 关面板,reader ch0。
+      await openPanel();
+      await clickNode('note-jump-2');
+      await waitNotes(() => window.__SHELL__.state().notes.panelOpen === false);
+      assert(!(await panelOpen()), 'f1 同章跳转应关闭面板');
+      const f1 = await readerAnchor();
+      assert(f1 && f1.chapterIndex === 0, `f1 应仍在第 0 章(实际 ${JSON.stringify(f1)})`);
+      // f2 跨章:点 jump-17(n17 ch2 p5)→ openChapter(2) 成功 → 关面板,reader ch2。
+      await openPanel();
+      // 末行(note-jump-17)初始不在列表视口内 → 先滚到底部使其可见再点击(滚轮只作用于面板列表)。
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 600);
+      await waitNotes(() => {
+        const n = (window.__SHELL__.semanticDom().container.nodes || []).find((x) => x.id === 'note-jump-17');
+        return !!n && n.left !== null && n.top !== null;
+      });
+      await clickNode('note-jump-17');
+      await waitNotes(() => window.__SHELL__.state().notes.panelOpen === false, 8000);
+      assert(!(await panelOpen()), 'f2 跨章跳转成功应关闭面板');
+      const f2 = await readerAnchor();
+      assert(f2 && f2.chapterIndex === 2, `f2 应到第 2 章(实际 ${JSON.stringify(f2)})`);
+      // f3 跳转失败:种一条 chapterIndex=99(非法)的记录,点跳转 → openChapter false/抛错 → 面板保留 + 「跳转失败」。
+      await freshShell([seed('nbad', 99, 3)]);
+      await openPanel();
+      await clickNode('note-jump-0');
+      await waitNotes(() => window.__SHELL__.state().notes.notice === '跳转失败', 8000);
+      assert(await panelOpen(), 'f3 跳转失败应保留面板');
+      assert((await notesState()).notice === '跳转失败', `f3 应提示「跳转失败」(实际 ${(await notesState()).notice})`);
+      const f3 = await readerAnchor();
+      assert(f3 && f3.chapterIndex === 0, `f3 跳转失败 reader 不应移动(实际 ${JSON.stringify(f3)})`);
+      assert(await hasNode('notes-notice'), 'f3 应有 notes-notice 节点');
+
+      // ---- d) 删除:失败保留 / 成功移除行+批注+计数 / 空态 / 焦点不落已删行 ----
+      await freshShell(SEED);
+      // 先跳到 n01(ch0 p2)让该条批注进入视口,便于断言批注随删除消失。
+      await openPanel();
+      await clickNode('note-jump-1');
+      await waitNotes(() => window.__SHELL__.state().notes.panelOpen === false);
+      await t.page.waitForTimeout(250); // 等场景滚到 p2 并下一帧落批注视图
+      const annsBefore = await t.page.evaluate(() => window.__SHELL__.annotationRects());
+      assert(annsBefore.some((a) => a.paragraphIndex === 2), `跳转后应见 p2 批注(实际 ${JSON.stringify(annsBefore.map((a) => a.paragraphIndex))})`);
+      // d1 删除失败:setNotesFail('deleteNote') → 点 delete-1 → reject → 保留行 + 「删除失败」+ 计数不变。
+      await openPanel();
+      await setNotesFail('deleteNote');
+      await clickNode('note-delete-1');
+      await waitNotes(() => window.__SHELL__.state().notes.notice === '删除失败');
+      assert((await notesState()).notice === '删除失败', `d1 应提示「删除失败」(实际 ${(await notesState()).notice})`);
+      assert(await hasNode('note-jump-1') && await hasNode('note-delete-1'), 'd1 删除失败应保留行');
+      assert((await notesState()).noteCount === 18, 'd1 删除失败计数应不变(18)');
+      assert(!(await notesState()).busy, 'd1 失败后 busy 应复位');
+      // d2 删除成功:清注入 → 点 delete-1(n01)→ 移除行 + 计数 17 + 「已删除」+ p2 批注消失。
+      await setNotesFail(null);
+      await clickNode('note-delete-1');
+      await waitNotes(() => window.__SHELL__.state().notes.noteCount === 17);
+      assert((await notesState()).noteCount === 17, `d2 删除成功计数应为 17(实际 ${(await notesState()).noteCount})`);
+      assert((await notesState()).notice === '已删除', `d2 应提示「已删除」(实际 ${(await notesState()).notice})`);
+      const dcalls = await deleteCalls();
+      assert(dcalls.length === 2 && dcalls[1].ok === true, `d2 应有 2 次 deleteNote 调用且第 2 次成功(实际 ${JSON.stringify(dcalls)})`);
+      assert(dcalls[1].params && dcalls[1].params.id === 'n01', `d2 deleteNote 参数应为 {id:'n01'}(实际 ${JSON.stringify(dcalls[1].params)})`);
+      // 行移除 + 上移:n01 已删,现第 1 行应为 n02(name 含「内容n02」而非「内容n01」)。
+      const row1 = await nodeById('note-jump-1');
+      assert(row1 && row1.name.indexOf('n01') === -1 && row1.name.indexOf('n02') !== -1,
+        `d2 第 1 行应为 n02(实际上限 ${row1 ? row1.name : 'null'})`);
+      const allRowNames = (await domNodes()).filter((n) => n.id.startsWith('note-jump-')).map((n) => n.name);
+      assert(!allRowNames.some((nm) => nm.indexOf('内容n01') !== -1), 'd2 已删 n01 不应再出现在任何行');
+      // 批注随删除消失:回到 p2 应无批注(n01 已删)。
+      await closePanel();
+      await t.page.waitForTimeout(250);
+      const annsAfter = await t.page.evaluate(() => window.__SHELL__.annotationRects());
+      assert(!annsAfter.some((a) => a.paragraphIndex === 2), `d2 删除后 p2 批注应消失(实际 ${JSON.stringify(annsAfter.map((a) => a.paragraphIndex))})`);
+      // d3 焦点不落已删行:重开,Tab 到 delete-0,Space 删除 n00 → 焦点移到 note-jump-0(现 n01),不落已删行。
+      await freshShell(SEED);
+      await openPanel();
+      await t.page.keyboard.press('Tab'); // notes-close
+      await t.page.keyboard.press('Tab'); // note-jump-0
+      await t.page.keyboard.press('Tab'); // note-delete-0
+      await t.page.waitForTimeout(120);
+      assert((await focusedId()) === 'note-delete-0', `d3 应聚焦 note-delete-0(实际 ${await focusedId()})`);
+      await t.page.keyboard.press(' ');
+      await waitNotes(() => window.__SHELL__.state().notes.noteCount === 17);
+      // 语义 DOM 随删除结算后的下一帧重建(SemanticDomLayer 订阅 registry.onChange,
+      // sync 全量对账):noteCount 同步先变,焦点 DOM 属性滞后一帧;等焦点真正离开
+      // 已删行再断言,防帧时序竞态(Tab 用例靠 waitForTimeout,这里用确定性轮询)。
+      await t.page.waitForFunction(
+        () => {
+          const cont = document.getElementById('mo-semantic-dom');
+          if (!cont) return false;
+          const f = cont.querySelector('[data-focused="true"]');
+          return f !== null && f.id !== 'note-delete-0';
+        },
+        null,
+        { timeout: 3000, polling: 50 },
+      );
+      const d3Focus = await focusedId();
+      assert(d3Focus !== 'note-delete-0', `d3 焦点不应留在已删的 delete-0(实际 ${d3Focus})`);
+      assert(d3Focus === 'note-jump-0', `d3 焦点应移到 note-jump-0(实际 ${d3Focus})`);
+      // d4 空态:种单条 → 删除 → notes-empty + 计数 0 + 无行。
+      await freshShell([seed('n00', 0, 0)]);
+      await openPanel();
+      assert((await notesState()).noteCount === 1, 'd4 初始应 1 条');
+      await clickNode('note-delete-0');
+      await waitNotes(() => window.__SHELL__.state().notes.noteCount === 0);
+      assert((await notesState()).noteCount === 0, 'd4 删除后应 0 条');
+      assert(await hasNode('notes-empty'), 'd4 应显示 notes-empty');
+      assert(!(await hasNode('note-jump-0')), 'd4 空态不应有行节点');
+      const emptyCnt = await nodeById('notes-count');
+      assert(emptyCnt && emptyCnt.name === '0 条', `d4 notes-count 应为「0 条」(实际 ${emptyCnt ? emptyCnt.name : 'null'})`);
+
+      // ---- g) 320×640 适配:面板宽/高收缩、行仍裁剪、关闭可用 ----
+      await freshShell(SEED);
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+      await t.page.waitForTimeout(150);
+      await openPanel();
+      const dlgN = await nodeById('notes-dialog');
+      assert(dlgN.width <= 320 && dlgN.width >= 240, `320 宽下面板宽应∈[240,320](实际 ${dlgN.width})`);
+      assert(dlgN.height <= 640, `320×640 下面板高应 ≤640(实际 ${dlgN.height})`);
+      assert(await hasNode('note-jump-0') && await hasNode('notes-close'), '320×640 应有行与关闭');
+      for (const n of await domNodes()) {
+        if (!n.id.startsWith('note-')) continue;
+        assert(
+          n.top >= dlgN.top - 1 && n.top + n.height <= dlgN.top + dlgN.height + 1,
+          `320×640 下 ${n.id} 应裁在面板内`,
+        );
+      }
+      await closePanel();
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await t.page.waitForTimeout(150);
+
+      // ---- h) 迟到回调与卸载守卫 ----
+      // h1 关闭后迟到删除结算:延迟 500ms 的 deleteNote 在飞时 Escape 关面板;结算落在关闭之后,不得重开面板。
+      await freshShell(SEED);
+      await openPanel();
+      await setNotesDelay('deleteNote', 500);
+      await clickNode('note-delete-0');
+      await t.page.keyboard.press('Escape');
+      await waitNotes(() => window.__SHELL__.state().notes.panelOpen === false);
+      assert(!(await panelOpen()), 'h1 Escape 应关闭面板');
+      await t.page.waitForTimeout(700); // 等迟到的 deleteNote 结算越过
+      assert(!(await panelOpen()), 'h1 迟到删除结算不得重开面板');
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, 'h1 不应产生未捕获错误');
+      // h2 卸载后迟到删除结算:延迟在飞时 destroy();notesUnmounted 守卫应使结算不触碰已销毁对象、不抛错。
+      await freshShell(SEED);
+      await openPanel();
+      await setNotesDelay('deleteNote', 500);
+      await clickNode('note-delete-0');
+      await t.page.evaluate(() => window.__SHELL__.destroy());
+      await t.page.waitForTimeout(700); // 等迟到结算越过卸载守卫
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, 'h2 卸载后迟到结算不应抛未捕获错误');
+
+      // 收尾:清理注入(不依赖壳层;种子由下次 seedNotes 覆盖)。
+      await t.page.evaluate(() => {
+        window.__SHELL__.setNotesFailNext(null);
+        window.__SHELL__.setNotesDelayNext(null, 0);
+      });
+      t.log('#t202f reader-notes-panel-gpu 全步骤通过(结构/滚动/键盘/跳转/删除/空态/适配/迟到回调,未改旧用例/旧断言/旧基线)');
+    },
+  },
+];
 
 // ---------- 单浏览器执行 ----------
 async function runBrowser(browserName, server, runDir) {

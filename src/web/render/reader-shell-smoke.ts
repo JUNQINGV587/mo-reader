@@ -284,6 +284,38 @@ function fakeNotesSaveNote(params: Record<string, unknown>): unknown {
   return { note: record }
 }
 
+/**
+ * #t202f deleteNote 假:按 id 删除(参数不带 bookId → 扫描全部笔记假存储键)。
+ * 服务契约(卡 A.9):{deleted:number} —— 删到返回 1,未找到返回 0(幂等,均 resolve)。
+ */
+function fakeNotesDelete(params: Record<string, unknown>): unknown {
+  const id = typeof params.id === 'string' ? params.id : ''
+  const explicitBookId = typeof params.bookId === 'string' && params.bookId.length > 0 ? params.bookId : null
+  const keys: string[] = []
+  if (explicitBookId !== null) keys.push(fakeNotesKey(explicitBookId))
+  else {
+    try {
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i)
+        if (k !== null && k.startsWith('mo-e2e-fake-notes-')) keys.push(k)
+      }
+    } catch {
+      // 隐私模式等读不到存储:按未找到处理(幂等)。
+    }
+  }
+  for (const key of keys) {
+    const src = fakeRead(key)
+    if (!Array.isArray(src)) continue
+    const list = src as Array<Record<string, unknown>>
+    const next = list.filter((r) => r.id !== id)
+    if (next.length !== list.length) {
+      fakeWrite(key, next)
+      return { deleted: 1 }
+    }
+  }
+  return { deleted: 0 }
+}
+
 function fakeNotesDispatch(method: string, params: Record<string, unknown>): unknown {
   if (method === 'listNotes') {
     const bookId = typeof params.bookId === 'string' && params.bookId.length > 0 ? params.bookId : 'default'
@@ -291,6 +323,7 @@ function fakeNotesDispatch(method: string, params: Record<string, unknown>): unk
     return { notes: Array.isArray(src) ? src : [] }
   }
   if (method === 'saveNote') return fakeNotesSaveNote(params)
+  if (method === 'deleteNote') return fakeNotesDelete(params)
   throw new Error(`未知笔记方法: ${method}`)
 }
 
@@ -480,6 +513,22 @@ function seedBookmarks(bookId: string, records: Array<Record<string, unknown>>):
     createdAt: typeof r.createdAt === 'string' ? r.createdAt : '',
   }))
   fakeWrite(fakeBookmarksKey(bookId), list)
+}
+
+/** #t202f 测试缝:预置笔记假存储(E2E 摆记录用);缺 id 自动补,note-seed-N;anchor 透传(含 ranges)。 */
+function seedNotes(bookId: string, records: Array<Record<string, unknown>>): void {
+  const list = records.map((r, i) => ({
+    id: typeof r.id === 'string' && r.id.length > 0 ? r.id : `note-seed-${i + 1}`,
+    type: typeof r.type === 'string' && r.type.length > 0 ? r.type : 'underline',
+    chapterIndex: Number.isFinite(r.chapterIndex) ? r.chapterIndex : 0,
+    chapterTitle: typeof r.chapterTitle === 'string' ? r.chapterTitle : '',
+    chapterUrl: typeof r.chapterUrl === 'string' ? r.chapterUrl : '',
+    page: Number.isFinite(r.page) ? r.page : 0,
+    quote: typeof r.quote === 'string' ? r.quote : '',
+    content: typeof r.content === 'string' ? r.content : '',
+    anchor: r.anchor ?? null,
+  }))
+  fakeWrite(fakeNotesKey(bookId), list)
 }
 
 /** #t202d 测试缝:给壳层注入假选区视图(跨章选区禁用验证;传 null 恢复真实选区)。 */
@@ -678,10 +727,11 @@ async function open(options: ShellOpenOptions): Promise<void> {
   clipboardCallLog.length = 0
   clipboardFailNext = false
   clipboardDelayNextMs = null
-  // #t202d 笔记调用记录/注入随 open 重置;假存储本体在 localStorage,reload/重开仍读得回。
+  // #t202d 笔记调用记录随 open 重置;假存储本体在 localStorage,reload/重开仍读得回。
+  // #t202f 失败/延迟注入不在 open 重置(同 #t202e 书签):构造期首次 listNotes 就要吃到
+  // open 前注入的失败/延迟(初始加载错误态断言用),由用例自行 setNotesFailNext(null)/
+  // setNotesDelayNext(null, 0) 收尾。
   notesCallLog.length = 0
-  notesFailNextMethod = null
-  notesDelayNext = null
   // #t202e 书签调用记录随 open 重置;假存储本体在 localStorage,reload/重开仍读得回。
   // 失败/延迟注入不在 open 重置:构造期首次 listBookmarks 就要吃到 open 前注入的延迟/失败
   // (加载态/错误态断言用),由用例自行 setBookmarksFailNext(null)/setBookmarksDelayNext(null) 收尾。
@@ -939,6 +989,7 @@ const api = {
   setNotesFailNext,
   setNotesDelayNext,
   notesStore,
+  seedNotes,
   bookmarksCalls,
   bookmarksNormalize: normalizeBookmarkRecord,
   setBookmarksFailNext,
