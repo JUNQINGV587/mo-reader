@@ -2036,8 +2036,22 @@ export class ReaderShell implements RenderScene {
     this.requestFrame()
   }
 
+  /** #t202g-fix B3:按当前状态重算笔记面板布局(与 drawNotesPanel 同参)。
+   * 焦点回退判定用:同帧内 notice/记录变化尚未进入 layoutNotes(绘制在下一帧),不得只查旧布局。 */
+  private notesLayoutNow(): NotesPanelLayout | null {
+    if (!this.notesBridge) return null
+    return computeNotesPanelLayout(this.envWidth(), this.envHeight(), this.notesRecords, {
+      status: this.notesStatus === 'idle' ? 'loading' : this.notesStatus,
+      notice: this.notesNotice,
+      scrollTop: this.notesScrollTop,
+    })
+  }
+
   /** 关闭编辑器(保存成功/取消后):销毁原生层与宿主监听、复位快照/草稿/错误/焦点(选区保留)。
-   * #t202g edit 模式:关闭后焦点回被编辑行的编辑按钮(该行不可见时回退面板关闭按钮)。 */
+   * #t202g edit 模式:关闭后焦点回被编辑行的编辑按钮(该行不可见时回退面板关闭按钮)。
+   * #t202g-fix B3:可见性按 notice 生效后的最新布局判定——保存成功 notice 行使列表收窄,
+   * 边界行(row 12 等)由部分可见转为全不可见;只查上一帧旧 layoutNotes 会把焦点留在
+   * 已不存在的 note-edit-${idx} 节点(语义无 focused 节点,面板内 Enter 还会重开该行编辑器)。 */
   private closeNoteEditorAfterSave(): void {
     const editMode = this.noteEditorMode === 'edit'
     const editId = this.noteEditId
@@ -2055,8 +2069,9 @@ export class ReaderShell implements RenderScene {
     if (this.focusId === 'note-editor-cancel' || this.focusId === 'note-editor-save') this.focusId = null
     if (editMode && editId !== null && this.notesPanelOpen) {
       const idx = this.notesRecords.findIndex((r) => r.id === editId)
-      const visible =
-        idx >= 0 && this.layoutNotes !== null && this.layoutNotes.rows.some((row) => row.index === idx)
+      // #t202g-fix B3:按最新状态对应布局(notesLayoutNow 已含本次 notice)判可见。
+      const layout = this.notesLayoutNow()
+      const visible = idx >= 0 && layout !== null && layout.rows.some((row) => row.index === idx)
       this.focusId = visible ? `note-edit-${idx}` : 'notes-close'
     }
     // #t202d-fix F2:取消/Escape/保存成功三关闭后原生层已销毁,真实焦点若不归位

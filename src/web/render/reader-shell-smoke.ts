@@ -320,10 +320,11 @@ function fakeNotesDelete(params: Record<string, unknown>): unknown {
  * #t202g updateNote 假:按 id 只改 content(参数不带 bookId → 扫描全部笔记假存储键)。
  * 服务契约(src/server/service.ts updateNote):未找到 reject('笔记不存在');
  * 找到返回 {note}(原记录全字段保留 + content + updatedAt ISO)。
+ * #t202g-fix C1:params.content 非 string 时沿用原 existing.content(String(existing.content ?? '')),
+ * 与 service 同口径(旧假写 '' 属契约偏差,已修;其余字段与 updatedAt 保留、id 不存在仍 reject 不变)。
  */
 function fakeNotesUpdate(params: Record<string, unknown>): unknown {
   const id = typeof params.id === 'string' ? params.id : ''
-  const content = typeof params.content === 'string' ? params.content : ''
   const keys: string[] = []
   try {
     for (let i = 0; i < window.localStorage.length; i += 1) {
@@ -339,8 +340,11 @@ function fakeNotesUpdate(params: Record<string, unknown>): unknown {
     const list = src as Array<Record<string, unknown>>
     const idx = list.findIndex((r) => r.id === id)
     if (idx >= 0) {
+      const existing = list[idx] as Record<string, unknown>
+      // #t202g-fix C1:与 service 一致——content 非 string 时沿用原 existing.content。
+      const content = typeof params.content === 'string' ? params.content : String(existing.content ?? '')
       const updated: Record<string, unknown> = {
-        ...(list[idx] as Record<string, unknown>),
+        ...existing,
         content,
         updatedAt: new Date().toISOString(),
       }

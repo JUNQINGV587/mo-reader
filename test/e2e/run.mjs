@@ -10136,6 +10136,10 @@ const CASES = [
   // 保存成功(updateNote 恰一次且参数仅 {id,content:trim}/不调 saveNote/在飞重复点击忽略/
   // 行摘要更新/notice「笔记已更新」/annotationRects 不变/滚动保留/焦点回被编辑行)、
   // 保存失败(编辑器保持打开、草稿保留、「更新失败」、可重试)、create 模式不变(旧用例 reader-note-gpu 零改动)。
+  // #t202g-fix 补强:键盘 Enter 打开路径+原生 textarea 真实聚焦+editor modal 旧面板节点摘除、
+  // 取消/Escape 记录/notice/批注不变+焦点回 note-edit-i、在飞取消/Escape 被忽略、fake store
+  // 字段保留+fresh reload(不重 seed)、B3 边界 row 12 焦点回退 notes-close 回归;
+  // 新截图改拍保存成功后(section b)。
   // firefox 无 WebGL2 → guard 早退不产图;chromium/webkit 产截图 reader-note-edit-gpu.png。
   {
     name: 'reader-note-edit-gpu',
@@ -10219,6 +10223,18 @@ const CASES = [
       const setNotesFail = async (m) => t.page.evaluate((mm) => window.__SHELL__.setNotesFailNext(mm), m);
       const setNotesDelay = async (m, ms) =>
         t.page.evaluate((a) => window.__SHELL__.setNotesDelayNext(a.m, a.ms), { m, ms });
+      // #t202g-fix C2 隔离:假后端 fakeNotesUpdate 按 id 扫全部同前缀键更新(RPC 不带 bookId),
+      // 旧用例若留下含同名 id 的其他书假笔记存储会劫持本用例的 update;用例开头清除除本书
+      // 外的笔记假存储键(旧用例开头均自行种子自己的书,清除不影响其后用例)。
+      await t.page.evaluate((bk) => {
+        const keep = `mo-e2e-fake-notes-${bk}`;
+        const kill = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i);
+          if (k !== null && k.startsWith('mo-e2e-fake-notes-') && k !== keep) kill.push(k);
+        }
+        for (const k of kill) window.localStorage.removeItem(k);
+      }, BOOK);
       const seedNotes = async (records) => t.page.evaluate((b) => window.__SHELL__.seedNotes(b.book, b.records), { book: BOOK, records });
       /** 干净重开:清注入→种子→open(构造期首次 listNotes 读到种子且成功)。 */
       const freshShell = async (records) => {
@@ -10361,6 +10377,55 @@ const CASES = [
       assert(await hasNode('note-jump-0'), '回顶后 note-jump-0 应复现');
 
       // ---- a2) 打开编辑器:不调任何 RPC;草稿=记录 content;quote 显示;面板保持打开 ----
+      // #t202g-fix C2:键盘备用打开路径——Tab 步进到 note-edit-3 后 Enter(不点鼠标)。
+      {
+        let kbFocused = null;
+        for (let i = 0; i < 40 && kbFocused !== 'note-edit-3'; i++) {
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(30);
+          kbFocused = await focusedId();
+        }
+        assert(kbFocused === 'note-edit-3', `Tab 应能到达 note-edit-3(实际 ${JSON.stringify(kbFocused)})`);
+        await t.page.keyboard.press('Enter');
+        await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
+        // 原生 textarea 真实聚焦(document.activeElement 为 textarea/原生字段)。
+        // 聚焦由打开后下一渲染帧的 syncEditorNativeLayer 消费 editorNeedFocus 完成(跨引擎帧时序不同),轮询等帧落定。
+        let active = null;
+        for (let i = 0; i < 30; i++) {
+          active = await t.page.evaluate(() => {
+            const el = document.activeElement;
+            return el ? { tag: el.tagName, field: el.getAttribute('data-native-field') } : null;
+          });
+          if (active !== null && active.tag === 'TEXTAREA' && active.field === 'note-content') break;
+          await t.page.waitForTimeout(100);
+        }
+        assert(
+          active !== null && active.tag === 'TEXTAREA' && active.field === 'note-content',
+          `键盘 Enter 打开应真实聚焦原生 textarea(实际 ${JSON.stringify(active)})`,
+        );
+        // 语义注册表=editor modal:旧 notes-*/note-* 面板节点全部摘除(不能只查 editor dialog 存在)。
+        const kbNodes = await domNodes();
+        const kbStale = kbNodes.filter(
+          (n) => n.id.startsWith('notes-') || (n.id.startsWith('note-') && !n.id.startsWith('note-editor-')),
+        );
+        assert(
+          kbStale.length === 0,
+          `编辑器打开时旧面板语义节点应摘除(实际 ${JSON.stringify(kbStale.map((n) => n.id))})`,
+        );
+        assert(kbNodes.some((n) => n.id === 'note-editor-dialog'), '编辑器打开时应有 editor modal');
+        // Escape 关闭(不调 RPC);关闭后焦点回 note-edit-3(语义树下一帧重建,轮询等帧落定)。
+        await t.page.keyboard.press('Escape');
+        await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false);
+        assert((await updateCalls()).length === 0, '键盘打开后 Escape 不得调 updateNote');
+        let kbFocus = null;
+        for (let i = 0; i < 30; i++) {
+          kbFocus = await focusedId();
+          if (kbFocus === 'note-edit-3') break;
+          await t.page.waitForTimeout(100);
+        }
+        assert(kbFocus === 'note-edit-3', `Escape 关闭后焦点应回 note-edit-3(实际 ${JSON.stringify(kbFocus)})`);
+      }
+      const annsA2 = await anns();
       await clickNote('note-edit-3');
       await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
       const edNodes = await domNodes();
@@ -10378,6 +10443,19 @@ const CASES = [
       await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false);
       assert(await panelOpen(), 'Escape 关编辑器后面板应保持打开');
       assert((await updateCalls()).length === 0, 'Escape 不得调 updateNote');
+      // #t202g-fix C2:Escape 不变量——notice/批注/记录不变;焦点回 note-edit-3(非 body/removed 节点)。
+      assert((await notesState()).notice === null, 'Escape 不得改 notice');
+      assert(JSON.stringify(annsA2) === JSON.stringify(await anns()), 'Escape 不得改 annotationRects');
+      {
+        const storeA2 = await t.page.evaluate((b) => window.__SHELL__.notesStore(b), BOOK);
+        const n03 = (Array.isArray(storeA2) ? storeA2 : []).find((r) => r && r.id === 'n03');
+        const seedN03 = SEED.find((r) => r.id === 'n03');
+        assert(
+          n03 !== undefined && n03.content === seedN03.content && n03.updatedAt === undefined &&
+          JSON.stringify(n03.anchor) === JSON.stringify(seedN03.anchor),
+          `Escape 不得改记录(实际 ${JSON.stringify(n03)})`,
+        );
+      }
       // 取消按钮关闭:同上。
       await clickNote('note-edit-4');
       await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
@@ -10389,6 +10467,25 @@ const CASES = [
         !callsAfterCancel.some((c) => c.method === 'updateNote' || c.method === 'saveNote'),
         `取消不得调 updateNote/saveNote(实际 ${JSON.stringify(callsAfterCancel.map((c) => c.method))})`,
       );
+      // #t202g-fix C2:取消不变量——焦点回 note-edit-4(语义树下一帧重建,轮询等帧落定);notice/批注/记录不变。
+      let cancelFocus = null;
+      for (let i = 0; i < 30; i++) {
+        cancelFocus = await focusedId();
+        if (cancelFocus === 'note-edit-4') break;
+        await t.page.waitForTimeout(100);
+      }
+      assert(cancelFocus === 'note-edit-4', `取消关闭后焦点应回 note-edit-4(实际 ${JSON.stringify(cancelFocus)})`);
+      assert((await notesState()).notice === null, '取消不得改 notice');
+      assert(JSON.stringify(annsA2) === JSON.stringify(await anns()), '取消不得改 annotationRects');
+      {
+        const storeA2c = await t.page.evaluate((b) => window.__SHELL__.notesStore(b), BOOK);
+        const n04 = (Array.isArray(storeA2c) ? storeA2c : []).find((r) => r && r.id === 'n04');
+        const seedN04 = SEED.find((r) => r.id === 'n04');
+        assert(
+          n04 !== undefined && n04.content === seedN04.content && n04.updatedAt === undefined,
+          `取消不得改记录(实际 ${JSON.stringify(n04)})`,
+        );
+      }
       await closePanel();
 
       // ---- b) 保存成功:恰一次 updateNote({id,content:trim})、不调 saveNote、在飞重复点击忽略 ----
@@ -10404,9 +10501,7 @@ const CASES = [
       await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
       await t.page.fill('[data-native-field="note-content"]', '  改后的内容。\n  ');
       await t.page.waitForTimeout(100);
-      // 本用例唯一新截图:edit 模式编辑器(引文/原生输入/按钮);firefox 已早退不产图。
-      await t.shot('reader-note-edit-gpu');
-      await setNotesDelay('updateNote', 250);
+      await setNotesDelay('updateNote', 1200);
       await clickNote('note-editor-save');
       await t.page.waitForFunction(
         () => {
@@ -10419,7 +10514,18 @@ const CASES = [
       const saveBusy = await nodeById('note-editor-save');
       assert(saveBusy && saveBusy.disabled === 'true' && saveBusy.busy === 'true', `在飞保存应 aria-disabled/aria-busy=true(实际 ${JSON.stringify(saveBusy)})`);
       await clickNote('note-editor-save'); // 在飞重复点击 → 必须被忽略(不得发第二次 RPC)
+      // #t202g-fix C2:在飞取消被忽略——保存在飞时点取消不得关闭编辑器、不得多发请求。
+      await clickNote('note-editor-cancel');
+      assert((await notesState()).editorOpen === true, '在飞取消被忽略:在飞点取消不得关闭编辑器');
+      // #t202g-fix C2:在飞 Escape 被忽略(在飞取消被忽略同口径)。
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForTimeout(150);
+      assert((await notesState()).editorOpen === true, '在飞取消被忽略:在飞 Escape 不得关闭编辑器');
       await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false, 8000);
+      await t.page.waitForTimeout(200); // 等 notice 帧落定(保存成功画面有效)
+      // #t202g-fix C2:保存成功后截图——编辑器已关、面板显示更新后的行摘要与「笔记已更新」notice;
+      // 仅本新用例经 --only=reader-note-edit-gpu --update 重录新截图;firefox 已早退不产图。
+      await t.shot('reader-note-edit-gpu');
       const uc = await updateCalls();
       assert(uc.length === 1, `updateNote 应恰调一次(实际 ${uc.length})`);
       assert(uc[0].ok === true, 'updateNote 应成功');
@@ -10442,6 +10548,24 @@ const CASES = [
       );
       const annsAfter = await anns();
       assert(JSON.stringify(annsBefore) === JSON.stringify(annsAfter), '保存后 annotationRects 应不变');
+      // #t202g-fix C2:fake store 字段保留——仅 content/updatedAt 变化,id/type/quote/anchor 等全保留。
+      {
+        const storeAfter = await t.page.evaluate((b) => window.__SHELL__.notesStore(b), BOOK);
+        const rec6 = (Array.isArray(storeAfter) ? storeAfter : []).find((r) => r && r.id === 'n06');
+        const seed6 = SEED.find((r) => r.id === 'n06');
+        assert(rec6 !== undefined, 'fake store 应有 n06 记录');
+        assert(
+          rec6.type === seed6.type && rec6.quote === seed6.quote &&
+          rec6.chapterIndex === seed6.chapterIndex && rec6.chapterTitle === seed6.chapterTitle &&
+          rec6.page === seed6.page && JSON.stringify(rec6.anchor) === JSON.stringify(seed6.anchor),
+          `store 应保留原记录字段(实际 ${JSON.stringify(rec6)})`,
+        );
+        assert(rec6.content === '改后的内容。', `store content 应为新值(实际 ${JSON.stringify(rec6.content)})`);
+        assert(
+          typeof rec6.updatedAt === 'string' && rec6.updatedAt.length > 0,
+          `store 应有 updatedAt(实际 ${JSON.stringify(rec6.updatedAt)})`,
+        );
+      }
       // 重开同行:草稿 = 已持久化新内容(anchor/quote/type/chapter/page 未动);重开/取消不加 RPC。
       await clickNote('note-edit-6');
       await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
@@ -10449,6 +10573,20 @@ const CASES = [
       await clickNote('note-editor-cancel');
       await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false);
       assert((await updateCalls()).length === 1, '重开/取消不应新增 RPC');
+
+      // #t202g-fix C2:fresh shell 重载(不重新 seed 覆盖)——新内容/锚点/批注仍在。
+      await setNotesFail(null);
+      await setNotesDelay(null, 0);
+      await shellOpen(t, openOpts());
+      await waitNotes(() => window.__SHELL__.state().notes && window.__SHELL__.state().notes.status === 'ready');
+      await openPanel();
+      const j6Reload = await nodeById('note-jump-6');
+      assert(
+        j6Reload !== null && j6Reload.name.includes('改后的内容。') && j6Reload.name.includes('『第一章 觉醒』'),
+        `重载后 row 6 摘要应仍为新内容(实际 ${JSON.stringify(j6Reload && j6Reload.name)})`,
+      );
+      assert(JSON.stringify(annsBefore) === JSON.stringify(await anns()), '重载后 annotationRects 应不变(锚点仍在)');
+      await closePanel();
 
       // ---- c) 保存失败:编辑器保持打开、草稿保留、「更新失败」、可重试 ----
       await freshShell(SEED);
@@ -10480,6 +10618,36 @@ const CASES = [
         `重试参数应与首次一致(实际 ${JSON.stringify(ucRetry[1].params)})`,
       );
       assert((await notesState()).notice === '笔记已更新', '重试成功后应 notice');
+
+      // ---- #t202g-fix B3 回归:scrollTop=0 部分可见的 row 12 → 保存成功 notice 使该行不可见 → 焦点回退 notes-close ----
+      await freshShell(SEED);
+      await openPanel();
+      // 前提(与 section a 同口径):scrollTop=0,row 12 部分可见(被视口裁剪、仍在语义树)。
+      assert(await hasNode('note-edit-12'), 'B3 前提:row 12 编辑按钮应部分可见');
+      await clickNote('note-edit-12');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === true);
+      await t.page.fill('[data-native-field="note-content"]', 'B3 边界内容。');
+      await clickNote('note-editor-save');
+      await waitNotes(() => window.__SHELL__.state().notes.editorOpen === false, 8000);
+      await t.page.waitForTimeout(250); // 等 notice 帧落定(38px notice 行使列表收窄,row 12 全不可见)
+      assert((await notesState()).notice === '笔记已更新', 'B3:保存成功应有 notice');
+      let focusB3 = null;
+      for (let i = 0; i < 30; i++) {
+        focusB3 = await focusedId();
+        if (focusB3 === 'notes-close') break;
+        await t.page.waitForTimeout(100);
+      }
+      assert(focusB3 === 'notes-close', `焦点应回退 notes-close(实际 ${JSON.stringify(focusB3)})`);
+      assert(!(await hasNode('note-edit-12')), 'B3:notice 后 row 12 应不可见(note-edit-12 不在语义树)');
+      const ucB3 = (await updateCalls()).length;
+      assert(ucB3 === 1, `B3:updateNote 应恰一次(实际 ${ucB3})`);
+      // 焦点在 notes-close 后按 Enter 关面板;不得重新打开已移除行的编辑器(不产生 updateNote)。
+      await t.page.keyboard.press('Enter');
+      await t.page.waitForTimeout(250);
+      assert(!(await panelOpen()), 'B3:焦点 notes-close 按 Enter 应关闭面板');
+      assert((await notesState()).editorOpen === false, 'B3:Enter 不得重新打开编辑器');
+      assert((await updateCalls()).length === ucB3, 'B3:Enter 不得产生 updateNote');
+      // 中间行回焦原行为不变:section b 现有断言 focusedId()==='note-edit-6'(row 6 可见、焦点回被编辑行)仍通过。
 
       // ---- d) Tab 顺序:旧 note-jump-i/note-delete-i 前缀全保留,新编辑按钮追加到所有既有项之后 ----
       // 焦点循环集 = 可见行(既有口径:仅视口内行参与绘制/命中/焦点)。1280×800 scrollTop=0:row 0..12 可见。
@@ -10554,7 +10722,7 @@ const CASES = [
 
       // 收尾:卸载壳层(快照确定态);create 模式旧行为由旧用例 reader-note-gpu 零改动覆盖。
       await t.page.evaluate(() => window.__SHELL__.destroy());
-      t.log('#t202g reader-note-edit-gpu 全步骤通过(编辑按钮结构/Tab 追加/打开无 RPC/保存恰一次 updateNote/记录保留/滚动批注保留/焦点回行/失败重试/取消 Escape,未改旧用例/旧断言/旧基线)');
+      t.log('#t202g reader-note-edit-gpu 全步骤通过(编辑按钮结构/Tab 追加/打开无 RPC/保存恰一次 updateNote/记录保留/滚动批注保留/焦点回行/失败重试/取消 Escape;t202g-fix:键盘打开+textarea 聚焦+modal 节点摘除+在飞取消/Escape 忽略+store 保留+重载+B3 焦点回退 notes-close,未改旧用例/旧断言/旧基线)');
     },
   },
 ];
