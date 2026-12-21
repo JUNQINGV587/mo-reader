@@ -614,6 +614,8 @@ let searchPageSize: number | null = null
 /** #t203a 注入:响应形态;normal=按契约分页,empty=空结果+done,errors-only=切片内章节全进 errors,
  *  malformed=非对象响应(壳层应提示「响应格式异常」),bad-fields=对象但字段全非法(壳层应安全缺省)。粘滞至改变。 */
 let searchResponseMode: 'normal' | 'empty' | 'errors-only' | 'malformed' | 'bad-fields' = 'normal'
+/** #t203b 注入:一次 loadChapter 对存在章节延迟毫秒数(跳转竞态测试用一次性缝;null = 无延迟)。 */
+let chapterLoadDelayNextMs: number | null = null
 
 /**
  * searchInBook 假:参数校验与 service 同口径(bookId/key 必填,fromIndex 缺省 0,maxChapters 1..200 缺省 200),
@@ -738,6 +740,11 @@ function setSearchResponseMode(mode: 'normal' | 'empty' | 'errors-only' | 'malfo
   searchResponseMode = mode
 }
 
+/** #t203b 测试缝:让下一次 loadChapter(存在章)延迟 ms(只一次;传 null 清除;跳转竞态测试用)。 */
+function setChapterLoadDelayNext(ms: number | null): void {
+  chapterLoadDelayNextMs = ms === null ? null : Number.isFinite(ms) ? Math.max(0, Number(ms)) : 0
+}
+
 /** #t203a 测试缝:清空搜索假存储、调用记录与全部注入(用例收尾用,避免污染后续用例)。 */
 function clearSearch(): void {
   searchStoreData = null
@@ -746,11 +753,17 @@ function clearSearch(): void {
   searchFailNext = false
   searchPageSize = null
   searchResponseMode = 'normal'
+  chapterLoadDelayNextMs = null
 }
 
 /** #t202d 测试缝:场景当前可见区的批注矩形(underline/note 分类 + 几何)。 */
 function annotationRects(): unknown {
   return shell ? shell.reader.annotationRects() : []
+}
+
+/** #t203b 测试缝:搜索命中矩形视口视图(与绘制同源;无高亮/未就绪 = [])。 */
+function searchHighlightRects(): unknown {
+  return shell ? shell.reader.searchHighlightRects() : []
 }
 
 /** #t202b 返回段落内某 offset 处字符中心的视口坐标矩形(未排版/不在视口返回 null);供 E2E 真实拖选。 */
@@ -961,6 +974,12 @@ async function open(options: ShellOpenOptions): Promise<void> {
     loadChapter: async (index: number) => {
       const ch = chapterMap.get(index) ?? null
       if (ch && loadDelayMs > 0) await new Promise((r) => setTimeout(r, loadDelayMs))
+      // #t203b 测试缝:一次性延迟(存在章;跳转竞态测试:在飞 openChapter 期间做关闭/新搜索)。
+      if (ch && chapterLoadDelayNextMs !== null) {
+        const d = chapterLoadDelayNextMs
+        chapterLoadDelayNextMs = null
+        if (d > 0) await new Promise((r) => setTimeout(r, d))
+      }
       return ch
     },
     maxChapters: options.maxChapters,
@@ -1147,6 +1166,42 @@ function setNightActive(active: boolean): void {
   shell?.setNightActive(active)
 }
 
+/**
+ * #t203b 最小缝:直接改场景排版设置(字号/行距等),走场景既有保锚重排路径
+ * (setSettings:存锚点几何 → relayoutAll → restoreAfterRelayout),E2E 重排用例
+ * 不需要展开设置面板 UI。仅透传,不新增状态。
+ */
+function setReaderSettings(partial: Partial<ReaderSettings>): void {
+  shell?.reader.setSettings(partial)
+}
+
+/**
+ * #t203b 最小缝:主题切换(paper/text RGBA 0..255),走场景既有 setReaderTheme 保锚重排
+ * +字形图集重建路径(E2E 重排类别「主题」用;与设置面板主题应用同源)。仅透传。
+ */
+function setReaderTheme(paper: number[], text: number[]): void {
+  const rgba = (c: number[]): [number, number, number, number] => [c[0], c[1], c[2], c[3] ?? 255]
+  shell?.reader.setReaderTheme({ paper: rgba(paper), text: rgba(text) })
+}
+
+/**
+ * #t203b 最小缝:手动切章(与目录/点按切章同一场景入口 openChapter;切到其他章时
+ * 场景清空搜索高亮)。返回场景 openChapter 的落地结果。仅透传。
+ */
+function openChapter(index: number): Promise<boolean> {
+  return shell ? shell.reader.openChapter(index) : Promise.resolve(false)
+}
+
+/**
+ * #t203b 最小缝:bars 模式壳层(顶/底 48px 横条)显隐透传。E2E 像素采样用:
+ * 搜索跳转经顶栏 search 入口打开面板时 chrome 处于可见态,顶条(paper2 不透明)
+ * 盖住视口顶部命中高亮;采样前隐藏 chrome 以隔离高亮像素(隐藏不改布局,rects 不变)。
+ * 仅透传 setChromeVisible(rail 模式恒显,置了无效——与产品语义一致)。
+ */
+function setChromeVisible(visible: boolean): void {
+  shell?.setChromeVisible(visible)
+}
+
 function setUiTheme(theme: 'light' | 'sepia' | 'dark'): void {
   shell?.setUiTheme(theme)
 }
@@ -1201,6 +1256,10 @@ const api = {
   setBookInfo,
   setMoreState,
   setNightActive,
+  setReaderSettings,
+  setReaderTheme,
+  openChapter,
+  setChromeVisible,
   setUiTheme,
   setSettingsFailNext,
   setSettingsDelayNext,
@@ -1228,6 +1287,8 @@ const api = {
   clearSearch,
   setTestSelection,
   annotationRects,
+  searchHighlightRects,
+  setChapterLoadDelayNext,
   flush,
   openMore,
   closeMore,

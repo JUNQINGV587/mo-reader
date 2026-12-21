@@ -338,3 +338,71 @@ test('t202h-fix isVisibleCluster:含可见字形的簇 → true(CJK/拉丁/数�
   assert.equal(isVisibleCluster('\u200B甲'), true, '零宽前缀+CJK')
   assert.equal(isVisibleCluster('\u2060\na'), true, '词连接符+换行+字母混合')
 })
+
+// ---------- findSearchHitRanges(#t203b:逐段命中区间纯函数) ----------
+const { findSearchHitRanges } = await import('../dist/test/reader-scene.js')
+
+test('findSearchHitRanges:大小写敏感(关键词不匹配大小写变体)', () => {
+  const paras = [{ text: 'Hello world' }, { text: 'hello again' }]
+  assert.deepEqual(findSearchHitRanges(paras, 'Hello'), [{ paragraphIndex: 0, start: 0, end: 5 }])
+  assert.deepEqual(findSearchHitRanges(paras, 'hello'), [{ paragraphIndex: 1, start: 0, end: 5 }])
+  assert.deepEqual(findSearchHitRanges(paras, 'HELLO'), [], '全大写无命中')
+  assert.deepEqual(findSearchHitRanges(paras, 'h'), [{ paragraphIndex: 1, start: 0, end: 1 }], '小写 h 只命中全小写段(大小写敏感)')
+})
+
+test('findSearchHitRanges:重叠非重叠语义(aa 在 aaa 中只命中 1 个,end 不含)', () => {
+  assert.deepEqual(findSearchHitRanges([{ text: 'aaa' }], 'aa'), [{ paragraphIndex: 0, start: 0, end: 2 }])
+  assert.deepEqual(findSearchHitRanges([{ text: 'aaaa' }], 'aa'), [
+    { paragraphIndex: 0, start: 0, end: 2 },
+    { paragraphIndex: 0, start: 2, end: 4 },
+  ])
+  assert.deepEqual(findSearchHitRanges([{ text: 'abcabc' }], 'abc'), [
+    { paragraphIndex: 0, start: 0, end: 3 },
+    { paragraphIndex: 0, start: 3, end: 6 },
+  ])
+})
+
+test('findSearchHitRanges:跨多段命中,paragraphIndex 为绝对段号', () => {
+  const paras = [
+    { text: '前置段落无命中' },
+    { text: '山雨欲来' },
+    { text: '无命中' },
+    { text: '山径斜阳,青山依旧' },
+  ]
+  assert.deepEqual(findSearchHitRanges(paras, '山'), [
+    { paragraphIndex: 1, start: 0, end: 1 },
+    { paragraphIndex: 3, start: 0, end: 1 },
+    { paragraphIndex: 3, start: 6, end: 7 },
+  ])
+  assert.equal(findSearchHitRanges(paras, '山').every((r) => r.paragraphIndex >= 0 && r.paragraphIndex < 4), true)
+})
+
+test('findSearchHitRanges:空 query / 纯空白 query → []', () => {
+  const paras = [{ text: '甲乙丙' }, { text: '' }]
+  assert.deepEqual(findSearchHitRanges(paras, ''), [])
+  assert.deepEqual(findSearchHitRanges(paras, '   '), [])
+  assert.deepEqual(findSearchHitRanges(paras, '\t\n '), [])
+  assert.deepEqual(findSearchHitRanges([], '甲'), [], '空段落数组')
+})
+
+test('findSearchHitRanges:引号/中文/标点/全角字符按字面量命中', () => {
+  const paras = [{ text: '他说:"山雨欲来风满楼。",然后走了。' }]
+  assert.deepEqual(findSearchHitRanges(paras, '"'), [
+    { paragraphIndex: 0, start: 3, end: 4 },
+    { paragraphIndex: 0, start: 12, end: 13 },
+  ], '英文双引号字面命中(前后引号各一)')
+  assert.deepEqual(findSearchHitRanges(paras, '。'), [
+    { paragraphIndex: 0, start: 11, end: 12 },
+    { paragraphIndex: 0, start: 18, end: 19 },
+  ], '全角句号逐处命中,end 不含')
+  assert.deepEqual(findSearchHitRanges(paras, '山雨欲来'), [{ paragraphIndex: 0, start: 4, end: 8 }])
+  assert.deepEqual(findSearchHitRanges([{ text: 'αβγ' }], 'β'), [{ paragraphIndex: 0, start: 1, end: 2 }], '希腊字母')
+  assert.deepEqual(findSearchHitRanges([{ text: 'emoji👍end' }], '👍'), [{ paragraphIndex: 0, start: 5, end: 7 }], 'emoji(BMP 外按码元计)')
+})
+
+test('findSearchHitRanges:end 不含(end-start === query 长度)', () => {
+  const r = findSearchHitRanges([{ text: '关键词在中间' }], '关键词')
+  assert.deepEqual(r, [{ paragraphIndex: 0, start: 0, end: 3 }])
+  assert.equal(r[0].end - r[0].start, '关键词'.length)
+  assert.equal('关键词在中间'.slice(r[0].start, r[0].end), '关键词', '切片精确还原命中词')
+})

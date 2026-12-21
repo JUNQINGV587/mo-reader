@@ -301,6 +301,30 @@ export function anchorYOf(chapters: AnchorChapterGeom[], anchor: ParagraphAnchor
   return ch.blockTop + line.top
 }
 
+/**
+ * #t203b 搜索命中区间纯函数:逐段定位 query 的全部命中(大小写敏感、非重叠、end 不含)。
+ * query 为空/纯空白 → []。非重叠 = 下一搜索从 index + q.length 起(如 'aa' 在 'aaa' 中
+ * 只命中 1 处)。paragraphIndex 为 paragraphs 数组的绝对段号,[start,end) 为段内字符偏移。
+ * 供 jumpToSearchHit 与单测直接复用。
+ */
+export function findSearchHitRanges(
+  paragraphs: readonly { text: string }[],
+  query: string,
+): Array<{ paragraphIndex: number; start: number; end: number }> {
+  const out: Array<{ paragraphIndex: number; start: number; end: number }> = []
+  if (typeof query !== 'string' || query.trim() === '') return out
+  const q = query
+  for (let i = 0; i < paragraphs.length; i++) {
+    const text = paragraphs[i]?.text ?? ''
+    let index = text.indexOf(q)
+    while (index !== -1) {
+      out.push({ paragraphIndex: i, start: index, end: index + q.length })
+      index = text.indexOf(q, index + q.length)
+    }
+  }
+  return out
+}
+
 // ---------- 场景 ----------
 
 export interface ReaderSettings {
@@ -434,6 +458,8 @@ export interface ReaderSceneStateView {
   loadRows: ReaderLoadRowView[]
   /** #202a 当前选区(无选区为 null);selectionView() 的同一计算结果。 */
   selection: ReaderSelectionView | null
+  /** #t203b 当前搜索高亮视图(深拷贝副本;无高亮为 null)。 */
+  searchHighlight: ReaderSearchHighlightView | null
 }
 
 /**
@@ -511,6 +537,25 @@ export interface ReaderAnnotationRectView {
   chapterIndex: number
   paragraphIndex: number
   kind: ReaderAnnotationKind
+  start: number
+  end: number
+  rects: ReaderSelectionRect[]
+}
+
+/** #t203b 搜索高亮视图:目标章 + 关键词 + 命中总数 + 该章全部命中区间(绝对段号 + 段内
+ * [start,end),end 不含)。jumpToSearchHit 成功后写入场景;statePublic 给深拷贝副本。 */
+export interface ReaderSearchHighlightView {
+  chapterIndex: number
+  query: string
+  total: number
+  ranges: Array<{ paragraphIndex: number; start: number; end: number }>
+}
+
+/** #t203b 搜索命中几何视图:单个可见命中区间的视口矩形(与 ReaderAnnotationRectView 同口径;
+ * 窗外/越界/滚出视口的命中不返回)。 */
+export interface ReaderSearchHitRectView {
+  chapterIndex: number
+  paragraphIndex: number
   start: number
   end: number
   rects: ReaderSelectionRect[]
@@ -598,6 +643,9 @@ const HANDLE_CORE_COLOR: RGBA = [255, 255, 255, 255]
 /** #t202c 笔记高亮:暖色半透明,绘于正文之前(文字压在上仍清晰可读;深浅纸色下均可辨)。 */
 const NOTE_HIGHLIGHT: RGBA = [251, 191, 36, 255]
 const NOTE_HIGHLIGHT_ALPHA = 0.32
+/** #t203b 搜索关键词高亮:绿色半透明,绘于正文之前(与暖色笔记高亮/蓝色选区/纸色均可区分)。 */
+const SEARCH_HIGHLIGHT: RGBA = [74, 222, 128, 255]
+const SEARCH_HIGHLIGHT_ALPHA = 0.4
 /** #t202c 下划线:实线,基线下方 2px、厚 2px(线宽≥1.5px、不压字;颜色随主题文字色)。 */
 const UNDERLINE_THICKNESS_PX = 2
 const UNDERLINE_BASELINE_GAP_PX = 2
@@ -749,6 +797,9 @@ export class ReaderScene implements RenderScene {
   private longPressTimer: ReturnType<typeof setTimeout> | null = null
   /** #202a 选区状态:null = 无选区;anchor/focus 保留原拖选方向(setSelection 校验后存入)。 */
   private selection: { anchor: ReaderTextPoint; focus: ReaderTextPoint } | null = null
+  /** #t203b 搜索高亮:目标章 + 关键词 + 该章全部命中区间;null = 无高亮。jumpToSearchHit
+   * 成功后设置;clearSearchHighlight/手动切章(openChapter 成功路径)/unmount 清空。 */
+  private searchHighlight: ReaderSearchHighlightView | null = null
   /** #t202c 批注(note 高亮/underline):净化后的副本,setAnnotations 整体替换;几何在
    * annotationRects 里按当前布局现算,重排/主题/resize/滚动自然重锚,不留旧坐标。 */
   private annotationsValue: ReaderAnnotationInput[] = []
@@ -822,6 +873,7 @@ export class ReaderScene implements RenderScene {
     this.pointerState = null
     this.selection = null
     this.annotationsValue = []
+    this.searchHighlight = null
     this.lastProgressKey = null
     this.chapterEpoch++
     this.openChapterSeq++
@@ -857,6 +909,11 @@ export class ReaderScene implements RenderScene {
     for (const v of annViews) {
       if (v.kind !== 'note') continue
       for (const r of v.rects) env.draw.rect(r.x, r.y, r.w, r.h, NOTE_HIGHLIGHT, NOTE_HIGHLIGHT_ALPHA)
+    }
+    // #t203b 搜索关键词高亮:正文之前绘制(绿色半透明,文字压在上仍清晰可读;当前章全部命中、
+    // 视口裁剪,与 searchHighlightRects() 同源;无高亮时零开销)。
+    for (const hv of this.searchHighlightRects()) {
+      for (const r of hv.rects) env.draw.rect(r.x, r.y, r.w, r.h, SEARCH_HIGHLIGHT, SEARCH_HIGHLIGHT_ALPHA)
     }
     for (const idx of this.orderCache) {
       const cs = this.chaptersMap.get(idx)
@@ -1010,6 +1067,95 @@ export class ReaderScene implements RenderScene {
       }
     }
     return out
+  }
+
+  /**
+   * #t203b 搜索跳转:切到目标章并定位关键词首个命中。非法 query/章号、无会话、目标章不在
+   * order 或 openChapter 失败 → {ok:false,total:0},不改现有状态、不滚动、不关面板(面板处置
+   * 由壳层决定)。目标章非当前章时先 await openChapter;成功后扫描该章整章段落
+   * (findSearchHitRanges):命中 0 → {ok:false,total:0},不设高亮不滚动;命中 > 0 → 写入高亮
+   * 视图并 scrollToAnchor 到首命中锚点(进度 + requestFrame 同手动滚动口径),返回 {ok:true,total}。
+   */
+  async jumpToSearchHit(chapterIndex: number, query: string): Promise<{ ok: boolean; total: number }> {
+    if (!Number.isInteger(chapterIndex)) return { ok: false, total: 0 }
+    if (typeof query !== 'string' || query.trim() === '') return { ok: false, total: 0 }
+    if (!this.ready || !this.session) return { ok: false, total: 0 }
+    if (!this.options.order.includes(chapterIndex)) return { ok: false, total: 0 }
+    const cur = this.deriveViewportAnchor()
+    if (!cur || cur.chapterIndex !== chapterIndex) {
+      const opened = await this.openChapter(chapterIndex)
+      if (!opened) return { ok: false, total: 0 }
+    }
+    const cs = this.chaptersMap.get(chapterIndex)
+    if (!cs?.layout) return { ok: false, total: 0 }
+    const ranges = findSearchHitRanges(cs.paragraphs, query)
+    if (ranges.length === 0) return { ok: false, total: 0 }
+    this.searchHighlight = { chapterIndex, query, total: ranges.length, ranges: ranges.map((r) => ({ ...r })) }
+    this.scrollToAnchor({ chapterIndex, paragraphIndex: ranges[0].paragraphIndex, charOffset: ranges[0].start })
+    return { ok: true, total: ranges.length }
+  }
+
+  /** #t203b 清空搜索高亮(幂等):壳层在新开搜索/继续搜索/打开搜索面板前调用;手动切章由 openChapter 清空。 */
+  clearSearchHighlight(): void {
+    this.searchHighlight = null
+    this.env?.requestFrame()
+  }
+
+  /**
+   * #t203b 搜索命中几何视图:当前高亮章的全部可见命中(视口坐标,与 annotationRects 同口径;
+   * 窗外/越界/滚出视口的命中不返回,重新可见即恢复)。draw() 与本方法同源,不留旧坐标;
+   * 滚动/resize/字号/行距/对齐/缩进/标题重排/主题/字体切换后均按当前布局现算。
+   */
+  searchHighlightRects(): ReaderSearchHitRectView[] {
+    const out: ReaderSearchHitRectView[] = []
+    const sh = this.searchHighlight
+    if (!this.ready || !this.session || !sh) return out
+    if (!this.orderCache.includes(sh.chapterIndex)) return out
+    const cs = this.chaptersMap.get(sh.chapterIndex)
+    if (!cs?.layout) return out
+    const blockTop = this.blockTops.get(sh.chapterIndex) ?? 0
+    for (const range of sh.ranges) {
+      if (range.paragraphIndex < cs.window.start || range.paragraphIndex >= cs.window.end) continue
+      const para = cs.paragraphs[range.paragraphIndex]
+      if (!para) continue
+      // 段区间钳到段文本长度;钳后仍无效(end<=start)跳过。
+      const start = Math.max(0, Math.min(range.start, para.text.length))
+      const end = Math.max(0, Math.min(range.end, para.text.length))
+      if (end <= start) continue
+      // 绝对段号 → 窗口文本偏移(布局段表反查,与 annotationRects 同口径)。
+      let layoutPara: TextParagraphLayout | null = null
+      for (const p of cs.layout.paragraphs) {
+        if (p.index >= 0 && cs.window.start + p.index === range.paragraphIndex) {
+          layoutPara = p
+          break
+        }
+      }
+      if (!layoutPara) continue
+      const rects: ReaderSelectionRect[] = []
+      for (const r of selectionRects(cs.layout, layoutPara.start + start, layoutPara.start + end, {
+        x: this.originX(),
+        y: blockTop,
+      })) {
+        const vy = r.y - this.scrollTop
+        const iy0 = Math.max(0, vy)
+        const iy1 = Math.min(this.laidH, vy + r.h)
+        const ix0 = Math.max(0, r.x)
+        const ix1 = Math.min(this.laidW, r.x + r.w)
+        if (iy1 - iy0 > 0 && ix1 - ix0 > 0) {
+          rects.push({ x: ix0, y: iy0, w: ix1 - ix0, h: iy1 - iy0 })
+        }
+      }
+      if (!rects.length) continue // 滚出视口:不返回、不绘制。
+      out.push({ chapterIndex: sh.chapterIndex, paragraphIndex: range.paragraphIndex, start, end, rects })
+    }
+    return out
+  }
+
+  /** #t203b 高亮视图副本(statePublic 口径):深拷贝,外部修改不污染内部状态。 */
+  private searchHighlightView(): ReaderSearchHighlightView | null {
+    const sh = this.searchHighlight
+    if (!sh) return null
+    return { chapterIndex: sh.chapterIndex, query: sh.query, total: sh.total, ranges: sh.ranges.map((r) => ({ ...r })) }
   }
 
   /**
@@ -1608,6 +1754,8 @@ export class ReaderScene implements RenderScene {
     })
     this.chaptersMap.clear()
     this.blockTops.clear()
+    // #t203b 手动切章:清除非目标章的旧搜索高亮(jumpToSearchHit 在切换成功后才设置高亮,不受影响)。
+    if (this.searchHighlight && this.searchHighlight.chapterIndex !== idx) this.searchHighlight = null
     this.orderCache = []
     this.syncOrder()
     this.initChapter(ch)
@@ -1776,6 +1924,7 @@ export class ReaderScene implements RenderScene {
       readerBrightness: this.settings.readerBrightness ?? DEFAULT_READER_BRIGHTNESS,
       loadRows: this.ready ? this.loadRowViews() : [],
       selection: this.selectionView(),
+      searchHighlight: this.searchHighlightView(),
     }
   }
 

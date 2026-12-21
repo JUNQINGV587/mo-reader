@@ -11773,16 +11773,21 @@ const CASES = [
       assert(rowsBack.includes(rowsBefore[0]), '滚回应恢复顶部行语义');
       const anchorAfterDrag = await readerAnchor();
       assert(anchorAfterDrag.chapterIndex === anchorBefore.chapterIndex && anchorAfterDrag.paragraphIndex === anchorBefore.paragraphIndex, '拖动滚动列表不应穿背景');
-      // 结果行纯展示:点击任一结果行不跳转/不关闭(t203a 不做结果点击跳转)。
+      // 结果行是交互控件(t203b):点击结果行发起跳转定位第一条匹配。本节关键词「滚」在真实
+      // 章节文本中无命中(假存储不按键匹配内容),跳转失败 → 面板保留/全角提示/背景不跳转/
+      // 无高亮残留(旧 t203a「纯展示」断言按卡 t203b 例外更新;跳转成功路径由新用例
+      // reader-search-highlight-gpu 覆盖)。
       const anyRow = await nodeById(rowsBack[0]);
       if (anyRow) {
         await t.page.mouse.click(anyRow.left + anyRow.width / 2, anyRow.top + anyRow.height / 2);
-        await t.page.waitForTimeout(120);
+        await waitS(() => window.__SHELL__.state().search.hint === '未能定位匹配内容，请重试或更换关键词', 5000);
         st = await searchView();
-        assert(st.panelOpen === true, '点击结果行(纯展示)不应关闭面板');
-        assert((await readerAnchor()).chapterIndex === anchorBefore.chapterIndex, '点击结果行不应跳转背景');
+        assert(st.panelOpen === true, '点击无命中的结果行应保留面板(跳转失败不关闭)');
+        assert(st.hint === '未能定位匹配内容，请重试或更换关键词', `跳转失败应给全角提示(实际 ${st.hint})`);
+        assert((await readerAnchor()).chapterIndex === anchorBefore.chapterIndex, '跳转失败不应跳转背景');
+        assert((await shellState(t)).reader.searchHighlight === null, '跳转失败不应留高亮');
       }
-      t.log('4) d) 滚动裁剪:多行超面板/wheel+拖动不穿背景/滚出语义消失/旧坐标点击无动作/滚回恢复/结果行纯展示');
+      t.log('4) d) 滚动裁剪:多行超面板/wheel+拖动不穿背景/滚出语义消失/旧坐标点击无动作/滚回恢复/点击无命中结果行保留面板并全角提示(t203b)');
 
       // ============ 5) e) 错误与空态 ============
       // 仅 errors 的响应:显示 search-error-i 与汇总 hint。
@@ -11987,6 +11992,560 @@ const CASES = [
       assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
       assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
       t.log('#t203a reader-search-gpu 全步骤通过(入口结构/输入首搜/分页继续停止/滚动裁剪/错误空态/键盘焦点关闭/320 窄屏/截图;仅本用例注入 searchBridge,旧 60 条零改)');
+    },
+  },
+  {
+    name: 'reader-search-highlight-gpu',
+    async run(t) {
+      // ---------- 夹具与工具(与 reader-search-gpu 同形;t203b 搜索跳转与关键词高亮) ----------
+      const BOOK = 'e2e-search-highlight';
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 40; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1), mkParas(2), mkParas(3)];
+      const chapters = [
+        { index: 0, title: '第一章 觉醒', text: P[0].join('\n') },
+        { index: 1, title: '第二章 试炼', text: P[1].join('\n') },
+        { index: 2, title: '第三章 远行', text: P[2].join('\n') },
+        { index: 3, title: '第四章 归来', text: P[3].join('\n') },
+      ];
+      const openOpts = (withBridge) => ({
+        order: [0, 1, 2, 3],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 4,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        ...(withBridge ? { searchBridge: { bookId: BOOK } } : {}),
+      });
+      // 跳转夹具:ch0/ch1 各 1 行结果;ch9 = order 中不存在的章号(不可达章号路径)。
+      // 假存储不按键匹配内容:跳转命中位置由场景按真实章节文本重新定位——「第7段」每章仅第 6 段
+      // [3,6) 1 处;「壬癸」每段 GAN×4 各 4 处 ×40 段 = 160;「滚」任何章文本无命中(NO_MATCH)。
+      const seedJump = () =>
+        t.page.evaluate(
+          (b) =>
+            window.__SHELL__.seedSearch({
+              bookId: b,
+              chapters: [
+                { index: 0, title: '第一章 觉醒', hits: [{ count: 1, snippet: '第1章第7段', pageHint: 2 }] },
+                { index: 1, title: '第二章 试炼', hits: [{ count: 1, snippet: '第2章第7段', pageHint: 2 }] },
+                { index: 9, title: '第九章 不存在', hits: [{ count: 1, snippet: '不存在章命中', pageHint: 9 }] },
+              ],
+            }),
+          BOOK,
+        );
+      const searchCalls = () => t.page.evaluate(() => window.__SHELL__.searchCalls());
+      const searchView = async () => (await shellState(t)).search;
+      const setSearchPageSize = (n) => t.page.evaluate((x) => window.__SHELL__.setSearchPageSize(x), n);
+      const setSearchMode = (m) => t.page.evaluate((x) => window.__SHELL__.setSearchResponseMode(x), m);
+      const setChapterDelay = (ms) => t.page.evaluate((m) => window.__SHELL__.setChapterLoadDelayNext(m), ms);
+      const clearSearch = () => t.page.evaluate(() => window.__SHELL__.clearSearch());
+      const searchNodes = async () => (await shellSemantic(t)).container.nodes;
+      const nodeById = async (id) => (await searchNodes()).find((n) => n.id === id) || null;
+      const waitS = (pred, timeout = 15000) => t.page.waitForFunction(pred, null, { timeout, polling: 50 });
+      const activeIsCanvas = () =>
+        t.page.evaluate(() => document.activeElement === document.querySelector('canvas'));
+      const readerState = async () => (await shellState(t)).reader;
+      const readerAnchor = async () => (await readerState()).anchor;
+      const highlightView = async () => (await readerState()).searchHighlight;
+      const highlightRects = () => t.page.evaluate(() => window.__SHELL__.searchHighlightRects());
+      const selectionPoint = (p) => t.page.evaluate((pp) => window.__SHELL__.readerSelectionPoint(pp), p);
+      const setReaderSettings = (partial) => t.page.evaluate((x) => window.__SHELL__.setReaderSettings(x), partial);
+      const setReaderTheme = (paper, text) =>
+        t.page.evaluate(([a, b]) => window.__SHELL__.setReaderTheme(a, b), [paper, text]);
+      const manualOpenChapter = (i) => t.page.evaluate((x) => window.__SHELL__.openChapter(x), i);
+      // 画布像素采样(CSS 坐标入参;y 翻转;preserveDrawingBuffer 保证可读;与旧例同口径)。
+      const samplePx = (pts) =>
+        t.page.evaluate((pts) => {
+          const c = document.querySelector('canvas');
+          const gl = c.getContext('webgl2');
+          if (!gl) return null;
+          const dpr = c.clientWidth > 0 ? c.width / c.clientWidth : 1;
+          const h = c.clientHeight;
+          return pts.map(([x, y]) => {
+            const buf = new Uint8Array(4);
+            gl.readPixels(Math.round(x * dpr), Math.round((h - y) * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            return [buf[0], buf[1], buf[2]];
+          });
+        }, pts);
+      const greenDominant = ([r, g, b]) => g > r + 15 && g > b + 15;
+      // 高亮矩形内 7×4 网格采样(28 点):覆盖命中字形与间隙,降低 stroke 落点侥幸。
+      const sampleInRect = async (rect) => {
+        const pts = [];
+        for (let iy = 0; iy < 4; iy++) {
+          for (let ix = 0; ix < 7; ix++) {
+            pts.push([rect.x + rect.w * ((ix + 0.5) / 7), rect.y + rect.h * ((iy + 0.5) / 4)]);
+          }
+        }
+        return await samplePx(pts);
+      };
+      // #t203b 像素采样前置:隐藏 bars 壳层(顶/底 48px 不透明横条)。搜索面板经顶栏
+      // search 入口打开时 chrome 可见,顶条(paper2)盖住视口顶部命中高亮;隐藏不改布局
+      // (rects 不变),采样前隐藏以隔离高亮像素。幂等;rail 模式恒显(本例 bars)。
+      const hideChrome = async () => {
+        await t.page.evaluate(() => window.__SHELL__.setChromeVisible(false));
+        await waitS(() => window.__SHELL__.state().chromeVisible === false, 3000);
+        await t.page.waitForTimeout(120);
+      };
+      // 打开搜索面板:隐藏 chrome 需先点画布唤出,再点顶栏 search 入口。
+      const openPanel = async () => {
+        const st0 = await shellState(t);
+        if (!st0.chromeVisible) {
+          await t.page.mouse.click(640, 400);
+          await waitS(() => window.__SHELL__.state().chromeVisible === true, 3000);
+        }
+        await shellWaitNode(t, 'shell-search');
+        await shellClickNode(t, 'shell-search');
+        await waitS(() => window.__SHELL__.state().search.panelOpen === true, 3000);
+        await shellWaitNode(t, 'search-dialog');
+      };
+      // 真实键盘输入:聚焦原生输入框 → 全选 → 键入(卡要求真实键盘,非直接 set value)。
+      const fillQuery = async (text) => {
+        const ok = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="reader-search-input"]');
+          if (!el) return false;
+          el.focus();
+          return document.activeElement === el;
+        });
+        assert(ok, '原生搜索输入框应存在且可聚焦([data-native-field="reader-search-input"])');
+        await t.page.keyboard.press('Control+a');
+        await t.page.keyboard.press('Backspace');
+        if (text.length > 0) await t.page.keyboard.type(text);
+        await t.page.waitForTimeout(80);
+        const q = await t.page.evaluate(() => window.__SHELL__.state().search.query);
+        assert(q === text, `query 应同步为键入文本(实际 ${JSON.stringify(q)},期望 ${JSON.stringify(text)})`);
+      };
+      // Enter 发起搜索并等完成:busy=false+done=true+usedKey===key(防上一轮 done 残留误判)。
+      const searchDone = async (key, timeout = 15000) => {
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForFunction(
+          (k) => {
+            const s = window.__SHELL__.state().search;
+            return s.busy === false && s.done === true && s.usedKey === k;
+          },
+          key,
+          { timeout, polling: 50 },
+        );
+        // 语义节点随下一帧同步:等全部结果行节点落地(left/top 非空)再返回,
+        // 防后续行交互/节点断言抢跑(空结果立即通过)。
+        await t.page.waitForFunction(
+          () => {
+            const sd = window.__SHELL__.semanticDom();
+            if (!sd || !sd.container) return false;
+            const results = window.__SHELL__.state().search.results;
+            return results.every((_, i) => {
+              const n = sd.container.nodes.find((x) => x.id === `search-result-${i}`);
+              return !!n && n.left !== null && n.top !== null;
+            });
+          },
+          null,
+          { timeout, polling: 50 },
+        );
+      };
+      // 焦点观测(与旧例同形)。
+      const focusedGpuId = async () => {
+        const n = (await searchNodes()).find((x) => x.focused === 'true');
+        return n ? n.id : null;
+      };
+      const inputFocused = () =>
+        t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="reader-search-input"]');
+          return !!el && document.activeElement === el;
+        });
+      const waitGpuFocus = async (id, timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if ((await focusedGpuId()) === id) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      const waitInputFocus = async (timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if (await inputFocused()) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      const waitNoGpuFocus = async (timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if ((await focusedGpuId()) === null) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 按章号定位结果行索引(桥行序依存储序;按 chapterIndex 反查更稳)。
+      const rowIndexOf = async (chapterIndex) => {
+        const st = await searchView();
+        return st.results.findIndex((r) => r.chapterIndex === chapterIndex);
+      };
+      // 等结果行语义节点落地(left/top 非空)再交互:searchDone 只保证状态位,
+      // 语义节点随下一帧同步;前置断言少的路径(跨节直点)会抢跑(节点未落地)。
+      const waitRowRect = (idx) => t.page.waitForFunction(
+        (i) => {
+          const sd = window.__SHELL__.semanticDom();
+          const n = sd && sd.container && sd.container.nodes.find((x) => x.id === `search-result-${i}`);
+          return !!n && n.left !== null && n.top !== null;
+        },
+        idx,
+        { timeout: 5000, polling: 50 },
+      );
+      const clickResultRow = async (chapterIndex) => {
+        const i = await rowIndexOf(chapterIndex);
+        assert(i >= 0, `结果应含第 ${chapterIndex} 章行(实际 ${JSON.stringify((await searchView()).results.map((r) => r.chapterIndex))})`);
+        await waitRowRect(i);
+        await shellClickNode(t, `search-result-${i}`);
+      };
+      // pageerror 收集(用例级)。
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+
+      // ============ 0) 无桥回归(先行,不污染存储) ============
+      await openShellSmoke(t);
+      await clearSearch();
+      await shellOpen(t, openOpts(false));
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      let st = await shellState(t);
+      assert(st.search == null, `无桥时 state.search 应为 null(实际 ${JSON.stringify(st.search)})`);
+      await t.page.mouse.click(640, 400);
+      await waitS(() => window.__SHELL__.state().chromeVisible === true, 3000);
+      await shellWaitNode(t, 'shell-search');
+      await shellClickNode(t, 'shell-search');
+      await waitS(() => window.__SHELL__.events().some((e) => e.type === 'search'), 3000);
+      st = await shellState(t);
+      assert(st.search == null, `无桥点 search 不应暴露 GPU 面板(search 仍应为 null,实际 ${JSON.stringify(st.search)})`);
+      const noBridgeNodes = (await searchNodes()).filter((n) => n.id.startsWith('search-'));
+      assert(noBridgeNodes.length === 0, `无桥时不应有 search-* 语义节点(实际 ${noBridgeNodes.length} 个)`);
+      assert((await searchCalls()).length === 0, '无桥时不应有任何 searchInBook 调用');
+      t.log('0) 无桥回归:search===null/点 search 走旧 onSearch/面板不开/无 search-* 节点/零 RPC');
+
+      // ============ 1) 同章跳转:点结果行 → 面板关/焦点回画布/锚点与高亮精确/像素 ============
+      await seedJump();
+      await setSearchPageSize(null);
+      await setSearchMode('normal');
+      await shellOpen(t, openOpts(true));
+      await waitS(() => {
+        const r = window.__SHELL__.state().reader;
+        return !!r && r.ready === true && r.chapterIndexes.length > 0 && r.anchor !== null;
+      });
+      const chBeforeJump = (await readerState()).contentHeight;
+      await openPanel();
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      st = await searchView();
+      assert(st.results.length === 3 && st.done === true, `结果应 3 行且 done(实际 ${st.results.length}/${st.done})`);
+      // 结果行语义:dialog 内 listitem,可访问名 = 章题 · N 处 · snippet;父容器 search-results 为 list。
+      const row0i = await rowIndexOf(0);
+      const row0 = await nodeById(`search-result-${row0i}`);
+      assert(row0 !== null, 'ch0 结果行应有语义节点 search-result-i');
+      assert(row0.role === 'listitem', `结果行 role 应为 listitem(实际 ${row0.role})`);
+      assert(row0.name === '第一章 觉醒 · 1 处 · 第1章第7段', `结果行可访问名应为「章题 · N 处 · snippet」(实际 ${JSON.stringify(row0.name)})`);
+      assert(row0.left >= 0 && row0.top >= 0 && row0.left + row0.width <= 1280 && row0.top + row0.height <= 800, '结果行应在视口内');
+      const resultsList = await nodeById('search-results');
+      assert(resultsList !== null && resultsList.role === 'list', `父容器 search-results 应为 role=list(实际 ${resultsList && resultsList.role})`);
+      assert((await highlightView()) === null, '跳转前不应有高亮');
+      // 点 ch0 行(同章跳转):面板关/焦点回画布/锚点=第6段/高亮精确/内容高度不变/矩形在视口顶部/像素。
+      await clickResultRow(0);
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 5000);
+      st = await searchView();
+      assert(st.panelOpen === false, '跳转成功应关闭搜索面板');
+      assert(await activeIsCanvas(), '跳转成功后焦点应回画布');
+      const anchor1 = await readerAnchor();
+      assert(anchor1 && anchor1.chapterIndex === 0 && anchor1.paragraphIndex === 6, `同章跳转锚点应为 ch0 第 6 段(实际 ${JSON.stringify(anchor1)})`);
+      const hl1 = await highlightView();
+      assert(
+        hl1 && hl1.chapterIndex === 0 && hl1.query === '第7段' && hl1.total === 1 &&
+          hl1.ranges.length === 1 && hl1.ranges[0].paragraphIndex === 6 && hl1.ranges[0].start === 3 && hl1.ranges[0].end === 6,
+        `高亮应与章文本精确一致(「第7段」仅第 6 段 [3,6) 命中)(实际 ${JSON.stringify(hl1)})`,
+      );
+      assert((await readerState()).contentHeight === chBeforeJump, '高亮不应影响内容高度');
+      const rects1 = await highlightRects();
+      assert(rects1.length === 1 && rects1[0].rects.length >= 1, `searchHighlightRects 应返回可见命中(实际 ${JSON.stringify(rects1)})`);
+      assert(rects1[0].chapterIndex === 0 && rects1[0].paragraphIndex === 6 && rects1[0].start === 3 && rects1[0].end === 6, '命中矩形视图应带段号与段内区间');
+      const r1 = rects1[0].rects[0];
+      assert(r1.x >= 0 && r1.y >= -2 && r1.y <= 44 && r1.x + r1.w <= 1280 && r1.y + r1.h <= 800, `命中矩形应在视口内且贴顶部(实际 ${JSON.stringify(r1)})`);
+      // 像素采样:矩形内 ≥1 点绿为主(高亮可见且与纸色区分)且 ≥1 点暗色(文字压在高亮上仍清晰,不挡字)。
+      // 采样前隐藏 chrome(顶条不遮高亮;隐藏不改布局,rects 仍为上方断言值)。
+      await hideChrome();
+      const px1 = await sampleInRect(r1);
+      assert(px1 !== null && px1.length === 28, '像素采样应返回 28 点');
+      assert(px1.some(greenDominant), `高亮处应有绿为主像素(纸色与高亮绿 blend)(实际 ${JSON.stringify(px1)})`);
+      assert(px1.some(([r, g, b]) => Math.max(r, g, b) < 100), `文字笔画应为暗色(高亮不挡字)(实际 ${JSON.stringify(px1)})`);
+      await t.shot('reader-search-highlight-gpu');
+      t.log('1) 同章跳转:行语义(listitem/名/dialog 内/视口内)/面板关/焦点回画布/锚点第6段/高亮精确[3,6)/内容高度不变/rects 视口内贴顶/像素证高亮可见且不挡字');
+
+      // ============ 2) 同章全部命中 + 滚动重算 ============
+      await openPanel();
+      assert((await highlightView()) === null, '打开搜索面板应清旧高亮');
+      await fillQuery('壬癸');
+      await searchDone('壬癸');
+      await clickResultRow(0);
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 5000);
+      const hl2 = await highlightView();
+      assert(hl2 && hl2.chapterIndex === 0 && hl2.query === '壬癸' && hl2.total === 160 && hl2.ranges.length === 160, `「壬癸」应命中每段 4 处 ×40 段 =160(实际 total=${hl2 && hl2.total})`);
+      assert(hl2.ranges[0].paragraphIndex === 0 && hl2.ranges[0].start === 15 && hl2.ranges[0].end === 17, '首命中应为第 0 段 [15,17)');
+      const rects2 = await highlightRects();
+      assert(rects2.length >= 1 && rects2.length < 160, `视口裁剪:仅返回可见命中(实际 ${rects2.length})`);
+      assert(rects2.every((v) => v.chapterIndex === 0), '高亮矩形应只含当前章');
+      const rangesBeforeScroll = JSON.stringify(hl2.ranges);
+      // 向下滚:第 0 段命中滚出视口 → 不返回;ranges 不变(高亮仍锚定文本)。
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 2200);
+      await waitS(() => !window.__SHELL__.searchHighlightRects().some((v) => v.paragraphIndex === 0), 6000);
+      const hl2b = await highlightView();
+      assert(hl2b !== null && JSON.stringify(hl2b.ranges) === rangesBeforeScroll, '滚动后高亮 ranges 应保持不变');
+      const rectsOff = await highlightRects();
+      assert(!rectsOff.some((v) => v.paragraphIndex === 0), '离屏命中不应返回');
+      // 滚回顶部:第 0 段命中重新可见 → 返回。
+      await t.page.mouse.wheel(0, -2200);
+      await waitS(() => window.__SHELL__.searchHighlightRects().some((v) => v.paragraphIndex === 0), 6000);
+      assert(JSON.stringify((await highlightView()).ranges) === rangesBeforeScroll, '滚回后高亮 ranges 应保持不变');
+      t.log('2) 同章全部命中:「壬癸」160 处/视口裁剪仅返回可见命中/滚出视口不返回滚回恢复/ranges 全程不变');
+
+      // ============ 3) 重排后重算(字号+行距 / 主题 / 内容宽度) ============
+      const rangesBeforeReflow = JSON.stringify((await highlightView()).ranges);
+      // a) 字号+行距:ranges 不变,rects 按新布局重算且与命中文字仍对齐(selectionPoint 交叉验证)。
+      const hBefore = (await highlightRects())[0].rects[0].h;
+      await setReaderSettings({ fontSize: 32, lineHeight: 52 });
+      await waitS(() => {
+        const v = window.__SHELL__.searchHighlightRects();
+        return v.length > 0 && v[0].rects.length > 0 && v[0].rects[0].h >= 50;
+      }, 6000);
+      assert(JSON.stringify((await highlightView()).ranges) === rangesBeforeReflow, '字号/行距变化后高亮 ranges 应不变');
+      const selA = await selectionPoint({ chapterIndex: 0, paragraphIndex: 0, offset: 15 });
+      assert(selA !== null, '字号变化后命中字符应仍在视口(锚点保持)');
+      const viewA = (await highlightRects()).find((v) => v.paragraphIndex === 0 && v.start === 15);
+      assert(viewA && viewA.rects.length >= 1, '字号变化后命中矩形应仍存在');
+      const hrA = viewA.rects[0];
+      assert(hrA.x <= selA.x + 2 && hrA.x + hrA.w >= selA.x + selA.w - 2 && hrA.y <= selA.y + selA.h && hrA.y + hrA.h >= selA.y, `高亮矩形应包含命中字符(selection 交叉验证)(hl=${JSON.stringify(hrA)} sel=${JSON.stringify(selA)})`);
+      // b) 主题:ranges 不变,暗纸之上高亮仍可见(绿为主)。
+      await setReaderTheme([24, 26, 30], [222, 220, 214]);
+      await t.page.waitForTimeout(300);
+      assert(JSON.stringify((await highlightView()).ranges) === rangesBeforeReflow, '主题切换后高亮 ranges 应不变');
+      const viewB = (await highlightRects()).find((v) => v.paragraphIndex === 0 && v.start === 15);
+      assert(viewB && viewB.rects.length >= 1, '主题切换后命中矩形应仍存在');
+      await hideChrome();
+      const px2 = await sampleInRect(viewB.rects[0]);
+      assert(px2 !== null && px2.some(greenDominant), `暗纸之上高亮应仍绿为主(实际 ${JSON.stringify(px2)})`);
+      // c) 内容宽度(320):ranges 不变,rects 在窄视口内且与命中文字仍对齐。
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+      await waitS(() => window.__SHELL__.state().reader.viewportHeight !== 800, 6000);
+      await t.page.waitForTimeout(150);
+      assert(JSON.stringify((await highlightView()).ranges) === rangesBeforeReflow, '内容宽度变化后高亮 ranges 应不变');
+      const viewC = (await highlightRects()).find((v) => v.paragraphIndex === 0 && v.start === 15);
+      assert(viewC && viewC.rects.length >= 1, '内容宽度变化后命中矩形应仍存在');
+      for (const rc of viewC.rects) {
+        assert(rc.x >= -1 && rc.x + rc.w <= 321, `窄视口下高亮矩形不应越宽(实际 ${JSON.stringify(rc)})`);
+      }
+      const selC = await selectionPoint({ chapterIndex: 0, paragraphIndex: 0, offset: 15 });
+      assert(selC !== null, '内容宽度变化后命中字符应仍在视口');
+      const hrC = viewC.rects[0];
+      assert(hrC.x <= selC.x + 2 && hrC.x + hrC.w >= selC.x + selC.w - 2 && hrC.y <= selC.y + selC.h && hrC.y + hrC.h >= selC.y, `内容宽度变化后高亮矩形应包含命中字符(hl=${JSON.stringify(hrC)} sel=${JSON.stringify(selC)})`);
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await waitS(() => window.__SHELL__.state().reader.viewportHeight !== 640, 6000);
+      // 恢复字号与主题(保持后续节确定性)。
+      await setReaderSettings({ fontSize: 22, lineHeight: 34 });
+      await setReaderTheme([247, 241, 227], [42, 36, 30]);
+      await t.page.waitForTimeout(250);
+      t.log('3) 重排后重算:字号/行距、主题、内容宽度(320)三类 ranges 均不变/rects 按新布局重算并经 selection 交叉验证对齐/暗纸上高亮仍可见');
+
+      // ============ 4) 手动切章清空 / 跨章跳转 / 再跳转替换 / 新搜索清空 ============
+      await manualOpenChapter(2);
+      await waitS(() => window.__SHELL__.state().reader.anchor.chapterIndex === 2, 8000);
+      assert((await highlightView()) === null, '手动切章应清旧高亮');
+      // 跨章跳转:开面板 → 搜「第7段」→ 点 ch1 行 → openChapter(1) → 高亮 {1,...} 替换。
+      await openPanel();
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      await clickResultRow(1);
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 8000);
+      const hl3 = await highlightView();
+      assert(hl3 && hl3.chapterIndex === 1 && hl3.query === '第7段' && hl3.total === 1 && hl3.ranges.length === 1 && hl3.ranges[0].paragraphIndex === 6, `跨章跳转高亮应为 ch1(实际 ${JSON.stringify(hl3)})`);
+      const anchor3 = await readerAnchor();
+      assert(anchor3 && anchor3.chapterIndex === 1 && anchor3.paragraphIndex === 6, `跨章跳转锚点应为 ch1 第 6 段(实际 ${JSON.stringify(anchor3)})`);
+      const rects3 = await highlightRects();
+      assert(rects3.length === 1 && rects3[0].rects.length >= 1, '跨章跳转后命中矩形应返回');
+      // 再跳转替换:开面板(清)→ 搜「壬癸」→ 点 ch0 行 → 跨章回 ch0,高亮替换且无旧章残留。
+      await openPanel();
+      assert((await highlightView()) === null, '打开搜索面板应清旧高亮(上一次跳转不留残留)');
+      await fillQuery('壬癸');
+      await searchDone('壬癸');
+      await clickResultRow(0);
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 8000);
+      const hl4 = await highlightView();
+      assert(hl4 && hl4.chapterIndex === 0 && hl4.query === '壬癸' && hl4.total === 160, `再跳转应替换高亮(实际 ${JSON.stringify(hl4)})`);
+      const rects4 = await highlightRects();
+      assert(rects4.every((v) => v.chapterIndex === 0), '新高亮应只含新章(无旧章残留)');
+      t.log('4) 手动切章清空/跨章跳转(ch1 锚点第6段+高亮替换)/再跳转替换高亮且无旧章残留/开面板清空');
+
+      // ============ 5) 键盘路径:Tab 聚焦结果行,Enter 与 Space 均激活 ============
+      await openPanel();
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      const st5 = await searchView();
+      const firstChapter5 = st5.results[0].chapterIndex;
+      // Tab 序(done 无 continue):输入 → close → button → 结果行。
+      await waitInputFocus();
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-close');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-button');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-result-0');
+      assert((await focusedGpuId()) === 'search-result-0', `第三次 Tab 应聚焦第一条结果行(实际 ${await focusedGpuId()})`);
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 8000);
+      await waitNoGpuFocus();
+      assert((await focusedGpuId()) === null, 'Enter 激活后面板关闭应无 GPU 按钮聚焦');
+      assert(await activeIsCanvas(), 'Enter 激活后焦点应回画布');
+      let hl5 = await highlightView();
+      assert(hl5 && hl5.chapterIndex === firstChapter5 && hl5.query === '第7段' && hl5.total === 1, `Enter 激活应跳转并置高亮(实际 ${JSON.stringify(hl5)})`);
+      // Space 激活:重开 → Tab×3 → 结果行 → Space。
+      await openPanel();
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-close');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-button');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-result-0');
+      await t.page.keyboard.press('Space');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 8000);
+      hl5 = await highlightView();
+      assert(hl5 && hl5.chapterIndex === firstChapter5 && hl5.query === '第7段' && hl5.total === 1, `Space 激活应跳转并置高亮(实际 ${JSON.stringify(hl5)})`);
+      // Shift+Tab:从结果行回到 search-button(焦点不逃出面板)。
+      await openPanel();
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      for (let i = 0; i < 3; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(40);
+      }
+      await waitGpuFocus('search-result-0');
+      await t.page.keyboard.press('Shift+Tab');
+      await waitGpuFocus('search-button');
+      assert((await focusedGpuId()) === 'search-button', `Shift+Tab 应从结果行回到 search-button(实际 ${await focusedGpuId()})`);
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000);
+      t.log('5) 键盘:Tab 聚焦结果行/Enter 与 Space 均激活(跳转+高亮)/Shift+Tab 回卷/焦点不逃出面板');
+
+      // ============ 6) 320×640 窄视口:结果行可聚焦/命中/不越界 ============
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+      await waitS(() => window.__SHELL__.state().reader.viewportHeight !== 800, 6000);
+      await t.page.waitForTimeout(150);
+      await openPanel();
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      const st6 = await searchView();
+      assert(st6.results.length === 3, `320×640 下结果应仍 3 行(实际 ${st6.results.length})`);
+      const dlg6 = await nodeById('search-dialog');
+      assert(dlg6.left >= 0 && dlg6.top >= 0 && dlg6.left + dlg6.width <= 320 && dlg6.top + dlg6.height <= 640, `320×640 下面板应不越界(实际 ${JSON.stringify({ l: dlg6.left, t: dlg6.top, w: dlg6.width, h: dlg6.height })})`);
+      for (let i = 0; i < st6.results.length; i++) {
+        const n = await nodeById(`search-result-${i}`);
+        assert(n !== null, `320×640 下行 ${i} 应有语义节点`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= 320 && n.top + n.height <= 640, `320×640 下结果行 ${i} 应不越界(实际 ${JSON.stringify({ l: n.left, t: n.top, w: n.width, h: n.height })})`);
+      }
+      // 可聚焦 + Enter 命中(跳转)。
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-close');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-button');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-result-0');
+      const firstChapter6 = st6.results[0].chapterIndex;
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 8000);
+      const hl6 = await highlightView();
+      assert(hl6 && hl6.chapterIndex === firstChapter6 && hl6.query === '第7段', `320×640 下 Enter 应命中并跳转(实际 ${JSON.stringify(hl6)})`);
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await waitS(() => window.__SHELL__.state().reader.viewportHeight !== 640, 6000);
+      t.log('6) 320×640:dialog/结果行不越界/Tab 聚焦结果行/Enter 命中跳转');
+
+      // ============ 7) 失败与竞态 ============
+      // 归一当前章到 ch0(NO_MATCH 判别 atTarget 需当前章=目标章)。
+      await manualOpenChapter(0);
+      await waitS(() => window.__SHELL__.state().reader.anchor.chapterIndex === 0, 8000);
+      // a) 文本不匹配:query「滚」任何章文本无命中 → NO_MATCH 全角提示,面板保留/无高亮/锚点不变/可重试。
+      await openPanel();
+      await fillQuery('滚');
+      await searchDone('滚');
+      await clickResultRow(0);
+      await waitS(() => window.__SHELL__.state().search.hint === '未能定位匹配内容，请重试或更换关键词', 8000);
+      st = await searchView();
+      assert(st.panelOpen === true, '跳转失败应保留面板');
+      assert(st.hint === '未能定位匹配内容，请重试或更换关键词', `文本不匹配应给 NO_MATCH 全角提示(实际 ${st.hint})`);
+      assert(st.query === '滚' && st.results.length === 3, '跳转失败应保留 query 与结果');
+      assert((await highlightView()) === null, '跳转失败不应置高亮');
+      assert((await readerAnchor()).chapterIndex === 0, '跳转失败不应改变锚点');
+      // 可重试:再点同一行 → 仍失败提示,面板仍可用。
+      await clickResultRow(0);
+      await t.page.waitForTimeout(300);
+      st = await searchView();
+      assert(st.panelOpen === true && st.hint === '未能定位匹配内容，请重试或更换关键词', `重试后仍应保留面板并提示(实际 ${JSON.stringify({ panelOpen: st.panelOpen, hint: st.hint })})`);
+      // b) 不可达章号:点 ch9 行(order 不含)→ CHAPTER 全角提示。
+      await clickResultRow(9);
+      await waitS(() => window.__SHELL__.state().search.hint === '章节加载失败，跳转未完成', 8000);
+      st = await searchView();
+      assert(st.panelOpen === true, '不可达章跳转失败应保留面板');
+      assert(st.hint === '章节加载失败，跳转未完成', `不可达章号应给 CHAPTER 全角提示(实际 ${st.hint})`);
+      assert((await highlightView()) === null, '不可达章不应置高亮');
+      assert((await readerAnchor()).chapterIndex === 0, '不可达章不应改变锚点');
+      // c) 竞态—延迟跳转中关闭面板:迟到完成不重开/不改状态/不留旧高亮/pageerror 0。
+      await setChapterDelay(900);
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      await clickResultRow(1); // 跨章跳转在飞(openChapter 延迟 900ms)
+      await t.page.keyboard.press('Escape'); // 跳转中关闭面板 → token 作废
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000);
+      await t.page.waitForTimeout(1800); // 等迟到 openChapter 落地 + 迟到完成作废
+      st = await searchView();
+      assert(st.panelOpen === false, '迟到跳转完成不应重开面板');
+      assert(st.query === '' && st.results.length === 0, '迟到跳转完成不应改搜索状态(应为关闭时已重置的空态)');
+      assert((await highlightView()) === null, '迟到跳转完成不应留旧高亮');
+      assert(pageErrors.length === 0, `延迟跳转中关闭面板不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      // d) 竞态—延迟跳转中开新搜索:迟到完成不改状态(面板/query/结果归新搜索)、无旧高亮。
+      await openPanel();
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      await setChapterDelay(700);
+      await clickResultRow(0); // 跳转在飞(当前章 1 → 跨章 ch0)
+      await fillQuery('山雨'); // 在飞中开新搜索 → startSearch 作废 token
+      await searchDone('山雨');
+      await t.page.waitForTimeout(1400); // 等迟到 openChapter 落地 + 迟到完成作废
+      st = await searchView();
+      assert(st.panelOpen === true, '迟到跳转完成不应关面板(归新搜索状态)');
+      assert(st.query === '山雨', `迟到跳转完成不应改 query(实际 ${st.query})`);
+      assert((await highlightView()) === null, '新搜索应清旧高亮且迟到跳转不留高亮');
+      assert(pageErrors.length === 0, `延迟跳转中开新搜索不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      // e) 重复激活仅触发一次:在飞跳转中连点同一结果行(searchJumpPending 防重入)。
+      if (!(await searchView()).panelOpen) await openPanel();
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      await setChapterDelay(500);
+      const rowIdxE = await rowIndexOf(1);
+      await waitRowRect(rowIdxE); // 同 clickResultRow:等行节点落地(防重入连点前必须已可点)
+      await shellClickNode(t, `search-result-${rowIdxE}`);
+      await shellClickNode(t, `search-result-${rowIdxE}`); // 第二次在飞 → 防重入忽略
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 8000);
+      const hle = await highlightView();
+      assert(hle && hle.chapterIndex === 1 && hle.query === '第7段' && hle.total === 1, `重复激活后高亮应为单次跳转结果(实际 ${JSON.stringify(hle)})`);
+      assert(pageErrors.length === 0, `重复激活不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+
+      // ---------- 收尾 ----------
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, 3000).catch(() => {});
+      await clearSearch();
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
+      t.log('#t203b reader-search-highlight-gpu 全步骤通过(无桥回归/同章跳转+像素/160 命中+滚动重算/字号行距主题宽度三类重排/手动切章清空+跨章+替换/键盘 Enter+Space/320 窄屏/失败与竞态;本用例注入 searchBridge,旧 61 条仅 reader-search-gpu 第4节按卡例外更新)');
     },
   },
 ];

@@ -128,6 +128,10 @@ const FONT_TITLE = 16
 const FONT_PROGRESS = 12
 const FONT_ENTRY = 15
 
+/** #t203b 书内搜索跳转失败提示(全角标点;两类明确区分:目标章文本无匹配 vs 章节加载失败)。 */
+const SEARCH_JUMP_HINT_NO_MATCH = '未能定位匹配内容，请重试或更换关键词'
+const SEARCH_JUMP_HINT_CHAPTER = '章节加载失败，跳转未完成'
+
 // ---------- #t202b 选区动作条布局常量(逻辑 CSS px) ----------
 
 /** 动作条按钮高(44px 最小触点基准)。 */
@@ -734,6 +738,10 @@ export class ReaderShell implements RenderScene {
   private searchDrag: { pointerId: number; startY: number; startScrollTop: number; moved: boolean } | null = null
   /** 遮罩关闭后吞掉随后的 pointerup/touchend(不落到背景场景)。 */
   private searchSwallowUp = false
+  /** #t203b 跳转在飞(防重入:在飞期间重复点击/Enter 只激活一次;书签 bookmarksJumping 同构)。 */
+  private searchJumpPending = false
+  /** #t203b 跳转代际:新搜索/继续/关面板/卸载都递增;跳转在飞时迟到完成作废(不关新面板/不改状态/不留旧高亮)。 */
+  private searchJumpToken = 0
   /** 搜索面板本帧布局(绘制/命中/语义/原生字段规格同源);未打开 = null。 */
   private layoutSearch: SearchLayout | null = null
   /** 原生输入叠层(打开时创建;关闭/卸载移除)。 */
@@ -909,6 +917,8 @@ export class ReaderShell implements RenderScene {
     // #t203a 搜索清理:代际递增作废全部在飞回调;面板/运行态复位;原生字段/监听移除。
     this.searchUnmounted = true
     this.searchToken++
+    // #t203b 跳转代际同样作废在飞跳转(迟到完成不改状态、不留旧高亮)。
+    this.searchJumpToken++
     this.searchPanelOpen = false
     this.resetSearchRunState()
     this.searchSwallowUp = false
@@ -3601,6 +3611,8 @@ export class ReaderShell implements RenderScene {
   private openSearchPanel(): void {
     if (!this.searchAvailable() || this.searchPanelOpen) return
     if (this.moreOpen) this.closeMore()
+    // #t203b 打开面板清旧高亮(上次搜索的目标章高亮不残留;成功跳转保留的高亮在重开面板时清除)。
+    this.reader.clearSearchHighlight()
     this.layoutPanel = null
     this.searchPanelOpen = true
     this.searchScrollTop = 0
@@ -3620,6 +3632,8 @@ export class ReaderShell implements RenderScene {
     if (!this.searchPanelOpen) return
     this.searchPanelOpen = false
     this.searchToken++
+    // #t203b 作废在飞跳转:迟到完成不关/不重开面板、不改状态、不留旧高亮。
+    this.searchJumpToken++
     this.resetSearchRunState()
     this.destroySearchNativeLayer()
     this.focusId = null
@@ -3787,12 +3801,16 @@ export class ReaderShell implements RenderScene {
     }
   }
 
-  /** Tab 循环序(含输入框=null;禁用按钮不入循环;不落背景)。 */
+  /** Tab 循环序(含输入框=null;禁用按钮不入循环;不落背景;#t203b 可见结果行各占一停靠点)。 */
   private searchFocusOrder(): Array<string | null> {
     const order: Array<string | null> = [null, 'search-close']
     if (!this.searchBusy) order.push('search-button')
     if (this.searchBusy) order.push('search-stop')
     if (this.searchCanContinue()) order.push('search-continue')
+    // #t203b 结果行进入焦点循环(每可见行恰一个停靠点;滚出列表的行不产布局、不进循环)。
+    if (this.layoutSearch) {
+      for (const row of this.layoutSearch.rows) order.push(`search-result-${row.index}`)
+    }
     return order
   }
 
@@ -3861,7 +3879,11 @@ export class ReaderShell implements RenderScene {
     const btn = this.hitSearchButton(x, y)
     if (btn !== null) {
       this.searchPress = { id: btn, x0: x, y0: y, moved: false }
-      this.searchDrag = null
+      // #t203b 结果行同时是拖动滚动起点:行命中也启动 drag 跟踪(与 press 并存;
+      // move 超阈值 → press 作废只滚不激活;未移动的 up 仍按 click 激进行)。
+      this.searchDrag = btn.startsWith('search-result-')
+        ? { pointerId: ev.pointerId, startY: y, startScrollTop: this.searchScrollTop, moved: false }
+        : null
       return
     }
     if (this.rectHit(layout.panel, x, y)) {
@@ -3897,10 +3919,12 @@ export class ReaderShell implements RenderScene {
   }
 
   private onSearchPointerUp(ev: SearchPointerEvent): void {
-    if (this.searchDrag) {
+    const drag = this.searchDrag
+    if (drag) {
       this.searchDrag = null
       this.requestFrame()
-      return
+      // #t203b 行 press 与 drag 并存:真实拖动(moved)只滚动不激活;未移动落到下方 press 激活。
+      if (drag.moved) return
     }
     const press = this.searchPress
     this.searchPress = null
@@ -3929,7 +3953,7 @@ export class ReaderShell implements RenderScene {
     this.searchScrollTop = Math.min(Math.max(0, this.searchScrollTop), max)
   }
 
-  /** 坐标命中按钮(面板内;结果行纯展示不命中)。 */
+  /** 坐标命中按钮(面板内;#t203b 结果行也可命中——与绘制/语义同源的可见行)。 */
   private hitSearchButton(x: number, y: number): string | null {
     const layout = this.layoutSearch
     if (!layout) return null
@@ -3937,6 +3961,10 @@ export class ReaderShell implements RenderScene {
     if (this.rectHit(layout.search, x, y)) return 'search-button'
     if (this.rectHit(layout.stop, x, y)) return 'search-stop'
     if (this.rectHit(layout.continue, x, y)) return 'search-continue'
+    // #t203b 结果行命中(仅布局可见行;滚动裁掉的旧坐标不命中)。
+    for (const row of layout.rows) {
+      if (this.rectHit(row.rect, x, y)) return `search-result-${row.index}`
+    }
     return null
   }
 
@@ -3948,6 +3976,12 @@ export class ReaderShell implements RenderScene {
     if (id === 'search-button' && this.rectHit(layout.search, x, y)) return id
     if (id === 'search-stop' && this.rectHit(layout.stop, x, y)) return id
     if (id === 'search-continue' && this.rectHit(layout.continue, x, y)) return id
+    // #t203b 结果行复核:行当前 rect 必须存在且命中(行滚出列表即不命中 → 不激活)。
+    if (id.startsWith('search-result-')) {
+      const idx = Number(id.slice('search-result-'.length))
+      const row = layout.rows.find((r) => r.index === idx)
+      if (row && this.rectHit(row.rect, x, y)) return id
+    }
     return null
   }
 
@@ -3967,8 +4001,60 @@ export class ReaderShell implements RenderScene {
         this.continueSearch()
         return
       default:
+        // #t203b 结果行激活(点击/Enter/空格同入口;防重入与竞态守卫在方法内)。
+        if (id.startsWith('search-result-')) {
+          void this.activateSearchResultRow(Number(id.slice('search-result-'.length)))
+        }
         return
     }
+  }
+
+  /**
+   * #t203b 结果行激活:await reader.jumpToSearchHit(chapterIndex, searchUsedKey)。
+   * 防重入(searchJumpPending:在飞重复激活只一次);竞态守卫(searchJumpToken:新搜索/继续/
+   * 关面板/卸载递增作废迟到完成——不关新面板、不改搜索状态、不留旧高亮)。
+   * 成功 → closeSearchPanel(复用关闭语义:清运行态/移原生输入/焦点回画布;高亮留在场景)。
+   * 失败 → 面板保留/结果与输入保留/焦点留在面板;按可达性区分提示(当前章即目标章 =
+   * 文本不匹配「未能定位匹配内容」;否则章不可达/加载失败「章节加载失败」)。
+   */
+  private async activateSearchResultRow(index: number): Promise<void> {
+    if (this.searchJumpPending) return
+    const rec = this.searchResults[index]
+    if (!rec || !this.searchPanelOpen) return
+    const key = this.searchUsedKey
+    this.searchJumpPending = true
+    this.searchJumpToken++
+    const token = this.searchJumpToken
+    this.requestFrame()
+    let res: { ok: boolean; total: number }
+    try {
+      res = await this.reader.jumpToSearchHit(rec.chapterIndex, key)
+    } catch {
+      res = { ok: false, total: 0 }
+    }
+    this.searchJumpPending = false
+    if (this.searchUnmounted || token !== this.searchJumpToken) {
+      // 迟到完成作废:不关/不重开面板、不改状态;只清本跳转写入的旧高亮(章+key 匹配才清,不误伤新跳转高亮)。
+      if (!this.searchUnmounted) {
+        const sh = this.reader.statePublic().searchHighlight
+        if (sh !== null && sh.chapterIndex === rec.chapterIndex && sh.query === key) this.reader.clearSearchHighlight()
+      }
+      return
+    }
+    if (!this.searchPanelOpen) {
+      this.reader.clearSearchHighlight()
+      return
+    }
+    if (res.ok) {
+      this.closeSearchPanel()
+      return
+    }
+    // 失败可达性判别:当前章已是目标章 → openChapter 未被调(或已成功),失败只能是文本不匹配;
+    // 否则目标章不可达/加载失败。
+    const anchor = this.reader.statePublic().anchor
+    const atTarget = anchor !== null && anchor.chapterIndex === rec.chapterIndex
+    this.searchHint = atTarget ? SEARCH_JUMP_HINT_NO_MATCH : SEARCH_JUMP_HINT_CHAPTER
+    this.requestFrame()
   }
 
   /** 启动搜索(search-button/输入框 Enter):空关键词只提示;busy 忽略;清旧结果从 0 续新 key。 */
@@ -3980,6 +4066,9 @@ export class ReaderShell implements RenderScene {
       this.requestFrame()
       return
     }
+    // #t203b 新开搜索:清旧高亮 + 作废在飞跳转(迟到完成不改状态、不留旧高亮)。
+    this.reader.clearSearchHighlight()
+    this.searchJumpToken++
     this.searchToken++
     const token = this.searchToken
     this.searchUsedKey = key
@@ -4000,6 +4089,9 @@ export class ReaderShell implements RenderScene {
   /** 继续搜索(仅 searchCanContinue 可激活时;fromIndex=nextIndex;不自动循环)。 */
   private continueSearch(): void {
     if (!this.searchCanContinue()) return
+    // #t203b 继续搜索同为新一轮:清旧高亮 + 作废在飞跳转。
+    this.reader.clearSearchHighlight()
+    this.searchJumpToken++
     this.searchToken++
     const token = this.searchToken
     this.searchBusy = true
@@ -4158,7 +4250,7 @@ export class ReaderShell implements RenderScene {
     // 结果行(仅可见):章节名 + N 处 + 单行截断 snippet。
     for (const row of layout.rows) {
       const rec = this.searchResults[row.index]
-      if (rec) this.drawSearchResultRow(env, row.rect, rec)
+      if (rec) this.drawSearchResultRow(env, row.rect, rec, row.index)
     }
     // 失败行(仅可见):章节名 + message。
     if (text) {
@@ -4190,12 +4282,18 @@ export class ReaderShell implements RenderScene {
     }
   }
 
-  /** 结果行绘制(纯展示:无焦点环/无激活;裁切时只画视口内部分,不溢出列表底)。 */
-  private drawSearchResultRow(env: SceneEnv, rect: SemanticRect, rec: SearchResultItem): void {
+  /** 结果行绘制(#t203b 交互控件:焦点环与按钮同口径;裁切时只画视口内部分,不溢出列表底)。 */
+  private drawSearchResultRow(env: SceneEnv, rect: SemanticRect, rec: SearchResultItem, index: number): void {
     const d = env.draw
     const tokens = this.tokens
     const text = this.text
-    d.roundRect(rect.x, rect.y, rect.width, rect.height, 6, rgba(tokens.paper))
+    // #t203b 焦点环(drawSearchButton 同口径:accentSoft 外环 + 内缩纸面)。
+    if (this.focusId === `search-result-${index}`) {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 6, rgba(tokens.accentSoft))
+      d.roundRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, 4, rgba(tokens.paper))
+    } else {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 6, rgba(tokens.paper))
+    }
     if (!text) return
     const titleY = rect.y + 6
     if (titleY + FONT_ENTRY <= rect.y + rect.height) {
@@ -4245,7 +4343,7 @@ export class ReaderShell implements RenderScene {
     })
   }
 
-  /** 搜索面板语义节点(可见才注册;结果/失败行仅可见行;输入框不进注册表)。 */
+  /** 搜索面板语义节点(可见才注册;结果/失败行仅可见行;输入框不进注册表;#t203b 结果行可聚焦——focused 态)。 */
   private searchSemNodes(): SemanticNode[] {
     const layout = this.layoutSearch
     if (!layout) return []
@@ -4330,6 +4428,7 @@ export class ReaderShell implements RenderScene {
           role: 'listitem',
           name,
           bounds: row.rect,
+          states: { focused: this.focusId === `search-result-${row.index}` },
           parent: 'search-results',
         })
       }
