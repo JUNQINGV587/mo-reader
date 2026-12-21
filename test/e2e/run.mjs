@@ -13455,11 +13455,168 @@ const CASES = [
       }
       t.log('h) 竞态与清理 OK:在飞关闭丢弃迟到结果/模式切换强制关/原生字段零残留');
 
+      // ---------- #t203c-fix i) B1:重试成功后焦点自愈;再按 Enter 零 RPC 且不丢结果 ----------
+      await t.page.evaluate(() => window.__SHELL__.setPointerCoarse(true));
+      await t.page.waitForTimeout(150);
+      {
+        await dragSel();
+        await setDictRulesFailNext(true);
+        await openDictFromBar('i-retry');
+        await waitS(() => window.__SHELL__.state().dict.rulesError !== null, 8000);
+        await t.page.keyboard.press('Tab');
+        await waitFocusedNode('dict-retry');
+        await t.page.keyboard.press('Enter'); // 重试:rules 成功 → 自动查询 → 2 条结果。
+        await waitS(
+          () => {
+            const st = window.__SHELL__.state().dict;
+            return st.rulesError === null && st.busy === false && st.results.length === 2;
+          },
+          15000,
+        );
+        await t.page.waitForTimeout(300);
+        const focusedAfter = (await dictNodes()).filter((n) => n.focused === 'true').map((n) => n.id);
+        assert(focusedAfter.length === 0, `重试成功后不应有悬空 focused 节点(实际 ${JSON.stringify(focusedAfter)})`);
+        assert(await activeIsCanvas(), '重试成功后焦点应回落到画布(合法回落)');
+        const callsMid = (await dictCalls()).length;
+        await t.page.keyboard.press('Enter'); // 焦点已自愈消失:再按一次 Enter。
+        await t.page.waitForTimeout(500);
+        const callsAfter = await dictCalls();
+        assert(
+          callsAfter.length === callsMid,
+          `重试成功后第二次 Enter 应零 RPC(前 ${callsMid} 后 ${callsAfter.length} 新增 ${JSON.stringify(callsAfter.slice(callsMid).map((c) => c && c.method))})`,
+        );
+        const di = await dictState();
+        assert(
+          di.results.length === 2 && di.panelOpen === true && di.busy === false,
+          `第二次 Enter 后结果不应丢失(实际 ${JSON.stringify({ results: di.results.length, panelOpen: di.panelOpen, busy: di.busy })})`,
+        );
+        // 自愈后 Tab/Escape 仍正常:Tab 应恰好聚焦一个有效控件。
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(150);
+        const f1 = (await dictNodes()).filter((n) => n.focused === 'true').map((n) => n.id);
+        assert(f1.length === 1, `自愈后 Tab 应恰好聚焦一个有效控件(实际 ${JSON.stringify(f1)})`);
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        await t.page.waitForTimeout(150);
+      }
+      t.log('i) #t203c-fix B1 OK:重试成功后焦点自愈到画布/再按 Enter 零 RPC 不丢结果/Tab+Escape 正常');
+
+      // ---------- #t203c-fix j) B2:超长字典名钳制在面板内;面板外遮罩点击必须关闭 ----------
+      {
+        const LONG = '超长字典名称'.repeat(6); // 36 字
+        await setDictRules([
+          { id: 'long-a', name: LONG, enabled: true },
+          { id: 'dict-b', name: '古汉语', enabled: true },
+        ]);
+        await dragSel();
+        await openDictFromBar('j-long');
+        await waitS(() => window.__SHELL__.state().dict.results.length === 2, 15000);
+        await t.page.waitForTimeout(200);
+        const dlg = await nodeById('dict-dialog');
+        const tab0 = await nodeById('dict-tab-0');
+        const tab1 = await nodeById('dict-tab-1');
+        assert(dlg !== null && tab0 !== null && tab1 !== null, '长名面板应有 dialog 与两个标签');
+        assert(
+          tab0.left + tab0.width <= dlg.left + dlg.width + 0.5,
+          `1280×800 超长 tab 不得越出 dialog 右缘(tab0 右 ${tab0.left + tab0.width} > dialog 右 ${dlg.left + dlg.width})`,
+        );
+        assert(tab0.width <= dlg.width - 28 + 0.5, `tab 宽度应钳制在 inner 内(实际 ${tab0.width},inner ${dlg.width - 28})`);
+        assert(tab1.left + tab1.width <= dlg.left + dlg.width + 0.5, '第二个 tab 不得越出 dialog');
+        assert(tab0.name === LONG, `语义 name 应保留完整超长名(实际 ${JSON.stringify(tab0.name)})`);
+        // 点 tab1 激活 → 再点面板右侧遮罩带(旧溢出带位置):必须关闭面板。
+        await shellClickNode(t, 'dict-tab-1');
+        await waitS(() => window.__SHELL__.state().dict.activeId === 'dict-b', 5000);
+        const maskPt = await t.page.evaluate(
+          ([tabTop, tabH, dlgRight]) => {
+            const c = document.querySelector('canvas');
+            const box = c ? c.getBoundingClientRect() : { left: 0, top: 0 };
+            return { x: box.left + dlgRight + 20, y: box.top + tabTop + tabH / 2 };
+          },
+          [tab0.top, tab0.height, dlg.left + dlg.width],
+        );
+        await t.page.mouse.click(maskPt.x, maskPt.y);
+        await t.page.waitForTimeout(350);
+        const dm = await dictState();
+        assert(
+          dm.panelOpen === false,
+          `面板外遮罩点击应关闭词典面板(遮罩x ${Math.round(maskPt.x)},panelOpen ${dm.panelOpen},activeId ${JSON.stringify(dm.activeId)})`,
+        );
+        await shellWaitNode(t, 'dict-dialog', false);
+        // 320×640 窄屏:dialog 留边、超长 tab 不越界。
+        await setHostSize(320, 640);
+        await t.page.waitForTimeout(200);
+        await dragSel();
+        await openDictFromBar('j-narrow');
+        await waitS(() => window.__SHELL__.state().dict.results.length === 2, 15000);
+        await t.page.waitForTimeout(200);
+        const dlg2 = await nodeById('dict-dialog');
+        const tab0n = await nodeById('dict-tab-0');
+        assert(
+          dlg2 !== null && dlg2.left >= 7 && dlg2.left + dlg2.width <= 313,
+          `320×640 dialog 应在视口留边(实际 ${JSON.stringify(dlg2 && { l: dlg2.left, r: dlg2.left + dlg2.width })})`,
+        );
+        assert(
+          tab0n !== null && tab0n.left + tab0n.width <= dlg2.left + dlg2.width + 0.5,
+          `320×640 超长 tab 不得越出 dialog 右缘(tab0 右 ${tab0n && tab0n.left + tab0n.width} > dialog 右 ${dlg2 && dlg2.left + dlg2.width})`,
+        );
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        await t.page.waitForTimeout(150);
+        await setHostSize(1280, 800);
+        await t.page.waitForTimeout(200);
+        await setDictRules(null); // 恢复默认规则表。
+      }
+      t.log('j) #t203c-fix B2 OK:超长名钳制在 dialog 内(1280×800/320×640)/语义 name 保留完整/面板外遮罩点击必关');
+
+      // ---------- #t203c-fix k) B3:复制在飞时 disabled 的 dict-copy 不进 Tab 循环、不挂焦点 ----------
+      {
+        await dragSel();
+        await openDictFromBar('k-copy');
+        await waitS(() => window.__SHELL__.state().dict.results.length === 2, 15000);
+        await t.page.waitForTimeout(150);
+        await setClipboardDelayNext(2500);
+        await shellClickNode(t, 'dict-copy');
+        await waitS(() => window.__SHELL__.state().dict.copying === true, 3000);
+        await t.page.waitForTimeout(120);
+        const copyNode = await nodeById('dict-copy');
+        assert(copyNode !== null && copyNode.disabled === 'true', `复制在飞时 dict-copy 应为 disabled(实际 ${JSON.stringify(copyNode && copyNode.disabled)})`);
+        let sawBad = false;
+        const sweep = [];
+        for (let n = 0; n < 7; n++) {
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(90);
+          const copying = (await dictState()).copying;
+          const f = (await dictNodes())
+            .filter((x) => x.focused === 'true')
+            .map((x) => `${x.id}[${x.disabled || 'false'}]`);
+          sweep.push(f.join(','));
+          if (!copying) break;
+          if (f.some((x) => x.startsWith('dict-copy[') || x.endsWith('[true]'))) sawBad = true;
+        }
+        assert(!sawBad, `复制在飞时 disabled dict-copy 不得进入 Tab 循环(sweep ${JSON.stringify(sweep)})`);
+        await waitS(() => window.__SHELL__.state().dict.copying === false, 6000);
+        await t.page.waitForTimeout(150);
+        let reachable = false;
+        for (let n = 0; n < 8; n++) {
+          const f = (await dictNodes()).filter((x) => x.focused === 'true');
+          if (f.some((x) => x.id === 'dict-copy' && x.disabled !== 'true')) { reachable = true; break; }
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(90);
+        }
+        assert(reachable, `复制完成后 dict-copy 应重新可达(sweep ${JSON.stringify(sweep)})`);
+        const dk = await dictState();
+        assert(dk.notice !== null && String(dk.notice).length > 0, `复制完成应写 notice(行为不变;实际 ${JSON.stringify(dk.notice)})`);
+        await t.page.keyboard.press('Escape');
+        await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
+        await t.page.waitForTimeout(150);
+      }
+      t.log('k) #t203c-fix B3 OK:复制在飞 disabled dict-copy 不进 Tab 循环不挂焦点/完成后重新可达/notice 不变');
+
       // ---------- 收尾 ----------
       await clearDict();
       assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
       assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
-      t.log('#t203c reader-dict-gpu 全步骤通过(无桥回归/跨章查词/入口+输入+截图/标签切换+像素/编辑+滚动裁剪+钳制/复制+打开原页+失败隔离/列表失败+空态+重试/键盘循环+Escape+遮罩+320窄屏/竞态+清理;本用例注入 dictBridge,旧 62 条零改)');
+      t.log('#t203c reader-dict-gpu 全步骤通过(无桥回归/跨章查词/入口+输入+截图/标签切换+像素/编辑+滚动裁剪+钳制/复制+打开原页+失败隔离/列表失败+空态+重试/键盘循环+Escape+遮罩+320窄屏/竞态+清理;#t203c-fix B1 重试焦点自愈零RPC/B2 超长名钳制+遮罩必关/B3 在飞复制不进Tab循环;本用例注入 dictBridge,旧 62 条零改)');
     },
   },
 ];

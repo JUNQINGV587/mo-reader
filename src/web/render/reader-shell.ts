@@ -90,7 +90,7 @@ import type {
 } from './reader-search'
 // #t203c 词典:纯布局/响应解析/文案(无 dictBridge 时壳层不使用本模块任何状态)。
 import {
-  computeDictLayout,
+  computeDictPanelLayout,
   dictErrorText,
   dictResultCopyable,
   dictResultOpenable,
@@ -1719,6 +1719,8 @@ export class ReaderShell implements RenderScene {
     this.syncDictNativeLayer()
     // #t202b 焦点清理:原控件消失(隐藏/禁用)时清 focusId,不残留 selection-* 焦点。
     this.syncSelectionFocus()
+    // #t203c-fix 焦点自愈:词典面板聚焦控件消失/禁用时清 focusId,不残留悬空焦点(与动作条同口径)。
+    this.syncDictFocus()
     this.syncSemantics(mode)
   }
 
@@ -4867,7 +4869,9 @@ export class ReaderShell implements RenderScene {
       return
     }
     if ((ev.key === 'Enter' || ev.key === ' ') && this.focusId !== null) {
-      this.activateDictButton(this.focusId)
+      // #t203c-fix B1: 激活前自愈——焦点所落控件可能已消失(重试成功/复制在飞),不激活、不重复 RPC。
+      this.syncDictFocus()
+      if (this.focusId !== null) this.activateDictButton(this.focusId)
     }
   }
 
@@ -4883,7 +4887,8 @@ export class ReaderShell implements RenderScene {
       for (const tab of this.layoutDict.tabs) order.push(`dict-tab-${tab.index}`)
     }
     const active = this.dictActive()
-    if (dictResultCopyable(active)) order.push('dict-copy')
+    // #t203c-fix B3: 复制在飞(dictCopying)时 dict-copy 禁用,不入 Tab 循环(完成后重新可达)。
+    if (dictResultCopyable(active) && !this.dictCopying) order.push('dict-copy')
     if (dictResultOpenable(active)) order.push('dict-open')
     order.push('dict-close')
     return order
@@ -4896,6 +4901,7 @@ export class ReaderShell implements RenderScene {
 
   /** 焦点循环:输入框(null)与按钮间往返;按钮聚焦→真实焦点回画布,输入框→focusField。 */
   private cycleDictFocus(shiftKey: boolean): void {
+    this.syncDictFocus()
     const order = this.dictFocusOrder()
     if (order.length === 0) return
     const cur = this.focusId !== null ? order.indexOf(this.focusId) : order.indexOf(null)
@@ -4913,6 +4919,16 @@ export class ReaderShell implements RenderScene {
       this.focusCanvas()
     }
     this.requestFrame()
+  }
+
+  /**
+   * #t203c-fix 焦点自愈:词典面板打开时,焦点所落控件已消失/禁用(规则重试成功后重试按钮消失、
+   * 复制在飞时复制按钮禁用、新查询清掉旧标签)→ 清 focusId,不残留悬空焦点;真实焦点保持在画布,
+   * 不回送输入框(避免 Enter 语义从「激活按钮」漂移成「启动查询」)。
+   */
+  private syncDictFocus(): void {
+    if (this.focusId === null || !this.dictPanelOpen) return
+    if (!this.dictFocusable().includes(this.focusId)) this.focusId = null
   }
 
   /** 面板指针路由(模态;touch* 一律吞掉,激活/滚动走 pointer 事件)。 */
@@ -5025,6 +5041,8 @@ export class ReaderShell implements RenderScene {
   private hitDictButton(x: number, y: number): string | null {
     const layout = this.layoutDict
     if (!layout) return null
+    // #t203c-fix B2: 面板外一律按遮罩处理(兜底;遮罩点击必关,不被任何按钮截走)。
+    if (!this.rectHit(layout.panel, x, y)) return null
     if (this.rectHit(layout.close, x, y)) return 'dict-close'
     if (this.rectHit(layout.lookup, x, y)) return 'dict-lookup'
     if (layout.retry && this.rectHit(layout.retry, x, y)) return 'dict-retry'
@@ -5040,6 +5058,7 @@ export class ReaderShell implements RenderScene {
   private hitDictButtonAt(id: string, x: number, y: number): string | null {
     const layout = this.layoutDict
     if (!layout) return null
+    if (!this.rectHit(layout.panel, x, y)) return null
     if (id === 'dict-close' && this.rectHit(layout.close, x, y)) return id
     if (id === 'dict-lookup' && this.rectHit(layout.lookup, x, y)) return id
     if (id === 'dict-retry' && layout.retry && this.rectHit(layout.retry, x, y)) return id
@@ -5246,7 +5265,7 @@ export class ReaderShell implements RenderScene {
     this.requestFrame()
   }
 
-  /** 词典面板绘制(模态:遮罩+面板;绘制/命中/语义/原生字段同源于 computeDictLayout)。 */
+  /** 词典面板绘制(模态:遮罩+面板;绘制/命中/语义/原生字段同源于 computeDictPanelLayout)。 */
   private drawDictPanel(env: SceneEnv): void {
     if (!this.dictPanelOpen || !this.dictAvailable()) {
       this.layoutDict = null
@@ -5259,7 +5278,7 @@ export class ReaderShell implements RenderScene {
       this.dictLayoutH = env.height
     }
     const text = this.text
-    const layout = computeDictLayout(this.envWidth(), this.envHeight(), {
+    const layout = computeDictPanelLayout(this.envWidth(), this.envHeight(), {
       results: this.dictResults,
       activeId: this.dictActiveId,
       loadingRules: this.dictLoadingRules,

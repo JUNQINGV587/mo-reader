@@ -227,7 +227,7 @@ export interface DictLayout {
  * body(加载 | 错误+重试 | 空态 | 标签栏+释义滚动区)/操作行(复制+打开原页,仅有结果时)。
  * 释义文本 wrapDictText 换行、scrollTop 钳制、只产完整可见行——绘制/命中/裁剪同源。
  */
-export function computeDictLayout(
+export function computeDictPanelLayout(
   w: number,
   h: number,
   opts: {
@@ -273,17 +273,18 @@ export function computeDictLayout(
   if (bodyState === 'results') {
     for (const outcome of opts.results) {
       const wRaw = Math.ceil(measure(dictTabName(outcome), DICT_FONT_BODY)) + 28
-      tabWidths.push(Math.max(DICT_TAB_MIN_W, wRaw))
+      // #t203c-fix B2: 标签宽度钳制到面板内宽(超长名绘制时省略号截断;语义 name 保留完整)。
+      tabWidths.push(Math.max(DICT_TAB_MIN_W, Math.min(wRaw, inner)))
     }
     let rows = 1
     let x = 0
+    // #t203c-fix B2: 与下方放置循环同口径(含尾随间隙),否则行数低估、次行标签压到释义区。
     tabWidths.forEach((tw, i) => {
       if (i > 0 && x + tw > inner) {
         rows += 1
-        x = tw
-      } else {
-        x += tw + (x > 0 ? DICT_TAB_ROW_GAP : 0)
+        x = 0
       }
+      x += tw + DICT_TAB_ROW_GAP
     })
     tablistH = rows * DICT_TAB_H + (rows - 1) * DICT_TAB_ROW_GAP
   }
