@@ -20,6 +20,8 @@ import {
   settingsGroup,
 } from '../../core/reader/settings'
 import type { SettingsGroupKey } from '../../core/reader/settings'
+// #t202e-fix B2:规范化函数透传给 E2E(经 __SHELL__.bookmarksNormalize 断言未知字段不丢)。
+import { normalizeBookmarkRecord } from './reader-bookmarks'
 
 export interface ShellOpenOptions {
   order: number[]
@@ -938,6 +940,7 @@ const api = {
   setNotesDelayNext,
   notesStore,
   bookmarksCalls,
+  bookmarksNormalize: normalizeBookmarkRecord,
   setBookmarksFailNext,
   setBookmarksDelayNext,
   bookmarksStore,

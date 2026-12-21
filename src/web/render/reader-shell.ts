@@ -569,8 +569,18 @@ export class ReaderShell implements RenderScene {
   private bookmarksBusy = false
   /** 行跳转在飞(防重入)。 */
   private bookmarksJumping = false
-  /** 书签异步代际:unmount 递增,在飞回调全部作废(不触碰已销毁对象)。 */
+  /**
+   * 书签列表请求代际(#t202e-fix B1):加载/重拉递增,迟到列表响应作废(unmount 也递增)。
+   * 在飞 save/delete/jump 结算不走此代际(仅卸载守卫):面板打开触发的 refetch 递增
+   * 不再令操作结算丢失、busy/jumping 卡死;卸载后迟到回调仍全部作废(不触碰已销毁对象)。
+   */
   private bookmarksGen = 0
+  /**
+   * 书签记录变更序号(#t202e-fix B1):成功 save/delete 结算递增。列表请求发起时记快照,
+   * 结算时序号已变 → 该响应早于变更发起,迟到不得把记录覆盖回旧集合(直接忽略);
+   * 失败/非法回包不改记录,不递增。
+   */
+  private bookmarksMutationSeq = 0
   private bookmarksUnmounted = false
   /** 书签面板打开态;打开即模态(输入全给面板;动作条/more/背景手势阻断)。 */
   private bookmarksPanelOpen = false
@@ -2482,23 +2492,24 @@ export class ReaderShell implements RenderScene {
     return null
   }
 
-  /** 加载书签列表(构造/重试/错误后打开面板);代际守卫,失败置 error 不抛错。 */
+  /** 加载书签列表(构造/重试/错误后打开面板);代际+变更序号守卫,失败置 error 不抛错。 */
   private loadBookmarks(): void {
     const bridge = this.bookmarksBridge
     if (!bridge) return
     const gen = ++this.bookmarksGen
+    const mutationSeq = this.bookmarksMutationSeq
     this.bookmarksStatus = 'loading'
     this.bookmarksError = null
     let result: Promise<unknown>
     try {
       result = Promise.resolve(bridge.call('listBookmarks', { bookId: bridge.bookId }))
     } catch {
-      this.settleBookmarks(gen, '书签加载失败')
+      this.settleBookmarks(gen, mutationSeq, '书签加载失败')
       return
     }
     result.then(
-      (res) => this.settleBookmarks(gen, null, res),
-      () => this.settleBookmarks(gen, '书签加载失败'),
+      (res) => this.settleBookmarks(gen, mutationSeq, null, res),
+      () => this.settleBookmarks(gen, mutationSeq, '书签加载失败'),
     )
   }
 
@@ -2507,22 +2518,28 @@ export class ReaderShell implements RenderScene {
     const bridge = this.bookmarksBridge
     if (!bridge) return
     const gen = ++this.bookmarksGen
+    const mutationSeq = this.bookmarksMutationSeq
     let result: Promise<unknown>
     try {
       result = Promise.resolve(bridge.call('listBookmarks', { bookId: bridge.bookId }))
     } catch {
-      this.settleBookmarks(gen, '书签加载失败')
+      this.settleBookmarks(gen, mutationSeq, '书签加载失败')
       return
     }
     result.then(
-      (res) => this.settleBookmarks(gen, null, res),
-      () => this.settleBookmarks(gen, '书签加载失败'),
+      (res) => this.settleBookmarks(gen, mutationSeq, null, res),
+      () => this.settleBookmarks(gen, mutationSeq, '书签加载失败'),
     )
   }
 
-  /** listBookmarks 结算:代际/卸载守卫;解析失败也按 error 处理(不假装成功)。 */
-  private settleBookmarks(gen: number, error: string | null, res?: unknown): void {
+  /**
+   * listBookmarks 结算:代际/卸载守卫;解析失败也按 error 处理(不假装成功)。
+   * #t202e-fix B1:响应发起后已有成功 save/delete 结算(变更序号已变)→ 该响应早于变更,
+   * 迟到不得覆盖变更后的记录/状态(成功与失败响应一并忽略;最新列请求结果仍可应用)。
+   */
+  private settleBookmarks(gen: number, mutationSeq: number, error: string | null, res?: unknown): void {
     if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+    if (mutationSeq !== this.bookmarksMutationSeq) return
     if (error !== null) {
       this.bookmarksStatus = 'error'
       this.bookmarksError = error
@@ -2556,7 +2573,6 @@ export class ReaderShell implements RenderScene {
     const anchor = this.reader.currentAnchor()
     if (!anchor) return // 无当前锚点:忽略(不调 RPC、不置 busy)。
     this.bookmarksBusy = true
-    const gen = this.bookmarksGen
     const params: Record<string, unknown> = {
       bookId: bridge.bookId,
       type: 'bookmark',
@@ -2574,19 +2590,23 @@ export class ReaderShell implements RenderScene {
     try {
       result = Promise.resolve(bridge.call('saveBookmark', params))
     } catch {
-      this.settleBookmarkSave(gen, false)
+      this.settleBookmarkSave(false)
       return
     }
     result.then(
-      (res) => this.settleBookmarkSave(gen, true, res),
-      () => this.settleBookmarkSave(gen, false),
+      (res) => this.settleBookmarkSave(true, res),
+      () => this.settleBookmarkSave(false),
     )
     this.requestFrame()
   }
 
-  /** saveBookmark 结算:成功并入(同 id 替换)重排;非法/空后台重拉;失败保持原记录。 */
-  private settleBookmarkSave(gen: number, ok: boolean, res?: unknown): void {
-    if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+  /**
+   * saveBookmark 结算:成功并入(同 id 替换)重排;非法/空后台重拉;失败保持原记录。
+   * #t202e-fix B1:结算只认卸载守卫,不走列表代际——面板打开/refetch 递增列代际
+   * 不得丢弃本结算(busy 必复位);成功并入后递增变更序号,令发起于此前的迟到列表响应作废。
+   */
+  private settleBookmarkSave(ok: boolean, res?: unknown): void {
+    if (this.bookmarksUnmounted) return
     this.bookmarksBusy = false
     if (!ok) {
       // 保存失败:保持原记录/current,写失败提示;busy 必复位。
@@ -2604,6 +2624,7 @@ export class ReaderShell implements RenderScene {
     if (idx >= 0) this.bookmarkRecords[idx] = rec
     else this.bookmarkRecords.push(rec)
     this.bookmarkRecords = sortBookmarkRecords(this.bookmarkRecords)
+    this.bookmarksMutationSeq++
     this.bookmarksNotice = '已加书签'
     this.requestFrame()
   }
@@ -2613,12 +2634,11 @@ export class ReaderShell implements RenderScene {
     const bridge = this.bookmarksBridge
     if (!bridge || this.bookmarksBusy || this.bookmarksJumping) return
     this.bookmarksBusy = true
-    const gen = this.bookmarksGen
     let result: Promise<unknown>
     try {
       result = Promise.resolve(bridge.call('deleteBookmark', { id: rec.id }))
     } catch {
-      this.settleBookmarkDelete(gen, false, rec.id, failureNotice)
+      this.settleBookmarkDelete(false, rec.id, failureNotice)
       return
     }
     result.then(
@@ -2626,15 +2646,19 @@ export class ReaderShell implements RenderScene {
         // 响应显式 deleted=false 也按失败处理(不假装成功)。
         const failed =
           typeof res === 'object' && res !== null && 'deleted' in res && !(res as Record<string, unknown>).deleted
-        this.settleBookmarkDelete(gen, !failed, rec.id, successNotice)
+        this.settleBookmarkDelete(!failed, rec.id, successNotice)
       },
-      () => this.settleBookmarkDelete(gen, false, rec.id, failureNotice),
+      () => this.settleBookmarkDelete(false, rec.id, failureNotice),
     )
     this.requestFrame()
   }
 
-  private settleBookmarkDelete(gen: number, ok: boolean, id: string, notice: string): void {
-    if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+  /**
+   * deleteBookmark 结算:#t202e-fix B1 同 save——只认卸载守卫,不走列表代际;
+   * 成功移除后递增变更序号,令发起于此前的迟到列表响应作废。
+   */
+  private settleBookmarkDelete(ok: boolean, id: string, notice: string): void {
+    if (this.bookmarksUnmounted) return
     this.bookmarksBusy = false
     if (!ok) {
       // 删除失败:保留行并提示;busy 必复位。
@@ -2643,6 +2667,7 @@ export class ReaderShell implements RenderScene {
       return
     }
     this.bookmarkRecords = this.bookmarkRecords.filter((r) => r.id !== id)
+    this.bookmarksMutationSeq++
     this.bookmarksNotice = notice
     this.requestFrame()
   }
@@ -2879,11 +2904,11 @@ export class ReaderShell implements RenderScene {
     if (this.bookmarksBusy || this.bookmarksJumping) return
     const rec = this.bookmarkRecords[index]
     if (!rec) return
-    const gen = this.bookmarksGen
     this.bookmarksJumping = true
     this.requestFrame()
     const fail = (): void => {
-      if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+      // #t202e-fix B1:结算只认卸载守卫;列表代际变化(面板 refetch 等)不得丢弃本结算。
+      if (this.bookmarksUnmounted) return
       this.bookmarksJumping = false
       // 跳转失败/openChapter false/抛错:面板保留并提示(不得静默关闭)。
       this.bookmarksNotice = '跳转失败'
@@ -2918,7 +2943,7 @@ export class ReaderShell implements RenderScene {
             return
           }
         }
-        if (this.bookmarksUnmounted || gen !== this.bookmarksGen) return
+        if (this.bookmarksUnmounted) return
         this.bookmarksJumping = false
         this.closeBookmarksPanel()
       } catch {

@@ -36,14 +36,24 @@ export interface ReaderBookmarksView {
   label: string
 }
 
-/** 书签锚点(与 reader-scene ParagraphAnchor 同形;charOffset 为段内字符偏移)。 */
+/**
+ * 书签锚点(与 reader-scene ParagraphAnchor 同形;charOffset 为段内字符偏移)。
+ * #t202e-fix B2:索引签名透传 anchor 内未知字段(如 extraNested);
+ * 受控字段 chapterIndex/paragraphIndex/charOffset 仍为规范化数值类型。
+ */
 export interface BookmarkAnchor {
   chapterIndex: number
   paragraphIndex: number
   charOffset: number
+  /** #t202e-fix B2:未知字段透传(server 扩展字段规范化时不丢)。 */
+  [key: string]: unknown
 }
 
-/** 规范化后的书签记录(server 契约:id/chapterIndex/chapterTitle/page/type/anchor/createdAt)。 */
+/**
+ * 规范化后的书签记录(server 契约:id/chapterIndex/chapterTitle/page/type/anchor/createdAt)。
+ * #t202e-fix B2:索引签名透传顶层未知字段(如 serverExtra/tags/createdAt 等扩展);
+ * 受控字段仍按既有规则规范化,类型不依赖 any 逃逸。
+ */
 export interface BookmarkRecord {
   id: string
   chapterIndex: number
@@ -55,6 +65,8 @@ export interface BookmarkRecord {
   /** 无锚点的旧书签(按页码)为 null。 */
   anchor: BookmarkAnchor | null
   createdAt: string
+  /** #t202e-fix B2:未知字段透传(server 扩展字段规范化时不丢)。 */
+  [key: string]: unknown
 }
 
 // ---------- 规范化 ----------
@@ -71,6 +83,9 @@ function nonNegInt(v: unknown, fallback: number): number {
 /**
  * 单条记录规范化:非对象或 id 非非空字符串 → null(丢弃不抛错);
  * 其余字段给默认值;anchor 为对象且 paragraphIndex 为有限整数才规范化,否则 null。
+ * #t202e-fix B2:先 spread 透传全部未知字段(顶层 `...input`、合法 anchor 内 `...a`),
+ * 再覆写受控字段 id/chapterIndex/chapterTitle/chapterUrl/page/type/anchor/createdAt
+ * 及 anchor 的 chapterIndex/paragraphIndex/charOffset;非法/缺失 anchor 仍规范为 null。
  */
 export function normalizeBookmarkRecord(input: unknown): BookmarkRecord | null {
   if (!isPlainObject(input)) return null
@@ -85,12 +100,14 @@ export function normalizeBookmarkRecord(input: unknown): BookmarkRecord | null {
     Number.isFinite(a.paragraphIndex)
   ) {
     anchor = {
+      ...a,
       chapterIndex: nonNegInt(a.chapterIndex, 0),
       paragraphIndex: Math.trunc(a.paragraphIndex),
       charOffset: nonNegInt(a.charOffset, 0),
     }
   }
   return {
+    ...input,
     id,
     chapterIndex: nonNegInt(input.chapterIndex, 0),
     chapterTitle: typeof input.chapterTitle === 'string' ? input.chapterTitle : '',

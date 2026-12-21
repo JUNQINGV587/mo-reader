@@ -9379,6 +9379,160 @@ const CASES = [
         '删光后不应再有跳转行',
       );
       t.log('4c) ④ 删光:2→1→0 逐条递减、空态「还没有书签」');
+      // ============ 5) #t202e-fix B1/B2:在飞结算与列表代际解耦 + 规范化透传 ============
+      // 旧缺陷 B1:bookmarksGen 被打开面板的 refetchBookmarks 递增,在飞 save/delete/jump
+      // 结算被代际守卫直接 return → busy/jumping 永不复位、成功记录不并入。修复后结算
+      // 只认卸载守卫;成功 mutation 递增 bookmarksMutationSeq,发起于其前的迟到列表响应作废。
+      // 深比较辅助(页内 evaluate 返回的是解析后 JSON;键序不定,用递归键集比较)。
+      const b2DeepEq = (a, b) => {
+        if (a === b) return true;
+        if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+        const ka = Object.keys(a);
+        const kb = Object.keys(b);
+        return ka.length === kb.length && ka.every((k) => b2DeepEq(a[k], b[k]));
+      };
+      // 5a 保存失败:写 notice+busy 复位+记录/current 不变(失败路径同样不因代际丢弃结算)。
+      await closeBookmarksPanel();
+      await bmSetFail('saveBookmark');
+      await openMoreAt(640, 400);
+      await shellWaitNode(t, 'shell-more-bookmark');
+      await shellClickNode(t, 'shell-more-bookmark');
+      await waitForBm(() => window.__SHELL__.state().bookmarks.notice === '保存失败', 3000);
+      let b5 = await bmState();
+      assert(b5.busy === false, `保存失败后 busy 应复位(实际 ${b5.busy})`);
+      assert(
+        b5.count === 0 && b5.label === '加书签',
+        `保存失败后记录/current 应不变(count=0、label=加书签;实际 count=${b5.count} label=${b5.label})`,
+      );
+      await openBookmarksViaMore();
+      await shellWaitNode(t, 'bookmarks-notice');
+      assert(
+        (await bmNodes()).find((n) => n.id === 'bookmarks-notice').name === '保存失败',
+        '保存失败后面板应显示「保存失败」',
+      );
+      assert(
+        ((await bmStore()) || []).length === 0,
+        '保存失败后存储应不变(0 条)',
+      );
+      t.log('5a) ⑤ 保存失败:「保存失败」提示+busy 复位+记录/current 不变');
+      // 5b 在飞保存→重开面板→结算:保存响应延迟 400ms、重开面板的列表响应延迟 600ms
+      // (列表响应晚于保存结算到达,应被变更序号作废);重开面板触发 refetch 递增列代际,
+      // 旧代码会在此丢弃保存结算(busy 卡死、记录不并入)。
+      await closeBookmarksPanel();
+      await bmSeed([
+        mkRec('bm-fix-1', 1, 0, '第二章 动作之间'),
+        mkRec('bm-fix-2', 1, 1, '第二章 动作之间'),
+      ]);
+      await openBookmarksViaMore();
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-count');
+        return !!n && n.name === '2 个';
+      });
+      await closeBookmarksPanel();
+      await bmSetDelay('saveBookmark', 400);
+      await openMoreAt(640, 400);
+      await shellWaitNode(t, 'shell-more-bookmark');
+      await shellClickNode(t, 'shell-more-bookmark'); // 在飞保存:busy=true
+      await waitForBm(() => window.__SHELL__.state().bookmarks.busy === true, 3000);
+      // 延迟注入是单槽的:保存点击(已消费 saveBookmark 槽)之后再注入列表延迟,
+      // 令重开面板的 refetch 响应(600ms)晚于保存结算(400ms)到达。
+      await bmSetDelay('listBookmarks', 600);
+      // 在飞期间重开面板(「书签列表」more 入口不被 busy 禁用):refetch 递增列代际。
+      await openBookmarksViaMore();
+      await waitForBm(() => window.__SHELL__.state().bookmarks.panelOpen === true, 3000);
+      // 保存结算:busy 必复位(旧代码此处被代际守卫丢弃、永久卡死)、记录并入、计数 2→3。
+      await waitForBm(() => window.__SHELL__.state().bookmarks.busy === false, 8000);
+      await waitForBm(() => window.__SHELL__.state().bookmarks.count === 3, 8000);
+      // 等迟到列表响应(重开后 600ms,晚于保存结算)到达后,状态不得被破坏/覆盖。
+      await new Promise((r) => setTimeout(r, 900));
+      b5 = await bmState();
+      assert(
+        b5.status === 'ready' && b5.count === 3 && b5.busy === false,
+        `迟到列表响应不得破坏变更后状态(status=ready、count=3、busy=false;实际 status=${b5.status} count=${b5.count} busy=${b5.busy})`,
+      );
+      assert(
+        b5.current === true && b5.label === '取消书签',
+        `保存成功后 current/label 应更新(current=true、label=取消书签;实际 current=${b5.current} label=${b5.label})`,
+      );
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-notice');
+        return !!n && n.name === '已加书签';
+      }, 3000);
+      assert(((await bmStore()) || []).length === 3, '在飞保存结算后存储应 3 条');
+      t.log('5b) ⑤ t202e-fix 在飞保存重开面板:refetch 递增列代际不丢保存结算——busy 复位、记录并入、计数 2→3、current/label 更新、迟到列表响应作废');
+      // 5c 在飞删除→关闭→重开:删除响应延迟 400ms,在飞期间关面板再重开(refetch 递增列代际),
+      // 旧代码丢弃删除结算(busy 卡死、行不删);新代码结算只认卸载守卫。
+      await bmSetDelay('deleteBookmark', 400);
+      await shellClickNode(t, 'bookmark-delete-2'); // bm-fix-2(ch1 p1,排序后行 2)
+      await waitForBm(() => window.__SHELL__.state().bookmarks.busy === true, 3000);
+      await closeBookmarksPanel();
+      await openBookmarksViaMore();
+      await waitForBm(() => {
+        const s = window.__SHELL__.state();
+        return s.bookmarks.panelOpen === true && s.bookmarks.busy === false && s.bookmarks.count === 2;
+      }, 8000);
+      await waitForBm(() => {
+        const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.id === 'bookmarks-notice');
+        return !!n && n.name === '已删除';
+      }, 3000);
+      const store5c = (await bmStore()) || [];
+      assert(
+        store5c.length === 2 && !store5c.some((r) => r.id === 'bm-fix-2'),
+        `在飞删除结算后存储应 2 条且无 bm-fix-2(实际 ${store5c.length} 条)`,
+      );
+      t.log('5c) ⑤ t202e-fix 在飞删除关面板重开:删除结算不丢——行删、计数 3→2、busy 复位、提示「已删除」');
+      // 5d B2:normalizeBookmarkRecord 透传顶层与合法 anchor 的未知字段(受控字段仍规范化,
+      // 非法记录仍 null);经 __SHELL__.bookmarksNormalize 断言,无 any 逃逸。
+      await closeBookmarksPanel();
+      const b2r = await t.page.evaluate(() => {
+        const norm = window.__SHELL__.bookmarksNormalize;
+        const out = norm({
+          id: 'bm-b2-1',
+          chapterIndex: 2,
+          chapterTitle: '第三章',
+          chapterUrl: '/c3',
+          page: 12,
+          type: 'highlight',
+          createdAt: '2026-12-21T00:00:00.000Z',
+          serverExtra: { nested: [1, 2, 3], flag: true },
+          tags: ['a', 'b'],
+          futureField: 42,
+          anchor: { chapterIndex: 2, paragraphIndex: 5, charOffset: 7, extraNested: { deep: 'x' }, note: 'keep' },
+        });
+        const normalized = norm({
+          id: 'bm-b2-2',
+          chapterIndex: -3,
+          page: 'x',
+          type: 123,
+          anchor: { chapterIndex: -1, paragraphIndex: 3, charOffset: 'z', extra: 'kept' },
+        });
+        const noId = norm({ chapterIndex: 1 });
+        const noAnchor = norm({ id: 'bm-b2-3', anchor: { chapterIndex: 0 } });
+        return { out, normalized, noId, noAnchor };
+      });
+      assert(b2DeepEq(b2r.out.serverExtra, { nested: [1, 2, 3], flag: true }), 'B2:顶层未知对象字段应透传');
+      assert(b2DeepEq(b2r.out.tags, ['a', 'b']), 'B2:顶层数组字段应透传');
+      assert(b2r.out.futureField === 42, 'B2:顶层标量未知字段应透传');
+      assert(b2DeepEq(b2r.out.anchor.extraNested, { deep: 'x' }), 'B2:anchor 内未知对象字段应透传');
+      assert(b2r.out.anchor.note === 'keep', 'B2:anchor 内未知标量字段应透传');
+      assert(
+        b2r.out.id === 'bm-b2-1' && b2r.out.type === 'highlight' && b2r.out.page === 12 && b2r.out.chapterIndex === 2,
+        'B2:受控字段应保留原值',
+      );
+      assert(
+        b2r.normalized.chapterIndex === 0 && b2r.normalized.page === 0 && b2r.normalized.type === 'bookmark',
+        'B2:非法受控字段仍规范化(负章号→0、非法页→0、非法 type→bookmark)',
+      );
+      assert(
+        b2r.normalized.anchor.chapterIndex === 0 &&
+          b2r.normalized.anchor.charOffset === 0 &&
+          b2r.normalized.anchor.paragraphIndex === 3,
+        'B2:anchor 受控字段仍规范化(负→0、非法→0、整数保留)',
+      );
+      assert(b2r.normalized.anchor.extra === 'kept', 'B2:anchor 未知字段在受控字段规范化后仍透传');
+      assert(b2r.noId === null, 'B2:缺 id 仍返回 null');
+      assert(b2r.noAnchor.anchor === null, 'B2:paragraphIndex 非整数的 anchor 仍规范为 null');
+      t.log('5d) ⑤ B2:bookmarksNormalize 透传顶层/anchor 未知字段(serverExtra/tags/futureField/extraNested/note/extra),受控字段仍规范化,非法记录仍 null');
       // ---------- 收尾:关面板、清存储与注入 ----------
       await closeBookmarksPanel();
       await clearBmStore();
