@@ -12538,6 +12538,63 @@ const CASES = [
       const hle = await highlightView();
       assert(hle && hle.chapterIndex === 1 && hle.query === '第7段' && hle.total === 1, `重复激活后高亮应为单次跳转结果(实际 ${JSON.stringify(hle)})`);
       assert(pageErrors.length === 0, `重复激活不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      // f) 竞态—rail→bars 模式切换强制关面板后再重开:迟到旧跳转不得关闭新面板、不得留旧高亮。
+      // 模式切换强制关分支与 closeSearchPanel/unmount/startSearch/continueSearch 同口径作废在飞跳转。
+      // 先归一当前章到 ch0:下面点 ch1 行才是跨章跳转(openChapter 走加载延迟缝);同章跳转
+      // 不触发延迟,竞态窗口不可控。
+      await manualOpenChapter(0);
+      await waitS(() => window.__SHELL__.state().reader.anchor.chapterIndex === 0, 8000);
+      // 进 rail(pointerCoarse=false + 宽 1280 → rail,chrome 恒显);bars→rail 切换本身也过一次强制关分支。
+      await t.page.evaluate(() => window.__SHELL__.setPointerCoarse(false));
+      await waitS(() => window.__SHELL__.state().chromeMode === 'rail', 5000);
+      // 状态位先翻、语义 rect 随 rail 绘制帧才重建(syncSemantics 落后一帧):抢跑会让
+      // shellClickNode 读到 bars 旧 rect(顶条坐标),rail 下点击落空 → 面板不开(flake 根因)。
+      // 等 shell-search 语义 rect 进入右侧竖条(left > 画布宽一半)再开面板。
+      await waitS(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd && sd.container && sd.container.nodes.find((x) => x.id === 'shell-search');
+        if (!n || n.left === null) return false;
+        const canvas = document.querySelector('canvas');
+        const w = canvas ? canvas.getBoundingClientRect().width : 0;
+        return w > 0 && n.left > w / 2;
+      }, 5000);
+      await openPanel();
+      await fillQuery('第7段');
+      await searchDone('第7段');
+      await setChapterDelay(3000);
+      await clickResultRow(1); // 跨章跳转在飞(ch0→ch1,openChapter 延迟 3000ms)
+      await t.page.waitForTimeout(100);
+      // 立即切回 bars:模式切换强制关搜索面板(searchToken/searchJumpToken 同增)。
+      await t.page.evaluate(() => window.__SHELL__.setPointerCoarse(true));
+      await waitS(() => window.__SHELL__.state().chromeMode === 'bars' && window.__SHELL__.state().search.panelOpen === false, 5000);
+      st = await searchView();
+      assert(st.panelOpen === false, 'rail→bars 模式切换应强制关闭搜索面板');
+      assert((await highlightView()) === null, 'rail→bars 强制关时不应留旧高亮');
+      // 旧跳转落地前重开面板:bars 下 chrome 被模式切换隐藏,直接显出(setChromeVisible 状态置位,
+      // 不走 canvas 点击唤出——加载在飞时点击可能被吞),等一拍让显出过渡/语义节点落定再取坐标
+      // (壳层显出期间入口节点可能仍在移动,shellClickNode 按快照坐标点画布会脱靶);面板未开则
+      // 重试点击一次(仅 panelOpen=false 时重试,无 toggle 风险)。与探针变体同一重开路径。
+      await t.page.evaluate(() => window.__SHELL__.setChromeVisible(true));
+      await waitS(() => window.__SHELL__.state().chromeVisible === true, 8000);
+      await t.page.waitForTimeout(300);
+      let panelOpened = false;
+      for (let attempt = 0; attempt < 2 && !panelOpened; attempt++) {
+        await shellWaitNode(t, 'shell-search');
+        await shellClickNode(t, 'shell-search');
+        panelOpened = await waitS(() => window.__SHELL__.state().search.panelOpen === true, 3000).then(() => true, () => false);
+      }
+      assert(panelOpened, '模式切换后重开的搜索面板应打开(两次点击尝试)');
+      st = await searchView();
+      assert(st.panelOpen === true, '模式切换后重开的搜索面板应保持打开(旧跳转落地前读取)');
+      // 等旧跳转完成(3000ms 加载延迟 + 余量 ≥3.5s):新面板不得被旧跳转关闭、不得留旧高亮/旧提示。
+      await t.page.waitForTimeout(3600);
+      st = await searchView();
+      assert(st.panelOpen === true, `旧跳转落地后新面板不得被关闭(rail→bars 竞态回归;实际 ${JSON.stringify({ panelOpen: st.panelOpen })})`);
+      assert((await highlightView()) === null, `旧跳转落地后不得留旧高亮(rail→bars 竞态回归;实际 ${JSON.stringify(await highlightView())})`);
+      assert(st.hint === '', `旧跳转落地后不应写提示(rail→bars 竞态回归;实际 ${JSON.stringify(st.hint)})`);
+      assert((await inputFocused()) || (await focusedGpuId()) !== null, '旧跳转落地后焦点应仍在搜索输入框或面板内');
+      assert(pageErrors.length === 0, `rail→bars 竞态不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      t.log('f) 竞态 rail→bars:模式切换强制关作废在飞跳转(searchJumpToken 同增),重开的面板不被旧跳转关闭/不留旧高亮与提示/焦点留面板/pageerror 0');
 
       // ---------- 收尾 ----------
       await t.page.keyboard.press('Escape');

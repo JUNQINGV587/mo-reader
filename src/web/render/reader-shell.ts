@@ -1499,6 +1499,9 @@ export class ReaderShell implements RenderScene {
       // #t203a 模式切换强制关闭搜索面板(运行态复位;原生层随 syncSearchNativeLayer 移除)。
       this.searchPanelOpen = false
       this.searchToken++
+      // #t203b-fix 模式切换强制关面板同样作废在飞搜索跳转(searchJumpPending 保持原状,
+      // 避免过期清理误伤新跳转;迟到完成走 activateSearchResultRow 的 token 失配分支)。
+      this.searchJumpToken++
       this.resetSearchRunState()
       this.searchSwallowUp = false
       // #t202f 模式切换强制关闭笔记面板(同口径复位)。
