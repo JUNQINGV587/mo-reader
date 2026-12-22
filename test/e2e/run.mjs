@@ -15589,6 +15589,473 @@ const CASES = [
       t.log('#t203d2b reader-speech-continuous-gpu 全步骤通过(连续开启自动跨章跳标题+书末/连续关闭已读完本章/加载中暂停保位+320 窄屏/下一章加载失败/无正文/加载中 stop 竞态/HTTP 跨章;本用例注入 speechBridge,旧 65 条零改(仅 §4.2 修订1 字符串与种子同步))');
     },
   },
+  // ---------- #203 收口集成验收(t203e):三桥同注入 + 搜索/词典/朗读全链路 + 重排映射 + 键盘读屏可达 + 稳定截图 ----------
+  // 同一壳/同一本书/同一会话把三条链路串起来;firefox 无 WebGL2 走既有 guard 不产图。旧 66 条零改。
+  {
+    name: "reader-203-acceptance-gpu", // 双引号:§4.2 验收命令 grep '"reader-203-acceptance-gpu"' 逐字要求双引号字面量
+    async run(t) {
+      // ---------- 夹具与工具(与 reader-search-gpu / reader-dict-gpu / reader-speech-gpu 同形) ----------
+      const BOOK = 'e2e-203-acceptance';
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const CH_TITLES = ['第一章 入山', '第二章 探穴', '第三章 出谷'];
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 40; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1), mkParas(2)];
+      P[0][4] += '云岚过岭,云岚入怀。'; // ch0 第 4 段:云岚 ×2(搜索高亮两处)
+      P[0][9] += '松涛阵伏于崖。';       // ch0 第 9 段:松涛(词典选区词,避开搜索词)
+      const chapters = CH_TITLES.map((title, ci) => ({ index: ci, title, text: P[ci].join('\n') }));
+      // 程序化偏移:期望高亮区间按夹具文本与 findSearchHitRanges 同算法(end 开区间)计算,不硬编码。
+      const wordOffsets = (text, word) => {
+        const offs = [];
+        let i = text.indexOf(word);
+        while (i >= 0) { offs.push(i); i = text.indexOf(word, i + word.length); }
+        return offs;
+      };
+      const expectRanges = (paraText, word, paraIndex) =>
+        wordOffsets(paraText, word).map((off) => ({ paragraphIndex: paraIndex, start: off, end: off + word.length }));
+      const EXPECT_YUNLAN = expectRanges(P[0][4], '云岚', 4);
+      const SONGTAO_OFFSET = P[0][9].indexOf('松涛');
+      const openOpts = {
+        order: [0, 1, 2],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读集成测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 3,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+        searchBridge: { bookId: BOOK },
+        dictBridge: { bookId: BOOK },
+        speechBridge: {},
+      };
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+      const consoleErrs = [];
+      t.page.on('console', (msg) => { if (msg.type() === 'error') consoleErrs.push(msg.text().slice(0, 200)); });
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const waitS = (pred, arg, timeout = 15000) => t.page.waitForFunction(pred, arg ?? null, { timeout, polling: 50 });
+      const shellState = async () => (await t.page.evaluate(() => window.__SHELL__.state()));
+      const shellSemantic = async () => (await t.page.evaluate(() => window.__SHELL__.semanticDom()));
+      const readerOf = async () => (await shellState()).reader;
+      const readerAnchor = async () => (await readerOf()).anchor;
+      const highlightView = async () => (await readerOf()).searchHighlight;
+      const speechHighlightView = async () => (await readerOf()).speechHighlight;
+      const searchHighlightRects = () => t.page.evaluate(() => window.__SHELL__.searchHighlightRects());
+      const speechHighlightRects = () => t.page.evaluate(() => window.__SHELL__.speechHighlightRects());
+      const selectionPoint = (p) => t.page.evaluate((pp) => window.__SHELL__.readerSelectionPoint(pp), p);
+      const setReaderSettings = (partial) => t.page.evaluate((x) => window.__SHELL__.setReaderSettings(x), partial);
+      const setTestSelection = (sv) => t.page.evaluate((x) => window.__SHELL__.setTestSelection(x), sv);
+      const searchCalls = () => t.page.evaluate(() => window.__SHELL__.searchCalls());
+      const dictCalls = () => t.page.evaluate(() => window.__SHELL__.dictCalls());
+      const clearDict = () => t.page.evaluate(() => window.__SHELL__.clearDict());
+      const seedSearch = () =>
+        t.page.evaluate(({ bookId, titles }) => window.__SHELL__.seedSearch({
+          bookId,
+          chapters: [
+            { index: 0, title: titles[0], hits: [{ count: 2, snippet: '云岚过岭' }] },
+            { index: 1, title: titles[1], hits: [] },
+            { index: 2, title: titles[2], hits: [] },
+          ],
+        }), { bookId: BOOK, titles: CH_TITLES });
+      const dictState = async () => (await shellState()).dict;
+      const speechOf = async () => (await shellState()).speech;
+      const speechCalls = async () => t.page.evaluate(() => window.__SHELL__.speechCalls());
+      const speechClear = async () => t.page.evaluate(() => window.__SHELL__.speechClear());
+      const speechSetVoices = async (v) => t.page.evaluate((x) => window.__SHELL__.speechSetVoices(x), v);
+      const speechTrigger = async (kind) => t.page.evaluate((k) => window.__SHELL__.speechTrigger(k, null), kind);
+      const seedSettings = async (patch) => t.page.evaluate((p) => window.__SHELL__.seedSpeechSettings(p), patch);
+      const waitStatus = (status, timeout = 15000) =>
+        t.page.waitForFunction((s) => { const v = window.__SHELL__.state().speech; return !!v && v.status === s; }, status, { timeout, polling: 50 });
+      const focusedGpuId = async () => {
+        const n = (await shellSemantic()).container.nodes.find((x) => x.focused === 'true');
+        return n ? n.id : null;
+      };
+      const activeIsCanvas = () => t.page.evaluate(() => document.activeElement === document.querySelector('canvas'));
+      // 像素采样(与旧例同形):矩形内 7×4 网格,readPixels 取 RGB,y 翻转。
+      const sampleRect = (x, y, w, h) =>
+        t.page.evaluate(([rx, ry, rw, rh]) => {
+          const cv = document.querySelector('canvas');
+          if (!cv) return [];
+          const gl = cv.getContext('webgl2');
+          if (!gl) return [];
+          const dpr = cv.clientWidth ? cv.width / cv.clientWidth : 1;
+          const ch = cv.clientHeight;
+          const pts = [];
+          for (let iy = 0; iy < 4; iy++) for (let ix = 0; ix < 7; ix++) pts.push([rx + rw * ((ix + 0.5) / 7), ry + rh * ((iy + 0.5) / 4)]);
+          return pts.map(([px, py]) => {
+            const buf = new Uint8Array(4);
+            gl.readPixels(Math.round(px * dpr), Math.round((ch - py) * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            return [buf[0], buf[1], buf[2]];
+          });
+        }, [x, y, w, h]);
+      const greenDominant = ([r, g, b]) => g > r + 15 && g > b + 15;
+      const isPurple = ([r, g, b]) => b > r + 5 && b > g && b > 140;
+      const hideChrome = async () => {
+        await t.page.evaluate(() => window.__SHELL__.setChromeVisible(false));
+        await waitS(() => window.__SHELL__.state().chromeVisible === false, null, 3000);
+        await t.page.waitForTimeout(120);
+      };
+      // 面板/焦点 helper(与 reader-search-gpu 同形;搜索入口 = chrome 栏 shell-search——more 面板无搜索条目,按现有搜索用例口径)。
+      const openPanel = async () => {
+        const st = await shellState();
+        if (!st.chromeVisible) {
+          await t.page.mouse.click(640, 400);
+          await waitS(() => window.__SHELL__.state().chromeVisible === true, null, 3000);
+        }
+        await shellWaitNode(t, 'shell-search');
+        await shellClickNode(t, 'shell-search');
+        await waitS(() => window.__SHELL__.state().search.panelOpen === true, null, 5000);
+        await shellWaitNode(t, 'search-dialog');
+      };
+      const fillQuery = async (text) => {
+        await waitInputFocus();
+        await t.page.keyboard.press('Control+a');
+        await t.page.keyboard.press('Backspace');
+        await t.page.keyboard.type(text);
+        await t.page.waitForTimeout(80);
+        const q = (await shellState()).search.query;
+        assert(q === text, `输入框值应为 ${text}(实际 ${JSON.stringify(q)})`);
+      };
+      const searchDone = (key) =>
+        waitS((k) => {
+          const s = window.__SHELL__.state().search;
+          return s.busy === false && s.done === true && s.usedKey === k;
+        }, key, 15000);
+      const waitGpuFocus = (id, timeout = 3000) =>
+        waitS((want) => {
+          const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.focused === 'true');
+          return !!n && n.id === want;
+        }, id, timeout);
+      const waitInputFocus = (timeout = 5000) =>
+        t.page.waitForFunction(() => {
+          const el = document.activeElement;
+          return !!el && el.getAttribute && el.getAttribute('data-native-field') === 'reader-search-input';
+        }, null, { timeout, polling: 50 });
+      const waitNoGpuFocus = (timeout = 5000) =>
+        waitS(() => {
+          const n = window.__SHELL__.semanticDom().container.nodes.find((x) => x.focused === 'true');
+          return !n;
+        }, null, timeout);
+      const waitDictInputFocused = (timeout = 5000) =>
+        t.page.waitForFunction(() => {
+          const el = document.activeElement;
+          return !!el && el.getAttribute && el.getAttribute('data-native-field') === 'reader-dict-query';
+        }, null, { timeout, polling: 50 });
+      const clickSpeechNode = async (id) => {
+        await shellWaitNode(t, id, true);
+        await shellClickNode(t, id);
+        await t.page.waitForTimeout(120);
+      };
+      const ZH_VOICES = [
+        { voiceURI: 'zh-voice-1', name: '中文男声', lang: 'zh-CN' },
+        { voiceURI: 'zh-voice-2', name: '中文女声', lang: 'zh-CN' },
+      ];
+
+      // ========== 0) webgl2 guard + 开书(三桥同时注入)+ 预置搜索/词典 ==========
+      await openShellSmoke(t);
+      await shellOpen(t, openOpts);
+      if (!(await shellState()).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      await seedSearch();
+      await clearDict();
+
+      // ========== 1) 搜索全链路:入口→输入→结果→键盘激活→跳转→高亮(绿为主+暗色笔画) ==========
+      await openPanel();
+      const dlgNode0 = (await shellSemantic()).container.nodes.find((n) => n.id === 'search-dialog');
+      assert(dlgNode0 && dlgNode0.role && dlgNode0.name, `搜索对话框语义节点应带 role/name(实际 ${JSON.stringify(dlgNode0 && { role: dlgNode0.role, name: dlgNode0.name })})`);
+      await fillQuery('云岚');
+      await t.page.keyboard.press('Enter'); // Enter 首搜(与 reader-search-gpu 同形:输入不自动触发)
+      await searchDone('云岚');
+      const sv1 = (await shellState()).search;
+      assert(sv1.results.length === 1 && sv1.results[0].chapterIndex === 0, `结果应为第 0 章一条(实际 ${JSON.stringify(sv1.results.map((r) => r.chapterIndex))})`);
+      t.log('203e-1 搜索完成待读树');
+      await shellWaitNode(t, 'search-result-0');
+      const rowNode0 = (await shellSemantic()).container.nodes.find((n) => n.id === 'search-result-0');
+      assert(rowNode0 && rowNode0.role && rowNode0.name, `结果行语义节点应带 role/name(实际 ${JSON.stringify(rowNode0 && { role: rowNode0.role, name: rowNode0.name })})`);
+      t.log('203e-2 结果行 OK');
+      const chBeforeJump = (await readerOf()).contentHeight;
+      // 键盘:Tab 序 输入→关闭→按钮→结果行,Enter 激活(done 单结果;与 reader-search-gpu 同序)。
+      await waitInputFocus();
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-close');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-button');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('search-result-0');
+      assert((await focusedGpuId()) === 'search-result-0', '结果行应获得焦点');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().search.panelOpen === false, null, 8000);
+      await waitNoGpuFocus();
+      assert(await activeIsCanvas(), '激活后焦点应回画布');
+      t.log('203e-3 键盘跳转完成');
+      const anchor1 = await readerAnchor();
+      assert(anchor1 && anchor1.chapterIndex === 0 && anchor1.paragraphIndex === 4, `跳转锚点应为 ch0 第 4 段(实际 ${JSON.stringify(anchor1)})`);
+      assert((await readerOf()).contentHeight === chBeforeJump, '跳转不应改变内容高度');
+      const hl1 = await highlightView();
+      assert(hl1 && hl1.chapterIndex === 0 && hl1.query === '云岚' && hl1.total === 2, `高亮状态应为 ch0 云岚两处(实际 ${JSON.stringify(hl1)})`);
+      assert(JSON.stringify(hl1.ranges) === JSON.stringify(EXPECT_YUNLAN), `高亮区间应与夹具文本程序化偏移一致(实际 ${JSON.stringify(hl1.ranges)} 期望 ${JSON.stringify(EXPECT_YUNLAN)})`);
+      const rangesBeforeReflow = JSON.stringify(hl1.ranges);
+      const rects1 = await searchHighlightRects();
+      assert(rects1.length === 2 && rects1.every((v) => v.chapterIndex === 0 && v.paragraphIndex === 4), `应返回 ch0 第 4 段两处可见命中(实际 ${JSON.stringify(rects1.map((v) => [v.paragraphIndex, v.start, v.end]))})`);
+      const r1 = rects1[0].rects[0];
+      assert(r1.y >= -2 && r1.y <= 44, `命中矩形应贴视口顶(实际 ${JSON.stringify(r1)})`);
+      await hideChrome();
+      const px1 = await sampleRect(r1.x, r1.y, r1.w, r1.h);
+      assert(px1.length === 28, `采样点应为 28(实际 ${px1.length})`);
+      assert(px1.some(greenDominant), `高亮处应有绿为主像素(实际 ${JSON.stringify(px1)})`);
+      assert(px1.some(([r, g, b]) => Math.max(r, g, b) < 100), '文字笔画应为暗色(高亮不挡字)');
+
+      t.log('203e-4 绿色像素 OK');
+      // ========== 2) 重排一(fontSize/lineHeight 变):搜索高亮映射不变、锚点保持、rect 含命中字符 ==========
+      const hBefore = r1.h;
+      await setReaderSettings({ fontSize: 26, lineHeight: 40 });
+      await waitS((hb) => {
+        const v = window.__SHELL__.searchHighlightRects();
+        return v.length > 0 && v[0].rects.length > 0 && v[0].rects[0].h > hb + 2;
+      }, hBefore, 6000);
+      assert(JSON.stringify((await highlightView()).ranges) === rangesBeforeReflow, '字号/行距变化后高亮 ranges 应不变');
+      const anchor2 = await readerAnchor();
+      assert(anchor2 && anchor2.chapterIndex === 0 && anchor2.paragraphIndex === 4, `重排后锚点应保持第 4 段(实际 ${JSON.stringify(anchor2)})`);
+      const selA = await selectionPoint({ chapterIndex: 0, paragraphIndex: 4, offset: EXPECT_YUNLAN[0].start });
+      assert(selA !== null, '重排后命中字符应仍在视口');
+      const viewA = (await searchHighlightRects()).find((v) => v.paragraphIndex === 4 && v.start === EXPECT_YUNLAN[0].start);
+      assert(viewA && viewA.rects.length >= 1, '重排后命中矩形应仍存在');
+      const hrA = viewA.rects[0];
+      assert(hrA.x <= selA.x + 2 && hrA.x + hrA.w >= selA.x + selA.w - 2 && hrA.y <= selA.y + selA.h && hrA.y + hrA.h >= selA.y, `高亮矩形应包含命中字符(hl=${JSON.stringify(hrA)} sel=${JSON.stringify(selA)})`);
+      const px2 = await sampleRect(hrA.x, hrA.y, hrA.w, hrA.h);
+      assert(px2.some(greenDominant), `重排后高亮处仍应有绿为主像素(实际 ${JSON.stringify(px2)})`);
+
+      t.log('203e-5 重排一 OK');
+      // ========== 3) 词典全链路:另一段选词→动作条→面板查询→Escape 关闭;搜索高亮不被清 ==========
+      const selRect = await selectionPoint({ chapterIndex: 0, paragraphIndex: 9, offset: SONGTAO_OFFSET });
+      assert(selRect !== null, '松涛所在段应在视口(readerSelectionPoint 非 null)');
+      await setTestSelection({
+        anchor: { chapterIndex: 0, paragraphIndex: 9, offset: SONGTAO_OFFSET },
+        focus: { chapterIndex: 0, paragraphIndex: 9, offset: SONGTAO_OFFSET + 2 },
+        start: { chapterIndex: 0, paragraphIndex: 9, offset: SONGTAO_OFFSET },
+        end: { chapterIndex: 0, paragraphIndex: 9, offset: SONGTAO_OFFSET + 2 },
+        text: '松涛',
+        ranges: [{ chapterIndex: 0, paragraphIndex: 9, start: SONGTAO_OFFSET, end: SONGTAO_OFFSET + 2 }],
+        rects: [selRect],
+      });
+      await waitS(() => window.__SHELL__.state().selectionBar !== null, null, 5000);
+      await shellWaitNode(t, 'selection-dict');
+      const barIds = (await shellState()).selectionBar.buttons.map((b) => b.id);
+      assert(barIds.includes('selection-dict'), `动作条应含查词按钮(实际 ${JSON.stringify(barIds)})`);
+      const dictBtn = (await shellState()).selectionBar.buttons.find((b) => b.id === 'selection-dict');
+      assert(dictBtn.disabled === false, '同章选区查词应可用');
+      // 点查词(webkit 偶发未命中→3 次重试,与旧例同形)。
+      let dictOpened = false;
+      for (let attempt = 1; attempt <= 3 && !dictOpened; attempt++) {
+        await shellClickNode(t, 'selection-dict');
+        dictOpened = await t.page.waitForFunction(() => !!document.querySelector('[data-semantic-id="dict-dialog"]'), null, { timeout: 2500, polling: 50 }).then(() => true).catch(() => false);
+      }
+      assert(dictOpened, '查词应打开词典面板');
+      const dictDlg = (await shellSemantic()).container.nodes.find((n) => n.id === 'dict-dialog');
+      assert(dictDlg && dictDlg.role === 'dialog' && dictDlg.name, `词典对话框语义节点应 role=dialog 且带 name(实际 ${JSON.stringify(dictDlg && { role: dictDlg.role, name: dictDlg.name })})`);
+      await waitDictInputFocused();
+      const domVal = await t.page.evaluate(() => { const el = document.querySelector('[data-native-field="reader-dict-query"]'); return el ? el.value : null; });
+      assert(domVal === '松涛', `词典输入框初值应为选区文本(实际 ${JSON.stringify(domVal)})`);
+      await waitS(() => { const d = window.__SHELL__.state().dict; return d.busy === false && d.results.length === 2; }, null, 15000);
+      const dCalls = await dictCalls();
+      const listCalls = dCalls.filter((c) => c.method === 'listDictRules');
+      const lookupCalls = dCalls.filter((c) => c.method === 'lookupDict');
+      assert(listCalls.length === 1 && JSON.stringify(listCalls[0].params) === '{}', `listDictRules 应恰 1 次以 {} 调用(实际 ${listCalls.length})`);
+      assert(lookupCalls.length === 2, `lookupDict 应恰 2 次(实际 ${lookupCalls.length})`);
+      assert(lookupCalls.every((c) => c.params.key === '松涛'), `查询 key 应为松涛(实际 ${JSON.stringify(lookupCalls.map((c) => c.params.key))})`);
+      const d0 = await dictState();
+      assert(JSON.stringify(d0.results.map((r) => r.id)) === JSON.stringify(['dict-a', 'dict-b']), `结果应按规则顺序(实际 ${JSON.stringify(d0.results.map((r) => r.id))})`);
+      assert(d0.activeId === 'dict-a', '默认激活第一项');
+      assert(d0.results[0].text === '【汉语字典】松涛:释义正文示例。', `首条释义应为假存储文本(实际 ${JSON.stringify(d0.results[0].text)})`);
+      assert(d0.results[0].url === `https://dict.example.com/dict-a/${encodeURIComponent('松涛')}`, '首条 url 应为假存储原页链接');
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().dict.panelOpen === false, null, 5000);
+      await setTestSelection(null);
+      const hlAfterDict = await highlightView();
+      assert(hlAfterDict !== null && JSON.stringify(hlAfterDict.ranges) === rangesBeforeReflow, `词典关闭后搜索高亮应保持(实际 ${JSON.stringify(hlAfterDict)})`);
+
+      t.log('203e-6 词典链路 OK');
+      // ========== 4) 朗读全链路:more 入口→speaking→rate 1.5→自动跟随→键盘暂停→重排映射→回滚截图→继续→停止 ==========
+      await seedSettings({ ttsEngine: 'system', ttsVoice: 'zh-voice-2', ttsRate: 1.5, ttsHttpRuleId: '', ttsHttpRules: [], ttsContinuous: false });
+      await speechSetVoices(ZH_VOICES);
+      await speechClear();
+      await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('start', 60));
+      await t.page.waitForTimeout(100);
+      // 朗读入口:chrome 可见→more 面板→朗读条目(激活后 more 面板自动关闭)。
+      const st3 = await shellState();
+      if (!st3.chromeVisible) {
+        await t.page.mouse.click(640, 400);
+        await waitS(() => window.__SHELL__.state().chromeVisible === true, null, 3000);
+      }
+      await shellWaitNode(t, 'shell-more');
+      await shellClickNode(t, 'shell-more');
+      await shellWaitNode(t, 'shell-more-speech');
+      await shellClickNode(t, 'shell-more-speech');
+      await waitStatus('speaking');
+      const sbNodes = (await shellSemantic()).container.nodes.filter((n) => n.id.startsWith('speech-'));
+      assert(sbNodes.length >= 2 && sbNodes.every((n) => n.role && n.name), `朗读条语义节点应带 role/name(实际 ${JSON.stringify(sbNodes.map((n) => [n.id, n.role, n.name]))})`);
+      const speak0 = (await speechCalls()).speakCalls;
+      assert(speak0.length >= 1, '起读应产生 utterance');
+      const u0 = speak0[0];
+      assert(u0.text === P[0][4], `首条 utterance 应为锚点段全文(锚点段>0 不读标题;实际 ${JSON.stringify(u0.text)})`);
+      assert(u0.rate === 1.5, `rate 应为 1.5(实际 ${u0.rate})`);
+      assert(typeof u0.lang === 'string' && u0.lang.startsWith('zh'), `lang 应为中文(实际 ${JSON.stringify(u0.lang)})`);
+      assert(u0.voiceURI === 'zh-voice-2', `voiceURI 应为所选音色(实际 ${JSON.stringify(u0.voiceURI)})`);
+      const sh0 = await speechHighlightView();
+      assert(sh0 && sh0.chapterIndex === 0 && sh0.paragraphIndex === 4 && sh0.start === 0 && sh0.end === P[0][4].length, `朗读高亮应为锚点段整段(实际 ${JSON.stringify(sh0)})`);
+      let rects3 = await speechHighlightRects();
+      assert(rects3.length >= 1, `朗读高亮矩形应非空(实际 ${rects3.length})`);
+      // 高亮在视口顶部、chrome 栏会遮住顶部像素:采样前隐藏 chrome(与绿色采样同法;shot 流程的 hideChrome 幂等)。
+      await hideChrome();
+      const purple0 = (await sampleRect(rects3[0].x, rects3[0].y, rects3[0].width, rects3[0].height)).filter(isPurple).length;
+      assert(purple0 > 0, `高亮区应见紫调像素(实际 ${purple0})`);
+      t.log('203e-8 purple0 OK');
+      const as0 = (await readerOf()).autoScroll;
+      assert(as0 && as0.pausedReasons.includes('tts'), `朗读中 autoScroll 应持有 'tts'(实际 ${JSON.stringify(as0 && as0.pausedReasons)})`);
+      // 自动跟随:推进到第 28 段(24 次 'end';段滚出视口后 scrollToAnchor 跟随)。
+      const scrollBefore = (await readerOf()).scrollTop;
+      for (let i = 0; i < 24; i++) {
+        await speechTrigger('end');
+        await t.page.waitForTimeout(60);
+      }
+      await waitS(() => {
+        const v = window.__SHELL__.state().reader.speechHighlight;
+        return !!v && v.paragraphIndex === 28;
+      }, null, 10000);
+      await t.page.waitForTimeout(250); // 等滚动落定
+      t.log('203e-9 自动跟随到28段 OK');
+      const sv4 = await speechOf();
+      assert(sv4.status === 'speaking', `24 次 end 后仍应 speaking(实际 ${sv4.status})`);
+      const sh4 = await speechHighlightView();
+      assert(sh4 && sh4.chapterIndex === 0 && sh4.paragraphIndex === 28 && sh4.start === 0 && sh4.end === P[0][28].length, `段应推进到第 28 段整段(实际 ${JSON.stringify(sh4)})`);
+      t.log('203e-A1 跟随后锚点 ' + JSON.stringify(await readerAnchor()));
+      const scrollAfter = (await readerOf()).scrollTop;
+      assert(scrollAfter > scrollBefore, `自动跟随应随段滚动(实际 ${scrollBefore}→${scrollAfter})`);
+      rects3 = await speechHighlightRects();
+      assert(rects3.length >= 1, `推进后高亮矩形应非空且在视口(实际 ${rects3.length})`);
+      // 键盘暂停:Tab 循环至 speech-toggle→Enter(focusableButtons 仅壳层+朗读条+动作条,循环短;Tab 不触发激活,安全)。
+      let pausedByKey = false;
+      for (let i = 0; i < 20 && !pausedByKey; i++) {
+        if ((await focusedGpuId()) === 'speech-toggle') {
+          await t.page.keyboard.press('Enter');
+          await waitStatus('paused');
+          pausedByKey = true;
+          break;
+        }
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(50);
+      }
+      assert(pausedByKey, '应能键盘暂停(Tab 至朗读切换键 + Enter)');
+      t.log('203e-10 键盘暂停 OK');
+      const shPause = await speechHighlightView();
+      assert(shPause && shPause.chapterIndex === 0 && shPause.paragraphIndex === 28, `暂停后高亮应保持(实际 ${JSON.stringify(shPause)})`);
+      // 暂停中重排二(与搜索重排不同的值):朗读高亮映射保持、搜索高亮不被清、紫调像素仍在。
+      t.log('203e-A2 reflow2前锚点 ' + JSON.stringify(await readerAnchor()));
+      const hBefore2 = rects3[0].height;
+      // 缩小字号(21/30,与搜索重排 26/40 不同):段高变小→视口容纳更多段→段 28 高亮保持在视口内,
+      // 重排后 rect 按新布局重算(高度变化)且仍非空;卡片 §2.5 示例值 21/… 同向。
+      await setReaderSettings({ fontSize: 21, lineHeight: 30 });
+      await waitS((hb) => {
+        const v = window.__SHELL__.speechHighlightRects();
+        return v.length > 0 && Math.abs(v[0].height - hb) > 0.5;
+      }, hBefore2, 6000).catch(async (e) => {
+        const dbg = await t.page.evaluate(() => {
+          const st = window.__SHELL__.state().speech;
+          const r = window.__SHELL__.state().reader;
+          return {
+            rects: window.__SHELL__.speechHighlightRects(),
+            speechHighlight: st && st.highlight,
+            status: st && st.status,
+            seg: st && st.segmentIndex,
+            searchHL: r && r.searchHighlight ? { query: r.searchHighlight.query, ranges: r.searchHighlight.ranges } : null,
+            speechHL: r && r.speechHighlight ? { chapterIndex: r.speechHighlight.chapterIndex, paragraphIndex: r.speechHighlight.paragraphIndex, start: r.speechHighlight.start, end: r.speechHighlight.end } : null,
+            searchRects: (window.__SHELL__.searchHighlightRects() || []).length,
+            scrollTop: r && r.scrollTop,
+            anchor: r && r.anchor,
+          };
+        });
+        t.log('203e-REFLOW2-FAIL ' + JSON.stringify(dbg));
+        throw e;
+      });
+      const hlDuringSpeechReflow = await highlightView();
+      assert(hlDuringSpeechReflow !== null && JSON.stringify(hlDuringSpeechReflow.ranges) === rangesBeforeReflow, `重排不应清搜索高亮(实际 ${JSON.stringify(hlDuringSpeechReflow)})`);
+      const shReflow = await speechHighlightView();
+      assert(shReflow && shReflow.chapterIndex === 0 && shReflow.paragraphIndex === 28 && shReflow.start === 0 && shReflow.end === P[0][28].length, `重排后朗读高亮应保持(实际 ${JSON.stringify(shReflow)})`);
+      const rectsB = await speechHighlightRects();
+      assert(rectsB.length >= 1, `重排后朗读高亮矩形应非空(实际 ${rectsB.length})`);
+      const purpleB = (await sampleRect(rectsB[0].x, rectsB[0].y, rectsB[0].width, rectsB[0].height)).filter(isPurple).length;
+      assert(purpleB > 0, `重排后朗读高亮仍应有紫调像素(实际 ${purpleB})`);
+      // 回滚到搜索命中段(第 4 段),准备「搜索高亮 + 朗读条可见」稳定截图。
+      let foundPara4 = false;
+      for (let i = 0; i < 8 && !foundPara4; i++) {
+        await t.page.mouse.move(640, 400);
+        await t.page.mouse.wheel(0, -400);
+        await t.page.waitForTimeout(120);
+        foundPara4 = (await searchHighlightRects()).some((v) => v.paragraphIndex === 4 && v.rects.length >= 1);
+      }
+      assert(foundPara4, '应能回滚到搜索命中段');
+      // 截图稳定性:无惯性漂移;隐藏 chrome(朗读条有自身底部边距,仍可见)。
+      let stableScroll = -1;
+      for (let i = 0; i < 6; i++) {
+        const s1 = (await readerOf()).scrollTop;
+        await t.page.waitForTimeout(150);
+        const s2 = (await readerOf()).scrollTop;
+        if (s1 === s2) { stableScroll = s2; break; }
+      }
+      assert(stableScroll >= 0, '截图前滚动应稳定(无惯性漂移)');
+      await hideChrome();
+      await t.page.waitForTimeout(150);
+      await t.shot('reader-203-acceptance-gpu');
+      // 继续:重念当前段全文(暂停点无 boundary→全段);停止:清理无残留,搜索高亮不被清。
+      await clickSpeechNode('speech-toggle');
+      await waitStatus('speaking');
+      const speakResume = (await speechCalls()).speakCalls;
+      const uResume = speakResume[speakResume.length - 1];
+      assert(uResume.text === P[0][28], `继续应重念当前段全文(实际 ${JSON.stringify(uResume.text)})`);
+      assert(uResume.rate === 1.5, `继续 rate 仍应 1.5(实际 ${uResume.rate})`);
+      await clickSpeechNode('speech-stop');
+      await waitStatus('idle');
+      assert((await speechHighlightView()) === null, 'stop 应清朗读高亮');
+      await shellWaitNode(t, 'speech-toggle', false);
+      await shellWaitNode(t, 'speech-stop', false);
+      const asEnd = (await readerOf()).autoScroll;
+      assert(!asEnd || !asEnd.pausedReasons.includes('tts'), `stop 后应释放 'tts'(实际 ${JSON.stringify(asEnd && asEnd.pausedReasons)})`);
+      const hlAfterStop = await highlightView();
+      assert(hlAfterStop !== null && JSON.stringify(hlAfterStop.ranges) === rangesBeforeReflow, 'stop 不应清搜索高亮');
+      await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('stop'));
+      // 语义可达检查前重新显示 chrome(截图时隐藏了),保证语义树非空、检查不空洞。
+      await t.page.evaluate(() => window.__SHELL__.setChromeVisible(true));
+      await waitS(() => window.__SHELL__.state().chromeVisible === true, null, 3000);
+      await t.page.waitForTimeout(150); // 语义随帧同步
+
+      t.log('203e-7 朗读段前');
+      // ========== 5) 无 DOM 正文排版 + 读屏可达 + 三桥调用计数 + 零 console error ==========
+      const domFacts = await t.page.evaluate(() => ({
+        blocks: document.querySelectorAll('p, article, section, h1, h2, h3').length,
+        bodyText: document.body.innerText,
+        canvases: document.querySelectorAll('canvas').length,
+      }));
+      assert(domFacts.canvases === 1, `body 应只有 1 个 canvas(实际 ${domFacts.canvases})`);
+      assert(domFacts.blocks === 0, `body 不应有 DOM 正文排版块(实际 ${domFacts.blocks})`);
+      assert(!domFacts.bodyText.includes('云岚过岭') && !domFacts.bodyText.includes('甲乙丙丁') && !domFacts.bodyText.includes('松涛阵伏'), 'body 文本不应含正文内容');
+      const sem = await shellSemantic();
+      assert(sem.container !== null && sem.container.nodeCount > 0, `语义容器应存在且非空(实际 ${JSON.stringify(sem.container && { nodeCount: sem.container.nodeCount })})`);
+      const unlabeled = sem.container.nodes.filter((n) => !n.id || !n.role || !n.name);
+      assert(unlabeled.length === 0, `语义节点应全部带 id/role/name(实际 ${JSON.stringify(unlabeled.map((n) => [n.id, n.role, n.name]))})`);
+      const sc = await searchCalls();
+      assert(sc.length >= 1, '搜索桥应收到调用');
+      assert(sc[0].params.bookId === BOOK && sc[0].params.key === '云岚', `搜索调用参数应为本本书云岚(实际 ${JSON.stringify(sc[0].params)})`);
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
+      t.log('#t203e reader-203-acceptance-gpu 全步骤通过(三桥同注入:搜索入口/输入/结果/键盘 Tab+Enter 激活跳转/高亮绿为主暗色笔画/重排映射锚点保持 rect 含命中字符/选区查词面板 Escape 关闭高亮不被清/朗读 more 入口 speaking rate1.5/自动跟随段 28/键盘 Tab+Enter 暂停/暂停重排映射保持/回滚搜索高亮稳定截图/继续重念/stop 清理无残留 tts 释放/语义层全带标签/无 DOM 正文排版/三桥调用计数/零 console error);旧 66 条零改');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
