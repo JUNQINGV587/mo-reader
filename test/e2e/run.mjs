@@ -14408,6 +14408,129 @@ const CASES = [
         t.log('#t203d1 (j) 键盘/焦点/窄屏:Tab 序 chrome 后含朗读按钮;Enter 激活 toggle;Escape 停止/关 notice 焦点回画布;320×640 按钮≥44/视口内/无重叠');
       }
 
+      // ========== j5 #t203d1-fix idle notice 布局:notice 不与 dismiss 重叠/按钮≥44/文字不截断(1280×800 与 320×640;章末+错误 notice) ==========
+      {
+        // idle notice 态布局断言(卡 t203d1-fix 验收):
+        // ① speech-notice 与 speech-dismiss 语义 bounds 不相交 ② dismiss 触点≥44 ③ 两者均在视口内
+        // ④ notice 右缘不越过 dismiss 左边界(留 gap) ⑤ 布局视图:按钮文字可用宽≥「关闭」实测宽(非截断证据)
+        const assertIdleNotice = async (tag, noticeText) => {
+          const vp = await viewportSize();
+          const noticeNode = await speechNode('speech-notice');
+          assert(noticeNode, `${tag}: 应有 speech-notice 节点`);
+          assert(noticeNode.name === noticeText, `${tag}: notice 名称应为「${noticeText}」(实际 ${noticeNode.name})`);
+          const dismissNode = await speechNode('speech-dismiss');
+          assert(dismissNode, `${tag}: 应有 speech-dismiss 节点`);
+          assert(dismissNode.name === '关闭', `${tag}: dismiss 名称应为「关闭」(实际 ${dismissNode.name})`);
+          assert(dismissNode.width >= 44 && dismissNode.height >= 44,
+            `${tag}: dismiss 触点应≥44(实际 ${dismissNode.width}×${dismissNode.height})`);
+          for (const [nTag, n] of [['speech-notice', noticeNode], ['speech-dismiss', dismissNode]]) {
+            assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= vp.w + 1 && n.top + n.height <= vp.h + 1,
+              `${tag}: ${nTag} 应在视口内(${JSON.stringify({ left: n.left, top: n.top, width: n.width, height: n.height })} vp ${JSON.stringify(vp)})`);
+          }
+          const ox = Math.min(noticeNode.left + noticeNode.width, dismissNode.left + dismissNode.width) - Math.max(noticeNode.left, dismissNode.left);
+          const oy = Math.min(noticeNode.top + noticeNode.height, dismissNode.top + dismissNode.height) - Math.max(noticeNode.top, dismissNode.top);
+          assert(!(ox > 0 && oy > 0), `${tag}: notice 与 dismiss 不应相交(ox=${ox} oy=${oy})`);
+          assert(noticeNode.left + noticeNode.width <= dismissNode.left,
+            `${tag}: notice 右缘不应越过 dismiss 左边界(notice.right=${noticeNode.left + noticeNode.width} dismiss.left=${dismissNode.left})`);
+          // 非截断证据(布局视图,与绘制同源):按钮文字可用宽≥「关闭」实测宽;两节点在朗读条 bounds 内。
+          const sv = await speechOf();
+          const lay = sv && sv.layout;
+          assert(lay && lay.bounds, `${tag}: 布局视图应存在(实际 ${JSON.stringify(lay)})`);
+          assert(noticeNode.left >= lay.bounds.x - 1 && noticeNode.left + noticeNode.width <= lay.bounds.x + lay.bounds.width + 1
+            && dismissNode.left >= lay.bounds.x - 1 && dismissNode.left + dismissNode.width <= lay.bounds.x + lay.bounds.width + 1,
+            `${tag}: notice/dismiss 应在朗读条内(${JSON.stringify(lay.bounds)})`);
+          assert(typeof lay.dismissLabelWidth === 'number' && lay.dismissLabelWidth > 0,
+            `${tag}: 布局视图应含 dismiss 实测宽(实际 ${JSON.stringify(lay)})`);
+          assert(typeof lay.dismissTextWidth === 'number' && lay.dismissTextWidth >= lay.dismissLabelWidth,
+            `${tag}: 按钮文字可用宽应≥「关闭」实测宽(可用 ${lay.dismissTextWidth} < 实测 ${lay.dismissLabelWidth})`);
+        };
+        // 章末 notice:开读 → 推进到末段 → end → idle + 「已读完本章」。
+        const chapterEndNotice = async () => {
+          await t.page.evaluate(() => window.__SHELL__.openMore());
+          await t.page.waitForTimeout(100);
+          await clickSpeechNode('shell-more-speech');
+          await waitStatus('speaking');
+          for (let i = 0; i < 50; i++) {
+            const sv = await speechOf();
+            if (sv.segmentIndex >= sv.segmentTotal - 1) break;
+            await speechTrigger('end');
+            await t.page.waitForTimeout(20);
+          }
+          await speechTrigger('end');
+          await waitStatus('idle');
+          await waitNotice('已读完本章');
+          await t.page.waitForTimeout(150);
+        };
+        // 错误 notice:开读 → synthesis-failed → idle + 「朗读失败：语音合成出错」。
+        const errorNotice = async () => {
+          await t.page.evaluate(() => window.__SHELL__.openMore());
+          await t.page.waitForTimeout(100);
+          await clickSpeechNode('shell-more-speech');
+          await waitStatus('speaking');
+          await t.page.waitForTimeout(120);
+          await speechTrigger('error', 'synthesis-failed');
+          await waitStatus('idle');
+          await waitNotice('朗读失败：语音合成出错');
+          await t.page.waitForTimeout(150);
+        };
+
+        // j5-k1 1280×800 章末 notice:布局断言 + 点击 dismiss 关闭(可点、条消失)。
+        await chapterEndNotice();
+        await assertIdleNotice('j5-1280-chapter-end', '已读完本章');
+        await clickSpeechNode('speech-dismiss');
+        await t.page.waitForTimeout(150);
+        let svFix = await speechOf();
+        assert(svFix.notice === null, `j5: 点击 dismiss 后 notice 应消失(实际 ${svFix.notice})`);
+        assert((await speechNodes()).length === 0, `j5: 点击 dismiss 后条与 notice 应消失`);
+
+        // j5-k2 1280×800 错误 notice:布局断言 + Tab 聚焦 dismiss + Enter 关闭(焦点不悬空)。
+        await errorNotice();
+        await assertIdleNotice('j5-1280-error', '朗读失败：语音合成出错');
+        await focusCanvas();
+        let reachedDismiss = false;
+        for (let i = 0; i < 14; i++) {
+          const id = await focusedNodeId();
+          if (id === 'speech-dismiss') { reachedDismiss = true; break; }
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(40);
+        }
+        assert(reachedDismiss, `j5: 应能 Tab 到 speech-dismiss(实际焦点 ${await focusedNodeId()})`);
+        const disFocus = await speechNode('speech-dismiss');
+        assert(disFocus && (disFocus.focused === 'true' || disFocus.focused === true),
+          `j5: focused speech-dismiss 应有焦点标记(实际 ${JSON.stringify(disFocus)})`);
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(150);
+        svFix = await speechOf();
+        assert(svFix.notice === null, `j5: Enter 应关 notice(实际 ${svFix.notice})`);
+        assert((await speechNodes()).length === 0, `j5: Enter 关闭后条应消失`);
+        assert((await focusedNodeId()) !== 'speech-dismiss', `j5: 焦点不应悬空在已关闭的 speech-dismiss`);
+
+        // j5-k3 320×640 章末 notice:布局断言(窄屏)+ 点击 dismiss 关闭。
+        await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+        await t.page.waitForTimeout(200);
+        await chapterEndNotice();
+        await assertIdleNotice('j5-320-chapter-end', '已读完本章');
+        await clickSpeechNode('speech-dismiss');
+        await t.page.waitForTimeout(150);
+        svFix = await speechOf();
+        assert(svFix.notice === null, `j5-320: 点击 dismiss 后 notice 应消失(实际 ${svFix.notice})`);
+
+        // j5-k4 320×640 错误 notice:布局断言 + Escape 关 notice 且焦点回画布。
+        await errorNotice();
+        await assertIdleNotice('j5-320-error', '朗读失败：语音合成出错');
+        await focusCanvas();
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForTimeout(150);
+        svFix = await speechOf();
+        assert(svFix.notice === null, `j5-320: Escape 应关 notice(实际 ${svFix.notice})`);
+        const activeTagFix = await t.page.evaluate(() => document.activeElement ? document.activeElement.tagName : 'NONE');
+        assert(activeTagFix === 'CANVAS', `j5-320: Escape 关 notice 后焦点应回画布(实际 ${activeTagFix})`);
+        // 恢复尺寸(保持 k 组前置:1280×800、idle 无 notice)。
+        await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+        await t.page.waitForTimeout(150);
+        t.log('#t203d1-fix (j5) idle notice 布局:1280×800 与 320×640 章末/错误 notice,notice 与 dismiss 不相交/按钮≥44/视口内/不越左边界/可用宽≥实测宽;点击/Enter/Escape 关闭+焦点正常');
+      }
+
       // ========== k) 清理:朗读中 destroy → cancel 被调用/无 pageerror ==========
       {
         await t.page.evaluate(() => window.__SHELL__.openMore());

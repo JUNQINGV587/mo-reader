@@ -203,6 +203,11 @@ const SPEECH_BAR_PAD_Y = 8
 const SPEECH_BTN_H = 44
 /** 朗读按钮最小宽(关闭按钮基准)。 */
 const SPEECH_BTN_MIN_W = 44
+/** #t203d1-fix 按钮文字绘制区内边距:drawText maxWidth = 按钮宽 − 该值(与旧字面量同值,零像素变化)。 */
+const SPEECH_BTN_TEXT_INSET = 8
+/** #t203d1-fix idle notice 态 dismiss 按钮宽度附加余量:宽 = 实测文字宽 + 省略号宽 + 内边距 + 该值,
+ *  保证 drawText(maxWidth = 宽 − SPEECH_BTN_TEXT_INSET)不会把「关闭」截成省略号。 */
+const SPEECH_DISMISS_PAD = 8
 /** 朗读按钮之间间距。 */
 const SPEECH_BTN_GAP = 8
 /** 朗读条与视口边缘最小间距(夹紧用)。 */
@@ -682,6 +687,30 @@ export interface ReaderSpeechView {
   blocked: boolean
   /** 禁用原因(未允许提示文案);可用 = null。 */
   blockedMessage: string | null
+  /**
+   * #t203d1-fix 朗读条布局视图(statePublic 合并;SpeechController.view() 不含该字段)。
+   * 条隐藏 = null/缺失。验收/诊断只读出口:dismiss 文字实测宽 vs 可用宽(非截断证据)。
+   */
+  layout?: ReaderSpeechLayoutView | null
+}
+
+/**
+ * #t203d1-fix 朗读条布局视图(statePublic().speech.layout;验收/诊断只读出口 —
+ * 绘制/命中/语义走内部布局缓存,本视图为同源拷贝,外部修改不污染内部)。
+ */
+export interface ReaderSpeechLayoutView {
+  /** 朗读条外框(canvas CSS px;与 layoutSpeechBar 同源)。 */
+  bounds: SemanticRect
+  /**
+   * idle notice 态 dismiss 按钮文字(「关闭」)实测宽(与 drawText 同字体口径,每帧缓存);
+   * active 四按钮态(无 dismiss)= null。
+   */
+  dismissLabelWidth: number | null
+  /**
+   * dismiss 按钮文字可用宽(= 按钮宽 − SPEECH_BTN_TEXT_INSET,与 drawText maxWidth 同口径);
+   * 无 dismiss 按钮 = null。非截断判据:该值 ≥ dismissLabelWidth + 省略号宽。
+   */
+  dismissTextWidth: number | null
 }
 
 /** 朗读条布局(纯函数产物:绘制/命中/语义同源)。 */
@@ -691,6 +720,8 @@ interface SpeechBarLayout {
   labelRect: SemanticRect | null
   notice: string | null
   noticeRect: SemanticRect | null
+  /** #t203d1-fix dismiss 文字(「关闭」)实测宽(仅 idle notice 态;active = null)。 */
+  dismissLabelW: number | null
   noticeLines: Array<{ text: string; rect: SemanticRect }>
   buttons: Array<{ id: string; name: string; disabled: boolean; rect: SemanticRect }>
 }
@@ -767,6 +798,8 @@ export class ReaderShell implements RenderScene {
   private layoutSpeechButtons = new Map<string, SemanticRect>()
   private layoutSpeechLabel: SemanticRect | null = null
   private layoutSpeechNotice: SemanticRect | null = null
+  /** #t203d1-fix dismiss 文字实测宽缓存(仅 idle notice 态;statePublic().speech.layout 只读出口)。 */
+  private layoutSpeechDismissLabelW: number | null = null
   /** more 面板朗读提示行(blocked 且面板打开;绘制/语义同源)。 */
   private layoutSpeechHint: { text: string; rect: SemanticRect } | null = null
 
@@ -1107,6 +1140,7 @@ export class ReaderShell implements RenderScene {
     this.layoutSpeechButtons.clear()
     this.layoutSpeechLabel = null
     this.layoutSpeechNotice = null
+    this.layoutSpeechDismissLabelW = null
     this.layoutSpeechHint = null
     this.reader.unmount()
     for (const node of this.registry.all()) this.registry.remove(node.id)
@@ -1228,8 +1262,24 @@ export class ReaderShell implements RenderScene {
       // #t203c 词典实时视图(未注入桥 = null)。
       dict: this.dictView(),
       // #t203d1 朗读实时视图(未注入桥 = null)。
-      speech: this.speech ? this.speech.view() : null,
+      // #t203d1-fix 合并布局视图(条隐藏 = layout null;只读验收/诊断出口)。
+      speech: this.speech ? { ...this.speech.view(), layout: this.speechLayoutView() } : null,
       reader: rs,
+    }
+  }
+
+  /**
+   * #t203d1-fix 朗读条布局视图(statePublic().speech.layout;验收/诊断只读出口 —
+   * 绘制/命中/语义走内部布局缓存,本视图为同源拷贝)。条隐藏 = null。
+   */
+  private speechLayoutView(): ReaderSpeechLayoutView | null {
+    const bar = this.layoutSpeechBar
+    if (!bar) return null
+    const dismiss = this.layoutSpeechButtons.get('speech-dismiss')
+    return {
+      bounds: { x: bar.x, y: bar.y, width: bar.width, height: bar.height },
+      dismissLabelWidth: this.layoutSpeechDismissLabelW,
+      dismissTextWidth: dismiss ? dismiss.width - SPEECH_BTN_TEXT_INSET : null,
     }
   }
 
@@ -1904,6 +1954,7 @@ export class ReaderShell implements RenderScene {
     this.layoutSpeechButtons.clear()
     this.layoutSpeechLabel = null
     this.layoutSpeechNotice = null
+    this.layoutSpeechDismissLabelW = null
     this.layoutSpeechHint = null
     this.layoutEditor = null
     this.layoutBookmarks = null
@@ -2437,7 +2488,19 @@ export class ReaderShell implements RenderScene {
     if (barW <= SPEECH_BAR_PAD_X * 2 + 1) return null
     const innerW = barW - SPEECH_BAR_PAD_X * 2
     const label = active ? `朗读 · 第 ${sv.segmentIndex + 1}/${sv.segmentTotal} 段` : null
-    const noticeMaxW = active ? innerW : innerW - SPEECH_BTN_MIN_W - SPEECH_BTN_GAP
+    // #t203d1-fix dismiss 按钮宽按实测文字宽算:宽 = 实测(「关闭」)+ 省略号宽 + 文字内边距 + 附加余量,
+    // 保证 drawText(maxWidth = 宽 − SPEECH_BTN_TEXT_INSET)不把「关闭」截成省略号;最小仍 SPEECH_BTN_MIN_W(44 触点)。
+    // 文字测量与 drawText 同口径(this.text);text 未就绪回退 字符数×字号(与 wrapNoticeText 同口径,偏宽保守)。
+    const dismissText = '关闭'
+    const tMeasure = this.text
+    const dismissLabelW = tMeasure ? tMeasure.measure(dismissText, FONT_SPEECH_BTN) : dismissText.length * FONT_SPEECH_BTN
+    const dismissEllipsisW = tMeasure ? tMeasure.measure('…', FONT_SPEECH_BTN) : FONT_SPEECH_BTN
+    const dismissW =
+      active || notice === null
+        ? SPEECH_BTN_MIN_W
+        : Math.max(SPEECH_BTN_MIN_W, Math.ceil(dismissLabelW + dismissEllipsisW) + SPEECH_BTN_TEXT_INSET + SPEECH_DISMISS_PAD)
+    // #t203d1-fix notice 可用宽:idle 态预留 dismiss 按钮区 + gap → notice 右缘在 dismiss 左边界之外(不相交、留 gap)。
+    const noticeMaxW = active ? innerW : Math.max(0, innerW - dismissW - SPEECH_BTN_GAP)
     const noticeLines = notice !== null ? this.wrapNoticeText(notice, noticeMaxW, FONT_SPEECH_NOTICE) : []
     const lineH = FONT_SPEECH_NOTICE + 4
     const labelH = FONT_SPEECH_LABEL + 6
@@ -2460,7 +2523,7 @@ export class ReaderShell implements RenderScene {
         bx += bw + SPEECH_BTN_GAP
       }
     } else if (notice !== null) {
-      const dismissW = SPEECH_BTN_MIN_W
+      // #t203d1-fix dismissW 已含实测宽(方形按钮 ≥44 触点);条内垂直居中。
       buttons.push({
         id: 'speech-dismiss',
         name: '关闭',
@@ -2471,23 +2534,26 @@ export class ReaderShell implements RenderScene {
     const labelRect = label !== null ? { x: x + SPEECH_BAR_PAD_X, y: y + SPEECH_BAR_PAD_Y + 2, width: innerW, height: labelH } : null
     // #t203d1 notice 包围盒:有 label 时置 label 下方;idle 仅 notice(无 label)时置条内顶部,
     // 与 noticeLines 行 rect 同基准 → layoutSpeechNotice 非空 → speech-notice 语义节点不缺失。
+    // #t203d1-fix 宽 = noticeMaxW(idle 态不含 dismiss 区 → 语义/绘制 bounds 均不越 dismiss 左边界)。
     const noticeRect =
       noticeLines.length === 0
         ? null
         : labelRect
-          ? { x: labelRect.x, y: labelRect.y + labelH + 4, width: innerW, height: noticeLines.length * lineH }
-          : { x: x + SPEECH_BAR_PAD_X, y: y + SPEECH_BAR_PAD_Y, width: innerW, height: noticeLines.length * lineH }
+          ? { x: labelRect.x, y: labelRect.y + labelH + 4, width: noticeMaxW, height: noticeLines.length * lineH }
+          : { x: x + SPEECH_BAR_PAD_X, y: y + SPEECH_BAR_PAD_Y, width: noticeMaxW, height: noticeLines.length * lineH }
     return {
       rect,
       label,
       labelRect,
       notice,
       noticeRect,
+      // #t203d1-fix dismiss 实测宽(仅 idle notice 态;active 无 dismiss = null)。
+      dismissLabelW: !active && notice !== null ? dismissLabelW : null,
       noticeLines: noticeLines.map((t, i) => ({
         text: t,
         rect: noticeRect
-          ? { x: noticeRect.x, y: noticeRect.y + i * lineH, width: innerW, height: lineH }
-          : { x: x + SPEECH_BAR_PAD_X, y: y + SPEECH_BAR_PAD_Y, width: innerW, height: lineH },
+          ? { x: noticeRect.x, y: noticeRect.y + i * lineH, width: noticeMaxW, height: lineH }
+          : { x: x + SPEECH_BAR_PAD_X, y: y + SPEECH_BAR_PAD_Y, width: noticeMaxW, height: lineH },
       })),
       buttons,
     }
@@ -2499,12 +2565,14 @@ export class ReaderShell implements RenderScene {
     this.layoutSpeechButtons.clear()
     this.layoutSpeechLabel = null
     this.layoutSpeechNotice = null
+    this.layoutSpeechDismissLabelW = null
     const layout = this.computeSpeechBarLayout()
     if (!layout) return
     this.layoutSpeechBar = layout.rect
     for (const b of layout.buttons) this.layoutSpeechButtons.set(b.id, b.rect)
     this.layoutSpeechLabel = layout.labelRect
     this.layoutSpeechNotice = layout.noticeRect
+    this.layoutSpeechDismissLabelW = layout.dismissLabelW
     const tokens = this.tokens
     const d = env.draw
     const { rect } = layout
@@ -2538,7 +2606,7 @@ export class ReaderShell implements RenderScene {
       const color = b.disabled ? css(tokens.ink3) : css(tokens.ink)
       text.drawText(env, b.name, b.rect.x + b.rect.width / 2, b.rect.y + (b.rect.height - FONT_SPEECH_BTN) / 2, FONT_SPEECH_BTN, color, {
         align: 'center',
-        maxWidth: b.rect.width - 8,
+        maxWidth: b.rect.width - SPEECH_BTN_TEXT_INSET,
       })
     }
   }
