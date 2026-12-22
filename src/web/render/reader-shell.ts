@@ -707,6 +707,11 @@ export interface ReaderSpeechView {
   /** 禁用原因(未允许提示文案);可用 = null。 */
   blockedMessage: string | null
   /**
+   * #t203d2b 跨章切换在飞(prev/next 禁用;toggle/stop 可操作;status/段信息保持旧会话值)。
+   * idle 与普通朗读恒 false。
+   */
+  transitioning: boolean
+  /**
    * #t203d1-fix 朗读条布局视图(statePublic 合并;SpeechController.view() 不含该字段)。
    * 条隐藏 = null/缺失。验收/诊断只读出口:dismiss 文字实测宽 vs 可用宽(非截断证据)。
    */
@@ -1125,10 +1130,21 @@ export class ReaderShell implements RenderScene {
           setSpeechHighlight: (range) => this.reader.setSpeechHighlight(range),
           revealSpeechHighlight: () => this.reader.revealSpeechHighlight(),
           setAutoScrollPause: (reason, paused) => this.reader.setAutoScrollPause(reason, paused),
+          // #t203d2b 跨章连续朗读:openChapter 重置自动滚动;控制器跨章前查 active,成功后恢复滚动会话并补 'tts' 暂停。
+          isAutoScrollActive: () => this.reader.autoScrollState().status !== 'idle',
+          startAutoScroll: () => this.reader.startAutoScroll(),
           currentAnchor: () => this.reader.currentAnchor(),
         },
         onSpeechChanged: () => this.requestFrame(),
         clearSpeechFocus: () => this.clearSpeechFocus(),
+        // #t203d2b 跨章连续朗读:书序定位 + 章节打开(失败语义由控制器按 false/异常处理)。
+        nextChapterIndex: (afterChapter) => {
+          const order = this.options.order
+          const i = order.indexOf(afterChapter)
+          if (i < 0 || i >= order.length - 1) return null
+          return order[i + 1]
+        },
+        openChapter: (chapterIndex) => this.reader.openChapter(chapterIndex),
       })
     }
   }
@@ -2472,7 +2488,7 @@ export class ReaderShell implements RenderScene {
     return sv.status !== 'idle' || sv.notice !== null
   }
 
-  /** 朗读条按钮:id/名称/禁用(prev 首段禁用、next 末段禁用;idle 仅有 notice 时一个关闭按钮)。 */
+  /** 朗读条按钮:id/名称/禁用(prev 首段禁用、next 末段禁用;#t203d2b 跨章切换在飞 prev/next 也禁用;idle 仅有 notice 时一个关闭按钮)。 */
   private speechBarButtons(): Array<{ id: string; name: string; disabled: boolean }> {
     if (!this.speech) return []
     const sv = this.speech.view()
@@ -2480,9 +2496,9 @@ export class ReaderShell implements RenderScene {
       return sv.notice !== null ? [{ id: 'speech-dismiss', name: '关闭', disabled: false }] : []
     }
     return [
-      { id: 'speech-prev', name: '上一段', disabled: sv.segmentIndex <= 0 },
+      { id: 'speech-prev', name: '上一段', disabled: sv.segmentIndex <= 0 || sv.transitioning },
       { id: 'speech-toggle', name: sv.status === 'speaking' ? '暂停' : '继续', disabled: false },
-      { id: 'speech-next', name: '下一段', disabled: sv.segmentIndex >= sv.segmentTotal - 1 },
+      { id: 'speech-next', name: '下一段', disabled: sv.segmentIndex >= sv.segmentTotal - 1 || sv.transitioning },
       { id: 'speech-stop', name: '停止', disabled: false },
     ]
   }

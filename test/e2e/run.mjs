@@ -13836,11 +13836,11 @@ const CASES = [
         t.log('#t203d1 (b) 可用性:空/英文音色 NO_VOICE 阻断+入口禁用+hint;unsupported UNSUPPORTED;voiceschanged 复评解除;零 utterance');
       }
 
-      // ========== 主会话设置(c–k 共用):中文音色 + system/1.5/zh-voice-2 ==========
+      // ========== 主会话设置(c–k 共用):中文音色 + system/1.5/zh-voice-2;ttsContinuous:false 走章末停止(§4.2 修订1 方案A) ==========
       await shellOpen(t, openOpts());
       await speechClear();
       await speechSetVoices(ZH_VOICES);
-      await t.page.evaluate(() => window.__SHELL__.seedSpeechSettings({ ttsEngine: 'system', ttsRate: 1.5, ttsVoice: 'zh-voice-2' }));
+      await t.page.evaluate(() => window.__SHELL__.seedSpeechSettings({ ttsEngine: 'system', ttsRate: 1.5, ttsVoice: 'zh-voice-2', ttsContinuous: false }));
       await t.page.waitForTimeout(150);
 
       // ========== c) 开始与高亮:标题段→正文段高亮像素;中部段续读 ==========
@@ -14826,6 +14826,8 @@ const CASES = [
 
       // ========== c) json URL 规则与分块(>600 字单段:≤280 字/块,拼接=剩余文本,块切换高亮不变) ==========
       {
+        // §4.2 修订1 方案A:单章书章末走「已到全书末尾」需 ttsContinuous:true;显式种子防 reader-speech-gpu 泄漏的 false
+        await t.page.evaluate(() => window.__SHELL__.seedSpeechSettings({ ttsContinuous: true }));
         await seedHttp('rule-json', [RULE_JSON]);
         await shellOpen(t, openOptsLong());
         await waitBlocked(false, null);
@@ -14883,25 +14885,34 @@ const CASES = [
           assert(chunks[i].length <= 280, `块 ${i} 应 ≤280 字(实际 ${chunks[i].length})`);
         }
         assert(chunks.join('') === LONG_PARA, `块拼接应等于长段文本(长度 ${chunks.join('').length} vs ${LONG_PARA.length})`);
-        // 末块 ended → 章末(单段章):notice「已读完本章」+ idle + 高亮清除。
-        // #t203d2a-fix B2:章末触发与断言必须在同一次同步 evaluate 内完成——章末 stop() 是同步链
-        // (ended 回调→httpChunkEnded→finishChapter→stop→setTtsPause(false));若拆成跨 evaluate 读取,
+        // 末块 ended → 章末(单段章):notice「已到全书末尾」+ idle + 高亮清除。
+        // #t203d2a-fix B2:章末触发与快照必须在同一次 evaluate 内完成——若拆成跨 evaluate 读取,
         // 单章书在释放后的间隙会被自动滚动 250ms 轮询 tick 命中 atBookEnd(内容整章在视口内、
-        // 无后续章)而 end()→idle,断言将与书末 tick 竞态。同步快照即释放瞬间状态,无竞态。
-        const endSnap = await t.page.evaluate(() => {
+        // 无后续章)而 end()→idle,断言将与书末 tick 竞态。
+        // #t203d2b §4.2:章末 stop() 已非同步链——卡 §3.1 改为异步切换(ended→finishChapter→
+        // beginChapterSwitch→getSettings 假桥 ~16ms 定时器→next=null→stop),B2「同步快照」前提失效;
+        // 改为页内 MessageChannel 紧密轮询(宏任务粒度 ~0.1ms,远小于 250ms tick 周期)等切换完成
+        // 后同任务快照——仍是单次 evaluate、无跨 evaluate 宏任务间隙,B2 竞态防护保留。断言零改。
+        const endSnap = await t.page.evaluate(async () => {
           const trig = window.__SHELL__.speechAudioTrigger('ended');
-          const st = window.__SHELL__.state();
+          const macrotask = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0) });
+          const t0 = Date.now();
+          let st = window.__SHELL__.state();
+          while (st.speech && st.speech.status !== 'idle' && Date.now() - t0 < 5000) {
+            await macrotask();
+            st = window.__SHELL__.state();
+          }
           return { trig, speech: st.speech, highlight: st.reader.speechHighlight, autoScroll: st.reader.autoScroll };
         });
         assert(endSnap.trig === true, '末块 ended 应触发当前音频回调');
         assert(endSnap.speech && endSnap.speech.status === 'idle', `章末应 idle(实际 ${endSnap.speech && endSnap.speech.status})`);
-        assert(endSnap.speech && endSnap.speech.notice === '已读完本章', `章末 notice(实际 ${JSON.stringify(endSnap.speech && endSnap.speech.notice)})`);
+        assert(endSnap.speech && endSnap.speech.notice === '已到全书末尾', `章末 notice(实际 ${JSON.stringify(endSnap.speech && endSnap.speech.notice)})`);
         assert(endSnap.highlight === null, `章末应清高亮`);
         // #t203d2a-fix B2:章末应释放 'tts' 暂停原因并恢复自动滚动 running
         const asCEnd = endSnap.autoScroll;
         assert(asCEnd && !asCEnd.pausedReasons.includes('tts'), `章末应释放 'tts' 暂停原因(实际 ${JSON.stringify(asCEnd && asCEnd.pausedReasons)})`);
         assert(asCEnd && asCEnd.status === 'running', `章末自动滚动应恢复 running(实际 ${asCEnd && asCEnd.status})`);
-        t.log('#t203d2a (c) json URL 规则:每块 ≤280 字且拼接=长段文本;每块最新音频源为 URL;块切换高亮不变;末块 ended → 章末「已读完本章」;章末释放自动滚动 tts 恢复 running');
+        t.log('#t203d2a (c) json URL 规则:每块 ≤280 字且拼接=长段文本;每块最新音频源为 URL;块切换高亮不变;末块 ended → 章末「已到全书末尾」;章末释放自动滚动 tts 恢复 running');
       }
 
       // ========== d) 暂停/继续与失败恢复 ==========
@@ -15159,6 +15170,423 @@ const CASES = [
       assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
       assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
       t.log('#t203d2a reader-speech-http-gpu 全步骤通过(规则 blocked 文案+more 提示/有效规则合成参数+data URL/URL json 分块+段级高亮+自动滚动 tts/暂停继续+三类失败恢复/切段停止清理+模态+窄屏;本用例注入 speechBridge,旧 64 条零改(仅 i5 同步更新))');
+    },
+  },
+  {
+    // #t203d2b 跨章连续朗读:章末边界重拉 ttsContinuous 决定跨章续读(跳标题)/已读完本章/已到全书末尾停止;
+    // transitioning 加载窗口(暂停/继续保位·stop 竞态·切段 no-op)/下一章加载失败/无正文/HTTP 跨章/320 窄屏加载条布局。
+    // 注入 speechBridge;旧 65 条零改(仅 §4.2 修订1 的 reader-speech-gpu/http-gpu 章末字符串与种子已同步)。
+    name: 'reader-speech-continuous-gpu',
+    async run(t) {
+      // ---------- 夹具:3 章书,标题与正文不同,正文 5 段;首段正文唯一(供「跳过标题」断言) ----------
+      const ZH_VOICES = [
+        { voiceURI: 'zh-voice-1', name: '中文男声', lang: 'zh-CN' },
+        { voiceURI: 'zh-voice-2', name: '中文女声', lang: 'zh-CN' },
+      ];
+      const CN = ['一', '二', '三'];
+      const CH_TITLES = ['卷一 启程', '卷二 深耕', '卷三 归航'];
+      const mkParas = (ci) => [
+        `这是第${CN[ci]}章的第一段正文，用于验证跨章续读跳过标题。`,
+        `第${CN[ci]}章第二段正文。`,
+        `第${CN[ci]}章第三段正文。`,
+        `第${CN[ci]}章第四段正文。`,
+        `第${CN[ci]}章第五段正文。`,
+      ];
+      const CH3 = [0, 1, 2].map((ci) => ({ index: ci, title: CH_TITLES[ci], text: mkParas(ci).join('\n') }));
+      const FIRST_PARA = [0, 1, 2].map((ci) => mkParas(ci)[0]);
+      const BASE_OPTS = {
+        bookName: '墨读连续测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      };
+      const opts3 = (bridge) => ({ ...BASE_OPTS, order: [0, 1, 2], startChapter: 0, chapters: CH3, maxChapters: 3, speechBridge: bridge });
+      // d:order 两章但 chapters 只有章 0(下一章加载失败)
+      const optsD = { ...BASE_OPTS, order: [0, 1], startChapter: 0, chapters: [CH3[0]], maxChapters: 2, speechBridge: {} };
+      // e:章 1 存在但仅标题无正文(没有可朗读的正文)
+      const optsE = { ...BASE_OPTS, order: [0, 1], startChapter: 0, chapters: [CH3[0], { index: 1, title: '空章', text: '' }], maxChapters: 2, speechBridge: {} };
+      const RULE_AUDIO = { id: 'rule-audio', name: '测试音频规则', method: 'GET', url: 'https://example.test/tts', bodyType: 'form', body: 'text={{text}}&rate={{rate}}', responseType: 'audio', mime: 'audio/mpeg', enabled: true, token: '' };
+
+      // ---------- 工具(与 reader-speech-gpu/http-gpu 同形,helper 本用例局部) ----------
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const shellState = async () => (await t.page.evaluate(() => window.__SHELL__.state()));
+      const speechOf = async () => (await shellState()).speech;
+      const readerOf = async () => (await shellState()).reader;
+      const speechCalls = async () => t.page.evaluate(() => window.__SHELL__.speechCalls());
+      const speechHttpCalls = async () => t.page.evaluate(() => window.__SHELL__.speechHttpCalls());
+      const speechAudioCalls = async () => t.page.evaluate(() => window.__SHELL__.speechAudioCalls());
+      const speechClear = async () => t.page.evaluate(() => window.__SHELL__.speechClear());
+      const speechSetVoices = async (v) => t.page.evaluate((x) => window.__SHELL__.speechSetVoices(x), v);
+      const speechTrigger = async (kind, arg) =>
+        t.page.evaluate(([k, a]) => window.__SHELL__.speechTrigger(k, a), [kind, arg === undefined ? null : arg]);
+      const speechAudioTrigger = async (kind) => t.page.evaluate((k) => window.__SHELL__.speechAudioTrigger(k), kind);
+      const setChapterLoadDelayNext = async (ms) => t.page.evaluate((m) => window.__SHELL__.setChapterLoadDelayNext(m), ms);
+      const seedSettings = async (patch) => t.page.evaluate((p) => window.__SHELL__.seedSpeechSettings(p), patch);
+      const speechNode = async (id) => {
+        const s = await t.page.evaluate(() => window.__SHELL__.semanticDom());
+        return s.container.nodes.find((n) => n.id === id) || null;
+      };
+      const waitStatus = (status, timeout = 15000) =>
+        t.page.waitForFunction((s) => { const v = window.__SHELL__.state().speech; return !!v && v.status === s; }, status, { timeout, polling: 50 });
+      const waitNotice = (text, timeout = 15000) =>
+        t.page.waitForFunction((x) => { const v = window.__SHELL__.state().speech; return !!v && v.notice === x; }, text, { timeout, polling: 50 });
+      // 跨章切换完成:transitioning false + 章已切 + notice 清空
+      const waitSwitched = (chapterIndex, timeout = 15000) =>
+        t.page.waitForFunction((ci) => { const v = window.__SHELL__.state().speech; return !!v && v.transitioning === false && v.chapterIndex === ci && v.notice === null; }, chapterIndex, { timeout, polling: 50 });
+      const waitHttpCalls = (n, timeout = 15000) =>
+        t.page.waitForFunction((c) => window.__SHELL__.speechHttpCalls().length >= c, n, { timeout, polling: 50 });
+      const waitAudioPlays = (n, timeout = 15000) =>
+        t.page.waitForFunction((c) => window.__SHELL__.speechAudioCalls().playCount >= c, n, { timeout, polling: 50 });
+      const clickSpeechNode = async (id) => {
+        await shellWaitNode(t, id, true);
+        await shellClickNode(t, id);
+        await t.page.waitForTimeout(120);
+      };
+      const viewportSize = async () =>
+        t.page.evaluate(() => { const cv = document.querySelector('canvas'); return cv ? { w: cv.clientWidth, h: cv.clientHeight } : { w: 0, h: 0 }; });
+      // 系统朗读:逐段推进到章末末段(不硬编码总段数)
+      const advanceToLastSystem = async () => {
+        for (let i = 0; i < 60; i++) {
+          const sv = await speechOf();
+          if (sv.segmentIndex >= sv.segmentTotal - 1) return sv;
+          await speechTrigger('end');
+          await t.page.waitForTimeout(20);
+        }
+        throw new Error('advanceToLastSystem: 超过 60 段未到章末');
+      };
+      // HTTP 朗读:以当前音频 ended 逐段驱动(每步等下一段合成+播放到位)
+      const advanceToLastHttp = async () => {
+        for (let i = 0; i < 60; i++) {
+          const sv = await speechOf();
+          if (sv.segmentIndex >= sv.segmentTotal - 1) return sv;
+          const hcBefore = (await speechHttpCalls()).length;
+          const acBefore = (await speechAudioCalls()).playCount;
+          assert((await speechAudioTrigger('ended')) === true, `HTTP 段 ${sv.segmentIndex}: ended 应触发当前音频回调`);
+          await waitHttpCalls(hcBefore + 1);
+          await waitAudioPlays(acBefore + 1);
+          await t.page.waitForTimeout(20);
+        }
+        throw new Error('advanceToLastHttp: 超过 60 段未到章末');
+      };
+      // 起读(系统/HTTP 通用):more 面板 → 朗读条目
+      const startSpeech = async () => {
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+      };
+      // 种子系统朗读设置(全量重置,防跨用例 localStorage 泄漏)
+      const seedSystem = async (continuous) =>
+        seedSettings({ ttsEngine: 'system', ttsVoice: 'zh-voice-2', ttsRate: 1.5, ttsHttpRuleId: '', ttsHttpRules: [], ttsContinuous: continuous });
+      // 每子测试前:开壳 + 设嗓音 + 清调用记录 + 启自动滚动(60s 间隔,测试期不滚动;addPauseReason 有 !active 守卫,须先 active 才能持有 'tts')
+      const beginFresh = async (opts, voices) => {
+        await shellOpen(t, opts);
+        if (voices) await speechSetVoices(voices);
+        await speechClear();
+        await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('start', 60));
+        await t.page.waitForTimeout(100);
+      };
+
+      // ========== webgl2 guard(firefox headless 无 WebGL2 → 如实断言错误页后通过,不产图) ==========
+      await openShellSmoke(t);
+      await shellOpen(t, opts3({}));
+      if (!(await shellState()).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+
+      // ========== a) 连续开启:自动跨章(跳标题)+ 书末停止 ==========
+      {
+        await seedSystem(true);
+        await beginFresh(opts3({}), ZH_VOICES);
+        await startSpeech();
+        await advanceToLastSystem();
+        const speakBefore = (await speechCalls()).speakCalls.length;
+        await setChapterLoadDelayNext(600);
+        await speechTrigger('end'); // 章 0 章末 → beginChapterSwitch(transitioning 同步置位)
+        await shellWaitNode(t, 'speech-notice', true); // 语义随帧同步:等加载通知节点落 DOM 再快照(窗口 600ms 内)
+        // 加载窗口快照(单次 evaluate:speech 态 + 朗读条节点 + utterance 计数,避免窗口超时)
+        const win = await t.page.evaluate(() => {
+          const st = window.__SHELL__.state();
+          const nodes = window.__SHELL__.semanticDom().container.nodes.filter((n) => String(n.id).startsWith('speech-'));
+          return { speech: st.speech, nodes: nodes.map((n) => ({ id: n.id, name: n.name, disabled: n.disabled })), speakCount: window.__SHELL__.speechCalls().speakCalls.length };
+        });
+        assert(win.speech && win.speech.transitioning === true, `加载窗口 transitioning 应为 true(实际 ${win.speech && win.speech.transitioning})`);
+        assert(win.speech && win.speech.status === 'speaking', `加载窗口 status 应保持 speaking(实际 ${win.speech && win.speech.status})`);
+        assert(win.speech && win.speech.notice === '正在加载下一章…', `加载窗口 notice(实际 ${JSON.stringify(win.speech && win.speech.notice)})`);
+        const nNotice = win.nodes.find((n) => n.id === 'speech-notice');
+        assert(nNotice && nNotice.name === '正在加载下一章…', `加载窗口朗读条应显加载通知(实际 ${JSON.stringify(nNotice)})`);
+        const nPrev = win.nodes.find((n) => n.id === 'speech-prev');
+        const nNext = win.nodes.find((n) => n.id === 'speech-next');
+        assert(nPrev && nPrev.disabled === 'true', `加载窗口 prev 应禁用(实际 ${JSON.stringify(nPrev)})`);
+        assert(nNext && nNext.disabled === 'true', `加载窗口 next 应禁用(实际 ${JSON.stringify(nNext)})`);
+        const nToggle = win.nodes.find((n) => n.id === 'speech-toggle');
+        const nStop = win.nodes.find((n) => n.id === 'speech-stop');
+        assert(nToggle && nToggle.disabled !== 'true', `加载窗口 toggle 应可操作(实际 ${JSON.stringify(nToggle)})`);
+        assert(nStop && nStop.disabled !== 'true', `加载窗口 stop 应可操作(实际 ${JSON.stringify(nStop)})`);
+        assert(win.speakCount === speakBefore, `加载窗口不应产生新 utterance(实际 ${win.speakCount} vs ${speakBefore})`);
+        // 等切换完成 → 章 1 第一段正文(跳标题)
+        await waitSwitched(1);
+        let sv = await speechOf();
+        assert(sv.status === 'speaking', `切换后应 speaking(实际 ${sv.status})`);
+        assert(sv.segmentIndex === 1, `切换后应定位第一个正文段(段 1,跳标题)(实际 ${sv.segmentIndex})`);
+        assert(sv.segmentTotal === 6, `segmentTotal 应为 6(标题+5 段)(实际 ${sv.segmentTotal})`);
+        const callsAfter = (await speechCalls()).speakCalls;
+        const newSpeak = callsAfter[callsAfter.length - 1];
+        assert(newSpeak && newSpeak.text === FIRST_PARA[1], `切换后新 utterance 应为章 1 第一段正文(实际 ${JSON.stringify(newSpeak && newSpeak.text)})`);
+        assert(newSpeak && !newSpeak.text.includes(CH_TITLES[1]), `切换后新 utterance 不应含标题(实际 ${JSON.stringify(newSpeak && newSpeak.text)})`);
+        const hl = (await readerOf()).speechHighlight;
+        assert(hl && hl.chapterIndex === 1 && hl.paragraphIndex === 0, `切换后高亮应为章 1 第一段(实际 ${JSON.stringify(hl)})`);
+        const asA = (await readerOf()).autoScroll;
+        assert(asA && Array.isArray(asA.pausedReasons) && asA.pausedReasons.includes('tts'), `章 1 朗读中 autoScroll.pausedReasons 应含 'tts'(实际 ${JSON.stringify(asA && asA.pausedReasons)})`);
+        assert((await speechNode('speech-toggle')) !== null, `切换后朗读条应 active 可见`);
+        // 截图(跨章成功态)— chromium/webkit 产图,firefox 已早退
+        await t.shot('reader-speech-continuous-gpu');
+        // 继续:章 1 章末 → 切章 2 → 章 2 章末 → 书末停止
+        await advanceToLastSystem();
+        await speechTrigger('end');
+        await waitSwitched(2);
+        await advanceToLastSystem();
+        const speakBeforeEnd = (await speechCalls()).speakCalls.length;
+        await speechTrigger('end'); // 章 2 章末 → nextChapterIndex(2)=null → stop('已到全书末尾')
+        await waitStatus('idle');
+        await waitNotice('已到全书末尾');
+        await t.page.waitForTimeout(150);
+        sv = await speechOf();
+        assert(sv.notice === '已到全书末尾', `书末 notice(实际 ${sv.notice})`);
+        assert(sv.transitioning === false, `书末 transitioning 应 false(实际 ${sv.transitioning})`);
+        assert((await readerOf()).speechHighlight === null, `书末应清高亮`);
+        const asEnd = (await readerOf()).autoScroll;
+        assert(asEnd && !asEnd.pausedReasons.includes('tts'), `书末应释放 'tts' 暂停原因(实际 ${JSON.stringify(asEnd && asEnd.pausedReasons)})`);
+        const endNotice = await speechNode('speech-notice');
+        assert(endNotice && endNotice.name === '已到全书末尾', `书末条应显通知(实际 ${JSON.stringify(endNotice)})`);
+        const dismiss = await speechNode('speech-dismiss');
+        assert(dismiss && dismiss.name === '关闭', `书末条应有关闭按钮(实际 ${JSON.stringify(dismiss)})`);
+        assert((await speechCalls()).speakCalls.length === speakBeforeEnd, `书末不应产生新 utterance`);
+        await clickSpeechNode('speech-dismiss');
+        await t.page.waitForTimeout(150);
+        assert((await speechOf()).notice === null, `点击关闭后 notice 应消失`);
+        t.log('#t203d2b (a) 连续开启:章末自动续读至章 1(跳标题段 1/高亮章 1 首段/autoScroll tts/条 active)/加载窗口 transitioning+notice+prev-next 禁用+toggle-stop 可操作+无新 utterance/书末停止「已到全书末尾」+dismiss 关闭');
+      }
+
+      // ========== b) 连续关闭:章末 stop('已读完本章'),不跨章,边界重拉读到最新值 ==========
+      {
+        await seedSystem(true); // 先开启,朗读中改关闭 → 验证边界重拉(非旧缓存)
+        await beginFresh(opts3({}), ZH_VOICES);
+        await startSpeech();
+        await advanceToLastSystem();
+        await seedSettings({ ttsContinuous: false }); // 朗读中改关闭
+        const gsBefore = (await speechCalls()).callLog.filter((c) => c.method === 'getSettings').length;
+        const speakBefore = (await speechCalls()).speakCalls.length;
+        await speechTrigger('end'); // 章 0 章末 → 重拉读到 false → stop('已读完本章')
+        await waitStatus('idle');
+        await waitNotice('已读完本章');
+        await t.page.waitForTimeout(150);
+        const sv = await speechOf();
+        assert(sv.notice === '已读完本章', `连续关闭章末 notice(实际 ${sv.notice})`);
+        assert(sv.transitioning === false, `连续关闭 transitioning 应 false(实际 ${sv.transitioning})`);
+        const anchor = (await readerOf()).anchor;
+        assert(anchor === null || anchor.chapterIndex === 0, `连续关闭场景章应仍 0(实际 ${JSON.stringify(anchor)})`);
+        const hl = (await readerOf()).speechHighlight;
+        assert(hl === null, `连续关闭章末应清高亮(实际 ${JSON.stringify(hl)})`);
+        assert((await speechCalls()).speakCalls.length === speakBefore, `连续关闭不应产生新 utterance(跨章朗读)`);
+        const as = (await readerOf()).autoScroll;
+        assert(as && !as.pausedReasons.includes('tts'), `连续关闭章末应释放 'tts'(实际 ${JSON.stringify(as && as.pausedReasons)})`);
+        // 边界重拉证据:getSettings 调用数 +1(beginChapterSwitch 重拉读到最新 false)
+        const gsAfter = (await speechCalls()).callLog.filter((c) => c.method === 'getSettings').length;
+        assert(gsAfter === gsBefore + 1, `连续关闭章末应重拉 getSettings 一次(实际 ${gsAfter} vs ${gsBefore})`);
+        t.log('#t203d2b (b) 连续关闭:朗读中改 false,章末边界重拉读最新→stop「已读完本章」,不跨章(场景章仍 0/无新 utterance/高亮 null/autoScroll 释放 tts/getSettings+1)');
+      }
+
+      // ========== c) 加载中暂停→新章保持 paused(不起播);320×640 加载条布局 ==========
+      {
+        await seedSystem(true);
+        await beginFresh(opts3({}), ZH_VOICES);
+        await startSpeech();
+        await advanceToLastSystem();
+        const speakBefore = (await speechCalls()).speakCalls.length;
+        await setChapterLoadDelayNext(800); // 较长窗口:容纳 320 窄屏布局断言 + 暂停点击
+        await speechTrigger('end'); // 章 0 章末 → transitioning
+        // 加载窗口点暂停(toggle→pause():保留 notice/transitioning)
+        await shellWaitNode(t, 'speech-toggle', true);
+        await shellClickNode(t, 'speech-toggle');
+        const pausedWin = await t.page.evaluate(() => {
+          const st = window.__SHELL__.state();
+          const tg = window.__SHELL__.semanticDom().container.nodes.find((n) => n.id === 'speech-toggle');
+          return { speech: st.speech, toggleName: tg && tg.name };
+        });
+        assert(pausedWin.speech && pausedWin.speech.status === 'paused', `加载暂停 status 应 paused(实际 ${pausedWin.speech && pausedWin.speech.status})`);
+        assert(pausedWin.speech && pausedWin.speech.notice === '正在加载下一章…', `加载暂停应保留加载 notice(实际 ${JSON.stringify(pausedWin.speech && pausedWin.speech.notice)})`);
+        assert(pausedWin.speech && pausedWin.speech.transitioning === true, `加载暂停 transitioning 应保持 true(实际 ${pausedWin.speech && pausedWin.speech.transitioning})`);
+        assert(pausedWin.toggleName === '继续', `加载暂停 toggle 应为「继续」(实际 ${pausedWin.toggleName})`);
+        // 320×640 窄屏:加载条不越视口/通知在条内/按钮≥44
+        await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+        await t.page.waitForTimeout(120);
+        const vp = await viewportSize();
+        const laySv = await speechOf();
+        const lay = laySv && laySv.layout;
+        assert(lay && lay.bounds, `320 加载条布局视图应存在(实际 ${JSON.stringify(lay)})`);
+        const b = lay.bounds;
+        assert(b.x >= -1 && b.y >= -1 && b.x + b.width <= vp.w + 1 && b.y + b.height <= vp.h + 1, `320 加载条不应越视口(${JSON.stringify(b)} vp ${JSON.stringify(vp)})`);
+        for (const id of ['speech-prev', 'speech-toggle', 'speech-next', 'speech-stop']) {
+          const n = await speechNode(id);
+          assert(n, `320 应有按钮 ${id}`);
+          assert(n.width >= 44 && n.height >= 44, `320 按钮 ${id} 触点应≥44(实际 ${n.width}×${n.height})`);
+        }
+        const nNotice = await speechNode('speech-notice');
+        assert(nNotice, `320 加载条应有通知节点`);
+        assert(nNotice.left >= b.x - 1 && nNotice.left + nNotice.width <= b.x + b.width + 1 && nNotice.top >= b.y - 1 && nNotice.top + nNotice.height <= b.y + b.height + 1, `320 通知应在朗读条内(${JSON.stringify(nNotice)} 条 ${JSON.stringify(b)})`);
+        await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+        // 等加载完成→章 1 保持 paused(不起播)
+        await t.page.waitForFunction(() => { const v = window.__SHELL__.state().speech; return !!v && v.transitioning === false && v.chapterIndex === 1 && v.status === 'paused' && v.notice === null; }, null, { timeout: 15000, polling: 50 });
+        const sv = await speechOf();
+        assert(sv.status === 'paused', `加载完成后章 1 应保持 paused(实际 ${sv.status})`);
+        assert(sv.transitioning === false, `加载完成后 transitioning 应 false(实际 ${sv.transitioning})`);
+        assert(sv.notice === null, `加载完成后 notice 应清空(实际 ${sv.notice})`);
+        assert(sv.segmentIndex === 1, `加载完成后应定位章 1 第一个正文段(实际 ${sv.segmentIndex})`);
+        const hl = (await readerOf()).speechHighlight;
+        assert(hl && hl.chapterIndex === 1 && hl.paragraphIndex === 0, `加载完成后高亮应为章 1 第一段(实际 ${JSON.stringify(hl)})`);
+        assert((await speechCalls()).speakCalls.length === speakBefore, `加载暂停完成不应产生新 utterance(实际 ${(await speechCalls()).speakCalls.length} vs ${speakBefore})`);
+        const as = (await readerOf()).autoScroll;
+        assert(as && as.pausedReasons.includes('tts'), `章 1 paused autoScroll.pausedReasons 应含 'tts'(实际 ${JSON.stringify(as && as.pausedReasons)})`);
+        const tgAfter = await speechNode('speech-toggle');
+        assert(tgAfter && tgAfter.name === '继续', `章 1 paused toggle 应为「继续」(实际 ${tgAfter && tgAfter.name})`);
+        // 点继续→speaking,新 utterance=章 1 第一段正文(跳标题),高亮保持
+        await clickSpeechNode('speech-toggle');
+        await waitStatus('speaking');
+        const callsAfter = (await speechCalls()).speakCalls;
+        const newSpeak = callsAfter[callsAfter.length - 1];
+        assert(newSpeak && newSpeak.text === FIRST_PARA[1], `继续后新 utterance 应为章 1 第一段正文(实际 ${JSON.stringify(newSpeak && newSpeak.text)})`);
+        assert(newSpeak && !newSpeak.text.includes(CH_TITLES[1]), `继续后新 utterance 不应含标题(实际 ${JSON.stringify(newSpeak && newSpeak.text)})`);
+        const hl2 = (await readerOf()).speechHighlight;
+        assert(hl2 && hl2.chapterIndex === 1 && hl2.paragraphIndex === 0, `继续后高亮应保持章 1 第一段(实际 ${JSON.stringify(hl2)})`);
+        // 停止清理
+        await clickSpeechNode('speech-stop');
+        await waitStatus('idle');
+        t.log('#t203d2b (c) 加载中暂停→章 1 保持 paused(不起播/高亮章 1 首段/autoScroll tts/toggle「继续」)/继续→speaking 新 utterance=首段正文跳标题/高亮保持/320×640 加载条视口内+通知条内+按钮≥44');
+      }
+
+      // ========== d) 下一章加载失败:stop('下一章加载失败，朗读已停止'),场景章仍 0 ==========
+      {
+        await seedSystem(true);
+        await beginFresh(optsD, ZH_VOICES);
+        await startSpeech();
+        await advanceToLastSystem();
+        const speakBefore = (await speechCalls()).speakCalls.length;
+        await speechTrigger('end'); // 章 0 章末→nextChapterIndex(0)=1→openChapter(1) loadChapter 缺章→false
+        await waitStatus('idle');
+        await waitNotice('下一章加载失败，朗读已停止');
+        await t.page.waitForTimeout(150);
+        const sv = await speechOf();
+        assert(sv.notice === '下一章加载失败，朗读已停止', `加载失败 notice(实际 ${sv.notice})`);
+        assert(sv.transitioning === false, `加载失败 transitioning 应 false(实际 ${sv.transitioning})`);
+        const anchor = (await readerOf()).anchor;
+        assert(anchor === null || anchor.chapterIndex === 0, `加载失败场景章应仍 0(实际 ${JSON.stringify(anchor)})`);
+        const hl = (await readerOf()).speechHighlight;
+        assert(hl === null, `加载失败应清高亮(实际 ${JSON.stringify(hl)})`);
+        assert((await speechCalls()).speakCalls.length === speakBefore, `加载失败不应产生新 utterance`);
+        const as = (await readerOf()).autoScroll;
+        assert(as && !as.pausedReasons.includes('tts'), `加载失败应释放 'tts'(实际 ${JSON.stringify(as && as.pausedReasons)})`);
+        t.log('#t203d2b (d) 下一章加载失败(order 有章 1 但 chapters 缺):章末→stop「下一章加载失败，朗读已停止」,场景章仍 0/无新 utterance/高亮 null/autoScroll 释放 tts');
+      }
+
+      // ========== e) 下一章无可朗读正文:stop('下一章没有可朗读的正文'),场景章可为 1 ==========
+      {
+        await seedSystem(true);
+        await beginFresh(optsE, ZH_VOICES);
+        await startSpeech();
+        await advanceToLastSystem();
+        const speakBefore = (await speechCalls()).speakCalls.length;
+        await speechTrigger('end'); // 章 0 章末→openChapter(1) 成功→chapterSpeechSource(1) 无段落段
+        await waitStatus('idle');
+        await waitNotice('下一章没有可朗读的正文');
+        await t.page.waitForTimeout(150);
+        const sv = await speechOf();
+        assert(sv.notice === '下一章没有可朗读的正文', `无正文 notice(实际 ${sv.notice})`);
+        assert(sv.transitioning === false, `无正文 transitioning 应 false(实际 ${sv.transitioning})`);
+        const hl = (await readerOf()).speechHighlight;
+        assert(hl === null, `无正文应清高亮(实际 ${JSON.stringify(hl)})`);
+        assert((await speechCalls()).speakCalls.length === speakBefore, `无正文不应产生新 utterance`);
+        const as = (await readerOf()).autoScroll;
+        assert(as && !as.pausedReasons.includes('tts'), `无正文应释放 'tts'(实际 ${JSON.stringify(as && as.pausedReasons)})`);
+        // 场景章可为 1(openChapter(1) 成功,区别于 d 的加载失败)
+        const anchor = (await readerOf()).anchor;
+        assert(anchor === null || anchor.chapterIndex === 1, `无正文场景章可为 1(实际 ${JSON.stringify(anchor)})`);
+        t.log('#t203d2b (e) 下一章无可朗读正文(章 1 仅标题无正文):章末→stop「下一章没有可朗读的正文」,transitioning false/无新 utterance/高亮 null/autoScroll 释放 tts,场景章切至 1');
+      }
+
+      // ========== f) 加载中 stop 竞态:transitioning 中点停止,迟到的 openChapter 返回被静默忽略 ==========
+      {
+        await seedSystem(true);
+        await beginFresh(opts3({}), ZH_VOICES);
+        await startSpeech();
+        await advanceToLastSystem();
+        const speakBefore = (await speechCalls()).speakCalls.length;
+        await setChapterLoadDelayNext(250);
+        await speechTrigger('end'); // 章 0 章末 → transitioning
+        // 加载窗口立即点停止(stop 作废切换 token + transitioning=false)
+        await shellWaitNode(t, 'speech-stop', true);
+        await shellClickNode(t, 'speech-stop');
+        await waitStatus('idle');
+        let sv = await speechOf();
+        assert(sv.status === 'idle', `加载停止后应 idle(实际 ${sv.status})`);
+        assert(sv.notice === null, `加载停止后 notice 应 null(UI 停止按钮)(实际 ${sv.notice})`);
+        assert(sv.transitioning === false, `加载停止后 transitioning 应 false(实际 ${sv.transitioning})`);
+        assert((await readerOf()).speechHighlight === null, `加载停止后应清高亮`);
+        // 等超过加载延迟:迟到的 openChapter(1) 返回必须被静默忽略(不写迟到 utterance/高亮/notice)
+        await t.page.waitForTimeout(400);
+        sv = await speechOf();
+        assert(sv.status === 'idle', `延迟后迟到仍应 idle(实际 ${sv.status})`);
+        assert(sv.notice === null, `延迟后迟到 notice 应仍 null(实际 ${sv.notice})`);
+        assert(sv.transitioning === false, `延迟后迟到 transitioning 应仍 false(实际 ${sv.transitioning})`);
+        assert((await readerOf()).speechHighlight === null, `延迟后迟到应无迟到高亮`);
+        assert((await speechCalls()).speakCalls.length === speakBefore, `延迟后迟到应无迟到 utterance(实际 ${(await speechCalls()).speakCalls.length} vs ${speakBefore})`);
+        const as = (await readerOf()).autoScroll;
+        assert(as && !as.pausedReasons.includes('tts'), `加载停止后应释放 'tts'(实际 ${JSON.stringify(as && as.pausedReasons)})`);
+        t.log('#t203d2b (f) 加载中 stop 竞态:transitioning 中点停止→idle/notice null/transitioning false/高亮 null;超延迟后迟到 openChapter 返回静默忽略(无迟到 utterance/高亮/notice/autoScroll 释放 tts)');
+      }
+
+      // ========== g) HTTP 跨章:跨章后按新规则快照合成+播放,首个新合成=章 1 第一段正文(绝不含标题) ==========
+      {
+        await seedSettings({ ttsEngine: 'http', ttsVoice: '', ttsRate: 1.5, ttsHttpRuleId: 'rule-audio', ttsHttpRules: [RULE_AUDIO], ttsContinuous: true });
+        await beginFresh(opts3({ unsupported: true }), null); // unsupported:true 证明 HTTP 不依赖系统合成
+        await startSpeech(); // HTTP:resolveTtsEngine→http 规则→beginSession(httpRule)→ttsSynthesize+audio
+        await waitHttpCalls(1); // 标题段合成
+        await waitAudioPlays(1);
+        await advanceToLastHttp(); // 驱动到章 0 末段(6 次合成:标题+5 段)
+        const hcBefore = (await speechHttpCalls()).length; // =6
+        const playBefore = (await speechAudioCalls()).playCount;
+        await setChapterLoadDelayNext(200);
+        assert((await speechAudioTrigger('ended')) === true, `HTTP 章末 ended 应触发`); // 末段 ended→finishChapter→跨章
+        // 等跨章完成(章 1 新会话,status speaking 保持)后新合成
+        await t.page.waitForFunction(() => { const v = window.__SHELL__.state().speech; return !!v && v.transitioning === false && v.chapterIndex === 1; }, null, { timeout: 15000, polling: 50 });
+        await waitHttpCalls(hcBefore + 1); // 第 7 次合成 = 章 1 第一段正文
+        await waitAudioPlays(playBefore + 1); // 新音频播放
+        const hc = await speechHttpCalls();
+        const newCall = hc[hcBefore];
+        assert(newCall && newCall.text === FIRST_PARA[1], `HTTP 跨章首个新合成应为章 1 第一段正文(实际 ${JSON.stringify(newCall && newCall.text)})`);
+        assert(newCall && !newCall.text.includes(CH_TITLES[1]), `HTTP 跨章新合成不应含标题(实际 ${JSON.stringify(newCall && newCall.text)})`);
+        const sv = await speechOf();
+        assert(sv.status === 'speaking', `HTTP 跨章后应 speaking(实际 ${sv.status})`);
+        const hl = (await readerOf()).speechHighlight;
+        assert(hl && hl.chapterIndex === 1 && hl.paragraphIndex === 0, `HTTP 跨章高亮应为章 1 第一段(实际 ${JSON.stringify(hl)})`);
+        const as = (await readerOf()).autoScroll;
+        assert(as && as.pausedReasons.includes('tts'), `HTTP 跨章 autoScroll.pausedReasons 应含 'tts'(实际 ${JSON.stringify(as && as.pausedReasons)})`);
+        // 停止清理:无残留
+        await clickSpeechNode('speech-stop');
+        await waitStatus('idle');
+        const acEnd = await speechAudioCalls();
+        assert(acEnd.playCount === playBefore + 1, `HTTP 停止后无新播放(实际 ${acEnd.playCount})`);
+        await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('stop')); // 收尾停自动滚动,留确定态快照(与 http-gpu 同)
+        t.log('#t203d2b (g) HTTP 跨章(unsupported 系统合成):章 0 音频驱动到章末→跨章至章 1,首个新 ttsSynthesize=章 1 第一段正文(跳标题)/新音频播放/高亮章 1 第一段/speaking/autoScroll tts/stop 清理无残留');
+      }
+
+      // ---------- 收尾 ----------
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
+      t.log('#t203d2b reader-speech-continuous-gpu 全步骤通过(连续开启自动跨章跳标题+书末/连续关闭已读完本章/加载中暂停保位+320 窄屏/下一章加载失败/无正文/加载中 stop 竞态/HTTP 跨章;本用例注入 speechBridge,旧 65 条零改(仅 §4.2 修订1 字符串与种子同步))');
     },
   },
 ];

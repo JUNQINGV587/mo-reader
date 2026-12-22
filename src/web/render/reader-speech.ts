@@ -44,12 +44,20 @@ export interface SpeechControllerHost {
     setSpeechHighlight(range: ReaderSpeechHighlight | null): void
     revealSpeechHighlight(): void
     setAutoScrollPause(reason: AutoScrollPauseReason, paused: boolean): void
+    /** #t203d2b 跨章连续朗读:自动滚动当前是否 active(openChapter 会重置自动滚动;控制器据此决定是否恢复滚动会话)。 */
+    isAutoScrollActive(): boolean
+    /** #t203d2b 跨章连续朗读:重启自动滚动(保持当前速率);start 会清暂停原因,控制器恢复后再补 'tts'。 */
+    startAutoScroll(): void
     currentAnchor(): ParagraphAnchor | null
   }
   /** 任何可观察状态变化都走这里(壳层实现为 requestFrame)。 */
   onSpeechChanged(): void
   /** 清壳层朗读焦点(focusId 为 speech-* 时;停止/销毁路径用)。 */
   clearSpeechFocus(): void
+  /** #t203d2b 书序中给定章之后的下一章;最后一章/不在书序 → null(壳层按 order 定位)。 */
+  nextChapterIndex(afterChapter: number): number | null
+  /** #t203d2b 打开给定章(壳层转发 reader.openChapter);false = 加载失败/章不存在。 */
+  openChapter(chapterIndex: number): Promise<boolean>
 }
 
 /** 一次朗读会话:计划 + 游标 + 段映射 + 本次会话设置快照。 */
@@ -149,12 +157,15 @@ export class SpeechController {
     httpRuleId: string
     /** #t203d2a:规范化后的规则列表(坏规则已被丢弃)。 */
     httpRules: readonly TtsHttpRule[]
+    /** #t203d2b 跨章连续朗读开关(章末边界重拉;缺省 true)。 */
+    ttsContinuous: boolean
   } = {
     engine: 'system-default',
     voice: '',
     rate: 1,
     httpRuleId: '',
     httpRules: [],
+    ttsContinuous: true,
   }
   /** #t203d2a:构造期设置在飞标志(在飞期间 start() 跳过入口守卫,重取后按 resolveTtsEngine 判定)。 */
   private settingsLoadInFlight = false
@@ -172,6 +183,10 @@ export class SpeechController {
   private ttsPaused = false
   /** 当前段 audio-busy 重试是否已用过(换段/恢复时复位)。 */
   private busyRetried = false
+  /** #t203d2b 跨章切换代际:stop/destroy 立即作废在飞切换;pause/resume/toggle 不作废。 */
+  private switchToken = 0
+  /** #t203d2b 跨章切换在飞(prev/next 禁用;toggle/stop 可操作)。 */
+  private transitioning = false
 
   constructor(bridge: ReaderSpeechBridge, host: SpeechControllerHost) {
     this.bridge = bridge
@@ -255,6 +270,7 @@ export class SpeechController {
       notice: this.notice,
       blocked: msg !== '',
       blockedMessage: msg === '' ? null : msg,
+      transitioning: this.transitioning,
     }
   }
 
@@ -564,6 +580,7 @@ export class SpeechController {
       rate: normalizeTtsRate(s.ttsRate),
       httpRuleId: typeof s.ttsHttpRuleId === 'string' ? s.ttsHttpRuleId : '',
       httpRules: normalizeTtsHttpRules(s.ttsHttpRules),
+      ttsContinuous: typeof s.ttsContinuous === 'boolean' ? s.ttsContinuous : true,
     }
   }
 
@@ -868,7 +885,8 @@ export class SpeechController {
     // #t203d2a:停在飞合成(token 已作废)与当前音频;迟到结果/旧回调全忽略。
     this.httpStopAudio()
     this.status = 'paused'
-    this.notice = null
+    // #t203d2b:跨章切换在飞时保留加载 notice;不作废切换。
+    if (!this.transitioning) this.notice = null
     // 自动滚动 'tts' 暂停保持(暂停期间不自动滚动)。
     this.host.onSpeechChanged()
   }
@@ -877,6 +895,11 @@ export class SpeechController {
   resume(): void {
     if (this.status !== 'paused' || !this.session) return
     this.status = 'speaking'
+    // #t203d2b:跨章切换在飞时保留加载 notice,不 speakCurrent(加载成功后按 speaking 启动新章)。
+    if (this.transitioning) {
+      this.host.onSpeechChanged()
+      return
+    }
     this.notice = null
     this.busyRetried = false
     this.host.onSpeechChanged()
@@ -892,7 +915,10 @@ export class SpeechController {
   /** 停止:取消 utterance/音频、清高亮、移除 'tts' 暂停、游标/计划清空、idle;notice 供朗读条显示。 */
   stop(notice: string | null = null): void {
     this.token++
+    // #t203d2b:stop 作废在飞跨章切换(迟到的 openChapter 结果必须静默忽略)。
+    this.switchToken++
     this.starting = false
+    this.transitioning = false
     try {
       this.synth?.cancel()
     } catch {
@@ -914,6 +940,8 @@ export class SpeechController {
 
   /** 下一段:仅 active 且非末尾;paused 时只更新高亮不产生新合成。 */
   nextSegment(): void {
+    // #t203d2b:跨章切换在飞时段级导航 no-op。
+    if (this.transitioning) return
     const s = this.session
     if (!s || (this.status !== 'speaking' && this.status !== 'paused')) return
     if (s.cursor.isLast) return
@@ -939,6 +967,8 @@ export class SpeechController {
 
   /** 上一段:仅 active 且非首段;语义同 nextSegment。 */
   prevSegment(): void {
+    // #t203d2b:跨章切换在飞时段级导航 no-op。
+    if (this.transitioning) return
     const s = this.session
     if (!s || (this.status !== 'speaking' && this.status !== 'paused')) return
     if (s.cursor.index <= 0) return
@@ -962,9 +992,141 @@ export class SpeechController {
     this.host.onSpeechChanged()
   }
 
-  /** 章末:等价 stop('已读完本章')。 */
+  /**
+   * 章末(#t203d2b):按边界重拉的最新 ttsContinuous 决定跨章续读或停止。
+   * 重入/非 active(idle)直接返回;实际状态迁移在 beginChapterSwitch 异步完成。
+   */
   finishChapter(): void {
-    this.stop('已读完本章')
+    if (this.status === 'idle' || this.session === null || this.transitioning) return
+    void this.beginChapterSwitch()
+  }
+
+  /**
+   * #t203d2b 跨章连续朗读切换(章末异步):
+   * 旧章回调作废(保留会话对象)→ transitioning=true + 加载 notice → 边界重拉设置
+   * → ttsContinuous=false:stop('已读完本章');无下一章:stop('已到全书末尾');
+   * openChapter 失败:stop('下一章加载失败，朗读已停止');新章无正文:stop('下一章没有可朗读的正文');
+   * 成功:新会话定位第一个正文段(跳过标题),speaking 立即起播,paused 保持暂停。
+   * switchToken 守卫:stop/destroy 作废后所有后续步骤(含迟到 openChapter)静默返回。
+   */
+  private async beginChapterSwitch(): Promise<void> {
+    const from = this.session
+    if (!from || this.status === 'idle') return
+    const gen = ++this.switchToken
+    const alive = (): boolean => gen === this.switchToken && this.status !== 'idle'
+    // 1) 旧章播放回调作废(token++),停当前音频/块;会话对象保留(旧段信息可见)。
+    this.token++
+    try {
+      this.synth?.cancel()
+    } catch {
+      /* 容错 */
+    }
+    this.httpStopAudio()
+    this.httpChunks = null
+    this.httpChunkIndex = 0
+    // 2) 切换态:status/段信息保持;清旧章高亮;保留自动滚动 'tts' 暂停;加载 notice。
+    this.transitioning = true
+    this.host.scene.setSpeechHighlight(null)
+    this.notice = '正在加载下一章…'
+    this.host.onSpeechChanged()
+    // 3) 边界重拉最新设置(§2.3:失败保留当前缓存继续决策,不停朗读、不置错误 notice)。
+    const params = this.bridge.bookId ? { bookId: this.bridge.bookId } : {}
+    try {
+      const raw = await Promise.resolve(this.bridge.call('getSettings', params))
+      if (!alive()) return
+      this.applySettings(raw)
+    } catch {
+      /* 保留缓存 */
+    }
+    if (!alive()) return
+    // 4) 按最新设置决策。
+    if (!this.settings.ttsContinuous) {
+      this.stop('已读完本章')
+      return
+    }
+    const next = this.host.nextChapterIndex(from.chapterIndex)
+    if (next === null) {
+      this.stop('已到全书末尾')
+      return
+    }
+    // 5) 加载下一章(false/异常都按失败处理)。
+    // openChapter 会把自动滚动置 idle(active=false 后 addPauseReason 被守卫),先记录跨章前状态,成功后恢复。
+    const autoScrollWasActive = this.host.scene.isAutoScrollActive()
+    let opened = false
+    try {
+      opened = await Promise.resolve(this.host.openChapter(next))
+    } catch {
+      opened = false
+    }
+    if (!alive()) return
+    if (opened !== true) {
+      this.stop('下一章加载失败，朗读已停止')
+      return
+    }
+    // 6) 新章会话:第一个正文段起(跳过标题);引擎/规则用边界最新设置快照。
+    const src = this.host.scene.chapterSpeechSource(next)
+    const plan = src ? buildSpeechPlan(src.title, src.paragraphs.join('\n')) : null
+    const firstPara = plan ? plan.segments.find((seg) => seg.kind === 'paragraph') : undefined
+    if (!src || !plan || !firstPara) {
+      this.stop('下一章没有可朗读的正文')
+      return
+    }
+    const enginePlan = resolveTtsEngine(this.settingsView(), {
+      supported: this.supported,
+      loaded: true,
+      voiceLangs: this.voices.map((v) => (v && typeof v.lang === 'string' ? v.lang : '')),
+    })
+    if (enginePlan.kind === 'blocked') {
+      this.stop(enginePlan.message)
+      return
+    }
+    // 段映射与 beginSession 同口径(逐段 trim 精确匹配非空段落)。
+    const segOfPara = new Map<number, number>()
+    const paras = src.paragraphs
+    let k = 0
+    for (const seg of plan.segments) {
+      if (seg.kind !== 'paragraph') continue
+      let found = -1
+      while (k < paras.length) {
+        const raw = paras[k]
+        k++
+        if (typeof raw !== 'string' || raw.trim() === '') continue
+        if (raw.trim() === seg.text) {
+          found = k - 1
+          break
+        }
+      }
+      if (found < 0) break
+      segOfPara.set(seg.index, found)
+    }
+    const cursor = new SpeechCursor(plan)
+    cursor.setIndex(firstPara.index)
+    this.session = {
+      plan,
+      cursor,
+      chapterIndex: next,
+      segOfPara,
+      engine: this.settings.engine,
+      voice: this.settings.voice,
+      rate: this.settings.rate,
+      httpRule: enginePlan.kind === 'http' ? enginePlan.rule : null,
+    }
+    this.busyRetried = false
+    this.httpChunks = null
+    this.httpChunkIndex = 0
+    this.transitioning = false
+    this.notice = null
+    // 强制重同步自动滚动 'tts' 暂停原因(openChapter 重置了自动滚动;勿被 ttsPaused 缓存短路)。
+    // openChapter 同时把自动滚动置 idle;跨章前 active 则先恢复滚动会话(start 清原因),再补 'tts'。
+    if (autoScrollWasActive) this.host.scene.startAutoScroll()
+    this.ttsPaused = false
+    this.setTtsPause(true)
+    this.updateHighlight()
+    this.host.onSpeechChanged()
+    // 加载中暂停 → 保持 paused(只保留新会话/高亮);加载中 speaking → 立即起播新章。
+    if (this.status === 'speaking') {
+      this.speakCurrent()
+    }
   }
 
   /** 清 notice(idle notice 态的关闭按钮 / Escape);条随 notice=null 隐藏。 */
@@ -977,6 +1139,9 @@ export class SpeechController {
   destroy(): void {
     this.token++
     this.settingsGen++
+    // #t203d2b:作废在飞跨章切换;清切换态与高亮(迟到回调不得 pageerror)。
+    this.switchToken++
+    this.transitioning = false
     try {
       this.synth?.cancel()
     } catch {
@@ -998,5 +1163,6 @@ export class SpeechController {
     this.status = 'idle'
     this.notice = null
     this.starting = false
+    this.host.scene.setSpeechHighlight(null)
   }
 }

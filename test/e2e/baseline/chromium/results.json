@@ -2032,6 +2032,35 @@
         "maxLongTaskMs": 123,
         "longTaskTotalMs": 1881
       }
+    },
+    {
+      "name": "reader-speech-continuous-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 12054,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 12035,
+        "frameCount": 609,
+        "avgFrameMs": 19.76,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 33.399999999999864,
+        "longTaskCount": 16,
+        "maxLongTaskMs": 112,
+        "longTaskTotalMs": 1254
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

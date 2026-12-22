@@ -1430,6 +1430,8 @@ function seedSpeechSettings(patch: {
   /** #t203d2a:HTTP 规则 id('' = 无)与规则列表(原样对象,写入假设置存储)。 */
   ttsHttpRuleId?: string
   ttsHttpRules?: unknown[]
+  /** #t203d2b:跨章连续朗读开关(true/false;缺省不写,normalize 补默认 true)。 */
+  ttsContinuous?: boolean
 }): void {
   const cur = fakeRead(FAKE_GLOBAL_KEY)
   const base = isPlain(cur) ? cur : {}
