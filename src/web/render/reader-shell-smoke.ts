@@ -10,6 +10,12 @@ import type { ReaderShellOptions } from './reader-shell'
 import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-session'
 import type { ReaderSettings, ReaderSelectionView } from './reader-scene'
 import type { ReaderMoreState, ReaderMoreAction } from '../../core/reader/reader-more'
+import type {
+  ReaderSpeechBridge,
+  ReaderSpeechSynthLike,
+  ReaderSpeechUtteranceLike,
+  ReaderSpeechVoiceLike,
+} from './reader-shell'
 import {
   BOOK_OVERRIDE_FIELDS,
   defaultGroupSettings,
@@ -68,6 +74,18 @@ export interface ShellOpenOptions {
   /** #t203c E2E:注入词典桥(假字典存储 + 调用记录 + 失败/延迟/形态注入 + openUrl 记录);不注入时壳层动作条无查词按钮(旧行为)。 */
   dictBridge?: {
     bookId?: string
+  }
+  /**
+   * #t203d1 E2E:注入朗读桥(假合成器 + 假设置存储 getSettings + 调用记录);
+   * 不注入时壳层保持旧无朗读行为(无朗读条/speech-* 语义,more speech 走旧 onMoreAction)。
+   * unsupported=true 模拟浏览器不支持朗读:壳层构造期间临时移除全局
+   * speechSynthesis/SpeechSynthesisUtterance(构造后立即恢复),控制器解析为不支持。
+   * withVoicesChanged=false 时假合成器不带 voiceschanged 监听 API(缺省 true)。
+   */
+  speechBridge?: {
+    bookId?: string
+    unsupported?: boolean
+    withVoicesChanged?: boolean
   }
 }
 
@@ -947,6 +965,11 @@ function searchHighlightRects(): unknown {
   return shell ? shell.reader.searchHighlightRects() : []
 }
 
+/** #t203d1 朗读高亮矩形(与绘制/命中同源的视口坐标;无高亮 = 空数组)。 */
+function speechHighlightRects(): unknown {
+  return shell ? shell.reader.speechHighlightRects() : []
+}
+
 /** #t202b 返回段落内某 offset 处字符中心的视口坐标矩形(未排版/不在视口返回 null);供 E2E 真实拖选。 */
 function readerSelectionPoint(point: { chapterIndex: number; paragraphIndex: number; offset: number }): { x: number; y: number; w: number; h: number } | null {
   if (!shell) return null
@@ -1109,6 +1132,128 @@ async function fakeDispatch(method: string, args: Record<string, unknown>): Prom
   throw new Error(`未知设置方法: ${method}`)
 }
 
+// ---- #t203d1 假语音合成:记录 speak/cancel、手动触发 utterance 回调、设置 voices/触发 voiceschanged。----
+
+/** 一次假 speak() 记录(控制器最终设在 utterance 上的 text/rate/lang/voiceURI)。 */
+export interface FakeSpeechSpeakCall {
+  text: string
+  rate: number
+  lang: string
+  voiceURI: string | null
+}
+
+const speechFake = {
+  voices: [] as ReaderSpeechVoiceLike[],
+  speakCalls: [] as FakeSpeechSpeakCall[],
+  cancelCount: 0,
+  /** 最近一次创建的 utterance(控制器与假合成器共用同一对象;用例手动触发其回调模拟引擎事件)。 */
+  current: null as ReaderSpeechUtteranceLike | null,
+  /** voiceschanged 监听器(控制器构造时注册/销毁时移除)。 */
+  listeners: [] as Array<() => void>,
+  /** 桥 call 调用记录(方法 + 参数)。 */
+  callLog: [] as Array<{ method: string; params: Record<string, unknown> }>,
+}
+
+function speechCreateUtterance(text: string): ReaderSpeechUtteranceLike {
+  const u: ReaderSpeechUtteranceLike = {
+    text,
+    lang: '',
+    rate: 1,
+    voice: null,
+    onstart: null,
+    onboundary: null,
+    onend: null,
+    onerror: null,
+  }
+  speechFake.current = u
+  return u
+}
+
+function speechFakeSynth(withVoicesChanged: boolean): ReaderSpeechSynthLike {
+  const synth: ReaderSpeechSynthLike = {
+    getVoices: () => speechFake.voices.map((v) => ({ voiceURI: v.voiceURI, name: v.name, lang: v.lang })),
+    speak: (u) => {
+      speechFake.speakCalls.push({
+        text: u.text,
+        rate: u.rate,
+        lang: u.lang,
+        voiceURI: u.voice ? u.voice.voiceURI : null,
+      })
+      speechFake.current = u
+    },
+    cancel: () => {
+      speechFake.cancelCount++
+    },
+  }
+  if (withVoicesChanged) {
+    synth.addEventListener = (type, listener) => {
+      if (type === 'voiceschanged') speechFake.listeners.push(listener)
+    }
+    synth.removeEventListener = (type, listener) => {
+      const i = speechFake.listeners.indexOf(listener)
+      if (i >= 0) speechFake.listeners.splice(i, 1)
+    }
+  }
+  return synth
+}
+
+/** #t203d1 假朗读记录副本(speak 调用/取消次数/桥 call 调用)。 */
+function speechCalls(): {
+  speakCalls: FakeSpeechSpeakCall[]
+  cancelCount: number
+  callLog: Array<{ method: string; params: Record<string, unknown> }>
+} {
+  return {
+    speakCalls: speechFake.speakCalls.map((c) => ({ ...c })),
+    cancelCount: speechFake.cancelCount,
+    callLog: speechFake.callLog.map((c) => ({ method: c.method, params: { ...c.params } })),
+  }
+}
+
+/** #t203d1 设置音色列表并触发全部 voiceschanged 监听(模拟音色异步加载完成)。 */
+function speechSetVoices(voices: Array<{ voiceURI: string; name: string; lang: string }>): void {
+  speechFake.voices = voices.map((v) => ({ voiceURI: v.voiceURI, name: v.name, lang: v.lang }))
+  for (const l of [...speechFake.listeners]) l()
+}
+
+/** #t203d1 只触发 voiceschanged(音色不变;断言监听路径用)。 */
+function speechFireVoicesChanged(): void {
+  for (const l of [...speechFake.listeners]) l()
+}
+
+/** #t203d1 手动触发当前(最近)utterance 的回调;无 utterance 返回 false。 */
+function speechTrigger(kind: 'start' | 'boundary' | 'end' | 'error', arg?: number | string): boolean {
+  const u = speechFake.current
+  if (!u) return false
+  if (kind === 'start') u.onstart?.()
+  else if (kind === 'boundary') u.onboundary?.({ charIndex: typeof arg === 'number' && Number.isFinite(arg) ? arg : 0 })
+  else if (kind === 'end') u.onend?.()
+  else if (kind === 'error') u.onerror?.({ error: typeof arg === 'string' ? arg : '' })
+  return true
+}
+
+/** #t203d1 清假朗读记录(音色列表保留,用例自管)。 */
+function speechClear(): void {
+  speechFake.speakCalls.length = 0
+  speechFake.cancelCount = 0
+  speechFake.current = null
+  speechFake.callLog.length = 0
+}
+
+/** #t203d1 自动滚动测试缝:启停场景自动滚动(组 g 'tts' 暂停原因断言用;不改旧 fake 行为)。 */
+function autoScrollSeam(action: 'start' | 'stop', seconds?: number): void {
+  if (!shell) return
+  if (action === 'start') shell.reader.startAutoScroll(seconds ?? 60)
+  else shell.reader.stopAutoScroll()
+}
+
+/** #t203d1 向假设置存储(全局 scope)种子 tts 字段(与现有值合并;normalize 补默认)。 */
+function seedSpeechSettings(patch: { ttsEngine?: string; ttsVoice?: string; ttsRate?: number }): void {
+  const cur = fakeRead(FAKE_GLOBAL_KEY)
+  const base = isPlain(cur) ? cur : {}
+  fakeWrite(FAKE_GLOBAL_KEY, { ...base, ...patch })
+}
+
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
     requestAnimationFrame(() => resolve())
@@ -1117,6 +1262,11 @@ function nextFrame(): Promise<void> {
 
 async function open(options: ShellOpenOptions): Promise<void> {
   // 重开前先彻底销毁旧实例(画布、纹理缓存、场景、语义层),保证宿主内永远只有一张画布。
+  // #t203d1 先卸载旧壳层(朗读控制器/自动滚动/语义注册/场景,含代际++作废在飞桥回调);
+  // 否则旧实例监听(如 voiceschanged)随重开累积,旧 shell 回调触碰已销毁 renderer。
+  if (shell) {
+    shell.unmount()
+  }
   if (semantic) {
     semantic.destroy()
     semantic = null
@@ -1149,6 +1299,12 @@ async function open(options: ShellOpenOptions): Promise<void> {
   // (词典 RPC 只在用户点查词/查询时发生,不在构造期),由用例自行 clearDict() 收尾。
   dictCallLog.length = 0
   dictOpenUrlLog.length = 0
+  // #t203d1 假朗读记录随 open 重置;音色列表跨 open 保留(用例自管),
+  // voiceschanged 监听器随旧壳层 unmount(控制器 destroy)自动移除。
+  speechFake.speakCalls.length = 0
+  speechFake.cancelCount = 0
+  speechFake.current = null
+  speechFake.callLog.length = 0
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const loadDelayMs = Number.isFinite(options.loadDelayMs) ? (options.loadDelayMs as number) : 0
@@ -1229,6 +1385,24 @@ async function open(options: ShellOpenOptions): Promise<void> {
       },
     }
   }
+  // #t203d1 朗读桥注入点(假合成器 + 假设置存储;默认不注入,旧用例保持旧无朗读行为)。
+  if (options.speechBridge) {
+    const sb = options.speechBridge
+    const unsupported = sb.unsupported === true
+    const bridge: ReaderSpeechBridge = {
+      call: <T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        const p = params ?? {}
+        speechFake.callLog.push({ method, params: { ...p } })
+        if (method === 'getSettings') return fakeSettingsCall('getSettings', p) as Promise<T>
+        return Promise.reject(new Error(`未知朗读方法: ${method}`))
+      },
+      bookId: sb.bookId ?? 'e2e-book',
+      // unsupported:不给 synth/utterance 工厂(全局在构造期被临时移除)→ 控制器解析为不支持。
+      synth: unsupported ? null : speechFakeSynth(sb.withVoicesChanged !== false),
+      createUtterance: unsupported ? undefined : speechCreateUtterance,
+    }
+    shellOptions.speechBridge = bridge
+  }
   if (options.settingsBridge) {
     shellOptions.settingsBridge = {
       call: fakeSettingsCall,
@@ -1241,7 +1415,23 @@ async function open(options: ShellOpenOptions): Promise<void> {
       ttsVoices: options.settingsBridge.ttsVoices,
     }
   }
+  // #t203d1 unsupported 模拟:壳层构造(控制器解析全局 synth/utterance)期间临时移除全局,构造后立即恢复。
+  // window.speechSynthesis / SpeechSynthesisUtterance 是 getter-only 访问器(严格模式直接赋值抛 TypeError),
+  // 必须用 defineProperty 覆盖为 own data 属性遮蔽;恢复时按原 descriptor 还原,原为原型链属性则删除 own 覆盖。
+  const wLoose = window as unknown as { speechSynthesis?: unknown; SpeechSynthesisUtterance?: unknown }
+  const savedSynthDesc = Object.getOwnPropertyDescriptor(window, 'speechSynthesis')
+  const savedUtterDesc = Object.getOwnPropertyDescriptor(window, 'SpeechSynthesisUtterance')
+  if (options.speechBridge?.unsupported === true) {
+    Object.defineProperty(window, 'speechSynthesis', { value: undefined, configurable: true, writable: true })
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', { value: undefined, configurable: true, writable: true })
+  }
   shell = new ReaderShell(shellOptions)
+  if (options.speechBridge?.unsupported === true) {
+    if (savedSynthDesc) Object.defineProperty(window, 'speechSynthesis', savedSynthDesc)
+    else delete wLoose.speechSynthesis
+    if (savedUtterDesc) Object.defineProperty(window, 'SpeechSynthesisUtterance', savedUtterDesc)
+    else delete wLoose.SpeechSynthesisUtterance
+  }
 
   let firstFrameResolve: () => void = () => {}
   const firstFrame = new Promise<void>((resolve) => {
@@ -1425,6 +1615,10 @@ function closeMore(): void {
 }
 
 function destroy(): void {
+  // #t203d1 收尾先卸载壳层(停朗读→对 speechSynthesis 发 cancel;自动滚动;语义注册),再销毁画布。
+  if (shell) {
+    shell.unmount()
+  }
   if (semantic) {
     semantic.destroy()
     semantic = null
@@ -1494,6 +1688,15 @@ const api = {
   setTestSelection,
   annotationRects,
   searchHighlightRects,
+  // #t203d1 朗读测试 API(假合成器记录 + voices/voiceschanged 控制 + utterance 回调触发 + 设置种子 + 高亮矩形)。
+  speechHighlightRects,
+  speechCalls,
+  speechSetVoices,
+  speechFireVoicesChanged,
+  speechTrigger,
+  speechClear,
+  seedSpeechSettings,
+  autoScrollSeam,
   setChapterLoadDelayNext,
   flush,
   openMore,

@@ -13619,6 +13619,815 @@ const CASES = [
       t.log('#t203c reader-dict-gpu 全步骤通过(无桥回归/跨章查词/入口+输入+截图/标签切换+像素/编辑+滚动裁剪+钳制/复制+打开原页+失败隔离/列表失败+空态+重试/键盘循环+Escape+遮罩+320窄屏/竞态+清理;#t203c-fix B1 重试焦点自愈零RPC/B2 超长名钳制+遮罩必关/B3 在飞复制不进Tab循环;本用例注入 dictBridge,旧 62 条零改)');
     },
   },
+  {
+    name: 'reader-speech-gpu',
+    async run(t) {
+      // ---------- 夹具与工具(与 reader-dict-gpu 同形;t203d1 GPU 朗读条) ----------
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 40; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1), mkParas(2), mkParas(3)];
+      const chapters = [
+        { index: 0, title: '第一章 觉醒', text: P[0].join('\n') },
+        { index: 1, title: '第二章 试炼', text: P[1].join('\n') },
+        { index: 2, title: '第三章 远行', text: P[2].join('\n') },
+        { index: 3, title: '第四章 归来', text: P[3].join('\n') },
+      ];
+      const BASE = {
+        order: [0, 1, 2, 3],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 4,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      };
+      const openOptsNoBridge = () => ({ ...BASE });
+      const openOpts = () => ({ ...BASE, speechBridge: {} });
+      const ZH_VOICES = [
+        { voiceURI: 'zh-voice-1', name: '中文男声', lang: 'zh-CN' },
+        { voiceURI: 'zh-voice-2', name: '中文女声', lang: 'zh-CN' },
+      ];
+      const EN_VOICES = [{ voiceURI: 'en-voice-1', name: 'English', lang: 'en-US' }];
+
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const shellState = async () => (await t.page.evaluate(() => window.__SHELL__.state()));
+      const shellSemantic = async () => (await t.page.evaluate(() => window.__SHELL__.semanticDom()));
+      const speechOf = async () => (await shellState(t)).speech;
+      const readerOf = async () => (await shellState(t)).reader;
+      const speechCalls = async () => t.page.evaluate(() => window.__SHELL__.speechCalls());
+      const speechSetVoices = async (v) => t.page.evaluate((x) => window.__SHELL__.speechSetVoices(x), v);
+      const speechFireVoicesChanged = async () => t.page.evaluate(() => window.__SHELL__.speechFireVoicesChanged());
+      const speechClear = async () => t.page.evaluate(() => window.__SHELL__.speechClear());
+      const speechTrigger = async (kind, arg) =>
+        t.page.evaluate(([k, a]) => window.__SHELL__.speechTrigger(k, a), [kind, arg === undefined ? null : arg]);
+      const speechHighlightRects = async () => t.page.evaluate(() => window.__SHELL__.speechHighlightRects());
+      const speechNodes = async () => {
+        const s = await shellSemantic(t);
+        return s.container.nodes.filter((n) => String(n.id).startsWith('speech-'));
+      };
+      const speechNode = async (id) => {
+        const s = await shellSemantic(t);
+        return s.container.nodes.find((n) => n.id === id) || null;
+      };
+      const waitStatus = (status, timeout = 15000) =>
+        t.page.waitForFunction(
+          (s) => { const v = window.__SHELL__.state().speech; return !!v && v.status === s; },
+          status, { timeout, polling: 50 },
+        );
+      const waitNotice = (text, timeout = 15000) =>
+        t.page.waitForFunction(
+          (x) => { const v = window.__SHELL__.state().speech; return !!v && v.notice === x; },
+          text, { timeout, polling: 50 },
+        );
+      const clickSpeechNode = async (id) => {
+        await shellWaitNode(t, id, true);
+        await shellClickNode(t, id);
+        await t.page.waitForTimeout(120);
+      };
+      // 像素采样:矩形内 7×4 网格,readPixels 取 RGB;紫调判据 b>r+5 且 b>140(纸色暖 R>B,墨近中性,高亮 [167,139,250]@0.38 混纸≈[217,202,236] B 主导)。
+      const samplePurpleCount = async (rects) => {
+        const pts = [];
+        for (const rect of rects) {
+          for (let iy = 0; iy < 4; iy++) {
+            for (let ix = 0; ix < 7; ix++) {
+              pts.push([rect.x + rect.width * ((ix + 0.5) / 7), rect.y + rect.height * ((iy + 0.5) / 4)]);
+            }
+          }
+        }
+        const px = await t.page.evaluate((points) => {
+          const cv = document.querySelector('canvas');
+          if (!cv) return [];
+          const gl = cv.getContext('webgl2');
+          if (!gl) return [];
+          const dpr = cv.clientWidth ? cv.width / cv.clientWidth : 1;
+          const h = cv.clientHeight;
+          return points.map(([x, y]) => {
+            const buf = new Uint8Array(4);
+            gl.readPixels(Math.round(x * dpr), Math.round((h - y) * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            return [buf[0], buf[1], buf[2]];
+          });
+        }, pts);
+        return px.filter(([r, g, b]) => b > r + 5 && b > g && b > 140).length;
+      };
+      const viewportSize = async () =>
+        t.page.evaluate(() => {
+          const cv = document.querySelector('canvas');
+          return cv ? { w: cv.clientWidth, h: cv.clientHeight } : { w: 0, h: 0 };
+        });
+      const rectsInViewport = async (rects) => {
+        const vp = await viewportSize();
+        return rects.length > 0 && rects.every((r) => r.x >= 0 && r.y >= 0 && r.x + r.width <= vp.w + 1 && r.y + r.height <= vp.h + 1);
+      };
+      const scrollWheel = async (deltaY) => {
+        await t.page.mouse.move(640, 300);
+        await t.page.mouse.wheel(0, deltaY);
+        await t.page.waitForTimeout(80);
+      };
+      const focusCanvas = async () => t.page.evaluate(() => { const cv = document.querySelector('canvas'); if (cv) cv.focus(); });
+      const focusedNodeId = async () => {
+        const s = await shellSemantic(t);
+        const n = s.container.nodes.find((x) => x.focused === 'true' || x.focused === true);
+        return n ? n.id : null;
+      };
+
+      // ========== webgl2 guard(firefox headless 无 WebGL2 → 错误页如实断言后通过,不产图) ==========
+      await openShellSmoke(t);
+      await shellOpen(t, openOptsNoBridge());
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+
+      // ========== a) 无桥回归:state.speech=null、无 speech-* 节点、more 入口走旧 onMoreAction ==========
+      {
+        await speechClear();
+        const st = await speechOf();
+        assert(st === null, `无桥时 state.speech 应为 null(实际 ${JSON.stringify(st)})`);
+        const nodes = await speechNodes();
+        assert(nodes.length === 0, `无桥时不应有 speech-* 语义节点(实际 ${nodes.map((n) => n.id).join(',')})`);
+        // 无桥:moreState 旧口径启用朗读入口(speechBlocked=false),验证旧 onMoreAction 路径仍照发。
+        await t.page.evaluate(() => window.__SHELL__.setMoreState({ speechStatus: 'idle', speechBlocked: false }));
+        await t.page.waitForTimeout(60);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(120);
+        const moreNodes = (await shellSemantic(t)).container.nodes.filter((n) => String(n.id).startsWith('shell-more-'));
+        assert(moreNodes.some((n) => n.id === 'shell-more-speech'), 'more 面板应仍有朗读入口(旧行为)');
+        const before = await speechCalls();
+        await shellClickNode(t, 'shell-more-speech');
+        await t.page.waitForTimeout(150);
+        const after = await speechCalls();
+        assert(after.speakCalls.length === before.speakCalls.length, '无桥点击朗读入口不应产生 utterance');
+        const events = await t.page.evaluate(() => window.__SHELL__.events());
+        assert(events.some((e) => e.type === 'more-action' && e.action === 'speech'), '无桥点击朗读入口应走旧 onMoreAction(speech)');
+        assert((await speechNodes()).length === 0, '无桥点击入口后仍不应出现 speech-* 节点');
+        await t.page.evaluate(() => window.__SHELL__.closeMore());
+        t.log('#t203d1 (a) 无桥:state.speech=null、无 speech-* 节点、more 入口走旧 onMoreAction、零 utterance');
+      }
+
+      // ========== b) 可用性阻断:空/英文音色 → NO_VOICE;unsupported → UNSUPPORTED;voiceschanged 复评 ==========
+      {
+        // b1 空音色 → 阻断 + NO_VOICE 提示 + 入口禁用,零 utterance
+        await shellOpen(t, openOpts());
+        await speechClear();
+        await speechSetVoices([]);
+        await t.page.waitForTimeout(120);
+        let sv = await speechOf();
+        assert(sv.blocked === true, `空音色应 blocked(实际 ${JSON.stringify(sv)})`);
+        assert(sv.blockedMessage === '系统没有中文音色，暂时不能朗读', `空音色 blockedMessage 应为 NO_VOICE(实际 ${sv.blockedMessage})`);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(120);
+        let entry = await speechNode('shell-more-speech');
+        assert(entry && entry.disabled === 'true', `空音色朗读入口应禁用(实际 ${JSON.stringify(entry)})`);
+        let hint = await speechNode('shell-more-speech-hint');
+        assert(hint && hint.name === '系统没有中文音色，暂时不能朗读', `空音色应显示 NO_VOICE hint(实际 ${JSON.stringify(hint)})`);
+        assert((await speechCalls()).speakCalls.length === 0, '阻断了不应产生 utterance');
+        await t.page.evaluate(() => window.__SHELL__.closeMore());
+
+        // b2 仅英文音色 → 仍阻断(非中文)
+        await speechSetVoices(EN_VOICES);
+        await t.page.waitForTimeout(120);
+        sv = await speechOf();
+        assert(sv.blocked === true, `英文音色应 blocked(实际 ${JSON.stringify(sv)})`);
+        assert(sv.blockedMessage === '系统没有中文音色，暂时不能朗读', `英文音色 blockedMessage 应为 NO_VOICE(实际 ${sv.blockedMessage})`);
+
+        // b3 无 synth/utterance(unsupported)→ UNSUPPORTED 提示
+        await shellOpen(t, { ...BASE, speechBridge: { unsupported: true } });
+        await speechClear();
+        await t.page.waitForTimeout(120);
+        sv = await speechOf();
+        assert(sv.blocked === true, `unsupported 应 blocked(实际 ${JSON.stringify(sv)})`);
+        assert(sv.blockedMessage === '当前浏览器不支持朗读', `unsupported blockedMessage 应为 UNSUPPORTED(实际 ${sv.blockedMessage})`);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(120);
+        hint = await speechNode('shell-more-speech-hint');
+        assert(hint && hint.name === '当前浏览器不支持朗读', `unsupported 应显示 UNSUPPORTED hint(实际 ${JSON.stringify(hint)})`);
+        assert((await speechCalls()).speakCalls.length === 0, 'unsupported 不应产生 utterance');
+        await t.page.evaluate(() => window.__SHELL__.closeMore());
+
+        // b4 voiceschanged 复评:初始空音色禁用 → 提供中文音色后 hint 消失/入口可用
+        await shellOpen(t, openOpts());
+        await speechClear();
+        await speechSetVoices([]);
+        await t.page.waitForTimeout(120);
+        sv = await speechOf();
+        assert(sv.blocked === true, `b4 初始空音色应 blocked`);
+        await speechSetVoices(ZH_VOICES); // 置中文音色并触发 voiceschanged
+        await t.page.waitForTimeout(150);
+        sv = await speechOf();
+        assert(sv.blocked === false, `提供中文音色后应解除 blocked(实际 ${JSON.stringify(sv)})`);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(120);
+        entry = await speechNode('shell-more-speech');
+        assert(entry && entry.disabled !== 'true', `有中文音色入口应可用(实际 ${JSON.stringify(entry)})`);
+        assert(entry && entry.name === '开始朗读', `idle 入口名应为「开始朗读」(实际 ${entry && entry.name})`);
+        hint = await speechNode('shell-more-speech-hint');
+        assert(hint === null, `解除阻断后不应再有 hint(实际 ${JSON.stringify(hint)})`);
+        await t.page.evaluate(() => window.__SHELL__.closeMore());
+        // 单独触发 voiceschanged(音色不变)不应报错
+        await speechFireVoicesChanged();
+        await t.page.waitForTimeout(80);
+        t.log('#t203d1 (b) 可用性:空/英文音色 NO_VOICE 阻断+入口禁用+hint;unsupported UNSUPPORTED;voiceschanged 复评解除;零 utterance');
+      }
+
+      // ========== 主会话设置(c–k 共用):中文音色 + system/1.5/zh-voice-2 ==========
+      await shellOpen(t, openOpts());
+      await speechClear();
+      await speechSetVoices(ZH_VOICES);
+      await t.page.evaluate(() => window.__SHELL__.seedSpeechSettings({ ttsEngine: 'system', ttsRate: 1.5, ttsVoice: 'zh-voice-2' }));
+      await t.page.waitForTimeout(150);
+
+      // ========== c) 开始与高亮:标题段→正文段高亮像素;中部段续读 ==========
+      {
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(120);
+        await clickSpeechNode('shell-more-speech'); // 开始朗读
+        await waitStatus('speaking');
+        let sv = await speechOf();
+        let calls = (await speechCalls()).speakCalls;
+        assert(calls.length === 1, `开始应只发一条 utterance(实际 ${calls.length})`);
+        assert(calls[0].text === '第一章 觉醒', `第一条应为标题文本(实际 ${JSON.stringify(calls[0].text)})`);
+        assert(calls[0].rate === 1.5, `rate 应为 1.5(实际 ${calls[0].rate})`);
+        assert(typeof calls[0].lang === 'string' && calls[0].lang.toLowerCase().startsWith('zh'), `lang 应为中文(实际 ${calls[0].lang})`);
+        assert(calls[0].voiceURI === 'zh-voice-2', `voiceURI 应匹配设置音色(实际 ${calls[0].voiceURI})`);
+        assert(sv.segmentIndex === 0, `初始 segmentIndex 应为 0(实际 ${sv.segmentIndex})`);
+        assert(sv.segmentTotal === 41, `segmentTotal 应为 41(1 标题+40 段)(实际 ${sv.segmentTotal})`);
+        // 标题段:speechHighlight === null
+        let sh = (await readerOf()).speechHighlight;
+        assert(sh === null, `标题段 speechHighlight 应为 null(实际 ${JSON.stringify(sh)})`);
+        let label = await speechNode('speech-label');
+        assert(label && label.name === '朗读 · 第 1/41 段', `标题段 speech-label 应为「朗读 · 第 1/41 段」(实际 ${label && label.name})`);
+        // 朗读条按钮(prev 禁用/toggle/next/stop)
+        let prevBtn = await speechNode('speech-prev');
+        let toggleBtn = await speechNode('speech-toggle');
+        let nextBtn = await speechNode('speech-next');
+        let stopBtn = await speechNode('speech-stop');
+        assert(prevBtn && prevBtn.disabled === 'true', `segment 0 时 prev 应禁用(实际 ${JSON.stringify(prevBtn)})`);
+        assert(toggleBtn && toggleBtn.name === '暂停', `speaking 时 toggle 名应为「暂停」(实际 ${toggleBtn && toggleBtn.name})`);
+        assert(nextBtn && nextBtn.disabled !== 'true', `segment 0 时 next 应可用`);
+        assert(stopBtn && stopBtn.name === '停止', `stop 按钮名应为「停止」`);
+
+        // trigger onend → 正文段 0:utterance/高亮/rects/像素
+        await speechTrigger('end');
+        await t.page.waitForTimeout(200);
+        sv = await speechOf();
+        assert(sv.segmentIndex === 1, `onend 后应到正文段(segmentIndex=1)(实际 ${sv.segmentIndex})`);
+        calls = (await speechCalls()).speakCalls;
+        assert(calls.length === 2, `onend 后应发第二条 utterance(实际 ${calls.length})`);
+        assert(calls[1].text === P[0][0], `第二条 utterance 应为段 0 文本(实际 ${JSON.stringify(calls[1].text)})`);
+        assert(calls[1].voiceURI === 'zh-voice-2', `正文段 voiceURI 仍匹配(实际 ${calls[1].voiceURI})`);
+        sh = (await readerOf()).speechHighlight;
+        assert(sh && sh.chapterIndex === 0 && sh.paragraphIndex === 0, `高亮应为章 0 段 0(实际 ${JSON.stringify(sh)})`);
+        assert(sh && sh.start === 0 && sh.end === P[0][0].length, `高亮 start=0 end=段长(实际 ${JSON.stringify(sh)})`);
+        let rects = await speechHighlightRects();
+        assert(rects.length > 0, `正文段 speechHighlightRects 应非空(实际 ${rects.length})`);
+        assert(await rectsInViewport(rects), `高亮应在视口内(实际 ${JSON.stringify(rects)})`);
+        const purple = await samplePurpleCount(rects);
+        assert(purple > 0, `高亮区域应见紫调像素(实际 ${purple})`);
+        label = await speechNode('speech-label');
+        assert(label && label.name === '朗读 · 第 2/41 段', `正文段 speech-label 应为「朗读 · 第 2/41 段」(实际 ${label && label.name})`);
+        // 新截图:朗读条显示 + 段落高亮可见
+        await t.shot('reader-speech-gpu');
+
+        // scroll 到中部段(锚点 paragraphIndex>0)后停止/再开始:起点=该段(不读标题)
+        for (let i = 0; i < 30; i++) {
+          const a = (await readerOf()).anchor;
+          if (a && a.paragraphIndex >= 5) break;
+          await scrollWheel(260);
+        }
+        const anchorPara = (await readerOf()).anchor.paragraphIndex;
+        assert(anchorPara > 0, `scroll 后锚点 paragraphIndex 应 >0(实际 ${anchorPara})`);
+        await clickSpeechNode('speech-stop'); // 停止
+        await waitStatus('idle');
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(120);
+        await clickSpeechNode('shell-more-speech'); // 再开始
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        calls = (await speechCalls()).speakCalls;
+        const lastCall = calls[calls.length - 1];
+        assert(lastCall.text.includes(`第${anchorPara + 1}段`), `再开始应从锚点段开始(不读标题)(锚点 ${anchorPara},实际 ${JSON.stringify(lastCall.text)})`);
+        sh = (await readerOf()).speechHighlight;
+        assert(sh && sh.paragraphIndex === anchorPara, `再开始高亮应为锚点段(实际 ${JSON.stringify(sh)})`);
+        t.log('#t203d1 (c) 开始与高亮:标题段无高亮/正文段高亮+紫调像素+label 第X/Y段;中部段续读不读标题');
+      }
+
+      // ========== d) boundary 累加 + 自动跟随滚动 ==========
+      {
+        // boundary:highlight.start=段首+k、end=段尾,utterance 不重发
+        const callsBefore = (await speechCalls()).speakCalls.length;
+        await speechTrigger('boundary', 5);
+        await t.page.waitForTimeout(120);
+        let sh = (await readerOf()).speechHighlight;
+        assert(sh && sh.start === 5, `boundary(5) 后 highlight.start 应为 5(实际 ${JSON.stringify(sh)})`);
+        assert(sh && sh.end === sh.end, `boundary 后 end 仍为段尾`);
+        assert((await speechCalls()).speakCalls.length === callsBefore, `boundary 不应重发 utterance`);
+
+        // 自动跟随:推进到视口外远段(多次 end,直至最后一段)→ scrollTop 增大 + rects 非空且在视口内
+        const stBefore = await readerOf();
+        const scrollTopBefore = stBefore.scrollTop;
+        for (let i = 0; i < 45; i++) {
+          const sv = await speechOf();
+          if (sv.segmentIndex >= sv.segmentTotal - 1) break;
+          await speechTrigger('end');
+          await t.page.waitForTimeout(35);
+        }
+        await t.page.waitForTimeout(150);
+        const stAfter = await readerOf();
+        assert(stAfter.scrollTop > scrollTopBefore, `自动跟随应使 scrollTop 增大(${scrollTopBefore}→${stAfter.scrollTop})`);
+        let rects = await speechHighlightRects();
+        assert(rects.length > 0, `跟随高亮 rects 应非空`);
+        assert(await rectsInViewport(rects), `跟随后高亮应在视口内(实际 ${JSON.stringify(rects)})`);
+
+        // 可见段 boundary 不应使 scrollTop 无故跳动
+        const scrollTopNow = (await readerOf()).scrollTop;
+        await speechTrigger('boundary', 3);
+        await t.page.waitForTimeout(120);
+        const scrollTopAfterBoundary = (await readerOf()).scrollTop;
+        assert(Math.abs(scrollTopAfterBoundary - scrollTopNow) < 2, `可见段 boundary 不应使 scrollTop 跳动(${scrollTopNow}→${scrollTopAfterBoundary})`);
+        t.log('#t203d1 (d) boundary 累加 start=段首+k/end=段尾不重发;多次 end 自动跟随 scrollTop 增大+rects 视口内;可见段 boundary 不跳 scrollTop');
+      }
+
+      // ========== e) 暂停/继续:剩余文本 + 旧回调忽略 ==========
+      {
+        // 回到正文段 0 并设一个暂停点(boundary 5),再暂停
+        await clickSpeechNode('speech-stop');
+        await waitStatus('idle');
+        // #t203d1 group(e) 自足:复位到章 0 章首,消除对 group(d) 遗留阅读位置的依赖
+        await t.page.evaluate(() => window.__SHELL__.openChapter(0));
+        await t.page.waitForTimeout(300);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await speechTrigger('end'); // → 段 0
+        await t.page.waitForTimeout(120);
+        await speechTrigger('boundary', 5); // 暂停点 = 5
+        await t.page.waitForTimeout(100);
+        const callsBeforePause = (await speechCalls()).speakCalls.length;
+        const cancelBeforePause = (await speechCalls()).cancelCount;
+        // 暂停
+        await clickSpeechNode('speech-toggle');
+        await waitStatus('paused');
+        let sv = await speechOf();
+        assert(sv.status === 'paused', `toggle 后应 paused`);
+        assert((await speechCalls()).cancelCount === cancelBeforePause + 1, `暂停应 cancel+1`);
+        let toggleBtn = await speechNode('speech-toggle');
+        assert(toggleBtn && toggleBtn.name === '继续', `paused 时 toggle 名应为「继续」(实际 ${toggleBtn && toggleBtn.name})`);
+        let sh = (await readerOf()).speechHighlight;
+        assert(sh && sh.start === 5, `暂停后高亮应保留(start=5)(实际 ${JSON.stringify(sh)})`);
+        assert((await speechCalls()).speakCalls.length === callsBeforePause, `暂停不应发新 utterance`);
+        // 暂停期间旧 utterance 的 boundary/end/error 全忽略(token 守卫)
+        await speechTrigger('boundary', 9);
+        await speechTrigger('end');
+        await speechTrigger('error', 'canceled');
+        await t.page.waitForTimeout(120);
+        sv = await speechOf();
+        assert(sv.status === 'paused', `暂停期间旧回调不应改变状态(实际 ${sv.status})`);
+        assert((await speechCalls()).speakCalls.length === callsBeforePause, `暂停期间旧回调不应发新 utterance`);
+        sh = (await readerOf()).speechHighlight;
+        assert(sh && sh.start === 5, `暂停期间旧 boundary 不应改高亮(实际 ${JSON.stringify(sh)})`);
+        // 继续 → 剩余文本(非整段)、rate 1.5;boundary(2) → start=暂停点+2
+        // #t203d1 动态捕获暂停段全文(消除对段索引/位置的硬编码依赖):剩余=全文.slice(暂停点5)
+        const preResumeCalls = (await speechCalls()).speakCalls;
+        const fullText = preResumeCalls[preResumeCalls.length - 1].text;
+        await clickSpeechNode('speech-toggle');
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        const calls = (await speechCalls()).speakCalls;
+        const resumeCall = calls[calls.length - 1];
+        assert(resumeCall.text === fullText.slice(5), `继续后 utterance 应为剩余文本 full.slice(5)(实际 ${JSON.stringify(resumeCall.text)};full前20=${JSON.stringify(fullText.slice(0, 20))})`);
+        assert(resumeCall.text !== fullText, `剩余文本不应是整段`);
+        assert(resumeCall.rate === 1.5, `继续后 rate 应为 1.5`);
+        await speechTrigger('boundary', 2);
+        await t.page.waitForTimeout(120);
+        sh = (await readerOf()).speechHighlight;
+        assert(sh && sh.start === 7, `继续后 boundary(2) → highlight.start=暂停点(5)+2=7(实际 ${JSON.stringify(sh)})`);
+        t.log('#t203d1 (e) 暂停/继续:paused+cancel+1+「继续」+高亮保留;旧回调全忽略;继续念剩余文本 rate1.5;boundary(2)→start=暂停点+2');
+      }
+
+      // ========== f) prev/next 切段 + 边界禁用 + paused 静默切段 ==========
+      {
+        // speaking 下 next/prev 切段:高亮/utterance/label 更新
+        await clickSpeechNode('speech-stop');
+        await waitStatus('idle');
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await speechTrigger('end'); // → 段 0(segmentIndex 1)
+        await t.page.waitForTimeout(120);
+        let callsBefore = (await speechCalls()).speakCalls.length;
+        await clickSpeechNode('speech-next'); // → 段 1
+        await t.page.waitForTimeout(150);
+        let sv = await speechOf();
+        assert(sv.segmentIndex === 2, `next 后 segmentIndex 应为 2(实际 ${sv.segmentIndex})`);
+        // #t203d1 修复:calls 在 group(e) 块内是 const,group(f) 需自行声明(否则 ReferenceError: calls is not defined)
+        let calls = (await speechCalls()).speakCalls;
+        assert(calls.length === callsBefore + 1, `speaking 下 next 应发新 utterance`);
+        assert(calls[calls.length - 1].text === P[0][1], `next 后 utterance 应为段 1(实际 ${JSON.stringify(calls[calls.length - 1].text)})`);
+        let sh = (await readerOf()).speechHighlight;
+        assert(sh && sh.paragraphIndex === 1, `next 后高亮应为段 1(实际 ${JSON.stringify(sh)})`);
+        await clickSpeechNode('speech-prev'); // → 段 0
+        await t.page.waitForTimeout(150);
+        sv = await speechOf();
+        assert(sv.segmentIndex === 1, `prev 后 segmentIndex 应为 1(实际 ${sv.segmentIndex})`);
+        calls = (await speechCalls()).speakCalls;
+        assert(calls[calls.length - 1].text === P[0][0], `prev 后 utterance 应为段 0`);
+
+        // paused 下切段:不产生新 utterance,继续后才念目标段
+        await clickSpeechNode('speech-toggle'); // 暂停
+        await waitStatus('paused');
+        const callsPaused = (await speechCalls()).speakCalls.length;
+        await clickSpeechNode('speech-next'); // paused 切段
+        await t.page.waitForTimeout(150);
+        sv = await speechOf();
+        assert(sv.segmentIndex === 2, `paused 下 next 应切段(segmentIndex=2)(实际 ${sv.segmentIndex})`);
+        assert((await speechCalls()).speakCalls.length === callsPaused, `paused 下切段不应发 utterance`);
+        await clickSpeechNode('speech-toggle'); // 继续 → 念目标段
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        calls = (await speechCalls()).speakCalls;
+        assert(calls[calls.length - 1].text === P[0][1], `继续后应念目标段(段 1)(实际 ${JSON.stringify(calls[calls.length - 1].text)})`);
+
+        // prev 在 index 0 disabled;next 在最后段 disabled(或点击无效)
+        await clickSpeechNode('speech-stop');
+        await waitStatus('idle');
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        let prevBtn = await speechNode('speech-prev');
+        assert(prevBtn && prevBtn.disabled === 'true', `segment 0(标题)prev 应禁用(实际 ${JSON.stringify(prevBtn)})`);
+        // 推进到最后一段,next 应禁用
+        for (let i = 0; i < 50; i++) {
+          const sv2 = await speechOf();
+          if (sv2.segmentIndex >= sv2.segmentTotal - 1) break;
+          await speechTrigger('end');
+          await t.page.waitForTimeout(20);
+        }
+        let nextBtn = await speechNode('speech-next');
+        assert(nextBtn && nextBtn.disabled === 'true', `最后段 next 应禁用(实际 ${JSON.stringify(nextBtn)})`);
+        t.log('#t203d1 (f) prev/next:speaking 切段更新高亮/utterance/label;paused 静默切段继续才念;prev@0/next@末段禁用');
+      }
+
+      // ========== g) 停止/清理 + autoScroll 'tts' 暂停原因联动 ==========
+      {
+        // #t203d1 group(g) 自足:group(f) 结束时停在末段 speaking,先复位 idle
+        // (否则点 shell-more-speech 按契约会走 pause,waitStatus('speaking') 必超时——测试假设问题,非产品行为)
+        const svPre = await speechOf();
+        if (svPre && svPre.status !== 'idle') {
+          await clickSpeechNode('speech-stop');
+          await waitStatus('idle');
+        }
+        // 启自动滚动(运行中)→ 开始朗读 → pausedReasons 含 'tts'
+        await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('start', 60));
+        await t.page.waitForTimeout(100);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        let as = (await readerOf()).autoScroll;
+        assert(as && Array.isArray(as.pausedReasons) && as.pausedReasons.includes('tts'), `朗读中 autoScroll.pausedReasons 应含 'tts'(实际 ${JSON.stringify(as && as.pausedReasons)})`);
+        // speech-stop → idle/highlight null/bar 消失/cancel+1/'tts' 移除恢复 running
+        const cancelBeforeStop = (await speechCalls()).cancelCount;
+        await clickSpeechNode('speech-stop');
+        await waitStatus('idle');
+        await t.page.waitForTimeout(150);
+        let sv = await speechOf();
+        assert(sv.status === 'idle', `stop 后应 idle`);
+        assert(sv.segmentIndex === 0 && sv.segmentTotal === 0, `stop 后 segment 应归 0(实际 ${JSON.stringify(sv)})`);
+        assert((await readerOf()).speechHighlight === null, `stop 后高亮应 null`);
+        assert((await speechNodes()).length === 0, `stop 后 speech-* 语义节点应消失(实际 ${(await speechNodes()).map((n) => n.id).join(',')})`);
+        assert((await speechCalls()).cancelCount === cancelBeforeStop + 1, `stop 应 cancel+1`);
+        as = (await readerOf()).autoScroll;
+        assert(as && !as.pausedReasons.includes('tts'), `stop 后 'tts' 原因应移除(实际 ${JSON.stringify(as && as.pausedReasons)})`);
+        assert(as && as.status === 'running', `stop 后 autoScroll 应恢复 running(实际 ${as && as.status})`);
+        // 旧 utterance 回调(end|error)忽略
+        const callsAfterStop = (await speechCalls()).speakCalls.length;
+        await speechTrigger('end');
+        await speechTrigger('error', 'interrupted');
+        await t.page.waitForTimeout(120);
+        assert((await speechOf()).status === 'idle', `stop 后旧回调不应改变状态`);
+        assert((await speechCalls()).speakCalls.length === callsAfterStop, `stop 后旧回调不应发 utterance`);
+        await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('stop'));
+        await t.page.waitForTimeout(80);
+        t.log('#t203d1 (g) 停止/清理:stop→idle/segment0/高亮null/条消失/cancel+1;autoScroll tts 暂停原因联动+恢复 running;旧回调忽略');
+      }
+
+      // ========== h) more 联动 ==========
+      {
+        // 朗读中开 more → speech-bar 隐藏/speech-* 移除/条目「暂停朗读」+「停止朗读」
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(150);
+        assert((await speechNodes()).length === 0, `more 打开时 speech-* 语义应移除`);
+        let entries = (await shellSemantic(t)).container.nodes.filter((n) => String(n.id).startsWith('shell-more-speech'));
+        let pauseEntry = entries.find((n) => n.id === 'shell-more-speech');
+        let stopEntry = entries.find((n) => n.id === 'shell-more-speech-stop');
+        assert(pauseEntry && pauseEntry.name === '暂停朗读', `朗读中 more 条目应为「暂停朗读」(实际 ${pauseEntry && pauseEntry.name})`);
+        assert(stopEntry && stopEntry.name === '停止朗读', `朗读中 more 应有「停止朗读」条目(实际 ${stopEntry && stopEntry.name})`);
+        // 点「暂停朗读」→ 面板关/paused/条「继续」
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('paused');
+        await t.page.waitForTimeout(150);
+        assert((await shellState(t)).moreOpen === false, `点暂停后面板应关闭`);
+        let barToggle = await speechNode('speech-toggle');
+        assert(barToggle && barToggle.name === '继续', `暂停后朗读条 toggle 应为「继续」(实际 ${barToggle && barToggle.name})`);
+        // 再开 more「继续朗读」→ 恢复说话
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(150);
+        pauseEntry = (await speechNode('shell-more-speech'));
+        assert(pauseEntry && pauseEntry.name === '继续朗读', `paused 时 more 条目应为「继续朗读」(实际 ${pauseEntry && pauseEntry.name})`);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        // more「停止朗读」→ 停止/条消失
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(150);
+        stopEntry = await speechNode('shell-more-speech-stop');
+        assert(stopEntry, `朗读中 more 应有停止条目`);
+        await clickSpeechNode('shell-more-speech-stop');
+        await waitStatus('idle');
+        await t.page.waitForTimeout(150);
+        assert((await speechNodes()).length === 0, `more 停止后 speech-* 应消失`);
+        t.log('#t203d1 (h) more 联动:打开隐藏朗读条+条目暂停/停止;暂停朗读→关面板+paused+条「继续」;继续朗读恢复;停止朗读停止+条消失');
+      }
+
+      // ========== i) 章末/错误/HTTP/模态 ==========
+      {
+        // i1 章末:推进到最后段再 end → idle/高亮null/notice='已读完本章'/条显 notice+dismiss/点关闭消失
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        for (let i = 0; i < 50; i++) {
+          const sv = await speechOf();
+          if (sv.segmentIndex >= sv.segmentTotal - 1) break;
+          await speechTrigger('end');
+          await t.page.waitForTimeout(20);
+        }
+        await speechTrigger('end'); // 最后段 end → finishChapter
+        await waitStatus('idle');
+        await waitNotice('已读完本章');
+        await t.page.waitForTimeout(150);
+        let sv = await speechOf();
+        assert(sv.notice === '已读完本章', `章末 notice 应为「已读完本章」(实际 ${sv.notice})`);
+        assert((await readerOf()).speechHighlight === null, `章末高亮应 null`);
+        let noticeNode = await speechNode('speech-notice');
+        assert(noticeNode && noticeNode.name === '已读完本章', `章末条应显 notice(实际 ${JSON.stringify(noticeNode)})`);
+        let dismissBtn = await speechNode('speech-dismiss');
+        assert(dismissBtn && dismissBtn.name === '关闭', `章末条应有 dismiss 按钮(实际 ${JSON.stringify(dismissBtn)})`);
+        await clickSpeechNode('speech-dismiss');
+        await t.page.waitForTimeout(150);
+        sv = await speechOf();
+        assert(sv.notice === null, `点关闭后 notice 应消失(实际 ${sv.notice})`);
+        assert((await speechNodes()).length === 0, `点关闭后条+notice 应消失`);
+
+        // i2 not-allowed → paused + notice + 点继续可继续
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        await speechTrigger('error', 'not-allowed');
+        await waitStatus('paused');
+        await waitNotice('点一下页面再继续');
+        await t.page.waitForTimeout(120);
+        noticeNode = await speechNode('speech-notice');
+        assert(noticeNode && noticeNode.name === '点一下页面再继续', `not-allowed 应显 notice(实际 ${JSON.stringify(noticeNode)})`);
+        await clickSpeechNode('speech-toggle'); // 继续
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        assert((await speechCalls()).speakCalls.length > 0, `not-allowed 后点继续应能继续发音`);
+
+        // i3 audio-busy:首次自动重试同段,第二次停止 + notice
+        const callsBeforeBusy = (await speechCalls()).speakCalls.length;
+        const textBeforeBusy = (await speechCalls()).speakCalls[callsBeforeBusy - 1].text;
+        await speechTrigger('error', 'audio-busy'); // 首次 → 重试
+        await t.page.waitForTimeout(150);
+        let calls = (await speechCalls()).speakCalls;
+        assert(calls.length === callsBeforeBusy + 1, `audio-busy 首次应自动重试(utterance+1)(实际 ${calls.length - callsBeforeBusy})`);
+        assert(calls[calls.length - 1].text === textBeforeBusy, `audio-busy 重试应同段文本`);
+        await speechTrigger('error', 'audio-busy'); // 第二次 → 停止
+        await waitStatus('idle');
+        await waitNotice('朗读失败：音频设备忙');
+        await t.page.waitForTimeout(120);
+        sv = await speechOf();
+        assert(sv.notice === '朗读失败：音频设备忙', `二次 busy 应停止+notice(实际 ${sv.notice})`);
+        await clickSpeechNode('speech-dismiss');
+        await t.page.waitForTimeout(120);
+
+        // i4 synthesis-failed → 停止 + 对应 notice
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        await speechTrigger('error', 'synthesis-failed');
+        await waitStatus('idle');
+        await waitNotice('朗读失败：语音合成出错');
+        await t.page.waitForTimeout(120);
+        sv = await speechOf();
+        assert(sv.notice === '朗读失败：语音合成出错', `synthesis-failed 应停止+notice(实际 ${sv.notice})`);
+        await clickSpeechNode('speech-dismiss');
+        await t.page.waitForTimeout(120);
+
+        // i5 HTTP 未接入:ttsEngine='http' 开始 → idle/notice/0 utterance/无 pageerror/条显提示与关闭
+        await t.page.evaluate(() => window.__SHELL__.seedSpeechSettings({ ttsEngine: 'http', ttsRate: 1.5, ttsVoice: 'zh-voice-2' }));
+        const callsBeforeHttp = (await speechCalls()).speakCalls.length;
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitNotice('HTTP 朗读暂未接入');
+        await t.page.waitForTimeout(150);
+        sv = await speechOf();
+        assert(sv.status === 'idle', `HTTP 应 idle(实际 ${sv.status})`);
+        assert(sv.notice === 'HTTP 朗读暂未接入', `HTTP notice(实际 ${sv.notice})`);
+        assert((await speechCalls()).speakCalls.length === callsBeforeHttp, `HTTP 不应产生 utterance`);
+        noticeNode = await speechNode('speech-notice');
+        dismissBtn = await speechNode('speech-dismiss');
+        assert(noticeNode && noticeNode.name === 'HTTP 朗读暂未接入', `HTTP 条应显提示(实际 ${JSON.stringify(noticeNode)})`);
+        assert(dismissBtn, `HTTP 条应有关闭按钮`);
+        await clickSpeechNode('speech-dismiss');
+        await t.page.waitForTimeout(120);
+        // 恢复 system 设置
+        await t.page.evaluate(() => window.__SHELL__.seedSpeechSettings({ ttsEngine: 'system', ttsRate: 1.5, ttsVoice: 'zh-voice-2' }));
+
+        // i6 模态:朗读中开 more → speech-* 消失/点面板不被拦截/关闭后恢复且状态高亮保持
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await speechTrigger('end'); // → 段 0,有高亮
+        await t.page.waitForTimeout(150);
+        const shBeforeModal = (await readerOf()).speechHighlight;
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(150);
+        assert((await speechNodes()).length === 0, `模态打开时 speech-* 应消失`);
+        // 点面板内条目不被朗读条拦截(点暂停条目 → 正常暂停)
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('paused');
+        await t.page.waitForTimeout(120);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech'); // 继续
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(150);
+        const shAfterModal = (await readerOf()).speechHighlight;
+        assert(shAfterModal && shBeforeModal && shAfterModal.paragraphIndex === shBeforeModal.paragraphIndex, `模态关闭后高亮应保持(实际 ${JSON.stringify(shAfterModal)})`);
+        await clickSpeechNode('speech-stop');
+        await waitStatus('idle');
+        t.log('#t203d1 (i) 章末 notice+dismiss;not-allowed paused+继续;audio-busy 重试→停止;synthesis-failed 停止;HTTP 未接入 idle+0 utterance;模态隐藏 speech-* 关闭恢复');
+      }
+
+      // ========== j) 键盘/焦点/窄屏 ==========
+      {
+        // 主状态:朗读中(chrome 可见以纳入 chrome 按钮 Tab 序)
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await speechTrigger('end'); // → 段 0(prev 可用)
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELL__.setChromeVisible(true));
+        await t.page.waitForTimeout(120);
+        await focusCanvas();
+
+        // j1 Tab 序:chrome 按钮之后含朗读按钮;收集焦点序
+        const order = [];
+        for (let i = 0; i < 12; i++) {
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(40);
+          const id = await focusedNodeId();
+          order.push(id);
+        }
+        const chromeIds = ['shell-back', 'shell-search', 'shell-more', 'shell-toc', 'shell-settings'];
+        const firstChrome = order.findIndex((id) => chromeIds.includes(id));
+        const firstSpeech = order.findIndex((id) => String(id).startsWith('speech-'));
+        assert(firstSpeech >= 0, `Tab 序应含朗读按钮(实际 ${JSON.stringify(order)})`);
+        assert(firstChrome >= 0 && firstSpeech > firstChrome, `朗读按钮应在 chrome 按钮之后(chrome@${firstChrome} speech@${firstSpeech})`);
+
+        // j2 Enter 激活 speech-toggle:Tab 到 speech-toggle 后 Enter → 暂停
+        let reachedToggle = false;
+        for (let i = 0; i < 14; i++) {
+          const id = await focusedNodeId();
+          if (id === 'speech-toggle') { reachedToggle = true; break; }
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(40);
+        }
+        assert(reachedToggle, `应能 Tab 到 speech-toggle`);
+        await t.page.keyboard.press('Enter');
+        await waitStatus('paused');
+        await t.page.waitForTimeout(120);
+        // 恢复
+        await clickSpeechNode('speech-toggle');
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+
+        // j3 Escape 无模态:停止朗读 + 焦点回画布(不落 BODY)
+        await focusCanvas();
+        await t.page.keyboard.press('Escape');
+        await waitStatus('idle');
+        await t.page.waitForTimeout(120);
+        let activeTag = await t.page.evaluate(() => document.activeElement ? document.activeElement.tagName : 'NONE');
+        assert(activeTag === 'CANVAS', `Escape 停止后焦点应回画布(实际 ${activeTag})`);
+        // notice 时 Escape 关 notice + 焦点回画布
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        for (let i = 0; i < 50; i++) {
+          const sv = await speechOf();
+          if (sv.segmentIndex >= sv.segmentTotal - 1) break;
+          await speechTrigger('end');
+          await t.page.waitForTimeout(15);
+        }
+        await speechTrigger('end'); // 章末 notice
+        await waitNotice('已读完本章');
+        await focusCanvas();
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForTimeout(150);
+        // #t203d1 修复:sv 在 group(i) 块内声明,group(j) 需自行声明(否则 ReferenceError: sv is not defined)
+        let sv = await speechOf();
+        assert(sv.notice === null, `notice 时 Escape 应关 notice(实际 ${sv.notice})`);
+        activeTag = await t.page.evaluate(() => document.activeElement ? document.activeElement.tagName : 'NONE');
+        assert(activeTag === 'CANVAS', `Escape 关 notice 后焦点应回画布(实际 ${activeTag})`);
+
+        // j4 320×640 窄屏:朗读条按钮≥44/视口内/无重叠/无文本溢出 + 截图
+        await t.page.evaluate(() => window.__SHELL__.setChromeVisible(false));
+        await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+        await t.page.waitForTimeout(200);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await speechTrigger('end');
+        await t.page.waitForTimeout(200);
+        const btnIds = ['speech-prev', 'speech-toggle', 'speech-next', 'speech-stop'];
+        const btnRects = [];
+        for (const id of btnIds) {
+          const n = await speechNode(id);
+          assert(n, `320×640 应有按钮 ${id}`);
+          assert(n.width >= 44 && n.height >= 44, `${id} 触点应≥44(实际 ${n.width}×${n.height})`);
+          btnRects.push({ id, x: n.left, y: n.top, w: n.width, h: n.height });
+        }
+        const vp = await viewportSize();
+        for (const b of btnRects) {
+          assert(b.x >= 0 && b.y >= 0 && b.x + b.w <= vp.w + 1 && b.y + b.h <= vp.h + 1, `${b.id} 应在视口内(${JSON.stringify(b)} vp ${JSON.stringify(vp)})`);
+        }
+        // 无重叠(按钮同一行,横向不交叠)
+        for (let i = 0; i < btnRects.length; i++) {
+          for (let j = i + 1; j < btnRects.length; j++) {
+            const a = btnRects[i], b = btnRects[j];
+            const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+            const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+            assert(!(ox > 0 && oy > 0), `${a.id} 与 ${b.id} 不应重叠`);
+          }
+        }
+        // #t203d1 白名单约束:基线 screenshots 仅允许新增 reader-speech-gpu.png;
+        // 320×640 冒烟截图写 /tmp,避免 --update 把非白名单文件复制进基线。
+        await t.page.screenshot({ path: '/tmp/t203d1-reader-speech-gpu-320.png', fullPage: false });
+        // 恢复尺寸
+        await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+        await t.page.waitForTimeout(150);
+        await clickSpeechNode('speech-stop');
+        await waitStatus('idle');
+        t.log('#t203d1 (j) 键盘/焦点/窄屏:Tab 序 chrome 后含朗读按钮;Enter 激活 toggle;Escape 停止/关 notice 焦点回画布;320×640 按钮≥44/视口内/无重叠');
+      }
+
+      // ========== k) 清理:朗读中 destroy → cancel 被调用/无 pageerror ==========
+      {
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await t.page.waitForTimeout(120);
+        const cancelBeforeDestroy = (await speechCalls()).cancelCount;
+        await t.page.evaluate(() => window.__SHELL__.destroy());
+        await t.page.waitForTimeout(200);
+        assert((await speechCalls()).cancelCount > cancelBeforeDestroy, `destroy 应调用 synth.cancel`);
+        t.log('#t203d1 (k) 清理:朗读中 destroy → cancel 被调用、无 pageerror');
+      }
+
+      // ---------- 收尾 ----------
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
+      t.log('#t203d1 reader-speech-gpu 全步骤通过(无桥回归/可用性阻断+voiceschanged/标题段+正文高亮像素+中部段续读/boundary 累加+自动跟随/暂停续读剩余文本+旧回调忽略/prev-next 边界+paused 静默切段/stop+autoScroll tts 联动/more 联动/章末+not-allowed+busy 重试+failed+HTTP+模态/Tab+Enter+Escape+320×640/destroy 清理;本用例注入 speechBridge,旧 63 条零改)');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

@@ -460,6 +460,8 @@ export interface ReaderSceneStateView {
   selection: ReaderSelectionView | null
   /** #t203b 当前搜索高亮视图(深拷贝副本;无高亮为 null)。 */
   searchHighlight: ReaderSearchHighlightView | null
+  /** #t203d1 当前朗读高亮(深拷贝副本;无高亮为 null)。 */
+  speechHighlight: ReaderSpeechHighlight | null
 }
 
 /**
@@ -561,6 +563,24 @@ export interface ReaderSearchHitRectView {
   rects: ReaderSelectionRect[]
 }
 
+/**
+ * #t203d1 朗读高亮范围:章号 + 章内段号 + 段内字符区间 [start,end)(段内偏移,
+ * end 不含;标题段不产生高亮)。setSpeechHighlight 校验/复制后存副本;statePublic 给副本。
+ */
+export interface ReaderSpeechHighlight {
+  chapterIndex: number
+  paragraphIndex: number
+  start: number
+  end: number
+}
+
+/** #t203d1 朗读源:章号 + 章标题 + 当前显示段落文本数组(与 cs.paragraphs 同顺序同文本,空行保留)。 */
+export interface ReaderSpeechSource {
+  chapterIndex: number
+  title: string
+  paragraphs: string[]
+}
+
 /** 自动滚动状态视图(statePublic().autoScroll);pausedReasons 为复制数组。 */
 export interface ReaderAutoScrollStateView {
   status: AutoScrollStatus
@@ -646,6 +666,9 @@ const NOTE_HIGHLIGHT_ALPHA = 0.32
 /** #t203b 搜索关键词高亮:绿色半透明,绘于正文之前(与暖色笔记高亮/蓝色选区/纸色均可区分)。 */
 const SEARCH_HIGHLIGHT: RGBA = [74, 222, 128, 255]
 const SEARCH_HIGHLIGHT_ALPHA = 0.4
+/** #t203d1 朗读段落高亮:紫色半透明,绘于正文之前(与选区蓝/笔记黄/搜索绿/纸色均可区分)。 */
+const SPEECH_HIGHLIGHT: RGBA = [167, 139, 250, 255]
+const SPEECH_HIGHLIGHT_ALPHA = 0.38
 /** #t202c 下划线:实线,基线下方 2px、厚 2px(线宽≥1.5px、不压字;颜色随主题文字色)。 */
 const UNDERLINE_THICKNESS_PX = 2
 const UNDERLINE_BASELINE_GAP_PX = 2
@@ -800,6 +823,9 @@ export class ReaderScene implements RenderScene {
   /** #t203b 搜索高亮:目标章 + 关键词 + 该章全部命中区间;null = 无高亮。jumpToSearchHit
    * 成功后设置;clearSearchHighlight/手动切章(openChapter 成功路径)/unmount 清空。 */
   private searchHighlight: ReaderSearchHighlightView | null = null
+  /** #t203d1 朗读高亮:目标章 + 段 + 段内区间;null = 无高亮。setSpeechHighlight 校验后存副本;
+   * openChapter 切到异章/unmount 清空;几何在 speechHighlightRects 里按当前布局现算。 */
+  private speechHighlight: ReaderSpeechHighlight | null = null
   /** #t202c 批注(note 高亮/underline):净化后的副本,setAnnotations 整体替换;几何在
    * annotationRects 里按当前布局现算,重排/主题/resize/滚动自然重锚,不留旧坐标。 */
   private annotationsValue: ReaderAnnotationInput[] = []
@@ -874,6 +900,7 @@ export class ReaderScene implements RenderScene {
     this.selection = null
     this.annotationsValue = []
     this.searchHighlight = null
+    this.speechHighlight = null
     this.lastProgressKey = null
     this.chapterEpoch++
     this.openChapterSeq++
@@ -914,6 +941,11 @@ export class ReaderScene implements RenderScene {
     // 视口裁剪,与 searchHighlightRects() 同源;无高亮时零开销)。
     for (const hv of this.searchHighlightRects()) {
       for (const r of hv.rects) env.draw.rect(r.x, r.y, r.w, r.h, SEARCH_HIGHLIGHT, SEARCH_HIGHLIGHT_ALPHA)
+    }
+    // #t203d1 朗读段落高亮:正文之前绘制(紫色半透明,文字压在上仍清晰可读;视口裁剪,
+    // 与 speechHighlightRects() 同源;仅当前显示章;无高亮时零开销)。
+    for (const r of this.speechHighlightRects()) {
+      env.draw.rect(r.x, r.y, r.width, r.height, SPEECH_HIGHLIGHT, SPEECH_HIGHLIGHT_ALPHA)
     }
     for (const idx of this.orderCache) {
       const cs = this.chaptersMap.get(idx)
@@ -1099,6 +1131,134 @@ export class ReaderScene implements RenderScene {
   clearSearchHighlight(): void {
     this.searchHighlight = null
     this.env?.requestFrame()
+  }
+
+  /**
+   * #t203d1 设置朗读高亮:校验(章/段非负整数、start/end 非负整数且 end>start)并存副本,
+   * 随后请求重绘;null = 清除。不重排、不改滚动、不清选区/批注/搜索高亮。
+   */
+  setSpeechHighlight(range: ReaderSpeechHighlight | null): void {
+    if (range === null) {
+      this.speechHighlight = null
+      this.env?.requestFrame()
+      return
+    }
+    const { chapterIndex, paragraphIndex, start, end } = range
+    if (
+      !Number.isInteger(chapterIndex) || chapterIndex < 0 ||
+      !Number.isInteger(paragraphIndex) || paragraphIndex < 0 ||
+      !Number.isInteger(start) || start < 0 ||
+      !Number.isInteger(end) || end <= start
+    ) {
+      return
+    }
+    this.speechHighlight = { chapterIndex, paragraphIndex, start, end }
+    this.env?.requestFrame()
+  }
+
+  /**
+   * #t203d1 朗读高亮几何:视口坐标(已减 scrollTop、与视口求交),与 searchHighlightRects 同口径
+   * (段区间钳到段文本长度、布局段反查、selectionRects 现算);无高亮/未 ready/章不匹配/窗外/
+   * 越界/滚出视口返回 []。禁止子串查找。
+   */
+  speechHighlightRects(): Array<{ x: number; y: number; width: number; height: number }> {
+    const out: Array<{ x: number; y: number; width: number; height: number }> = []
+    const sh = this.speechHighlight
+    if (!this.ready || !this.session || !sh) return out
+    if (!this.orderCache.includes(sh.chapterIndex)) return out
+    const cs = this.chaptersMap.get(sh.chapterIndex)
+    if (!cs?.layout) return out
+    if (sh.paragraphIndex < cs.window.start || sh.paragraphIndex >= cs.window.end) return out
+    const para = cs.paragraphs[sh.paragraphIndex]
+    if (!para) return out
+    const start = Math.max(0, Math.min(sh.start, para.text.length))
+    const end = Math.max(0, Math.min(sh.end, para.text.length))
+    if (end <= start) return out
+    let layoutPara: TextParagraphLayout | null = null
+    for (const p of cs.layout.paragraphs) {
+      if (p.index >= 0 && cs.window.start + p.index === sh.paragraphIndex) {
+        layoutPara = p
+        break
+      }
+    }
+    if (!layoutPara) return out
+    const blockTop = this.blockTops.get(sh.chapterIndex) ?? 0
+    for (const r of selectionRects(cs.layout, layoutPara.start + start, layoutPara.start + end, {
+      x: this.originX(),
+      y: blockTop,
+    })) {
+      const vy = r.y - this.scrollTop
+      const iy0 = Math.max(0, vy)
+      const iy1 = Math.min(this.laidH, vy + r.h)
+      const ix0 = Math.max(0, r.x)
+      const ix1 = Math.min(this.laidW, r.x + r.w)
+      if (iy1 - iy0 > 0 && ix1 - ix0 > 0) {
+        out.push({ x: ix0, y: iy0, width: ix1 - ix0, height: iy1 - iy0 })
+      }
+    }
+    return out
+  }
+
+  /** #t203d1 高亮视图副本(statePublic 口径):深拷贝,外部修改不污染内部状态。 */
+  private speechHighlightView(): ReaderSpeechHighlight | null {
+    const sh = this.speechHighlight
+    if (!sh) return null
+    return { chapterIndex: sh.chapterIndex, paragraphIndex: sh.paragraphIndex, start: sh.start, end: sh.end }
+  }
+
+  /**
+   * #t203d1 让朗读高亮可见:当前高亮无有效几何(空/离屏/在视口外)时滚动使其进入视口;
+   * 已可见则不动滚动;滚动受边界钳制;触发重绘。无高亮时 no-op。
+   */
+  revealSpeechHighlight(): void {
+    const sh = this.speechHighlight
+    if (!sh || !this.ready || !this.session) return
+    if (!this.orderCache.includes(sh.chapterIndex)) return
+    const cs = this.chaptersMap.get(sh.chapterIndex)
+    if (!cs?.layout) return
+    if (sh.paragraphIndex >= cs.window.start && sh.paragraphIndex < cs.window.end) {
+      // 窗口内:先按现有几何判断是否已在视口;在视口内不动。
+      const rects = this.speechHighlightRects()
+      if (rects.length) return
+    }
+    // 目标段在窗口外或滚出视口:先确保窗口覆盖目标段,再滚动对齐。
+    this.scrollToAnchor({ chapterIndex: sh.chapterIndex, paragraphIndex: sh.paragraphIndex, charOffset: 0 })
+    const rects = this.speechHighlightRects()
+    if (!rects.length) {
+      // 窗口已更新仍无几何(理论不到):按几何兜底再钳一次。
+      this.env?.requestFrame()
+      return
+    }
+    // 高亮顶边贴近视口上缘留 64px 呼吸位(与 buildTextQuads 的 viewTop 余量同口径)。
+    const top = Math.min(...rects.map((r) => r.y))
+    const bottom = Math.max(...rects.map((r) => r.y + r.height))
+    if (top < 64) {
+      this.scrollTop = Math.max(0, this.scrollTop + top - 64)
+    } else if (bottom > this.laidH) {
+      this.scrollTop = Math.min(this.maxScrollTop(), this.scrollTop + bottom - this.laidH + 64)
+    }
+    this.afterScrollChanged()
+    this.env?.requestFrame()
+  }
+
+  /**
+   * #t203d1 章节朗读源:已加载章标题 + 当前显示段落文本数组(与 cs.paragraphs 同顺序同文本,
+   * 空行保留);未加载/越界返回 null;参数缺省用当前阅读锚点章(当前会话章)。
+   */
+  chapterSpeechSource(chapterIndex?: number): ReaderSpeechSource | null {
+    if (!this.ready) return null
+    let idx: number
+    if (chapterIndex === undefined || chapterIndex === null) {
+      const anchor = this.currentAnchor()
+      if (!anchor || !Number.isInteger(anchor.chapterIndex)) return null
+      idx = anchor.chapterIndex
+    } else {
+      if (!Number.isInteger(chapterIndex)) return null
+      idx = chapterIndex
+    }
+    const cs = this.chaptersMap.get(idx)
+    if (!cs) return null
+    return { chapterIndex: idx, title: cs.chapter.title, paragraphs: cs.paragraphs.map((p) => p.text) }
   }
 
   /**
@@ -1756,6 +1916,8 @@ export class ReaderScene implements RenderScene {
     this.blockTops.clear()
     // #t203b 手动切章:清除非目标章的旧搜索高亮(jumpToSearchHit 在切换成功后才设置高亮,不受影响)。
     if (this.searchHighlight && this.searchHighlight.chapterIndex !== idx) this.searchHighlight = null
+    // #t203d1 手动切章:清除旧章朗读高亮(不让旧偏移落到新章;朗读条由 shell 停止)。
+    if (this.speechHighlight && this.speechHighlight.chapterIndex !== idx) this.speechHighlight = null
     this.orderCache = []
     this.syncOrder()
     this.initChapter(ch)
@@ -1925,6 +2087,7 @@ export class ReaderScene implements RenderScene {
       loadRows: this.ready ? this.loadRowViews() : [],
       selection: this.selectionView(),
       searchHighlight: this.searchHighlightView(),
+      speechHighlight: this.speechHighlightView(),
     }
   }
 

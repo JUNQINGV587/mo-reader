@@ -14,6 +14,7 @@
 
 import { ReaderScene } from './reader-scene'
 import type { ReaderSceneOptions, ReaderSceneStateView, ReaderSelectionView } from './reader-scene'
+import { SpeechController } from './reader-speech'
 import type { ReaderAnnotationInput, ReaderAnnotationKind } from './reader-scene'
 import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
 import { SemanticRegistry } from './ui-semantic'
@@ -191,6 +192,30 @@ const SEL_BTN_GAP = 8
 const SEL_VIEW_PAD = 8
 /** 动作条文字字号(与 FONT_ENTRY 同口径)。 */
 const FONT_SEL = 15
+
+// ---------- #t203d1 朗读条布局常量(逻辑 CSS px) ----------
+
+/** 朗读条左右内边距。 */
+const SPEECH_BAR_PAD_X = 8
+/** 朗读条上下内边距。 */
+const SPEECH_BAR_PAD_Y = 8
+/** 朗读按钮高(44px 最小触点基准)。 */
+const SPEECH_BTN_H = 44
+/** 朗读按钮最小宽(关闭按钮基准)。 */
+const SPEECH_BTN_MIN_W = 44
+/** 朗读按钮之间间距。 */
+const SPEECH_BTN_GAP = 8
+/** 朗读条与视口边缘最小间距(夹紧用)。 */
+const SPEECH_VIEW_PAD = 8
+/** chrome 隐藏时朗读条距视口底部的边距。 */
+const SPEECH_VIEW_MARGIN = 16
+/** 朗读条最大宽(宽视口保持舒适阅读宽度)。 */
+const SPEECH_BAR_MAX_W = 420
+/** 朗读条字号:label/notice/按钮/more 提示行。 */
+const FONT_SPEECH_LABEL = 14
+const FONT_SPEECH_NOTICE = 12
+const FONT_SPEECH_BTN = 13
+const FONT_SPEECH_HINT = 12
 
 // ---------- #t202d 笔记编辑器布局常量(逻辑 CSS px) ----------
 
@@ -479,6 +504,12 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
    * 与全部旧行为逐字不变;nativeHost 缺失时查词按钮 disabled。
    */
   dictBridge?: ReaderDictBridge
+  /**
+   * #t203d1 朗读桥:注入后壳层创建 SpeechController,出现底部朗读条与
+   * speech-* 语义节点;more 面板 speech/speech-stop 条目由壳层内控制器处理。
+   * 未注入时朗读条/焦点顺序/动作/渲染逐字不变(旧行为)。
+   */
+  speechBridge?: ReaderSpeechBridge
 }
 
 /** #t202d 笔记桥:call RPC(listNotes/saveNote)+ 书籍上下文 + 原生 textarea 宿主。 */
@@ -539,6 +570,8 @@ export interface ReaderShellStateView {
   search: ReaderSearchView | null
   /** #t203c 词典视图(实时);未注入 dictBridge = null。 */
   dict: ReaderDictView | null
+  /** #t203d1 朗读实时视图(未注入 speechBridge = null)。 */
+  speech: ReaderSpeechView | null
   reader: ReaderSceneStateView
 }
 
@@ -588,6 +621,78 @@ export interface ReaderSelectionBarView {
   notice: string | null
   /** 复制在飞。 */
   copying: boolean
+}
+
+// ---------- #t203d1 系统语音朗读契约(桥/视图/最小合成器面) ----------
+
+/** 音色条目(系统 getVoices() 返回项的最小面)。 */
+export interface ReaderSpeechVoiceLike {
+  voiceURI: string
+  name: string
+  lang: string
+}
+
+/** 合成 utterance 的最小面(生产用 SpeechSynthesisUtterance,测试可注入替身)。 */
+export interface ReaderSpeechUtteranceLike {
+  text: string
+  lang: string
+  rate: number
+  voice?: ReaderSpeechVoiceLike | null
+  onstart: (() => void) | null
+  onboundary: ((ev: { charIndex: number }) => void) | null
+  onend: (() => void) | null
+  onerror: ((ev: { error?: string }) => void) | null
+}
+
+/** 合成器最小面(生产用 speechSynthesis,测试注入替身)。 */
+export interface ReaderSpeechSynthLike {
+  getVoices(): ReaderSpeechVoiceLike[]
+  speak(utterance: ReaderSpeechUtteranceLike): void
+  cancel(): void
+  addEventListener?(type: 'voiceschanged', listener: () => void): void
+  removeEventListener?(type: 'voiceschanged', listener: () => void): void
+}
+
+/**
+ * 朗读桥:注入后壳层创建 SpeechController,出现底部朗读条与 speech-* 语义;
+ * more 面板 speech/speech-stop 条目由壳层内控制器处理。未注入时朗读条/焦点
+ * 顺序/动作/渲染逐字不变(旧行为)。call 走宿主通用 RPC(取语音设置等);
+ * synth/createUtterance 缺省取全局 speechSynthesis/SpeechSynthesisUtterance,
+ * 测试可注入替身。
+ */
+export interface ReaderSpeechBridge {
+  call: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
+  bookId?: string
+  synth?: ReaderSpeechSynthLike | null
+  createUtterance?: (text: string) => ReaderSpeechUtteranceLike
+}
+
+/** 朗读实时视图(statePublic().speech / more 面板条目推导共用);无桥 = null。 */
+export interface ReaderSpeechView {
+  status: 'idle' | 'speaking' | 'paused'
+  /** 当前段在计划中的序号(0 基)。 */
+  segmentIndex: number
+  /** 计划总段数。 */
+  segmentTotal: number
+  /** 当前段所属章(无朗读 = null)。 */
+  chapterIndex: number | null
+  /** 条上状态/提示文字(未允许提示、错误提示);null = 无。 */
+  notice: string | null
+  /** 入口被禁用(不支持/无中文音色)。 */
+  blocked: boolean
+  /** 禁用原因(未允许提示文案);可用 = null。 */
+  blockedMessage: string | null
+}
+
+/** 朗读条布局(纯函数产物:绘制/命中/语义同源)。 */
+interface SpeechBarLayout {
+  rect: SemanticRect
+  label: string | null
+  labelRect: SemanticRect | null
+  notice: string | null
+  noticeRect: SemanticRect | null
+  noticeLines: Array<{ text: string; rect: SemanticRect }>
+  buttons: Array<{ id: string; name: string; disabled: boolean; rect: SemanticRect }>
 }
 
 /** 一次按压的跟踪(同一控件按下→释放才触发)。 */
@@ -650,6 +755,20 @@ export class ReaderShell implements RenderScene {
   private layoutSelectionBar: SemanticRect | null = null
   private layoutSelectionButtons = new Map<string, SemanticRect>()
   private layoutSelectionNotice: SemanticRect | null = null
+
+  // ---------- #t203d1 系统语音朗读状态 ----------
+
+  /** #t203d1 朗读桥(注入才有;未注入时控制器/朗读条/speech-* 语义一律不创建)。 */
+  private readonly speechBridge: ReaderSpeechBridge | null
+  /** 朗读控制器(有桥才创建;状态机/计划/游标/utterance 生命周期)。 */
+  private speech: SpeechController | null = null
+  /** 本帧朗读条布局:条/按钮/label/notice 语义边界,与绘制/命中/语义共用;隐藏 = null。 */
+  private layoutSpeechBar: SemanticRect | null = null
+  private layoutSpeechButtons = new Map<string, SemanticRect>()
+  private layoutSpeechLabel: SemanticRect | null = null
+  private layoutSpeechNotice: SemanticRect | null = null
+  /** more 面板朗读提示行(blocked 且面板打开;绘制/语义同源)。 */
+  private layoutSpeechHint: { text: string; rect: SemanticRect } | null = null
 
   // ---------- #t202d 笔记状态 ----------
 
@@ -944,6 +1063,22 @@ export class ReaderShell implements RenderScene {
     this.searchBridge = options.searchBridge ?? null
     // #t203c 词典桥:注入即持有(打开面板才拉规则/查询;无桥时查词按钮不出现,旧行为逐字不变)。
     this.dictBridge = options.dictBridge ?? null
+    // #t203d1 朗读桥:注入即创建控制器(状态机/计划/游标/utterance 生命周期);
+    // 无桥时 speech 恒 null,朗读条/speech-* 语义/焦点顺序逐字不变。
+    this.speechBridge = options.speechBridge ?? null
+    if (this.speechBridge) {
+      this.speech = new SpeechController(this.speechBridge, {
+        scene: {
+          chapterSpeechSource: (chapterIndex) => this.reader.chapterSpeechSource(chapterIndex),
+          setSpeechHighlight: (range) => this.reader.setSpeechHighlight(range),
+          revealSpeechHighlight: () => this.reader.revealSpeechHighlight(),
+          setAutoScrollPause: (reason, paused) => this.reader.setAutoScrollPause(reason, paused),
+          currentAnchor: () => this.reader.currentAnchor(),
+        },
+        onSpeechChanged: () => this.requestFrame(),
+        clearSpeechFocus: () => this.clearSpeechFocus(),
+      })
+    }
   }
 
   // ---------- 生命周期 ----------
@@ -965,6 +1100,14 @@ export class ReaderShell implements RenderScene {
 
   unmount(): void {
     this.settingsPanel?.dispose()
+    // #t203d1 朗读清理:控制器销毁(cancel utterance、移除 voiceschanged 监听、token 作废);
+    // 布局复位(reader.unmount 另清场景高亮与 'tts' 自动滚动暂停)。
+    this.speech?.destroy()
+    this.layoutSpeechBar = null
+    this.layoutSpeechButtons.clear()
+    this.layoutSpeechLabel = null
+    this.layoutSpeechNotice = null
+    this.layoutSpeechHint = null
     this.reader.unmount()
     for (const node of this.registry.all()) this.registry.remove(node.id)
     this.focusId = null
@@ -1084,6 +1227,8 @@ export class ReaderShell implements RenderScene {
       search: this.searchView(),
       // #t203c 词典实时视图(未注入桥 = null)。
       dict: this.dictView(),
+      // #t203d1 朗读实时视图(未注入桥 = null)。
+      speech: this.speech ? this.speech.view() : null,
       reader: rs,
     }
   }
@@ -1341,6 +1486,15 @@ export class ReaderShell implements RenderScene {
         return
       }
     }
+    // #t203d1 朗读条命中(优先级动作条之后、chrome 之前):按钮 → press 跟踪;
+    // 条背景 → 吞掉事件(不翻页、不触发九宫格、不清选区、不透传内容)。
+    if (this.speechBarVisible()) {
+      const spHit = this.hitSpeechBar(x, y)
+      if (spHit) {
+        this.press = spHit === 'speech-bar' ? null : { id: spHit, x0: x, y0: y, moved: false }
+        return
+      }
+    }
     if (!this.chromeVisibleNow()) {
       this.press = null
       this.reader.onInput(ev)
@@ -1378,6 +1532,8 @@ export class ReaderShell implements RenderScene {
       if (this.moreOpen) return
       // #t202b pointerup 落在动作条(背景或按钮)上:吞掉,不走 tap 清选区。
       if (this.selectionBarVisible() && this.hitSelectionBar(ev.x, ev.y)) return
+      // #t203d1 pointerup 落在朗读条(背景或按钮)上:吞掉,不走 tap 清选区/翻页。
+      if (this.speechBarVisible() && this.hitSpeechBar(ev.x, ev.y)) return
       if (this.chromeVisibleNow() && this.hitChromeBackdrop(ev.x, ev.y)) return
       this.reader.onInput(ev)
       return
@@ -1407,6 +1563,24 @@ export class ReaderShell implements RenderScene {
       if (this.moreOpen) {
         this.closeMore()
         return
+      }
+      // #t203d1 无模态时 Escape:朗读 active → 停止;否则 notice 条可见 → 清 notice 隐藏条;
+      // 均 return(不把 Escape 转发给 reader);无朗读时照旧转发(旧行为)。
+      if (this.speech) {
+        const sv = this.speech.view()
+        if (sv.status !== 'idle') {
+          this.speech.stop()
+          // #t203d1 停止后焦点归位画布(activeElement 不落 body,画布键盘路径不断)。
+          this.focusCanvas()
+          this.requestFrame()
+          return
+        }
+        if (sv.notice !== null) {
+          this.speech.dismissNotice()
+          this.focusCanvas()
+          this.requestFrame()
+          return
+        }
       }
       this.reader.onInput(ev)
       return
@@ -1480,6 +1654,27 @@ export class ReaderShell implements RenderScene {
         // #t202b 取消:清选区并复位动作条状态与焦点。
         this.activateSelectionClose()
         return
+      // #t203d1 朗读条按钮(可见且未禁用才会被命中/聚焦;控制器自带边界守卫)。
+      case 'speech-prev':
+        this.speech?.prevSegment()
+        this.requestFrame()
+        return
+      case 'speech-toggle':
+        this.speech?.toggle()
+        this.requestFrame()
+        return
+      case 'speech-next':
+        this.speech?.nextSegment()
+        this.requestFrame()
+        return
+      case 'speech-stop':
+        this.speech?.stop()
+        this.requestFrame()
+        return
+      case 'speech-dismiss':
+        this.speech?.dismissNotice()
+        this.requestFrame()
+        return
       default:
         break
     }
@@ -1506,6 +1701,23 @@ export class ReaderShell implements RenderScene {
         this.openNotesPanel()
         return
       }
+      // #t203d1 朗读桥注入时:speech/speech-stop 由壳层内控制器处理(先关面板再执行);
+      // 无桥保持旧行为(onMoreAction 照发)。
+      if (this.speech && action === 'speech') {
+        this.closeMore()
+        const sv = this.speech.view()
+        if (sv.status === 'idle') this.speech.start()
+        else if (sv.status === 'speaking') this.speech.pause()
+        else this.speech.resume()
+        this.requestFrame()
+        return
+      }
+      if (this.speech && action === 'speech-stop') {
+        this.closeMore()
+        this.speech.stop()
+        this.requestFrame()
+        return
+      }
       this.options.onMoreAction?.(entry.action)
       this.closeMore()
     }
@@ -1519,7 +1731,11 @@ export class ReaderShell implements RenderScene {
   // ---------- 命中测试(与绘制共用同一布局) ----------
 
   private hitAt(id: string, x: number, y: number): string | null {
-    const rect = this.layoutButtons.get(id) ?? this.layoutEntries.get(id) ?? this.layoutSelectionButtons.get(id)
+    const rect =
+      this.layoutButtons.get(id) ??
+      this.layoutEntries.get(id) ??
+      this.layoutSelectionButtons.get(id) ??
+      this.layoutSpeechButtons.get(id)
     if (rect && x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) return id
     return null
   }
@@ -1597,6 +1813,10 @@ export class ReaderShell implements RenderScene {
           ? ['shell-back', 'shell-search', 'shell-more', 'shell-toc', 'shell-settings']
           : ['shell-back', 'shell-toc', 'shell-search', 'shell-settings', 'shell-night', 'shell-fullscreen', 'shell-more']),
       )
+    }
+    // #t203d1 朗读条按钮:可见且未禁用才进循环(chrome 之后、动作条之前;顺序 prev/toggle/next/stop/dismiss)。
+    if (this.speechBarVisible()) {
+      for (const b of this.speechBarButtons()) if (!b.disabled) list.push(b.id)
     }
     // #t202b 动作条按钮:可见且未禁用才进循环。
     if (this.selectionBarVisible()) {
@@ -1679,6 +1899,12 @@ export class ReaderShell implements RenderScene {
     this.layoutSelectionBar = null
     this.layoutSelectionButtons.clear()
     this.layoutSelectionNotice = null
+    // #t203d1 朗读条布局复位(drawSpeechBar 重建;隐藏 = null)。
+    this.layoutSpeechBar = null
+    this.layoutSpeechButtons.clear()
+    this.layoutSpeechLabel = null
+    this.layoutSpeechNotice = null
+    this.layoutSpeechHint = null
     this.layoutEditor = null
     this.layoutBookmarks = null
     this.layoutNotes = null
@@ -1698,6 +1924,8 @@ export class ReaderShell implements RenderScene {
     if (this.settingsPanel && this.settingsPanel.isOpen) {
       this.settingsPanel.draw(env, this.tokens, this.text)
     }
+    // #t203d1 朗读条:画在正文/选区高亮之上、模态面板之下;与选区动作条重叠时动作条优先。
+    this.drawSpeechBar(env)
     // #t202b 选区动作条:画在正文/选区高亮之上;设置/more 面板打开时隐藏。
     this.drawSelectionBar(env)
     // #t202d 笔记编辑器:模态,画在正文/动作条之上(编辑器打开时动作条隐藏,不重叠)。
@@ -1721,6 +1949,8 @@ export class ReaderShell implements RenderScene {
     this.syncSelectionFocus()
     // #t203c-fix 焦点自愈:词典面板聚焦控件消失/禁用时清 focusId,不残留悬空焦点(与动作条同口径)。
     this.syncDictFocus()
+    // #t203d1 焦点自愈:朗读条隐藏/按钮消失或禁用时清 focusId,不残留悬空 speech-* 焦点。
+    this.syncSpeechFocus()
     this.syncSemantics(mode)
   }
 
@@ -1871,7 +2101,11 @@ export class ReaderShell implements RenderScene {
     const W = env.width
     const H = env.height
     const entries = this.moreEntries()
-    const panelH = entries.length * PANEL_ROW_H + PANEL_PAD * 2
+    // #t203d1 blocked 且 more 面板打开:条目下方追加提示行(语义 shell-more-speech-hint,
+    // name=完整 blockedMessage);无桥/未 blocked 时 hint=null,panelH 与旧值逐字一致。
+    const speechHint = this.speechHintRow()
+    const hintH = speechHint ? speechHint.lines.length * (FONT_SPEECH_HINT + 4) + 8 : 0
+    const panelH = entries.length * PANEL_ROW_H + PANEL_PAD * 2 + hintH
     const px = Math.round((W - PANEL_W) / 2)
     const py = H - BAR_H - 8 - panelH
     const rect: SemanticRect = { x: px, y: py, width: PANEL_W, height: panelH }
@@ -1887,6 +2121,23 @@ export class ReaderShell implements RenderScene {
       const yTop = rowRect.y + (PANEL_ROW_H - FONT_ENTRY) / 2
       text.drawText(env, entry.label, rowRect.x + 12, yTop, FONT_ENTRY, color, { align: 'left', maxWidth: PANEL_W - 40 })
     })
+    // #t203d1 more 面板朗读提示行(条目下方绘制;语义/绘制同源;无 font 时只置语义 rect)。
+    if (speechHint) {
+      const hx = px + PANEL_PAD + 12
+      const hy = py + PANEL_PAD + entries.length * PANEL_ROW_H + 4
+      if (text) {
+        for (let i = 0; i < speechHint.lines.length; i++) {
+          text.drawText(env, speechHint.lines[i], hx, hy + i * (FONT_SPEECH_HINT + 4), FONT_SPEECH_HINT, css(tokens.ink3), {
+            align: 'left',
+            maxWidth: PANEL_W - 40,
+          })
+        }
+      }
+      this.layoutSpeechHint = {
+        text: speechHint.text,
+        rect: { x: hx, y: hy, width: PANEL_W - 40, height: speechHint.lines.length * (FONT_SPEECH_HINT + 4) },
+      }
+    }
   }
 
   // ---------- #t202b 选区动作条 ----------
@@ -2133,6 +2384,228 @@ export class ReaderShell implements RenderScene {
         maxWidth: b.rect.width - 8,
       })
     }
+  }
+
+  // ---------- #t203d1 系统语音朗读条 ----------
+
+  /** 朗读条可见性:无桥=false;设置/more/书签/笔记/编辑器/词典/搜索面板打开=false;active 或有 notice 才出现。 */
+  private speechBarVisible(): boolean {
+    if (!this.speech) return false
+    if (this.settingsPanel && this.settingsPanel.isOpen) return false
+    if (this.moreOpen) return false
+    if (this.bookmarksPanelOpen) return false
+    if (this.notesPanelOpen) return false
+    if (this.noteEditorSnapshot !== null) return false
+    if (this.dictPanelOpen) return false
+    if (this.searchPanelOpen) return false
+    const sv = this.speech.view()
+    return sv.status !== 'idle' || sv.notice !== null
+  }
+
+  /** 朗读条按钮:id/名称/禁用(prev 首段禁用、next 末段禁用;idle 仅有 notice 时一个关闭按钮)。 */
+  private speechBarButtons(): Array<{ id: string; name: string; disabled: boolean }> {
+    if (!this.speech) return []
+    const sv = this.speech.view()
+    if (sv.status === 'idle') {
+      return sv.notice !== null ? [{ id: 'speech-dismiss', name: '关闭', disabled: false }] : []
+    }
+    return [
+      { id: 'speech-prev', name: '上一段', disabled: sv.segmentIndex <= 0 },
+      { id: 'speech-toggle', name: sv.status === 'speaking' ? '暂停' : '继续', disabled: false },
+      { id: 'speech-next', name: '下一段', disabled: sv.segmentIndex >= sv.segmentTotal - 1 },
+      { id: 'speech-stop', name: '停止', disabled: false },
+    ]
+  }
+
+  /**
+   * 朗读条布局几何(纯函数:绘制/命中/语义同源)。
+   * 位置:视口底部水平居中;chrome 显示时底栏上方 8px,隐藏时距底 16px;夹紧视口(8px 边距)。
+   * idle=状态行(+notice)或 dismiss 按钮;active=状态行(+notice)+按钮行(44px 触点)。
+   */
+  private computeSpeechBarLayout(): SpeechBarLayout | null {
+    if (!this.speech) return null
+    // #t203d1 可见性闸门与 speechBarVisible 同源:任一模态/more 面板打开、或 idle 无 notice 时
+    // 不产布局 → 不绘制、不登记 speech-* 语义(命中/焦点/Tab 循环本就走 speechBarVisible,四处一致)。
+    if (!this.speechBarVisible()) return null
+    const sv = this.speech.view()
+    const active = sv.status !== 'idle'
+    const notice = sv.notice
+    const W = this.envWidth()
+    const H = this.envHeight()
+    if (W <= 0 || H <= 0) return null
+    const barW = Math.min(W - SPEECH_VIEW_PAD * 2, SPEECH_BAR_MAX_W)
+    if (barW <= SPEECH_BAR_PAD_X * 2 + 1) return null
+    const innerW = barW - SPEECH_BAR_PAD_X * 2
+    const label = active ? `朗读 · 第 ${sv.segmentIndex + 1}/${sv.segmentTotal} 段` : null
+    const noticeMaxW = active ? innerW : innerW - SPEECH_BTN_MIN_W - SPEECH_BTN_GAP
+    const noticeLines = notice !== null ? this.wrapNoticeText(notice, noticeMaxW, FONT_SPEECH_NOTICE) : []
+    const lineH = FONT_SPEECH_NOTICE + 4
+    const labelH = FONT_SPEECH_LABEL + 6
+    let row1H = labelH + (noticeLines.length > 0 ? 4 + noticeLines.length * lineH : 0)
+    if (!active) row1H = Math.max(row1H, SPEECH_BTN_H)
+    const barH = SPEECH_BAR_PAD_Y * 2 + row1H + (active ? SPEECH_BTN_GAP + SPEECH_BTN_H : 0)
+    let y = this.chromeVisibleNow() ? H - BAR_H - 8 - barH : H - SPEECH_VIEW_MARGIN - barH
+    y = Math.max(SPEECH_VIEW_PAD, y)
+    let x = Math.round((W - barW) / 2)
+    x = Math.min(Math.max(x, SPEECH_VIEW_PAD), Math.max(SPEECH_VIEW_PAD, W - barW - SPEECH_VIEW_PAD))
+    const rect: SemanticRect = { x, y, width: barW, height: barH }
+    const buttons: SpeechBarLayout['buttons'] = []
+    if (active) {
+      const bw = Math.max(SPEECH_BTN_MIN_W, Math.floor((innerW - SPEECH_BTN_GAP * 3) / 4))
+      const rowTotal = bw * 4 + SPEECH_BTN_GAP * 3
+      let bx = x + SPEECH_BAR_PAD_X + Math.floor((innerW - rowTotal) / 2)
+      const btnY = y + SPEECH_BAR_PAD_Y + row1H + SPEECH_BTN_GAP
+      for (const b of this.speechBarButtons()) {
+        buttons.push({ id: b.id, name: b.name, disabled: b.disabled, rect: { x: bx, y: btnY, width: bw, height: SPEECH_BTN_H } })
+        bx += bw + SPEECH_BTN_GAP
+      }
+    } else if (notice !== null) {
+      const dismissW = SPEECH_BTN_MIN_W
+      buttons.push({
+        id: 'speech-dismiss',
+        name: '关闭',
+        disabled: false,
+        rect: { x: x + SPEECH_BAR_PAD_X + innerW - dismissW, y: y + Math.round((barH - dismissW) / 2), width: dismissW, height: dismissW },
+      })
+    }
+    const labelRect = label !== null ? { x: x + SPEECH_BAR_PAD_X, y: y + SPEECH_BAR_PAD_Y + 2, width: innerW, height: labelH } : null
+    // #t203d1 notice 包围盒:有 label 时置 label 下方;idle 仅 notice(无 label)时置条内顶部,
+    // 与 noticeLines 行 rect 同基准 → layoutSpeechNotice 非空 → speech-notice 语义节点不缺失。
+    const noticeRect =
+      noticeLines.length === 0
+        ? null
+        : labelRect
+          ? { x: labelRect.x, y: labelRect.y + labelH + 4, width: innerW, height: noticeLines.length * lineH }
+          : { x: x + SPEECH_BAR_PAD_X, y: y + SPEECH_BAR_PAD_Y, width: innerW, height: noticeLines.length * lineH }
+    return {
+      rect,
+      label,
+      labelRect,
+      notice,
+      noticeRect,
+      noticeLines: noticeLines.map((t, i) => ({
+        text: t,
+        rect: noticeRect
+          ? { x: noticeRect.x, y: noticeRect.y + i * lineH, width: innerW, height: lineH }
+          : { x: x + SPEECH_BAR_PAD_X, y: y + SPEECH_BAR_PAD_Y, width: innerW, height: lineH },
+      })),
+      buttons,
+    }
+  }
+
+  /** 绘制朗读条(正文/选区高亮之上、模态面板之下;与选区动作条重叠时动作条后画=优先)。 */
+  private drawSpeechBar(env: SceneEnv): void {
+    this.layoutSpeechBar = null
+    this.layoutSpeechButtons.clear()
+    this.layoutSpeechLabel = null
+    this.layoutSpeechNotice = null
+    const layout = this.computeSpeechBarLayout()
+    if (!layout) return
+    this.layoutSpeechBar = layout.rect
+    for (const b of layout.buttons) this.layoutSpeechButtons.set(b.id, b.rect)
+    this.layoutSpeechLabel = layout.labelRect
+    this.layoutSpeechNotice = layout.noticeRect
+    const tokens = this.tokens
+    const d = env.draw
+    const { rect } = layout
+    // 底:外描边 + 内深色底(与 more 面板/动作条同口径;dark 主题自动反转)。
+    d.roundRect(rect.x, rect.y, rect.width, rect.height, 10, rgba(tokens.line))
+    d.roundRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2, 9, rgba(tokens.paper2))
+    const text = this.text
+    if (!text) return
+    // 状态 label(左上)。
+    if (layout.label && layout.labelRect) {
+      text.drawText(env, layout.label, layout.labelRect.x, layout.labelRect.y, FONT_SPEECH_LABEL, css(tokens.ink), {
+        align: 'left',
+        maxWidth: layout.labelRect.width,
+      })
+    }
+    // notice 行(label 下方;ink2 弱化)。
+    for (const ln of layout.noticeLines) {
+      const yTop = ln.rect.y + (FONT_SPEECH_NOTICE + 4 - FONT_SPEECH_NOTICE) / 2
+      text.drawText(env, ln.text, ln.rect.x, yTop, FONT_SPEECH_NOTICE, css(tokens.ink2), {
+        align: 'left',
+        maxWidth: ln.rect.width,
+      })
+    }
+    // 按钮(文字居中;disabled 弱化色;focused 外环)。
+    for (const b of layout.buttons) {
+      if (this.focusId === b.id && !b.disabled) {
+        d.roundRect(b.rect.x - 2, b.rect.y - 2, b.rect.width + 4, b.rect.height + 4, 10, rgba(tokens.accentSoft))
+      }
+      d.roundRect(b.rect.x, b.rect.y, b.rect.width, b.rect.height, 8, rgba(tokens.line))
+      d.roundRect(b.rect.x + 1, b.rect.y + 1, b.rect.width - 2, b.rect.height - 2, 7, rgba(tokens.paper))
+      const color = b.disabled ? css(tokens.ink3) : css(tokens.ink)
+      text.drawText(env, b.name, b.rect.x + b.rect.width / 2, b.rect.y + (b.rect.height - FONT_SPEECH_BTN) / 2, FONT_SPEECH_BTN, color, {
+        align: 'center',
+        maxWidth: b.rect.width - 8,
+      })
+    }
+  }
+
+  /** 朗读条命中:按钮→按钮 id;条背景→'speech-bar'(吞掉事件);条外→null。 */
+  private hitSpeechBar(x: number, y: number): string | null {
+    const rect = this.layoutSpeechBar
+    if (!rect || !this.rectHit(rect, x, y)) return null
+    for (const [id, bRect] of this.layoutSpeechButtons) {
+      if (this.rectHit(bRect, x, y)) return id
+    }
+    return 'speech-bar'
+  }
+
+  /**
+   * notice/hint 文字换行(与词典面板同口径):单行放得下=全文;宽度过窄=全文(交给
+   * drawText maxWidth 截断);否则逐字符换行,超出 maxLines 时末行省略号(语义 name 仍为全文)。
+   */
+  private wrapNoticeText(text: string, maxWidth: number, fontSize: number, maxLines = 3): string[] {
+    if (!text) return []
+    const t = this.text
+    const measure = (s: string): number => (t ? t.measure(s, fontSize) : s.length * fontSize)
+    if (maxWidth <= 0) return [text]
+    if (measure(text) <= maxWidth) return [text]
+    const ellW = measure('…')
+    if (maxWidth <= ellW + 8) return [text]
+    const lines: string[] = []
+    let cur = ''
+    for (const ch of text) {
+      if (measure(cur + ch) > maxWidth - ellW) {
+        if (cur.length > 0) {
+          lines.push(cur)
+          cur = ''
+        }
+        if (lines.length >= maxLines - 1) {
+          lines.push('…')
+          return lines
+        }
+      }
+      cur += ch
+    }
+    if (cur.length > 0) lines.push(cur)
+    return lines
+  }
+
+  /** more 面板朗读提示行(仅 blocked 且面板打开;语义 shell-more-speech-hint 同源)。 */
+  private speechHintRow(): { text: string; lines: string[] } | null {
+    if (!this.speech) return null
+    const sv = this.speech.view()
+    if (!sv.blocked || sv.blockedMessage === null) return null
+    return { text: sv.blockedMessage, lines: this.wrapNoticeText(sv.blockedMessage, PANEL_W - 40, FONT_SPEECH_HINT) }
+  }
+
+  /** 焦点自愈:朗读条隐藏/按钮消失或禁用时清 focusId,不残留悬空 speech-* 焦点。 */
+  private syncSpeechFocus(): void {
+    if (!this.focusId || !this.focusId.startsWith('speech-')) return
+    if (!this.speechBarVisible()) {
+      this.focusId = null
+      return
+    }
+    const b = this.speechBarButtons().find((x) => x.id === this.focusId)
+    if (!b || b.disabled) this.focusId = null
+  }
+
+  /** 清除朗读焦点(控制器 stop/destroy 时调用;不触发新帧)。 */
+  private clearSpeechFocus(): void {
+    if (this.focusId && this.focusId.startsWith('speech-')) this.focusId = null
   }
 
   // ---------- #t202d 笔记(桥接 / listNotes / 划线 / 笔记编辑器) ----------
@@ -6256,6 +6729,13 @@ export class ReaderShell implements RenderScene {
     if (this.moreStateUser.chapterIndex === undefined) merged.chapterIndex = readerChapter
     // #t202e 书签桥注入时 bookmarked 用实时 current(无桥时宿主 moreState 语义不变)。
     if (this.bookmarksBridge) merged.bookmarked = this.currentBookmark() !== null
+    // #t203d1 朗读桥注入时 speechStatus/speechBlocked 用控制器实时值(覆盖 moreStateUser;
+    // 无桥时旧逻辑逐字不变)。
+    if (this.speech) {
+      const sv = this.speech.view()
+      merged.speechStatus = sv.status
+      merged.speechBlocked = sv.blocked
+    }
     return merged
   }
 
@@ -6285,11 +6765,16 @@ export class ReaderShell implements RenderScene {
     // #t203c 词典面板节点清理:面板关闭即整体移除 dict-*(同口径;另最终分支 batch
     // 亦带 removePrefix('dict-') 兜底 dictPanelOpen 但不可用的防御路径)。
     if (!this.dictPanelOpen) this.registry.removePrefix('dict-')
+    // #t203d1 朗读条节点清理:条隐藏即整体移除 speech-*(各分支 batch 不必重复;
+    // speech-* 节点只在默认/!visible 分支重建,条隐藏=无 speech-* 节点)。
+    if (!this.speechBarVisible()) this.registry.removePrefix('speech-')
     const visible = this.chromeVisibleNow()
     const entries = this.moreEntries()
     const title = visible ? this.currentTitle() : ''
     const percentLabel = `全书 ${formatBookPercent(this.bookPercentRaw)}`
     const focus = this.focusId ?? ''
+    // #t203d1 朗读实时视图(参与签名;无桥 = null)。
+    const speechView = this.speech ? this.speech.view() : null
     // 签名含环境宽高与本帧全部布局几何:同模式 resize 后布局变了,
     // 语义节点必须随最新 rect 重建(否则语义 rect 永久停留旧布局,与绘制/命中脱节)。
     const rectSig = (r: SemanticRect | null | undefined): number[] | null =>
@@ -6630,6 +7115,22 @@ export class ReaderShell implements RenderScene {
       JSON.stringify(
         (this.selectionBarView()?.buttons ?? []).map((b) => [b.id, b.name, b.focused, b.disabled, b.busy]),
       ),
+      // #t203d1 朗读条签名:可见性/几何/notice/按钮状态/实时视图变化都触发重建。
+      rectSig(this.layoutSpeechBar),
+      mapSig(this.layoutSpeechButtons),
+      rectSig(this.layoutSpeechLabel),
+      rectSig(this.layoutSpeechNotice),
+      rectSig(this.layoutSpeechHint?.rect ?? null),
+      speechView
+        ? JSON.stringify([
+            speechView.status,
+            speechView.segmentIndex,
+            speechView.segmentTotal,
+            speechView.notice,
+            speechView.blocked,
+            speechView.blockedMessage,
+          ])
+        : null,
     ])
     if (sig === this.semSig) return
     this.semSig = sig
@@ -6660,6 +7161,40 @@ export class ReaderShell implements RenderScene {
         })
       }
     }
+    // #t203d1 朗读条节点:独立于 chrome 可见性(chrome 隐藏而条 active 时语义仍存在)。
+    const speechNodes: SemanticNode[] = []
+    if (this.layoutSpeechBar && speechView) {
+      if (speechView.status !== 'idle' && this.layoutSpeechLabel) {
+        speechNodes.push({
+          id: 'speech-label',
+          role: 'status',
+          name: `朗读 · 第 ${speechView.segmentIndex + 1}/${speechView.segmentTotal} 段`,
+          bounds: this.layoutSpeechLabel,
+        })
+      }
+      for (const b of this.speechBarButtons()) {
+        const bounds = this.layoutSpeechButtons.get(b.id)
+        if (!bounds) continue
+        speechNodes.push({
+          id: b.id,
+          role: 'button',
+          name: b.name,
+          bounds,
+          states: {
+            focused: this.focusId === b.id && !b.disabled,
+            ...(b.disabled ? { disabled: true } : {}),
+          },
+        })
+      }
+      if (speechView.notice !== null && this.layoutSpeechNotice) {
+        speechNodes.push({
+          id: 'speech-notice',
+          role: 'alert',
+          name: speechView.notice,
+          bounds: this.layoutSpeechNotice,
+        })
+      }
+    }
     if (!visible) {
       this.registry.batch(() => {
         this.registry.removePrefix('shell-')
@@ -6675,7 +7210,9 @@ export class ReaderShell implements RenderScene {
         this.registry.removePrefix('note-')
         // #t203c 词典节点兜底清理(防御路径:dictPanelOpen 但不可用时不残留)。
         this.registry.removePrefix('dict-')
-        for (const node of selNodes) this.registry.upsert(node)
+        // #t203d1 朗读条节点仍按自身可见性重建(chrome 隐藏不残留)。
+        this.registry.removePrefix('speech-')
+        for (const node of [...speechNodes, ...selNodes]) this.registry.upsert(node)
       })
       return
     }
@@ -6733,6 +7270,15 @@ export class ReaderShell implements RenderScene {
           },
         })
       })
+      // #t203d1 more 面板朗读提示行(仅 blocked 且面板打开;role=status,name=完整 blockedMessage)。
+      if (this.layoutSpeechHint) {
+        nodes.push({
+          id: 'shell-more-speech-hint',
+          role: 'status',
+          name: this.layoutSpeechHint.text,
+          bounds: this.layoutSpeechHint.rect,
+        })
+      }
     }
 
     this.registry.batch(() => {
@@ -6750,7 +7296,9 @@ export class ReaderShell implements RenderScene {
       this.registry.removePrefix('note-')
       // #t203c 词典节点兜底清理(防御路径:dictPanelOpen 但不可用时不残留)。
       this.registry.removePrefix('dict-')
-      for (const node of [...selNodes, ...nodes]) this.registry.upsert(node)
+      // #t203d1 朗读条节点全量重建(条隐藏即移除,不残留 focused/disabled)。
+      this.registry.removePrefix('speech-')
+      for (const node of [...speechNodes, ...selNodes, ...nodes]) this.registry.upsert(node)
     })
   }
 }
