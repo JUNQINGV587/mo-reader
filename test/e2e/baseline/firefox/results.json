@@ -2119,6 +2119,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "gpu-text-reader-smoke-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 389,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 368,
+        "frameCount": 21,
+        "avgFrameMs": 17.46,
+        "p50FrameMs": 17.079999999999984,
+        "p95FrameMs": 33.22000000000003,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:58:59.747Z"

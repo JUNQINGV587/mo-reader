@@ -2119,6 +2119,35 @@
         "maxLongTaskMs": 166,
         "longTaskTotalMs": 410
       }
+    },
+    {
+      "name": "gpu-text-reader-smoke-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 5716,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 5681,
+        "frameCount": 299,
+        "avgFrameMs": 19.01,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.800000000000182,
+        "longTaskCount": 8,
+        "maxLongTaskMs": 164,
+        "longTaskTotalMs": 716
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

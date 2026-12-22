@@ -16465,6 +16465,254 @@ const CASES = [
       t.log('#204a reader-settings-chinese-gpu 全步骤通过(默认 off/false/语义结构 44px dialog 内/简繁循环+键盘 Enter/存储 patch/拼音开关+pinyinVisible/像素变化/setPinyinMap 真实重排:contentHeight 变化+阅读区矩形像素差Δ≥2000(合成器截图度量,headless readPixels 滞后不可靠)+完整 anchor 三元组/关闭重开显式持久 off/恢复页面默认/本书作用域禁用跳过焦点/切回全局/零 console error);旧 67 条零改');
     },
   },
+  {
+    name: 'gpu-text-reader-smoke-gpu',
+    async run(t) {
+      // #t204b2 (#194/#204b) 生产文字阅读挂载控制器 + 冒烟页/E2E。
+      // server.mjs 是固定路由表(本卡白名单外,不得修改),故本用例自带临时静态服务,
+      // 只服务冒烟页与 bundle;旧 68 条用例、旧 helper、旧基线条目全部零改。
+      const { createServer } = await import('node:http');
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-text-reader-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-text-reader-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-text-reader-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-text-reader-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-text-reader-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      const onConsole = (msg) => { if (msg.type() === 'error') consoleErrs.push(msg.text().slice(0, 200)); };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const gpuState = () => t.page.evaluate(() => window.__GPU_READER__.state());
+      const gpuCalls = () => t.page.evaluate(() => window.__GPU_READER__.calls());
+      const gpuEvents = () => t.page.evaluate(() => window.__GPU_READER__.events());
+      const gpuWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      /** 语义节点等待(与 shellWaitNode 同口径,__GPU_READER__ 版)。 */
+      const gpuWaitNode = (id, present = true) =>
+        gpuWait(
+          ({ id, present }) => {
+            const sd = window.__GPU_READER__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            return present === nodes.some((n) => n.id === id);
+          },
+          { id, present },
+        );
+      const gpuNodeCenter = (id) =>
+        t.page.evaluate((id) => {
+          const sd = window.__GPU_READER__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === id) : null;
+          if (!n) throw new Error(`gpuNodeCenter: 语义节点 ${id} 不存在`);
+          const canvas = document.querySelector('canvas');
+          const box = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0 };
+          return { x: box.left + n.left + n.width / 2, y: box.top + n.top + n.height / 2 };
+        }, id);
+      const gpuClickNode = async (id) => {
+        const pt = await gpuNodeCenter(id);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(150);
+      };
+      /** 确保壳层可见(隐藏时点按画布中心;与现有用例同口径)。 */
+      const ensureChrome = async () => {
+        if ((await gpuState()).chromeVisible !== true) {
+          await t.page.mouse.click(640, 400);
+          await gpuWait(() => window.__GPU_READER__.state().chromeVisible === true, null, 5000);
+        }
+      };
+      const saveCount = () =>
+        t.page.evaluate(() => window.__GPU_READER__.calls().filter((c) => c.method === 'saveProgress').length);
+      try {
+        await t.page.goto(smokeUrl, { waitUntil: 'domcontentloaded' });
+        await gpuWait(() => window.__GPU_READER__ && window.__GPU_READER__.ready === true, null, 10000);
+        await t.page.evaluate(() => window.__GPU_READER__.open());
+        const st0 = await gpuState();
+        if (!st0.webgl2) {
+          // firefox no-webgl2 guard(现有 GPU 用例同口径):open() 不挂起、错误页如实断言、不产图。
+          assert(st0.rendererStatus === 'no-webgl2', `无 WebGL2 时 rendererStatus 应为 no-webgl2(实际 ${st0.rendererStatus})`);
+          assert(st0.status === 'no-webgl2', `无 WebGL2 时 status 应为 no-webgl2(实际 ${st0.status})`);
+          assert(st0.error === null, `无 WebGL2 时 open() 应正常 resolve(error=${st0.error})`);
+          await assertReaderSmokeErrorPage(t, 'webgl2-unavailable');
+          const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+          assert(canvases === 0, `无 WebGL2 不应有 canvas(实际 ${canvases})`);
+          assert(st0.rootExists === true, '无 WebGL2 时挂载 root 应存在(错误页在 root 内)');
+          assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+          assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+          t.log('#t204b2 引擎无 WebGL2(环境事实):open() 正常 resolve、rendererStatus no-webgl2、错误页如实断言、无 canvas 残留;不产图');
+          return;
+        }
+        // ---- 1) 挂载与适配 ----
+        assert(st0.webgl2 === true, 'chromium/webkit 应有 WebGL2');
+        assert(st0.rootExists === true, '挂载 root 应存在');
+        const canvases1 = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases1 === 1, `首帧后 canvas 应恰为 1(实际 ${canvases1})`);
+        let callsNow = await gpuCalls();
+        const gets = callsNow.filter((c) => c.method === 'getContent');
+        assert(gets.length >= 1, '应调用 getContent');
+        const p0 = gets[0].params;
+        assert(p0.sourceUrl === 'https://smoke.example.test', `getContent sourceUrl 应逐字(实际 ${p0.sourceUrl})`);
+        assert(p0.chapterUrl === 'https://smoke.example.test/c1', `getContent chapterUrl 应逐字(实际 ${p0.chapterUrl})`);
+        assert(p0.bookId === 'gpu-smoke-book', `getContent bookId 应逐字(实际 ${p0.bookId})`);
+        assert(p0.chapterIndex === 1, `getContent chapterIndex 应逐字(实际 ${p0.chapterIndex})`);
+        assert(p0.chapterTitle === '第一章 云计算', `getContent chapterTitle 应逐字(实际 ${p0.chapterTitle})`);
+        assert(gets.every((c) => c.params.chapterIndex !== 0 && c.params.chapterIndex !== 4), '卷分隔/无 url 章不应请求内容');
+        const convs = callsNow.filter((c) => c.method === 'convertChinese');
+        assert(convs.length >= 1, '应调用 convertChinese');
+        assert(convs[0].params.mode === 'traditional', `简繁模式应为 traditional(实际 ${convs[0].params.mode})`);
+        assert(
+          typeof convs[0].params.text === 'string' && convs[0].params.text.includes('科学') && !convs[0].params.text.includes('技术'),
+          `转换输入应为替换后文本(实际 ${String(convs[0].params.text).slice(0, 60)})`,
+        );
+        const loaded = await t.page.evaluate(() => window.__GPU_READER__.loadedChapter(1));
+        assert(loaded !== null, 'loadedChapter(1) 应返回章节');
+        assert(loaded.title === '第一章 云端计算', `标题应被替换规则处理(实际 ${loaded.title})`);
+        assert(loaded.text.includes('雲端計算'), '正文应含简繁转换后文本「雲端計算」');
+        assert(loaded.text.includes('科學'), '正文应含简繁转换后文本「科學」');
+        assert(!loaded.text.includes('技术'), '正文不应含未替换的「技术」');
+        const geo = (await gpuState()).reader;
+        assert(
+          geo && Array.isArray(geo.chapterGeometry) && geo.chapterGeometry.length >= 1 && geo.chapterGeometry[0].title === '第一章 云端计算',
+          `场景章题应为替换后标题(实际 ${JSON.stringify(geo && geo.chapterGeometry && geo.chapterGeometry[0])})`,
+        );
+        const pinyins = callsNow.filter((c) => c.method === 'getPinyinMap');
+        assert(pinyins.length >= 1, '应调用 getPinyinMap');
+        assert(Array.isArray(pinyins[0].params.chars) && pinyins[0].params.chars.length > 0, 'getPinyinMap 应请求缺字');
+        const pmap = (await gpuState()).pinyinMap;
+        assert(pmap && pmap['雲'] === 'yún' && pmap['科'] === 'kē', `拼音映射应可经 state 断言(实际 ${JSON.stringify(pmap && { 雲: pmap['雲'], 科: pmap['科'] })})`);
+        t.log('#t204b2 挂载/适配:getContent 逐字参数 + 卷/无url章跳过 + 标题/正文替换 + convertChinese + 转换后文本可见 + getPinyinMap 缺字/映射 + canvas=1 OK');
+        // ---- 2) 六桥:构造日志 + 设置/搜索真实交互 ----
+        assert(callsNow.some((c) => c.method === 'listNotes'), '构造后 notes 桥应调用 listNotes');
+        assert(callsNow.some((c) => c.method === 'listBookmarks'), '构造后 bookmarks 桥应调用 listBookmarks');
+        await ensureChrome();
+        await gpuWaitNode('shell-settings');
+        await gpuClickNode('shell-settings');
+        await gpuWaitNode('settings-dialog');
+        await gpuWait(() => window.__GPU_READER__.calls().some((c) => c.method === 'getSettings'), null, 10000);
+        await gpuWait(() => { const s = window.__GPU_READER__.state().settings; return !!s && s.open === true && s.loading === false; }, null, 10000);
+        await gpuClickNode('settings-close');
+        await gpuWaitNode('settings-dialog', false);
+        await gpuWaitNode('shell-search');
+        await gpuClickNode('shell-search');
+        await gpuWait(() => window.__GPU_READER__.state().search.panelOpen === true, null, 5000);
+        await gpuWaitNode('search-dialog');
+        const focused = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="reader-search-input"]');
+          if (!el) return false;
+          el.focus();
+          return document.activeElement === el;
+        });
+        assert(focused, '原生搜索输入框应存在且可聚焦([data-native-field="reader-search-input"])');
+        await t.page.keyboard.press('Control+a');
+        await t.page.keyboard.press('Backspace');
+        await t.page.keyboard.type('云计算');
+        await t.page.waitForTimeout(80);
+        assert((await gpuState()).search.query === '云计算', '搜索 query 应同步键入文本');
+        await gpuClickNode('search-button');
+        await gpuWait(() => window.__GPU_READER__.calls().some((c) => c.method === 'searchInBook'), null, 10000);
+        await gpuWait(() => { const s = window.__GPU_READER__.state().search; return !!s && s.busy === false && s.results.length >= 1; }, null, 10000);
+        const sv = (await gpuState()).search;
+        assert(sv.results[0].chapterTitle === '第一章 云计算', `搜索结果章题应为原始标题(实际 ${sv.results[0].chapterTitle})`);
+        callsNow = await gpuCalls();
+        const searchCalls = callsNow.filter((c) => c.method === 'searchInBook');
+        assert(searchCalls[0].params.bookId === 'gpu-smoke-book', `searchInBook bookId 应正确(实际 ${searchCalls[0].params.bookId})`);
+        assert(searchCalls[0].params.key === '云计算', `searchInBook key 应正确(实际 ${searchCalls[0].params.key})`);
+        await gpuClickNode('search-close');
+        await gpuWaitNode('search-dialog', false);
+        t.log('#t204b2 六桥:listNotes/listBookmarks 构造日志 + settingsBridge getSettings 真实开面板 + searchBridge 原生输入/searchInBook/结果 OK');
+        // ---- 3) 截图(chrome 可见 + 正文可读;more 面板与滚动之前) ----
+        await t.shot('gpu-text-reader-smoke-gpu');
+        // ---- 4) more 面板:朗读入口 + 无桥条目走 onMoreAction ----
+        await ensureChrome();
+        await gpuWaitNode('shell-more');
+        await gpuClickNode('shell-more');
+        await gpuWait(() => window.__GPU_READER__.state().moreOpen === true, null, 5000);
+        const stMore = await gpuState();
+        assert(
+          Array.isArray(stMore.moreEntries) && stMore.moreEntries.some((e) => e.action === 'speech'),
+          `more 面板应含朗读入口(实际 ${JSON.stringify(stMore.moreEntries && stMore.moreEntries.map((e) => e.action))})`,
+        );
+        await gpuWaitNode('shell-more-review');
+        await gpuClickNode('shell-more-review');
+        await gpuWait(() => window.__GPU_READER__.events().some((e) => e.type === 'more-action' && e.action === 'review'), null, 5000);
+        // 关 more 面板:面板打开时点击面板外即关闭(shell-more 按钮自身的点击会被背景
+        // 关闭吞掉后再由 pointerup 重开,不能用作关闭);moreOpen 时 wheel 会被吞掉。
+        await t.page.mouse.click(200, 400);
+        await gpuWait(() => window.__GPU_READER__.state().moreOpen === false, null, 5000);
+        t.log('#t204b2 more 面板:朗读入口可见 + review 无桥条目走 onMoreAction 透传 OK');
+        // ---- 5) 阅读进度:600ms 防抖 + 只保留最后 + flush 立即落盘 ----
+        const saveCount0 = await saveCount();
+        await t.page.mouse.move(640, 400);
+        for (let i = 0; i < 4; i++) { await t.page.mouse.wheel(0, 200); await t.page.waitForTimeout(60); }
+        await t.page.waitForTimeout(900);
+        const saves = (await gpuCalls()).filter((c) => c.method === 'saveProgress');
+        assert(saves.length > saveCount0, `滚动后进度应落盘(此前 ${saveCount0} 次,实际 ${saves.length} 次)`);
+        const burst = saves.slice(saveCount0);
+        assert(burst.length === 1, `防抖窗口内快速变化应只保留最后一次(实际 ${burst.length} 次)`);
+        const bp = burst[0].params;
+        assert(bp.bookId === 'gpu-smoke-book', `saveProgress bookId 应正确(实际 ${bp.bookId})`);
+        assert(bp.chapterIndex === 1, `saveProgress chapterIndex 应正确(实际 ${bp.chapterIndex})`);
+        assert(bp.chapterTitle === '第一章 云计算', `saveProgress chapterTitle 应为原始章题(实际 ${bp.chapterTitle})`);
+        assert(bp.chapterUrl === 'https://smoke.example.test/c1', `saveProgress chapterUrl 应正确(实际 ${bp.chapterUrl})`);
+        assert(
+          bp.anchor && bp.anchor.chapterIndex === 1 && (bp.anchor.paragraphIndex > 0 || bp.anchor.charOffset > 0),
+          `saveProgress anchor 应为滚动后锚点(实际 ${JSON.stringify(bp.anchor)})`,
+        );
+        const progressEvents = (await gpuEvents()).filter((e) => e.type === 'reading-progress');
+        assert(progressEvents.length >= 4, `每次滚动变化都应转发 onReadingProgress(实际 ${progressEvents.length} 条)`);
+        const evBefore = progressEvents.length;
+        const saveBefore = await saveCount();
+        await t.page.mouse.wheel(0, 200);
+        await gpuWait((n) => window.__GPU_READER__.events().filter((e) => e.type === 'reading-progress').length > n, evBefore, 5000);
+        await t.page.waitForTimeout(120);
+        await t.page.evaluate(() => window.__GPU_READER__.flush());
+        await t.page.waitForTimeout(150);
+        const saveAfter = await saveCount();
+        assert(saveAfter === saveBefore + 1, `flush() 应立即落盘待存进度一次(此前 ${saveBefore},实际 ${saveAfter})`);
+        await t.page.waitForTimeout(700);
+        assert((await saveCount()) === saveAfter, 'flush 清掉防抖定时器后不应再有额外保存');
+        t.log('#t204b2 进度:600ms 防抖 + 只保留最后参数 + 参数逐字(bookId/chapterIndex/chapterTitle/chapterUrl/anchor)+ flush 立即落盘 + 落盘后无重复保存 OK');
+        // ---- 6) close:root/canvas/语义容器清除,之后不再有 RPC ----
+        await t.page.evaluate(() => window.__GPU_READER__.close());
+        await t.page.waitForTimeout(300);
+        const stClose = await t.page.evaluate(() => ({
+          canvases: document.querySelectorAll('canvas').length,
+          semantic: window.__GPU_READER__.semanticDom().container !== null,
+          stateRoot: window.__GPU_READER__.state().rootExists,
+        }));
+        assert(stClose.canvases === 0, `close 后 canvas 应清除(实际 ${stClose.canvases})`);
+        assert(stClose.semantic === false, 'close 后语义容器应清除');
+        assert(stClose.stateRoot === false, 'close 后 rootExists 应为 false');
+        const callsAtClose = (await gpuCalls()).length;
+        await t.page.waitForTimeout(800);
+        assert((await gpuCalls()).length === callsAtClose, `close 后不应再有 RPC(close 时 ${callsAtClose},实际 ${(await gpuCalls()).length})`);
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t204b2 gpu-text-reader-smoke-gpu 全步骤通过(挂载校验/getContent 逐字/卷跳过/标题正文替换+简繁转换/拼音缺字映射/首帧 canvas=1/listNotes-listBookmarks-getSettings-searchInBook 四桥真实交互/搜索原生输入/朗读入口+onMoreAction 透传/截图/600ms 防抖只留最后/flush 立即落盘/close 清 root-canvas-语义/无后续 RPC/零 console error);旧 68 条零改');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
