@@ -407,7 +407,10 @@ test('findSearchHitRanges:end 不含(end-start === query 长度)', () => {
   assert.equal('关键词在中间'.slice(r[0].start, r[0].end), '关键词', '切片精确还原命中词')
 })
 
-// ---------- #204a setPinyinMap:拼音表动态更新(未挂载实例,纯状态路径;真实保锚由 E2E 验收) ----------
+// ---------- #204a setPinyinMap:拼音表动态更新(未挂载实例,纯状态路径) ----------
+// 以下状态路径仅覆盖 pinyinVisible / normalizePinyinMap / 更新与清空不崩;
+// 真实 layoutText 布局变化与锚点映射验证见文件末尾「#204a-fix 真实 layoutText」断言,
+// 带渲染的真实保锚由 E2E reader-settings-chinese-gpu 验收。
 const { ReaderScene, normalizePinyinMap } = await import('../dist/test/reader-scene.js')
 
 /** 未挂载 ReaderScene:setPinyinMap 走 setSettings({pinyinMap}),空章集重排为空操作,Node 下安全。 */
@@ -465,4 +468,133 @@ test('#204a setPinyinMap:构造期 pinyinMap 行为不变(options.pinyinMap 直�
   scene.setSettings({ showPinyin: false })
   scene.setSettings({ showPinyin: true })
   assert.equal(scene.statePublic().pinyinVisible, true)
+})
+
+// ---------- #204a-fix 真实 layoutText:拼音表变化 → 真实布局变化 + 锚点映射(非未挂载空章实例) ----------
+// 本节直接调用真实 layoutText(选项与 ReaderScene.baseLayoutOpts() 同口径:
+// width/fontSize/lineHeight/paragraphSpacing/pinyinFontSizeRatio/pinyinMap + 确定性 shaper),
+// 验证部分拼音表确实改变布局高度/拼音簇/行高,且同锚点在重排前后 anchorYOf 位置变化、
+// mapViewportYToAnchor 往返一致——布局若不变(no-op)这些断言必失败。
+const { layoutText } = await import('../dist/core/reader/text-layout.js')
+
+const CJK_WIDE = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/
+const isWide = (ch) => CJK_WIDE.test(ch) || ch.codePointAt(0) >= 0x1f000
+/** 确定性 shaper:与 test/text-layout.test.js 同口径(grapheme 切分 + CJK 全宽/半角 0.5)。 */
+function makeShaper() {
+  const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
+  return {
+    shape: (text) => Array.from(segmenter.segment(text), (s) => s.segment),
+    widthOf: (cluster, fontSize) => {
+      let width = 0
+      for (const ch of cluster) width += isWide(ch) ? fontSize : fontSize * 0.5
+      return width
+    },
+  }
+}
+
+// 夹具:三段正文,首段含 云岚山风;第三段 16 字在 width=320 下折两行,提供真实锚点段。
+const PINYIN_FIXTURE_TEXT = '云岚山风。\n山间的风。\n风起于青萍之末，浪成于微澜之间。'
+const PINYIN_FIXTURE_BASE = {
+  width: 320,
+  fontSize: 22,
+  lineHeight: 34,
+  paragraphSpacing: 14,
+  indent: false,
+  pinyinFontSizeRatio: 0.42,
+  shaper: makeShaper(),
+}
+// 全表(云岚山风)vs 部分表(仅 云/岚,去 山/风——与 E2E 步骤 3 的 newMap 去掉 山/风 同思路)。
+const PINYIN_FIXTURE_MAP_FULL = { 云: 'yún', 岚: 'lán', 山: 'shān', 风: 'fēng' }
+const PINYIN_FIXTURE_MAP_PARTIAL = { 云: 'yún', 岚: 'lán' }
+
+function layoutWithMap(map) {
+  return layoutText(PINYIN_FIXTURE_TEXT, { ...PINYIN_FIXTURE_BASE, pinyinMap: new Map(Object.entries(map)) })
+}
+
+// 拼音带高 = fontSize × pinyinFontSizeRatio × 1.3 = 22 × 0.42 × 1.3 = 12.012(text-layout 实测口径)。
+const PINYIN_BAND = PINYIN_FIXTURE_BASE.fontSize * PINYIN_FIXTURE_BASE.pinyinFontSizeRatio * 1.3
+
+function countPinyinClusters(layout) {
+  return layout.lines.reduce((sum, l) => sum + l.clusters.filter((c) => c.pinyin).length, 0)
+}
+
+/** 镜像 ReaderScene.rebuildAnchorGeoms:layout → 锚点几何(章内局部坐标,firstOffset=首个非空白簇)。 */
+function chaptersFromLayout(layout) {
+  const paragraphs = []
+  for (const p of layout.paragraphs) {
+    if (p.index < 0) continue
+    const lines = []
+    for (let li = p.firstLineIndex; li <= p.lastLineIndex; li++) {
+      const line = layout.lines[li]
+      if (!line || line.blank) continue
+      let firstOffset = 0
+      for (const cl of line.clusters) {
+        if (cl.text.trim() !== '') { firstOffset = cl.offset - p.start; break }
+      }
+      lines.push({ top: line.top, bottom: line.top + line.height, firstOffset })
+    }
+    paragraphs.push({ paragraphIndex: p.index, firstOffset: 0, lastOffset: p.end - p.start, lines })
+  }
+  return [{ index: 0, blockTop: 0, titleBottom: 0, contentBottom: layout.height, paragraphs }]
+}
+
+test('#204a-fix 真实 layoutText:部分拼音表 → 真实布局高度/拼音簇/行高变化(no-op 必失败)', () => {
+  const layoutFull = layoutWithMap(PINYIN_FIXTURE_MAP_FULL)
+  const layoutPartial = layoutWithMap(PINYIN_FIXTURE_MAP_PARTIAL)
+  const layoutHeightWithPinyinFull = layoutFull.height
+  const layoutHeightWithPinyin = layoutPartial.height
+  // ① 数值变化:全表高于部分表(setPinyinMap 若为 no-op 则两者相等,本断言失败)。
+  assert.ok(layoutHeightWithPinyinFull > layoutHeightWithPinyin,
+    `全表高度 ${layoutHeightWithPinyinFull} 应大于部分表高度 ${layoutHeightWithPinyin}`)
+  // ② 变化量恰为两条失去注音带的行(第二段「山间的风。」行、第三段首行):2 × 带高。
+  assert.ok(Math.abs((layoutHeightWithPinyinFull - layoutHeightWithPinyin) - 2 * PINYIN_BAND) < 1e-9,
+    `高度差应为 2 × ${PINYIN_BAND}`)
+  // ③ 拼音簇数:全表 7 簇(首段 云岚山风 4 + 第二段 山/风 2 + 第三段 风 1),部分表仅 云/岚 共 2 簇。
+  assert.equal(countPinyinClusters(layoutFull), 7)
+  assert.equal(countPinyinClusters(layoutPartial), 2)
+  // ④ 行高:第二段行在全表带注音带(lineHeight + 带高),部分表无注音带(纯 lineHeight)。
+  const lineFull = layoutFull.lines[1]
+  const linePartial = layoutPartial.lines[1]
+  assert.equal(lineFull.text, '山间的风。')
+  assert.equal(lineFull.hasPinyin, true)
+  assert.ok(Math.abs(lineFull.height - (34 + PINYIN_BAND)) < 1e-9)
+  assert.equal(linePartial.hasPinyin, false)
+  assert.equal(linePartial.height, 34)
+  // ⑤ 单字簇:山 在全表有拼音 'shān'、部分表为 null;云 两边都保持 'yún'。
+  const clusterBy = (layout, ch) => layout.lines.flatMap((l) => l.clusters).find((c) => c.text === ch)
+  assert.equal(clusterBy(layoutFull, '山').pinyin.text, 'shān')
+  assert.equal(clusterBy(layoutPartial, '山').pinyin, null)
+  assert.equal(clusterBy(layoutFull, '云').pinyin.text, 'yún')
+  assert.equal(clusterBy(layoutPartial, '云').pinyin.text, 'yún')
+})
+
+test('#204a-fix 真实 layoutText:重排前后锚点——anchorYOf 位置变化 + mapViewportYToAnchor 往返(no-op 必失败)', () => {
+  const layoutFull = layoutWithMap(PINYIN_FIXTURE_MAP_FULL)
+  const layoutPartial = layoutWithMap(PINYIN_FIXTURE_MAP_PARTIAL)
+  const chsFull = chaptersFromLayout(layoutFull)
+  const chsPartial = chaptersFromLayout(layoutPartial)
+  // 同锚点:第三段段首(同段、同 charOffset,重排前后保持)。
+  const anchor = { chapterIndex: 0, paragraphIndex: 2, charOffset: 0 }
+  const yFull = anchorYOf(chsFull, anchor)
+  const yPartial = anchorYOf(chsPartial, anchor)
+  // ① 锚点行位置真实移动:部分表使上方两条注音行失去注音带,锚点下移恰一个带高(no-op 则相等,失败)。
+  assert.ok(yFull > yPartial, `锚点位置应随布局变化:${yFull} vs ${yPartial}`)
+  assert.ok(Math.abs((yFull - yPartial) - PINYIN_BAND) < 1e-9, '锚点位移 = 1 个带高(第二段失去注音带)')
+  // ② 几何自洽:anchorYOf 返回值 = 真实布局中锚点行的 top。
+  assert.equal(yFull, layoutFull.lines[2].top)
+  assert.equal(yPartial, layoutPartial.lines[2].top)
+  // ③ 往返一致:视口 y → 锚点,在两种布局下都还原出原锚点。
+  assert.deepEqual(mapViewportYToAnchor(chsFull, yFull), anchor)
+  assert.deepEqual(mapViewportYToAnchor(chsPartial, yPartial), anchor)
+  // ④ 逻辑保锚:锚点行的字符区间(start/end)重排前后相同——动的是几何,不是逻辑位置。
+  assert.equal(layoutFull.lines[2].start, layoutPartial.lines[2].start)
+  assert.equal(layoutFull.lines[2].end, layoutPartial.lines[2].end)
+  // ⑤ 行盒规则:段中锚点(charOffset 1)往返后落在该行行首 firstOffset(真实几何验证)。
+  const midAnchor = { chapterIndex: 0, paragraphIndex: 1, charOffset: 1 }
+  const yMidFull = anchorYOf(chsFull, midAnchor)
+  const yMidPartial = anchorYOf(chsPartial, midAnchor)
+  assert.equal(yMidFull, layoutFull.lines[1].top)
+  assert.equal(yMidPartial, layoutPartial.lines[1].top)
+  assert.deepEqual(mapViewportYToAnchor(chsFull, yMidFull), { chapterIndex: 0, paragraphIndex: 1, charOffset: 0 })
+  assert.deepEqual(mapViewportYToAnchor(chsPartial, yMidPartial), { chapterIndex: 0, paragraphIndex: 1, charOffset: 0 })
 })

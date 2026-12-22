@@ -1836,6 +1836,8 @@ function destroy(): void {
   shell = null
   host.innerHTML = ''
   eventLog = []
+  // #204a-fix(N1):设置应用日志随 destroy 清空(同 open 的重置口径),避免跨 open 残留。
+  settingsAppliedLog.length = 0
 }
 
 const api = {

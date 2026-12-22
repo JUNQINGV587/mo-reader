@@ -16271,20 +16271,110 @@ const CASES = [
         `settingsAppliedLog 最新 showPinyin 应 true(实际 ${JSON.stringify(log3.slice(-1))})`);
       const saved3 = await fakeGlobal();
       assert(saved3 && saved3.showPinyin === true, `保存 patch 应含 showPinyin=true(实际 ${saved3 && saved3.showPinyin})`);
-      // setPinyinMap:换一张表(含章节未出现字)→ pinyinVisible 仍 true、锚点段落不变、无错误。
-      const anchorBefore = (await st()).reader.anchor;
+      // #204a-fix:headless 下 readPixels 滞后合成器一帧以上(drawing buffer 不刷新到最新已提交帧,
+      // 实测 setPinyinMap 前后 Δ 恒为 0、flush 亦无效),而 page.screenshot() 字节 = 合成器真相。
+      // 像素对比改为截图 PNG 页内解码后按同一网格采样(node:zlib + 逐扫描线 unfilter,无三方依赖)。
+      const { inflateSync } = await import('node:zlib');
+      function decodePng(buf) {
+        let off = 8;
+        const chunks = [];
+        while (off + 8 <= buf.length) {
+          const len = buf.readUInt32BE(off);
+          const type = buf.toString('ascii', off + 4, off + 8);
+          chunks.push([type, off + 8, len]);
+          off += 12 + len;
+          if (type === 'IEND') break;
+        }
+        const ihdr = chunks.find((c) => c[0] === 'IHDR');
+        const width = buf.readUInt32BE(ihdr[1]);
+        const height = buf.readUInt32BE(ihdr[1] + 4);
+        const bitDepth = buf[ihdr[1] + 8];
+        const colorType = buf[ihdr[1] + 9];
+        if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2)) {
+          throw new Error(`decodePng: 不支持的 PNG 格式(depth=${bitDepth}, color=${colorType})`);
+        }
+        const channels = colorType === 6 ? 4 : 3;
+        const raw = inflateSync(Buffer.concat(chunks.filter((c) => c[0] === 'IDAT').map((c) => buf.subarray(c[1], c[1] + c[2]))));
+        const stride = width * channels;
+        const out = Buffer.alloc(height * stride);
+        let rp = 0;
+        for (let y = 0; y < height; y++) {
+          const filter = raw[rp++];
+          const row = raw.subarray(rp, rp + stride);
+          rp += stride;
+          const cur = out.subarray(y * stride, (y + 1) * stride);
+          const prev = y ? out.subarray((y - 1) * stride, y * stride) : null;
+          for (let x = 0; x < stride; x++) {
+            const a = x >= channels ? cur[x - channels] : 0;
+            const b = prev ? prev[x] : 0;
+            const c = prev && x >= channels ? prev[x - channels] : 0;
+            let v = row[x];
+            if (filter === 1) v += a;
+            else if (filter === 2) v += b;
+            else if (filter === 3) v += (a + b) >> 1;
+            else if (filter === 4) {
+              const p = a + b - c;
+              const pa = Math.abs(p - a);
+              const pb = Math.abs(p - b);
+              const pc = Math.abs(p - c);
+              v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            }
+            cur[x] = v & 0xff;
+          }
+        }
+        return { width, height, channels, data: out };
+      }
+      // 文字列矩形整块差:注音带增删 + 行距变化都落在该矩形内;稀疏网格采样会因行距
+      // (~57px)与采样间隔(66px)混叠而漏掉变化(实测 Δ 恒 0),故按矩形全像素求差。
+      function regionDiff(a, b, x0, y0, x1, y1) {
+        let sum = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const i = (y * a.width + x) * a.channels;
+            sum += Math.abs(a.data[i] - b.data[i])
+              + Math.abs(a.data[i + 1] - b.data[i + 1])
+              + Math.abs(a.data[i + 2] - b.data[i + 2]);
+          }
+        }
+        return sum;
+      }
+      // setPinyinMap:全表(含 山/风)→ 不含 山/风 的表 → 必须真实重排:
+      // contentHeight 变化、阅读区像素显著变化、完整 anchor 三元组保持。
+      // 若 setPinyinMap 是 no-op,以下高度/像素/表内容断言都会失败。
+      const s3a = await st();
+      const contentHeightBeforeMap = s3a.reader.contentHeight;
+      const anchorBefore = s3a.reader.anchor;
+      const scrollTopBeforeMap = s3a.reader.scrollTop;
       assert(anchorBefore, 'setPinyinMap 前应存在阅读锚点');
+      assert(typeof contentHeightBeforeMap === 'number' && contentHeightBeforeMap > 0,
+        `setPinyinMap 前 contentHeight 应为正数(实际 ${contentHeightBeforeMap})`);
+      const imgMapBefore = decodePng(await t.page.screenshot());
       await t.page.evaluate(() => window.__SHELL__.setPinyinMap({ 云: 'yún', 岚: 'lán', 海: 'hǎi' }));
       await t.page.waitForTimeout(400);
+      // 等重排稳定:contentHeight 连续两次读取相同即止(上限 20 轮 ≈ 2s)。
+      let contentHeightAfterMap = (await st()).reader.contentHeight;
+      for (let i = 0; i < 20; i++) {
+        await t.page.waitForTimeout(100);
+        const hNow = (await st()).reader.contentHeight;
+        if (hNow === contentHeightAfterMap) break;
+        contentHeightAfterMap = hNow;
+      }
       const s3b = await st();
       assert(s3b.reader.pinyinVisible === true, `setPinyinMap 后 pinyinVisible 应仍 true(实际 ${s3b.reader.pinyinVisible})`);
+      assert(contentHeightAfterMap !== contentHeightBeforeMap,
+        `setPinyinMap 应触发真实重排,contentHeight 应变化(实际 ${contentHeightBeforeMap} → ${contentHeightAfterMap})`);
+      const imgMapAfter = decodePng(await t.page.screenshot());
+      // 阅读区文字列矩形(x 250-436、y 90-431):注音带增删与行距位移的唯一可见区域。
+      const dMap = regionDiff(imgMapBefore, imgMapAfter, 250, 90, 436, 431);
+      assert(dMap >= 2000, `setPinyinMap 后阅读区像素应显著变化(实际矩形差 Δ=${dMap})`);
       const anchorAfter = s3b.reader.anchor;
       assert(anchorAfter && anchorAfter.chapterIndex === anchorBefore.chapterIndex
-        && anchorAfter.paragraphIndex === anchorBefore.paragraphIndex,
-        `setPinyinMap 应保锚(实际 ${JSON.stringify(anchorBefore)} → ${JSON.stringify(anchorAfter)})`);
+        && anchorAfter.paragraphIndex === anchorBefore.paragraphIndex
+        && anchorAfter.charOffset === anchorBefore.charOffset,
+        `setPinyinMap 应保完整 anchor 三元组(实际 ${JSON.stringify(anchorBefore)} → ${JSON.stringify(anchorAfter)})`);
       assert(consoleErrs.length === 0, `步骤3 不应有 console error(实际 ${JSON.stringify(consoleErrs)})`);
       assert(pageErrors.length === 0, `步骤3 不应有 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-      t.log('#204a 步骤3:拼音开关 + 存储 patch + 像素变化 + setPinyinMap 保锚 OK');
+      t.log(`#204a 步骤3:拼音开关 + 存储 patch + 像素变化 + setPinyinMap 真实重排(contentHeight ${contentHeightBeforeMap}→${contentHeightAfterMap},阅读区矩形像素差Δ=${dMap}(合成器截图度量),anchor 三元组保持,scrollTop ${scrollTopBeforeMap}→${s3b.reader.scrollTop})OK`);
 
       // 步骤 4:关闭重开持久一致 + 恢复页面默认回 off/false。
       assert(await scrollPanel('up', ['settings-close']), '关闭前应滚回顶部');
@@ -16294,8 +16384,12 @@ const CASES = [
       assert(await scrollPanel('down', CN_IDS), '重开后页面区应可滚到');
       const s4 = await st();
       const savedBefore = await fakeGlobal();
-      assert(s4.settings.chineseMode === (savedBefore ? savedBefore.chineseMode : 'off'),
-        `重开 chineseMode 应与持久值一致(实际 ${s4.settings.chineseMode}, 持久 ${savedBefore && savedBefore.chineseMode})`);
+      // #204a-fix(N2):显式持久期望——步骤 2 已循环回 off,视图与 fake 持久值都应显式为 off
+      // (不再与同源 fake store 做相对比较)。
+      assert(savedBefore && savedBefore.chineseMode === 'off',
+        `持久 chineseMode 应显式为 off(实际 ${JSON.stringify(savedBefore && savedBefore.chineseMode)})`);
+      assert(s4.settings.chineseMode === 'off',
+        `重开 chineseMode 应显式为 off(实际 ${s4.settings.chineseMode})`);
       assert(s4.settings.showPinyin === true && s4.reader.pinyinVisible === true,
         `重开应保留拼音开启(实际 view ${s4.settings.showPinyin}/场景 ${s4.reader.pinyinVisible})`);
       await shellClickNode(t, 'settings-reset-page');
@@ -16368,7 +16462,7 @@ const CASES = [
       // 收尾:零 console error / 零 pageerror。
       assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
       assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-      t.log('#204a reader-settings-chinese-gpu 全步骤通过(默认 off/false/语义结构 44px dialog 内/简繁循环+键盘 Enter/存储 patch/拼音开关+pinyinVisible/像素变化/setPinyinMap 保锚/关闭重开持久/恢复页面默认/本书作用域禁用跳过焦点/切回全局/零 console error);旧 67 条零改');
+      t.log('#204a reader-settings-chinese-gpu 全步骤通过(默认 off/false/语义结构 44px dialog 内/简繁循环+键盘 Enter/存储 patch/拼音开关+pinyinVisible/像素变化/setPinyinMap 真实重排:contentHeight 变化+阅读区矩形像素差Δ≥2000(合成器截图度量,headless readPixels 滞后不可靠)+完整 anchor 三元组/关闭重开显式持久 off/恢复页面默认/本书作用域禁用跳过焦点/切回全局/零 console error);旧 67 条零改');
     },
   },
 ];
