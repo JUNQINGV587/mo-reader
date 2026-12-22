@@ -5,6 +5,8 @@ import ComicReader from '../reader/ComicReader.vue'
 import PdfReader from '../reader/PdfReader.vue'
 import AudioReader from '../reader/AudioReader.vue'
 import VideoReader from '../reader/VideoReader.vue'
+import { mountGpuTextReader } from '../reader/gpu-text-reader'
+import type { GpuTextReaderHandle } from '../reader/gpu-text-reader'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
@@ -764,6 +766,78 @@ let anchorSaveTimer: ReturnType<typeof setTimeout> | undefined
 let queuedAnchor: ParagraphAnchor | null = null
 /** 旧页码迁移（#186）：从已存进度打开且无锚点时，等本章排版完成再按章内比例折算一次。 */
 let legacyOpenMigration: { chapterIndex: number; legacyPosition: number } | null = null
+
+// ---- #194 t204b3：GPU 文字阅读（mountGpuTextReader）接入 ----
+/** GPU 文字阅读宿主机 div（.mo-reader-canvas 内，占满宽高）。 */
+const gpuReaderHost = ref<HTMLDivElement | null>(null)
+/** 当前 GPU 文字阅读控制器句柄（null = 未挂载/已销毁）。 */
+let gpuTextHandle: GpuTextReaderHandle | null = null
+/** 挂载竞态 token：每次挂载/销毁递增，异步挂载完成时 token 不符则自毁。 */
+let gpuMountToken = 0
+/** GPU 文字阅读是否激活——模板据此隐藏旧 DOM 文字阅读 UI 与旧 chrome；媒体阅读不受影响。 */
+const gpuTextActive = computed(
+  () => view.value === 'reader' && readerKind.value === 'text' && !!content.value,
+)
+
+function destroyGpuText(): void {
+  gpuMountToken++
+  if (gpuTextHandle) {
+    const handle = gpuTextHandle
+    gpuTextHandle = null
+    try {
+      handle.destroy() // destroy 先发待存进度，再拆 canvas/语义层/监听
+    } catch {
+      /* 销毁失败不阻塞切换 */
+    }
+  }
+}
+
+async function mountGpuText(): Promise<void> {
+  destroyGpuText()
+  const token = ++gpuMountToken
+  await nextTick()
+  if (token !== gpuMountToken) return
+  const host = gpuReaderHost.value
+  if (!host) return
+  const book = currentBook.value
+  if (!book?.id || !book.origin) return
+  try {
+    // 设置可能已被 GPU 设置面板保存过：挂载前从服务端刷新，避免旧缓存覆盖新设置。
+    await loadSettings()
+    if (token !== gpuMountToken) return
+    const handle = await mountGpuTextReader(host, {
+      call: (method: string, params?: Record<string, unknown>) => call(method, params),
+      book: { id: book.id, name: book.name, origin: book.origin },
+      chapters: chapters.value,
+      settings: effectiveSettings.value,
+      initialChapter: chapterIndex.value,
+      initialAnchor:
+        readingAnchor.value ?? (progress.value?.anchor as ParagraphAnchor | null) ?? null,
+      initialBookPercent: bookPercent.value,
+      pointerCoarse: coarsePointer.value,
+      initialChromeVisible: true,
+      onBack: () => {
+        leaveReader()
+      },
+    })
+    if (token !== gpuMountToken) {
+      handle.destroy()
+      return
+    }
+    gpuTextHandle = handle
+  } catch {
+    // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
+  }
+}
+
+watch(
+  [gpuTextActive, () => currentBook.value?.id, () => currentChapter.value],
+  ([active]) => {
+    if (active) void mountGpuText()
+    else destroyGpuText()
+  },
+  { flush: 'post' },
+)
 /** 音频本章播完后自动进下一章并继续播放；只在该次切换时置 true。 */
 const audioAutoPlay = ref(false)
 const audioPlaying = ref(false)
@@ -1299,6 +1373,7 @@ function toggleAutoScroll() {
 
 /** 到点滚一屏；跨章由滚动窗口自行追加/回补，不重开会话也不换章。 */
 function runAutoScrollTick() {
+  if (gpuTextActive.value) return // GPU 文字阅读期间旧自动滚动不得驱动
   if (!autoScrollAvailable() || autoScroll.status !== 'running') return
   if (autoScrollAtBookEnd()) {
     if (autoScroll.end()) {
@@ -1388,6 +1463,7 @@ function closeReaderOverlays(): boolean {
 
 function onReaderEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (gpuTextActive.value) return // GPU 阅读：Esc/键盘由 GPU 控制器处理，旧全局逻辑不得抢占
   if (view.value !== 'reader') return
   if (closeReaderOverlays()) event.preventDefault()
 }
@@ -1937,6 +2013,7 @@ const readerBarPercentValue = computed(() => Number.parseInt(readerBarPercent.va
 
 /** 防抖保存锚点；退出/切后台/切章时用 immediate 立刻落盘。 */
 function saveReadingAnchor(anchor: ParagraphAnchor | null | undefined, immediate = false): void {
+  if (gpuTextActive.value) return // GPU 文字阅读期间进度由控制器保存，旧锚点不得回写覆盖
   if (!anchor || !currentBook.value?.id || !currentChapter.value) return
   queuedAnchor = {
     chapterIndex: Math.max(0, Math.trunc(Number(anchor.chapterIndex) || 0)),
@@ -1983,6 +2060,7 @@ function saveReadingAnchor(anchor: ParagraphAnchor | null | undefined, immediate
 
 /** 离开阅读页/切后台/切章：把最后一次锚点立刻落盘。 */
 function flushReadingAnchor(): void {
+  if (gpuTextActive.value) return // GPU 文字阅读期间进度由控制器保存
   if (!scrollReading.value || !readingAnchor.value) return
   saveReadingAnchor(readingAnchor.value, true)
 }
@@ -4282,6 +4360,7 @@ onUnmounted(() => {
   window.speechSynthesis?.removeEventListener?.('voiceschanged', loadSpeechVoices)
   clearSpeechVoiceWait()
   stopSpeech()
+  destroyGpuText()
   if (readerHintTimer) clearTimeout(readerHintTimer)
   releaseKeepAwake()
 })
@@ -8217,6 +8296,7 @@ function stopSpeech(notice = '') {
 
 /** 离开阅读页立即落一次进度，避免 600ms 防抖丢掉最后一次滚动 */
 function flushReaderProgress() {
+  if (gpuTextActive.value) return // GPU 文字阅读期间 pagehide/退出不得让旧路径回写进度
   flushReadingAnchor()
   if (pageTimer) {
     clearTimeout(pageTimer)
@@ -12398,8 +12478,15 @@ onMounted(async () => {
         </p>
         <p v-if="readerContrastNotice" class="mo-reader-contrast" data-testid="reader-contrast-notice" role="status">{{ readerContrastNotice }}</p>
         <div class="mo-reader-canvas" data-testid="reader-content" :style="readerBrightnessStyle">
+          <div
+            v-if="gpuTextActive"
+            ref="gpuReaderHost"
+            class="mo-gpu-reader-host"
+            data-testid="gpu-reader-host"
+            style="width: 100%; height: 100%; position: relative; overflow: hidden"
+          ></div>
           <CanvasReader
-            v-if="readerKind === 'text' && content"
+            v-else-if="readerKind === 'text' && content"
             ref="readerRef"
             :text="renderContent"
             :title="readerDisplayTitle"
@@ -12467,7 +12554,7 @@ onMounted(async () => {
             @scroll-activity="onReaderScrollActivity"
           />
           <div
-            v-if="markBar && !markNote"
+            v-if="markBar && !markNote && !gpuTextActive"
             class="mo-mark-bar"
             :style="markBarStyle"
             data-testid="mark-bar"
@@ -12662,7 +12749,7 @@ onMounted(async () => {
 
         <transition name="mo-fade">
           <div
-            v-if="chrome && !showTouchReaderBar && !showDesktopRail"
+            v-if="chrome && !showTouchReaderBar && !showDesktopRail && !gpuTextActive"
             class="mo-chrome"
           >
             <div class="mo-chrome-top">
@@ -12765,7 +12852,7 @@ onMounted(async () => {
 
         <!-- 手机/平板底栏（#182）：浮在正文上，默认隐藏；点正文中间开合，开始滚动自动收起。 -->
         <transition name="mo-fade">
-          <div v-if="chrome && showTouchReaderBar" class="mo-reader-bars" data-testid="reader-bars">
+          <div v-if="chrome && showTouchReaderBar && !gpuTextActive" class="mo-reader-bars" data-testid="reader-bars">
             <header class="mo-reader-bar-top">
               <button class="mo-bar-icon" data-testid="reader-bar-back" aria-label="返回详情" @click="leaveReader()">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -12805,7 +12892,7 @@ onMounted(async () => {
         </transition>
 
         <!-- 电脑右侧工具条（#183）：常驻竖排四图标；底边 2px 只读进度线；窄屏或触屏自动消失回底栏。 -->
-        <nav v-if="showDesktopRail" class="mo-reader-rail" aria-label="阅读工具" data-testid="reader-rail">
+        <nav v-if="showDesktopRail && !gpuTextActive" class="mo-reader-rail" aria-label="阅读工具" data-testid="reader-rail">
           <button type="button" aria-label="返回详情" title="返回详情" data-testid="reader-rail-back" @click="leaveReader()">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </button>
@@ -12843,7 +12930,7 @@ onMounted(async () => {
           </button>
         </nav>
         <i
-          v-if="showDesktopRail"
+          v-if="showDesktopRail && !gpuTextActive"
           class="mo-reader-rail-progress"
           role="progressbar"
           aria-label="全书进度"
@@ -13052,7 +13139,7 @@ onMounted(async () => {
 
                 <transition name="mo-fade">
           <div
-            v-if="settingsOpen"
+            v-if="settingsOpen && !gpuTextActive"
             class="mo-sheet-mask mo-settings-mask"
             data-testid="settings-mask"
             @click.self="closeSettings"
@@ -13694,7 +13781,7 @@ onMounted(async () => {
         </transition>
 
         <transition name="mo-fade">
-          <div v-if="markNote" class="mo-sheet-mask" data-testid="mark-note-mask" @click.self="markNote = null">
+          <div v-if="markNote && !gpuTextActive" class="mo-sheet-mask" data-testid="mark-note-mask" @click.self="markNote = null">
             <div class="mo-sheet" role="dialog" aria-modal="true" aria-labelledby="mo-mark-note-title">
               <div class="mo-sheet-head">
                 <strong id="mo-mark-note-title">写笔记</strong>

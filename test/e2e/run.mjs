@@ -620,174 +620,6 @@ const CASES = [
     },
   },
   {
-    name: 'reader-text',
-    async run(t) {
-      await openBookFromShelf(t.page, '三体');
-      await openFirstChapter(t.page);
-      const host = t.page.locator('.mo-scroll-host, .mo-canvas-host');
-      assert(await host.count(), '阅读页应渲染 ScrollReader/CanvasReader 宿主');
-      const snap = await t.snapshot();
-      assertIncludes(snap.body, '黑暗森林', '正文应包含种子段落「黑暗森林」');
-      assertIncludes(snap.body, '🚀', '正文应渲染 emoji 🚀');
-      await t.shot('reader-text');
-    },
-  },
-  {
-    name: 'reader-select-copy',
-    async run(t) {
-      await openBookFromShelf(t.page, '三体');
-      await openFirstChapter(t.page);
-      // 用鼠标拖选正文里的一段
-      const box = await t.page.evaluate(() => {
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
-        while (walker.nextNode()) {
-          const el = walker.currentNode;
-          if ((el.textContent || '').includes('黑暗森林') && el.children.length === 0) {
-            const r = el.getBoundingClientRect();
-            if (r.width > 40 && r.height > 8) return { x: r.x, y: r.y, w: r.width, h: r.height };
-          }
-        }
-        return null;
-      });
-      assert(box, '找不到可拖选的正文元素');
-      // 对角拖选(左上→右下):整段跨行选区。WebKit 对多行元素「中线水平拖」的caret映射
-      // 与 Chromium 不同,中线可能落在行间隙而只选到行尾片段;对角拖选三家引擎都覆盖全段。
-      await t.page.mouse.move(box.x + 4, box.y + 4);
-      await t.page.mouse.down();
-      await t.page.mouse.move(box.x + box.w - 6, box.y + box.h - 4, { steps: 10 });
-      await t.page.mouse.up();
-      await t.page.waitForTimeout(400);
-      const selText = await t.page.evaluate(() => String(window.getSelection() || ''));
-      assert(selText.trim().length > 0, `拖选后选区应为非空(实际:「${selText}」)`);
-      const markBar = t.page.locator('[data-testid="mark-bar"]');
-      assert(await markBar.count(), '选词后应出现动作条 mark-bar');
-      await t.shot('reader-select');
-      await t.page.locator('[data-testid="mark-copy"]').click();
-      await t.page.waitForTimeout(300);
-      const copied = await t.page.evaluate(() => window.__COPIED__);
-      assert(copied.length > 0, '点击「复制」后应写入剪贴板(桩)');
-      assertIncludes(copied.join('\n'), '黑暗森林', '复制内容应包含选中的「黑暗森林」');
-      t.log(`复制内容: ${copied.join(' | ').slice(0, 60)}`);
-    },
-  },
-  {
-    name: 'reader-settings-typography',
-    async run(t) {
-      await openBookFromShelf(t.page, '三体');
-      await openFirstChapter(t.page);
-      await openSettingsSheet(t.page);
-      const hostSel = '.mo-scroll-host';
-      const before = await cssVar(t.page, hostSel, '--mo-font-size');
-      // 字号 17 → 32
-      await setSlider(t.page, '字号', 32);
-      const fs = await cssVar(t.page, hostSel, '--mo-font-size');
-      assert(fs === '32px', `字号变量应为 32px(实际 ${fs},改前 ${before})`);
-      const para = await computedOf(t.page, '黑暗森林', ['font-size', 'line-height']);
-      assert(para, '找不到正文段落元素');
-      assert(parseFloat(para['font-size']) === 32, `段落计算字号应为 32px(实际 ${para['font-size']})`);
-      // 行距 → 2.4
-      await setSlider(t.page, '行距', 2.4);
-      const lh = await cssVar(t.page, hostSel, '--mo-line-height');
-      assert(lh && Math.abs(parseFloat(lh) - 32 * 2.4) <= 2, `行距变量应≈${(32 * 2.4).toFixed(1)}px(实际 ${lh})`);
-      // 限宽(左距)24 → 44:落在 .mo-scroll-content 的内联 padding-left(ScrollReader contentStyle)
-      await setSlider(t.page, '左距', 44);
-      const contentPad = await t.page.evaluate(() => {
-        const el = document.querySelector('.mo-scroll-content');
-        return el ? getComputedStyle(el).paddingLeft : null;
-      });
-      assert(contentPad && parseFloat(contentPad) >= 40, `左距应生效(.mo-scroll-content padding-left 实际 ${contentPad})`);
-      // 字型 serif
-      await t.page.locator('[data-testid="font-mode-serif"]').click();
-      await t.page.waitForTimeout(300);
-      const serif = await computedOf(t.page, '黑暗森林', ['font-family']);
-      // 字体栈末尾保留 sans 回退,判「栈里出现衬线字面」而非「不含 Noto Sans SC」
-      assert(serif && /Noto Serif SC|Songti SC|SimSun|serif/i.test(serif['font-family']), `serif 字型应切换字体栈(实际 ${serif && serif['font-family']})`);
-      await t.shot('reader-typography');
-      await closeSettingsSheet(t.page);
-    },
-  },
-  {
-    name: 'reader-settings-theme',
-    async run(t) {
-      await openBookFromShelf(t.page, '三体');
-      await openFirstChapter(t.page);
-      await openSettingsSheet(t.page);
-      const bgOf = () => t.page.evaluate(() => {
-        const host = document.querySelector('.mo-reader, .mo-reader-canvas, .mo-scroll-host');
-        let el = host;
-        while (el && el !== document.body) {
-          const bg = getComputedStyle(el).backgroundColor;
-          if (bg && bg !== 'rgba(0, 0, 0, 0)') return bg;
-          el = el.parentElement;
-        }
-        return getComputedStyle(document.body).backgroundColor;
-      });
-      const light = await bgOf();
-      // 米黄主题
-      const sepiaBtn = t.page.locator('.mo-settings-sheet button', { hasText: '米黄' }).first();
-      assert(await sepiaBtn.count(), '设置面板应有「米黄」主题按钮');
-      await sepiaBtn.click();
-      await t.page.waitForTimeout(400);
-      const sepia = await bgOf();
-      assert(sepia !== light, `米黄主题应改变背景(${light} → ${sepia})`);
-      await t.shot('reader-theme-sepia');
-      // 纸书预设(纸书外观)。注意:预设配色只覆盖纸白主题,米黄/夜读优先不被预设改写
-      // (App.vue readerThemeColors 注释),所以先切回「纸白」再套预设。
-      const whiteBtn = t.page.locator('.mo-settings-sheet button', { hasText: '纸白' }).first();
-      assert(await whiteBtn.count(), '设置面板应有「纸白」主题按钮');
-      await whiteBtn.click();
-      await t.page.waitForTimeout(300);
-      const paperBtn = t.page.locator('.mo-settings-sheet button', { hasText: '纸书' }).first();
-      assert(await paperBtn.count(), '设置面板应有「纸书」预设');
-      await paperBtn.click();
-      await t.page.waitForTimeout(400);
-      const paperBg = await bgOf();
-      assert(/rgb\(251,\s*251,\s*248\)/.test(paperBg), `纸书预设背景应为 #fbfbf8(实际 ${paperBg})`);
-      const fs = await cssVar(t.page, '.mo-scroll-host', '--mo-font-size');
-      assert(fs === '17px', `纸书预设字号应为 17px(实际 ${fs})`);
-      await t.shot('reader-theme-paper');
-      await closeSettingsSheet(t.page);
-    },
-  },
-  {
-    name: 'reader-pinyin',
-    async run(t) {
-      await openBookFromShelf(t.page, '三体');
-      await openFirstChapter(t.page);
-      await openSettingsSheet(t.page);
-      await t.page.locator('[data-testid="show-pinyin"]').check();
-      await t.page.waitForTimeout(800);
-      const rt = await t.page.evaluate(() =>
-        [...document.querySelectorAll('.mo-pinyin rt, ruby rt')].map((e) => e.textContent).slice(0, 40),
-      );
-      assert(rt.length >= 3, `拼音注音应渲染 ruby rt(实际 ${rt.length} 个)`);
-      assertIncludes(rt.join(','), 'hēi', '注音应包含「黑→hēi」');
-      await t.shot('reader-pinyin');
-      await closeSettingsSheet(t.page);
-      // 注意:不要在 closeSettingsSheet 之后再对面板内元素做 locator 操作——
-      // 面板是 v-if=settingsOpen,关闭即移出 DOM,locator 会干等 30s 超时。
-    },
-  },
-  {
-    name: 'reader-custom-font',
-    async run(t) {
-      assert(t.hasFont, 'mock 环境没有字体文件(预期如实失败)');
-      await openBookFromShelf(t.page, '三体');
-      await openFirstChapter(t.page);
-      await openSettingsSheet(t.page);
-      const sel = t.page.locator('[data-testid="font-select"]');
-      assert(await sel.count(), '设置面板应有字体选择 font-select');
-      const options = await sel.locator('option').allTextContents();
-      assertIncludes(options.join(','), 'E2E 自定义字体', `字体下拉应列出自定义字体(实际 ${options})`);
-      await sel.selectOption({ label: 'E2E 自定义字体' });
-      await t.page.waitForTimeout(1200); // FontFace 加载
-      const fam = await computedOf(t.page, '黑暗森林', ['font-family']);
-      assert(fam && /MoReaderFont/i.test(fam['font-family']), `自定义字体应生效(实际 ${fam && fam['font-family']})`);
-      await t.shot('reader-custom-font');
-      await closeSettingsSheet(t.page);
-    },
-  },
-  {
     name: 'reader-comic',
     async run(t) {
       await openBookFromShelf(t.page, '漫画·测试');
@@ -846,42 +678,231 @@ const CASES = [
   },
   {
     name: 'webgl2-render-path',
-    kind: 'known-fail',
-    reason: '#184 之后文本阅读统一为 DOM(ScrollReader),当前构建没有 WebGL2 渲染路径;本用例断言 WebGL2 canvas 存在,如实失败以记录旧 DOM 现状。',
     async run(t) {
+      // #194 t204b3 修订2:原 known-fail(#184 时代断言「文本阅读无 WebGL2 路径」);t204b3 接入
+      // 生产 GPU 文字阅读后,chromium/webkit 已有真实 WebGL2 路径,gap-closed。改为带环境守卫的
+      // 普通用例:有 WebGL2 断言 gpu-reader-host 内 ≥1 张 WebGL2 canvas;无 WebGL2(firefox headless
+      // 环境事实)断言严格支持面错误页、无 canvas、不回落旧 DOM 文字阅读。与 gpu-reader-production-gpu 同口径。
       await openBookFromShelf(t.page, '三体');
       await openFirstChapter(t.page);
-      const gl2 = await t.page.evaluate(() => {
-        const host = document.querySelector('.mo-reader-host, .mo-reader, main');
-        if (!host) return { canvases: 0, webgl2: 0 };
+      const webgl2 = await t.page.evaluate(() => {
+        const c = document.createElement('canvas');
+        try { return !!c.getContext('webgl2'); } catch { return false; }
+      });
+      if (!webgl2) {
+        // firefox 等无 WebGL2 引擎:错误页照常,无 canvas,不回落旧 DOM 文字阅读,页面不崩。
+        await t.page.waitForSelector('[data-testid="gpu-reader-host"]', { timeout: 20000 });
+        await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+        const reason = await t.page.getAttribute('[data-testid="render-error-page"]', 'data-render-error');
+        assert(reason === 'webgl2-unavailable', `无 WebGL2 引擎应显示 webgl2-unavailable 错误页(实际 ${reason})`);
+        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases === 0, `无 WebGL2 引擎应无 canvas(实际 ${canvases})`);
+        const oldDom = await t.page.evaluate(() => ({
+          scroll: document.querySelectorAll('.mo-scroll-host,.mo-scroll-content').length,
+          text: document.body.innerText.includes('黑暗森林'),
+        }));
+        assert(oldDom.scroll === 0, '无 WebGL2 引擎不得保留旧 DOM 文字阅读(.mo-scroll-host/.mo-scroll-content 应为 0)');
+        assert(!oldDom.text, '无 WebGL2 引擎正文不得以 DOM 铺出(不应含「黑暗森林」)');
+        t.log('引擎无 WebGL2(环境事实):GPU 宿主 + 错误页原样断言,无 canvas、不回落旧 DOM');
+        return;
+      }
+      // 有 WebGL2 引擎(chromium/webkit):生产 GPU 文字阅读挂载,gpu-reader-host 内 ≥1 张 WebGL2 canvas。
+      await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
+      const gl = await t.page.evaluate(() => {
+        const host = document.querySelector('[data-testid="gpu-reader-host"]');
+        if (!host) return { host: false, canvases: 0, webgl2: 0 };
         const canvases = [...host.querySelectorAll('canvas')];
         let webgl2 = 0;
         for (const c of canvases) {
           try { if (c.getContext('webgl2')) webgl2++; } catch {}
         }
-        return { canvases: canvases.length, webgl2 };
+        return { host: true, canvases: canvases.length, webgl2 };
       });
-      assert(gl2.webgl2 > 0, `当前构建无 WebGL2 渲染(旧 DOM 现状):canvas=${gl2.canvases}, webgl2=${gl2.webgl2}`);
+      assert(gl.host && gl.webgl2 >= 1, `有 WebGL2 引擎 gpu-reader-host 内应有 ≥1 张 WebGL2 canvas(实际 host=${gl.host}, canvas=${gl.canvases}, webgl2=${gl.webgl2})`);
+      t.log(`WebGL2 渲染路径 OK(host 内 canvas=${gl.canvases}, webgl2=${gl.webgl2})`);
     },
   },
   {
-    name: 'perf-sample',
+    name: 'gpu-reader-production-gpu',
     async run(t) {
+      // #194 t204b3:生产 GPU 文字阅读集成用例(真实 App.vue + mountGpuTextReader,非冒烟页)。
+      // 用例级收集 pageerror:挂载/交互/设置/退出全程不得产生任何 pageerror。
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+      // 本地 helper:语义节点视口中心(生产无 __SHELL__,走 DOM 查询 + boundingBox)。
+      const nodeCenter = async (id) => {
+        const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+        assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      };
+      const clickNode = async (id) => {
+        const pt = await nodeCenter(id);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(250);
+      };
+      // 本地 helper:canvas 平均亮度(preserveDrawingBuffer:true,drawImage 随时可读);无 canvas 返回 null。
+      const canvasLuma = () => t.page.evaluate(() => {
+        const c = document.querySelector('canvas');
+        if (!c) return null;
+        const off = document.createElement('canvas');
+        off.width = 64;
+        off.height = 64;
+        const ctx = off.getContext('2d');
+        ctx.drawImage(c, 0, 0, 64, 64);
+        const d = ctx.getImageData(0, 0, 64, 64).data;
+        let sum = 0;
+        for (let i = 0; i < d.length; i += 4) sum += (d[i] + d[i + 1] + d[i + 2]) / 3;
+        return sum / (d.length / 4);
+      });
+      // 本地 helper:等待平均亮度进入给定区间(主题切换生效);超时按原样失败。
+      const waitLuma = async (lo, hi, what) => {
+        await t.page.waitForFunction(
+          ([lo2, hi2]) => {
+            const c = document.querySelector('canvas');
+            if (!c) return false;
+            const off = document.createElement('canvas');
+            off.width = 64;
+            off.height = 64;
+            const ctx = off.getContext('2d');
+            ctx.drawImage(c, 0, 0, 64, 64);
+            const d = ctx.getImageData(0, 0, 64, 64).data;
+            let sum = 0;
+            for (let i = 0; i < d.length; i += 4) sum += (d[i] + d[i + 1] + d[i + 2]) / 3;
+            const luma = sum / (d.length / 4);
+            return luma >= lo2 && luma <= hi2;
+          },
+          [lo, hi],
+          { timeout: 8000 },
+        ).catch(async () => {
+          const l = await canvasLuma();
+          assert(false, `${what}:canvas 平均亮度应在 [${lo},${hi}](实际 ${l})`);
+        });
+      };
+
+      const webgl2 = await t.page.evaluate(() => {
+        try {
+          const c = document.createElement('canvas');
+          return !!c.getContext('webgl2');
+        } catch {
+          return false;
+        }
+      });
+
       await openBookFromShelf(t.page, '三体');
       await openFirstChapter(t.page);
-      // 滚动采样:驱动 .mo-scroll-scroller 连续滚动
-      const scroller = t.page.locator('.mo-scroll-scroller').first();
-      assert(await scroller.count(), '阅读页应有滚动容器 .mo-scroll-scroller');
-      for (let i = 0; i < 10; i++) {
-        await t.page.mouse.wheel(0, 320);
-        await t.page.waitForTimeout(120);
+
+      if (!webgl2) {
+        // firefox 等无 WebGL2 引擎:错误页照常,无 canvas,不回落旧 DOM 文字阅读,页面不崩。
+        await t.page.waitForSelector('[data-testid="gpu-reader-host"]', { timeout: 20000 });
+        await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+        const reason = await t.page.getAttribute('[data-testid="render-error-page"]', 'data-render-error');
+        assert(reason === 'webgl2-unavailable', `无 WebGL2 引擎应显示 webgl2-unavailable 错误页(实际 ${reason})`);
+        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases === 0, `无 WebGL2 引擎应无 canvas(实际 ${canvases})`);
+        const oldDom = await t.page.evaluate(() => ({
+          scroll: document.querySelectorAll('.mo-scroll-host, .mo-scroll-content').length,
+          text: document.body.innerText.includes('黑暗森林'),
+        }));
+        assert(oldDom.scroll === 0, '无 WebGL2 引擎不得保留旧 DOM 文字阅读(.mo-scroll-host/.mo-scroll-content 应为 0)');
+        assert(!oldDom.text, '无 WebGL2 引擎正文不得以 DOM 铺出(不应含「黑暗森林」)');
+        assert(pageErrors.length === 0, `用例全程应无 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('引擎无 WebGL2(环境事实):GPU 宿主 + 错误页原样断言,无 canvas、不回落旧 DOM');
+        return; // 不产截图
       }
-      await t.page.waitForTimeout(600);
-      const perf = await t.page.evaluate(PERF_READ);
-      assert(perf && perf.frameCount > 10, `Performance 采样应记录到帧(实际 ${perf && perf.frameCount})`);
-      t.perf = perf;
-      t.log(`帧数=${perf.frameCount} 平均帧时=${perf.avgFrameMs}ms p95=${perf.p95FrameMs}ms 长任务=${perf.longTaskCount} 最长=${perf.maxLongTaskMs}ms`);
-      await t.shot('perf-sample');
+
+      // chromium/webkit:等首帧 canvas(首帧上限 15s + 加载,超时给足,不靠固定 sleep 碰运气)。
+      await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
+      // 恰好 1 张 canvas,且为 WebGL2。
+      const gl = await t.page.evaluate(() => {
+        const all = [...document.querySelectorAll('canvas')];
+        let webgl2 = 0;
+        for (const c of all) {
+          try { if (c.getContext('webgl2')) webgl2++; } catch {}
+        }
+        return { total: all.length, webgl2 };
+      });
+      assert(gl.total === 1, `GPU 文字阅读应恰好 1 张 canvas(实际 ${gl.total})`);
+      assert(gl.webgl2 === 1, `唯一 canvas 应为 WebGL2 上下文(实际 webgl2=${gl.webgl2})`);
+      // 旧 DOM 文字阅读形态不得存在。
+      const old = await t.page.evaluate(() => ({
+        scroll: document.querySelectorAll('.mo-scroll-host, .mo-scroll-content').length,
+        body: document.body.innerText,
+      }));
+      assert(old.scroll === 0, 'GPU 文字阅读不得渲染旧 DOM 滚动容器(.mo-scroll-host/.mo-scroll-content)');
+      assert(!old.body.includes('黑暗森林'), '正文不得以 DOM 铺出(body 不应含「黑暗森林」)');
+      assert(!old.body.includes('🚀'), '正文不得以 DOM 铺出(body 不应含「🚀」)');
+      // 旧 chrome 不得渲染。
+      const chrome = await t.page.evaluate(() => ({
+        bars: document.querySelectorAll('[data-testid="reader-bars"]').length,
+        rail: document.querySelectorAll('[data-testid="reader-rail"]').length,
+        markBar: document.querySelectorAll('[data-testid="mark-bar"]').length,
+      }));
+      assert(chrome.bars === 0 && chrome.rail === 0 && chrome.markBar === 0,
+        `GPU 文字阅读不得渲染旧 chrome(bars=${chrome.bars} rail=${chrome.rail} markBar=${chrome.markBar})`);
+      // GPU 壳语义按钮存在(桌面宽视口为 rail 模式)。
+      for (const id of ['shell-back', 'shell-toc', 'shell-search', 'shell-settings', 'shell-more']) {
+        assert(await t.page.locator(`[data-semantic-id="${id}"]`).count(), `GPU 壳语义节点 ${id} 应存在`);
+      }
+      const lumaLight = await canvasLuma();
+      assert(lumaLight !== null && lumaLight > 150, `默认纸白主题 canvas 应为亮色(实际平均亮度 ${lumaLight})`);
+
+      // 真实点击打开 GPU 设置面板(点语义节点,非调用内部 API),断言面板语义节点出现。
+      await clickNode('shell-settings');
+      await t.page.waitForSelector('[data-semantic-id="settings-dialog"]', { timeout: 5000 });
+      await t.page.waitForSelector('[data-semantic-id="settings-theme-dark"]', { timeout: 5000 });
+      // 切换夜读主题(真实指针点击语义节点)。
+      await clickNode('settings-theme-dark');
+      // [诊断结束] —— 以下恢复正式断言流。
+      // GPU 壳把设置面板画进 canvas(浅色面板会把平均亮度抬到 ~113),亮度须在关面板后的阅读面上量;有界轮询不变。
+      await clickNode('settings-close');
+      await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="settings-dialog"]'), null, { timeout: 5000 });
+      await waitLuma(0, 100, '切换夜读主题后');
+      // 重开设置:夜读应处于选中态(状态反映设置已改)。
+      await clickNode('shell-settings');
+      await t.page.waitForSelector('[data-semantic-id="settings-theme-dark"]', { timeout: 5000 });
+      const selected = await t.page.getAttribute('[data-semantic-id="settings-theme-dark"]', 'aria-selected');
+      assert(selected === 'true', `夜读主题应被选中(实际 aria-selected=${selected})`);
+      await clickNode('settings-close');
+      await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="settings-dialog"]'), null, { timeout: 5000 });
+
+      // 退出:点 GPU 壳返回语义节点回详情页,宿主销毁,无 canvas/语义节点残留。
+      await clickNode('shell-back');
+      await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 5000 });
+      const afterExit = await t.page.evaluate(() => ({
+        canvas: document.querySelectorAll('canvas').length,
+        semantic: document.querySelectorAll('[data-semantic-id]').length,
+      }));
+      assert(afterExit.canvas === 0, `退出后不得残留 canvas(实际 ${afterExit.canvas})`);
+      assert(afterExit.semantic === 0, `退出后不得残留 GPU 语义节点(实际 ${afterExit.semantic})`);
+
+      // 重进阅读:正常挂载,不累积 canvas,夜读设置持久化(经服务持久化)。
+      await t.page.waitForSelector('[data-testid="chapter"], .mo-toc li button', { timeout: 5000 });
+      await openFirstChapter(t.page);
+      await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
+      const re = await t.page.evaluate(() => {
+        const all = [...document.querySelectorAll('canvas')];
+        let webgl2 = 0;
+        for (const c of all) {
+          try { if (c.getContext('webgl2')) webgl2++; } catch {}
+        }
+        return { total: all.length, webgl2 };
+      });
+      assert(re.total === 1, `重进后应仍恰好 1 张 canvas(不累积,实际 ${re.total})`);
+      assert(re.webgl2 === 1, `重进后 canvas 应仍为 WebGL2(实际 ${re.webgl2})`);
+      const lumaDark = await canvasLuma();
+      assert(lumaDark !== null && lumaDark <= 100, `重进后夜读应持久化(实际平均亮度 ${lumaDark})`);
+      await t.shot('gpu-reader-production-gpu');
+
+      // 阅读场景交互:滚一次(GPU 壳/场景接收 wheel 事件),等沉降后退出。
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 240);
+      await t.page.waitForTimeout(1500);
+
+      // 再次退出:回详情页,宿主销毁(留阅读在干净态,供后续用例/快照)。
+      await clickNode('shell-back');
+      await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 5000 });
+      assert(pageErrors.length === 0, `用例全程应无 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      t.log('GPU 文字阅读:单 WebGL2 canvas、正文不进 DOM、设置面板/主题持久化、退出销毁、重进不累积、滚动交互均验证');
     },
   },
   {

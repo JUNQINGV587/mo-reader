@@ -60,6 +60,46 @@ function seedBooks() {
   ];
 }
 
+// 设置分组字段镜像 src/core/reader/settings.ts 的 READER_SETTING_GROUPS(mock 跑在浏览器里,
+// 无法 import TS 源码;字段清单必须与真实定义保持一致,resetSettingsGroup 按组删字段)。
+const SETTING_GROUPS = {
+  layout: [
+    'fontId', 'fontFamily', 'fontMode', 'titleFontId', 'coverFontId', 'fontSize',
+    'letterSpacing', 'lineSpacing', 'paragraphSpacing', 'indent', 'bold',
+    'titleMode', 'titleSize', 'align', 'compressPunctuation', 'kinsoku', 'presetPalette',
+  ],
+  page: [
+    'theme', 'customThemes', 'padding', 'headerSlots', 'footerSlots',
+    'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode',
+    'comicBrightness', 'comicContrast', 'comicGrayscale', 'comicInkMode', 'pageAnimation',
+    'themeBgImage', 'themeBgBlur', 'themeAccent', 'nightThemeId', 'autoNightTheme',
+    'underlineStyle', 'underlineWidth', 'underlineOffset', 'progressMode',
+    'readerBrightness', 'chineseMode', 'showPinyin', 'textShadow', 'gestureThreshold',
+  ],
+  operate: ['tapZones', 'menuItems', 'topMenuItems', 'autoPageSeconds'],
+  speak: ['ttsEngine', 'ttsVoice', 'ttsHttpRuleId', 'ttsRate', 'ttsContinuous'],
+  replace: ['replaceRules', 'replaceEnabled'],
+};
+
+// 深拷贝:返回给页面的设置对象必须是副本,防止客户端改动污染 store(真实服务端读写存储天然隔离)。
+function cloneValue(value) {
+  if (value === undefined) return undefined;
+  try {
+    return structuredClone(value);
+  } catch {
+    return JSON.parse(JSON.stringify(value));
+  }
+}
+
+// 本书覆盖层合并结果:与真实契约(getSettings/saveSettings 带 bookId)同形状。
+function bookScopeResult(globalSettings, overrides) {
+  return {
+    settings: { ...cloneValue(globalSettings), ...cloneValue(overrides) },
+    bookOverridden: Object.keys(overrides).length > 0,
+    bookOverrides: cloneValue(overrides),
+  };
+}
+
 export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
   const store = {
     sources: [
@@ -72,7 +112,8 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
       },
     ],
     books: seedBooks(),
-    settings: {}, // bookId -> 覆盖层(默认空,客户端自补 defaultReaderSettings)
+    globalSettings: {}, // 全局设置层(初始空,客户端自补 defaultReaderSettings);saveSettings 无 bookId 写这里
+    settings: {}, // bookId -> 本书覆盖层(默认空,客户端自补 defaultReaderSettings);saveSettings 带 bookId 只合并进这里
     calls: [], // {method, args} 调用流水,供断言与排错
     lastSavedSettings: null,
     fontDataPromise: null,
@@ -118,10 +159,48 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
     listBooks: () => ({ books: store.books }),
     listBookGroups: () => ({ groups: [] }),
     listSourceGroups: () => ({ groups: [] }),
-    getSettings: (args) => ({ settings: store.settings[args?.bookId] ?? {}, bookOverrides: {} }),
-    saveSettings: (args) => { store.lastSavedSettings = args; return {}; },
-    resetBookSettings: () => ({}),
-    resetSettingsGroup: () => ({}),
+    // 设置契约对齐 src/server/service.ts:全局层 + 本书覆盖层。
+    // 无 bookId(或缺省)读写全局层;带 bookId 读合并值、写只进本书覆盖层。
+    getSettings: (args) => {
+      const bookId = typeof args?.bookId === 'string' ? args.bookId.trim() : '';
+      if (!bookId) return { settings: cloneValue(store.globalSettings) };
+      return bookScopeResult(store.globalSettings, store.settings[bookId] ?? {});
+    },
+    saveSettings: (args) => {
+      const patch = args?.settings;
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('缺少参数 settings');
+      store.lastSavedSettings = args; // 保留旧约定:排错/断言可见最近一次保存入参
+      const bookId = typeof args?.bookId === 'string' ? args.bookId.trim() : '';
+      const deep = cloneValue(patch); // 深拷贝入库,后续客户端改动不污染 store
+      if (!bookId) {
+        store.globalSettings = { ...store.globalSettings, ...deep };
+        return { settings: cloneValue(store.globalSettings) };
+      }
+      const overrides = { ...(store.settings[bookId] ?? {}), ...deep };
+      store.settings[bookId] = overrides;
+      return bookScopeResult(store.globalSettings, overrides);
+    },
+    resetBookSettings: (args) => {
+      const bookId = typeof args?.bookId === 'string' ? args.bookId.trim() : '';
+      if (bookId) delete store.settings[bookId];
+      return { settings: cloneValue(store.globalSettings), bookOverridden: false, bookOverrides: {} };
+    },
+    resetSettingsGroup: (args) => {
+      const group = typeof args?.group === 'string' ? args.group : '';
+      const fields = SETTING_GROUPS[group];
+      if (!fields) throw new Error('未知设置分组');
+      const bookId = typeof args?.bookId === 'string' ? args.bookId.trim() : '';
+      if (!bookId) {
+        // 全局层:删掉该组字段,客户端 normalize 时回默认值(与真实契约恢复默认等效)。
+        for (const field of fields) delete store.globalSettings[field];
+        return { settings: cloneValue(store.globalSettings) };
+      }
+      const overrides = { ...(store.settings[bookId] ?? {}) };
+      for (const field of fields) delete overrides[field];
+      if (Object.keys(overrides).length === 0) delete store.settings[bookId];
+      else store.settings[bookId] = overrides;
+      return bookScopeResult(store.globalSettings, overrides);
+    },
 
     listDictRules: () => ({ rules: [] }),
     lookupDict: () => ({ entries: [] }),
