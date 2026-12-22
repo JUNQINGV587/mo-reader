@@ -779,6 +779,13 @@ const gpuTextActive = computed(
   () => view.value === 'reader' && readerKind.value === 'text' && !!content.value,
 )
 
+/** #194 t204b3-fix2（复核 B1）：GPU 会话是否仍存活 = 激活，或控制器句柄尚未销毁。
+ *  退出时 view 先切换、post watcher 之后才销毁句柄；该窗口内旧进度写入口必须停写，
+ *  否则陈旧 readingAnchor 会覆盖 GPU 控制器刚保存的最新进度。非 GPU 模式句柄恒 null，行为与之前完全一致。 */
+function gpuSessionLive(): boolean {
+  return gpuTextActive.value || gpuTextHandle !== null
+}
+
 function destroyGpuText(): void {
   gpuMountToken++
   if (gpuTextHandle) {
@@ -805,20 +812,52 @@ async function mountGpuText(): Promise<void> {
     // 设置可能已被 GPU 设置面板保存过：挂载前从服务端刷新，避免旧缓存覆盖新设置。
     await loadSettings()
     if (token !== gpuMountToken) return
+    // #194 t204b3-fix2（复核 B1）：GPU 场景最新进度实时回传 App 状态。
+    // ① readingAnchor/progress 与 GPU 同步，退出时旧路径不再写回陈旧锚点（与 gpuSessionLive 双保险）；
+    // ② 「继续阅读」/重开书能恢复最新位置。落盘仍由 GPU 控制器防抖完成，这里只同步状态、不重复保存。
+    const syncGpuReadingProgress = (p: { anchor: ParagraphAnchor; chapterTitle: string }): void => {
+      if (token !== gpuMountToken) return // 销毁/切换后迟到的回调：直接丢弃。
+      const anchor = p?.anchor
+      if (!anchor) return
+      const normalized: ParagraphAnchor = {
+        chapterIndex: Math.max(0, Math.trunc(Number(anchor.chapterIndex) || 0)),
+        paragraphIndex: Math.max(0, Math.trunc(Number(anchor.paragraphIndex) || 0)),
+        charOffset: Math.max(0, Math.trunc(Number(anchor.charOffset) || 0)),
+      }
+      readingAnchor.value = normalized
+      const currentBookId = currentBook.value?.id
+      if (!currentBookId) return
+      const chapter = chapters.value[normalized.chapterIndex]
+      progress.value = {
+        ...(progress.value ?? {}),
+        bookId: currentBookId,
+        chapterIndex: normalized.chapterIndex,
+        chapterTitle: chapter?.title ?? p.chapterTitle ?? '',
+        chapterUrl: chapter?.url ?? currentChapter.value?.url ?? '',
+        anchor: normalized,
+      }
+    }
+    // initialAnchor：优先 openChapter 归一后的锚点；兜底仅当 progress.anchor 属于要打开的章才取——
+    // 进度同步后 progress.anchor 可能属于别的章（如切章），直接用会错位。
+    const targetChapter = chapters.value[chapterIndex.value]
+    const resumableAnchor =
+      progress.value && targetChapter && progress.value.chapterUrl === targetChapter.url
+        ? (progress.value.anchor as ParagraphAnchor | null)
+        : null
     const handle = await mountGpuTextReader(host, {
       call: (method: string, params?: Record<string, unknown>) => call(method, params),
       book: { id: book.id, name: book.name, origin: book.origin },
       chapters: chapters.value,
       settings: effectiveSettings.value,
       initialChapter: chapterIndex.value,
-      initialAnchor:
-        readingAnchor.value ?? (progress.value?.anchor as ParagraphAnchor | null) ?? null,
+      initialAnchor: readingAnchor.value ?? resumableAnchor ?? null,
       initialBookPercent: bookPercent.value,
       pointerCoarse: coarsePointer.value,
       initialChromeVisible: true,
       onBack: () => {
         leaveReader()
       },
+      onReadingProgress: syncGpuReadingProgress,
     })
     if (token !== gpuMountToken) {
       handle.destroy()
@@ -2013,7 +2052,7 @@ const readerBarPercentValue = computed(() => Number.parseInt(readerBarPercent.va
 
 /** 防抖保存锚点；退出/切后台/切章时用 immediate 立刻落盘。 */
 function saveReadingAnchor(anchor: ParagraphAnchor | null | undefined, immediate = false): void {
-  if (gpuTextActive.value) return // GPU 文字阅读期间进度由控制器保存，旧锚点不得回写覆盖
+  if (gpuSessionLive()) return // GPU 文字阅读期间（含句柄销毁前的退出窗口）进度由控制器保存，旧锚点不得回写覆盖（#194 t204b3-fix2）
   if (!anchor || !currentBook.value?.id || !currentChapter.value) return
   queuedAnchor = {
     chapterIndex: Math.max(0, Math.trunc(Number(anchor.chapterIndex) || 0)),
@@ -2060,7 +2099,7 @@ function saveReadingAnchor(anchor: ParagraphAnchor | null | undefined, immediate
 
 /** 离开阅读页/切后台/切章：把最后一次锚点立刻落盘。 */
 function flushReadingAnchor(): void {
-  if (gpuTextActive.value) return // GPU 文字阅读期间进度由控制器保存
+  if (gpuSessionLive()) return // GPU 文字阅读期间（含句柄销毁前的退出窗口）进度由控制器保存（#194 t204b3-fix2）
   if (!scrollReading.value || !readingAnchor.value) return
   saveReadingAnchor(readingAnchor.value, true)
 }
@@ -8296,7 +8335,7 @@ function stopSpeech(notice = '') {
 
 /** 离开阅读页立即落一次进度，避免 600ms 防抖丢掉最后一次滚动 */
 function flushReaderProgress() {
-  if (gpuTextActive.value) return // GPU 文字阅读期间 pagehide/退出不得让旧路径回写进度
+  if (gpuSessionLive()) return // GPU 文字阅读期间（含句柄销毁前的退出窗口）pagehide/退出不得让旧路径回写进度（#194 t204b3-fix2）
   flushReadingAnchor()
   if (pageTimer) {
     clearTimeout(pageTimer)

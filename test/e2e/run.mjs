@@ -729,6 +729,9 @@ const CASES = [
       // 用例级收集 pageerror:挂载/交互/设置/退出全程不得产生任何 pageerror。
       const pageErrors = [];
       t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+      // #194 t204b3-fix2:用例级收集 console error(runner 的 consoleErrors 不致失败,本用例显式断言为 0)。
+      const caseConsoleErrors = [];
+      t.page.on('console', (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); });
       // 本地 helper:语义节点视口中心(生产无 __SHELL__,走 DOM 查询 + boundingBox)。
       const nodeCenter = async (id) => {
         const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
@@ -893,16 +896,126 @@ const CASES = [
       assert(lumaDark !== null && lumaDark <= 100, `重进后夜读应持久化(实际平均亮度 ${lumaDark})`);
       await t.shot('gpu-reader-production-gpu');
 
-      // 阅读场景交互:滚一次(GPU 壳/场景接收 wheel 事件),等沉降后退出。
-      await t.page.mouse.move(640, 400);
-      await t.page.mouse.wheel(0, 240);
-      await t.page.waitForTimeout(1500);
+      // ---- #194 t204b3-fix2 回归(独立复核 B1):GPU 进度同步与退出防覆盖 ----
+      // 前提(实测):会话中途改视口会触发场景重排、把进度重写到章顶(红/绿构建均复现),
+      // 故本回归先在 800 高退出既有会话,再切 150 高视口开新会话(全程 150 高,无会话中改视口);
+      // 截图已在任何视口改动之前完成,基线不受影响。
+      // ① 真实滚动:默认 800 高视口 maxScrollTop=0,wheel 空转;150 高正文溢出,wheel 真实滚动(可跨章)。
+      // ② 退出防覆盖:点 shell-back 退出时,旧 App watcher 不得用陈旧锚点覆盖 store 最新进度。
+      // ③ 重进恢复:详情页「继续阅读」重进应恢复最新位置(而非从 p0 开始)。
+      const mockSaves = () => t.page.evaluate(() => window.__E2E__.mock.store.calls
+        .filter((c) => c.method === 'saveProgress')
+        .map((c) => c.args));
+      const storeAnchor = () => t.page.evaluate(() => {
+        const s = window.__E2E__.mock.store;
+        const book = s.books.find((b) => b.name === '三体');
+        return (book && book.progress && book.progress.anchor) || null;
+      });
+      const isP0 = (a) => !!a && a.chapterIndex === 0 && a.paragraphIndex === 0 && a.charOffset === 0;
+      const sameAnchor = (a, b) => !!a && !!b && a.chapterIndex === b.chapterIndex
+        && a.paragraphIndex === b.paragraphIndex && a.charOffset === b.charOffset;
+      // mock 的 calls 以数组记录 RPC params(args 为数组);统一取出参数对象再读字段。
+      const paramsOf = (a) => (Array.isArray(a) ? a[0] : a);
+      // 退出:先把所有可滚动容器拉回顶部(wheel 溢出会把壳层滚出视口,坐标点击会落空),
+      // 再坐标点击;未退出则向画布派发 shell-back 指针事件兜底,等壳卸载 + watcher/destroy 落盘窗。
+      const exitGpu = async () => {
+        // 把所有可滚动容器拉回顶部(不假设滚动容器是 window;场景滚动在画布内部,重置 DOM scrollTop 不影响它)。
+        await t.page.evaluate(() => {
+          window.scrollTo(0, 0);
+          const se = document.scrollingElement;
+          if (se) se.scrollTop = 0;
+          for (const el of document.querySelectorAll('*')) if (el.scrollTop > 0) el.scrollTop = 0;
+        });
+        await t.page.waitForTimeout(200);
+        await clickNode('shell-back');
+        const gone = await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 2500 }).then(() => true).catch(() => false);
+        if (!gone) {
+          // 兜底:向画布派发 shell-back 位置的指针事件序列(壳按钮绘制在画布左上 (4,2,44,44),经命中测试激活;
+          // 语义覆盖层只是 ARIA 镜像、无 click 监听,DOM el.click() 无效——实测超时根因)。
+          const dispatched = await t.page.evaluate(async () => {
+            const canvas = document.querySelector('[data-testid="gpu-reader-host"] canvas');
+            if (!canvas) return false;
+            const r = canvas.getBoundingClientRect();
+            const opts = { bubbles: true, cancelable: true, clientX: r.left + 26, clientY: r.top + 24, pointerId: 1, isPrimary: true, button: 0, buttons: 1 };
+            canvas.dispatchEvent(new PointerEvent('pointerdown', opts));
+            canvas.dispatchEvent(new PointerEvent('pointerup', { ...opts, buttons: 0 }));
+            await new Promise((res) => setTimeout(res, 300));
+            return !document.querySelector('[data-testid="gpu-reader-host"]');
+          });
+          if (!dispatched) {
+            await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 3000 });
+          }
+        }
+        await t.page.waitForTimeout(800); // 覆盖 view watcher(pre/post)与 destroy 落盘窗口
+      };
 
-      // 再次退出:回详情页,宿主销毁(留阅读在干净态,供后续用例/快照)。
-      await clickNode('shell-back');
-      await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 5000 });
+      // 退出既有会话(800 高,本用例前段已验证该路径),切 150 高视口后开新会话。
+      await exitGpu();
+      await t.page.setViewportSize({ width: 1280, height: 150 });
+      await t.page.waitForTimeout(300);
+      await t.page.locator('[data-testid="chapter"]').first().click();
+      await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
+      await t.page.waitForTimeout(1200); // 等挂载稳定(初始强制通知已落盘)
+
+      // ① 真实滚动(事件驱动等待:轮询到 store 锚点离开 p0,上限 8s;再加静置窗等落盘链收尾)。
+      await t.page.mouse.move(640, 75);
+      for (let i = 0; i < 4; i++) { await t.page.mouse.wheel(0, 400); await t.page.waitForTimeout(120); }
+      let moved = true;
+      await t.page.waitForFunction(() => {
+        const s = window.__E2E__.mock.store;
+        const b = s.books.find((x) => x.name === '三体');
+        const a = b && b.progress && b.progress.anchor;
+        return !!a && !(a.chapterIndex === 0 && a.paragraphIndex === 0 && a.charOffset === 0);
+      }, null, { timeout: 8000 }).catch(() => { moved = false; });
+      await t.page.waitForTimeout(1500); // 静置窗:覆盖跨章续滚的落盘链(防抖 600ms)
+      const latest = await storeAnchor();
+      assert(moved && latest && !isP0(latest),
+        `真实滚动后最新 saveProgress 锚点应不再是 p0(moved=${moved},实际 ${JSON.stringify(latest ?? null)})`);
+
+      // ② 退出防覆盖:只审带 anchor 的写入;页码模式写入无 anchor。
+      const savesBeforeExit = (await mockSaves()).length;
+      await exitGpu();
+      const afterExitSaves = await mockSaves();
+      const exitWrites = afterExitSaves.slice(savesBeforeExit).map(paramsOf).map((a) => a.anchor).filter((a) => !!a);
+      for (const w of exitWrites) {
+        assert(sameAnchor(w, latest),
+          `退出时 saveProgress 不得写回陈旧锚点(期望 ${JSON.stringify(latest)},实际 ${JSON.stringify(w)})`);
+      }
+      const exitStore = await storeAnchor();
+      assert(sameAnchor(exitStore, latest),
+        `退出后 store 进度应仍为最新锚点(期望 ${JSON.stringify(latest)},实际 ${JSON.stringify(exitStore)})`);
+
+      // ③ 重进:详情页「继续阅读」应恢复最新位置(而非从 p0 开始)。
+      await t.page.waitForSelector('[data-testid="read-start"]', { timeout: 5000 });
+      await t.page.locator('[data-testid="read-start"]').first().click();
+      await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
+      // 事件驱动等待:场景初始强制通知(WebGL 挂载 + 600ms 防抖)可能超过固定窗,
+      // 轮询到「最后一条带 anchor 的 saveProgress」等于最新位置为止;页码模式写入(无 anchor)不参与判定。
+      let reopenOk = true;
+      await t.page.waitForFunction((expected) => {
+        const s = window.__E2E__.mock.store;
+        const anchored = s.calls
+          .filter((c) => c.method === 'saveProgress')
+          .map((c) => (Array.isArray(c.args) ? c.args[0] : c.args))
+          .filter((a) => a && a.anchor);
+        const last = anchored.length ? anchored[anchored.length - 1].anchor : null;
+        return !!last && last.chapterIndex === expected.chapterIndex
+          && last.paragraphIndex === expected.paragraphIndex && last.charOffset === expected.charOffset;
+      }, latest, { timeout: 8000 }).catch(() => { reopenOk = false; });
+      assert(reopenOk,
+        `重进后最新带 anchor 的 saveProgress 应恢复最新位置(期望 ${JSON.stringify(latest)})`);
+
+      // ④ 再次退出:留阅读在干净态(供后续用例/快照),store 仍应保持最新进度。
+      await exitGpu();
+      const finalStore = await storeAnchor();
+      assert(sameAnchor(finalStore, latest),
+        `二次退出后 store 进度应仍为最新锚点(期望 ${JSON.stringify(latest)},实际 ${JSON.stringify(finalStore)})`);
+
+      await t.page.setViewportSize({ width: 1280, height: 800 });
+      await t.page.waitForTimeout(400);
       assert(pageErrors.length === 0, `用例全程应无 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-      t.log('GPU 文字阅读:单 WebGL2 canvas、正文不进 DOM、设置面板/主题持久化、退出销毁、重进不累积、滚动交互均验证');
+      assert(caseConsoleErrors.length === 0, `用例全程应无 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+      t.log('GPU 文字阅读:单 WebGL2 canvas、正文不进 DOM、设置面板/主题持久化、退出销毁、重进不累积、滚动/进度同步/退出防覆盖/重进恢复/console 零错误均验证');
     },
   },
   {
