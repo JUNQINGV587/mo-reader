@@ -14830,10 +14830,16 @@ const CASES = [
         await shellOpen(t, openOptsLong());
         await waitBlocked(false, null);
         await speechClear();
+        // #t203d2a-fix B2:开始朗读前启动自动滚动;朗读期间 'tts' 暂停原因应被持有,章末释放
+        await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('start', 60));
+        await t.page.waitForTimeout(100);
         await t.page.evaluate(() => window.__SHELL__.openMore());
         await t.page.waitForTimeout(100);
         await clickSpeechNode('shell-more-speech');
         await waitStatus('speaking');
+        // #t203d2a-fix B2:HTTP 朗读期间 autoScroll 应持有 'tts' 暂停原因
+        const asC = (await readerOf()).autoScroll;
+        assert(asC && Array.isArray(asC.pausedReasons) && asC.pausedReasons.includes('tts'), `HTTP 朗读期间 autoScroll.pausedReasons 应含 'tts'(实际 ${JSON.stringify(asC && asC.pausedReasons)})`);
         // 段 0 = 标题「长段章」(短文本 1 块)
         await waitHttpCalls(1);
         let hc = await speechHttpCalls();
@@ -14841,6 +14847,8 @@ const CASES = [
         await waitAudioPlays(1);
         let ac = await speechAudioCalls();
         assert(ac.srcs.includes('https://example.test/tts/sample.mp3'), `json 规则音频源应为 URL 结果(实际 ${JSON.stringify(ac.srcs)})`);
+        // #t203d2a-fix B3:首块播放后最新一次音频源应为 URL(无 data URL/旧值残留)
+        assert(ac.srcs[ac.srcs.length - 1] === 'https://example.test/tts/sample.mp3', `首块最新音频源应为 URL(实际 ${JSON.stringify(ac.srcs)})`);
         // 触发 ended → 长段:逐块驱动,每块断言拼接与高亮不变
         assert((await speechAudioTrigger('ended')) === true, 'ended 应触发当前音频回调');
         await waitHttpCalls(2);
@@ -14848,11 +14856,17 @@ const CASES = [
         const chunks = [hc[1].text];
         const shPrev = (await readerOf()).speechHighlight;
         assert(shPrev && shPrev.chapterIndex === 0 && shPrev.paragraphIndex === 0, `长段高亮应为段 0(实际 ${JSON.stringify(shPrev)})`);
+        let playsC = 1;
         while (chunks.join('').length < LONG_PARA.length) {
           assert((await speechAudioTrigger('ended')) === true, 'ended 应触发当前音频回调');
           await waitHttpCalls(chunks.length + 2);
           const all = await speechHttpCalls();
           chunks.push(all[all.length - 1].text);
+          // #t203d2a-fix B3:每块合成/播放完成后(触发下一块 ended 之前)最新一次音频源应为 URL
+          playsC += 1;
+          await waitAudioPlays(playsC);
+          const acChunk = await speechAudioCalls();
+          assert(acChunk.srcs[acChunk.srcs.length - 1] === 'https://example.test/tts/sample.mp3', `块 ${chunks.length - 1} 最新音频源应为 URL(实际 ${JSON.stringify(acChunk.srcs)})`);
           const shNow = (await readerOf()).speechHighlight;
           assert(
             shNow && shPrev && shNow.paragraphIndex === shPrev.paragraphIndex && shNow.start === shPrev.start && shNow.end === shPrev.end,
@@ -14863,14 +14877,25 @@ const CASES = [
           assert(chunks[i].length <= 280, `块 ${i} 应 ≤280 字(实际 ${chunks[i].length})`);
         }
         assert(chunks.join('') === LONG_PARA, `块拼接应等于长段文本(长度 ${chunks.join('').length} vs ${LONG_PARA.length})`);
-        // 末块 ended → 章末(单段章):notice「已读完本章」+ idle + 高亮清除
-        assert((await speechAudioTrigger('ended')) === true, '末块 ended 应触发当前音频回调');
-        await waitStatus('idle');
-        await t.page.waitForTimeout(120);
-        const svEnd = await speechOf();
-        assert(svEnd.notice === '已读完本章', `章末 notice(实际 ${JSON.stringify(svEnd.notice)})`);
-        assert((await readerOf()).speechHighlight === null, `章末应清高亮`);
-        t.log('#t203d2a (c) json URL 规则:每块 ≤280 字且拼接=长段文本;URL 音频源;块切换高亮不变;末块 ended → 章末「已读完本章」');
+        // 末块 ended → 章末(单段章):notice「已读完本章」+ idle + 高亮清除。
+        // #t203d2a-fix B2:章末触发与断言必须在同一次同步 evaluate 内完成——章末 stop() 是同步链
+        // (ended 回调→httpChunkEnded→finishChapter→stop→setTtsPause(false));若拆成跨 evaluate 读取,
+        // 单章书在释放后的间隙会被自动滚动 250ms 轮询 tick 命中 atBookEnd(内容整章在视口内、
+        // 无后续章)而 end()→idle,断言将与书末 tick 竞态。同步快照即释放瞬间状态,无竞态。
+        const endSnap = await t.page.evaluate(() => {
+          const trig = window.__SHELL__.speechAudioTrigger('ended');
+          const st = window.__SHELL__.state();
+          return { trig, speech: st.speech, highlight: st.reader.speechHighlight, autoScroll: st.reader.autoScroll };
+        });
+        assert(endSnap.trig === true, '末块 ended 应触发当前音频回调');
+        assert(endSnap.speech && endSnap.speech.status === 'idle', `章末应 idle(实际 ${endSnap.speech && endSnap.speech.status})`);
+        assert(endSnap.speech && endSnap.speech.notice === '已读完本章', `章末 notice(实际 ${JSON.stringify(endSnap.speech && endSnap.speech.notice)})`);
+        assert(endSnap.highlight === null, `章末应清高亮`);
+        // #t203d2a-fix B2:章末应释放 'tts' 暂停原因并恢复自动滚动 running
+        const asCEnd = endSnap.autoScroll;
+        assert(asCEnd && !asCEnd.pausedReasons.includes('tts'), `章末应释放 'tts' 暂停原因(实际 ${JSON.stringify(asCEnd && asCEnd.pausedReasons)})`);
+        assert(asCEnd && asCEnd.status === 'running', `章末自动滚动应恢复 running(实际 ${asCEnd && asCEnd.status})`);
+        t.log('#t203d2a (c) json URL 规则:每块 ≤280 字且拼接=长段文本;每块最新音频源为 URL;块切换高亮不变;末块 ended → 章末「已读完本章」;章末释放自动滚动 tts 恢复 running');
       }
 
       // ========== d) 暂停/继续与失败恢复 ==========
@@ -14967,12 +14992,18 @@ const CASES = [
         await shellOpen(t, openOptsUnsupported());
         await waitBlocked(false, null);
         await speechClear();
+        // #t203d2a-fix B2:切段/停止前启动自动滚动;朗读期间 'tts' 暂停原因应被持有,停止后释放
+        await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('start', 60));
+        await t.page.waitForTimeout(100);
         // 在飞切段:延迟注入 → 在飞时点下一段 → 迟到响应不改状态,块索引复位
         await speechHttpDelayNext(300);
         await t.page.evaluate(() => window.__SHELL__.openMore());
         await t.page.waitForTimeout(100);
         await clickSpeechNode('shell-more-speech');
         await waitStatus('speaking');
+        // #t203d2a-fix B2:HTTP 朗读期间 autoScroll 应持有 'tts' 暂停原因
+        let asE = (await readerOf()).autoScroll;
+        assert(asE && Array.isArray(asE.pausedReasons) && asE.pausedReasons.includes('tts'), `HTTP 朗读期间 autoScroll.pausedReasons 应含 'tts'(实际 ${JSON.stringify(asE && asE.pausedReasons)})`);
         await waitHttpCalls(1);
         await clickSpeechNode('speech-next');
         await waitHttpCalls(2);
@@ -14993,6 +15024,11 @@ const CASES = [
         assert(ac.srcs.length >= 1 && ac.srcs[ac.srcs.length - 1] === '', `停止应清音频源(实际 ${JSON.stringify(ac.srcs)})`);
         assert((await readerOf()).speechHighlight === null, `停止应清高亮`);
         assert((await speechNodes()).length === 0, `停止后应无朗读条节点(实际 ${(await speechNodes()).map((n) => n.id).join(',')})`);
+        // #t203d2a-fix B2:停止应释放 'tts' 暂停原因并恢复自动滚动 running
+        asE = (await readerOf()).autoScroll;
+        assert(asE && !asE.pausedReasons.includes('tts'), `停止应释放 'tts' 暂停原因(实际 ${JSON.stringify(asE && asE.pausedReasons)})`);
+        assert(asE && asE.status === 'running', `停止后自动滚动应恢复 running(实际 ${asE && asE.status})`);
+        await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('stop'));
         // 模态(more 面板):打开隐藏朗读条但保留会话,关闭恢复
         // playsBeforeModal 必须在点击前读:点击后 status=speaking 与首块 play 之间存在竞态,
         // 点后再读可能已含新播放,waitAudioPlays(+1) 将永久等待。
@@ -15059,7 +15095,58 @@ const CASES = [
             assert(!overlap, `朗读条节点不应重叠(${a.id} × ${b.id})`);
           }
         }
-        t.log('#t203d2a (e) 在飞切段迟到作废+块索引复位;停止清理;模态隐藏保留会话;destroy 清理;320×640 notice+按钮不越界不重叠且 ≥44');
+        // #t203d2a-fix B1:两条最大 notice 的窄屏布局断言 helper(文案/语义节点名/paused/全节点视口内/按钮 ≥44/不重叠)
+        const checkNarrowNotice = async (label, expectNotice) => {
+          await waitNotice(expectNotice);
+          await t.page.waitForFunction(
+            (x) => {
+              const sd = window.__SHELL__.semanticDom();
+              const n = sd && sd.container ? sd.container.nodes.find((m) => m.id === 'speech-notice') : null;
+              return !!n && n.name === x;
+            },
+            expectNotice, { timeout: 15000, polling: 50 },
+          );
+          const nn = await speechNode('speech-notice');
+          assert(nn && nn.name === expectNotice, `${label}: speech-notice 语义节点 name 应等于 notice 文案(实际 ${JSON.stringify(nn && nn.name)})`);
+          const svN = await speechOf();
+          assert(svN.status === 'paused', `${label}: 失败后应 paused(实际 ${svN.status})`);
+          const nsN = await speechNodes();
+          assert(nsN.length > 0, `${label}: 朗读条应可见`);
+          const vpN = await viewportSize();
+          for (const n of nsN) {
+            assert(n.left >= 0 && n.top >= 0, `${label}: 节点不应越左/上界(${n.id}: ${n.left},${n.top})`);
+            assert(n.left + n.width <= vpN.w + 1 && n.top + n.height <= vpN.h + 1, `${label}: 节点应在视口内(${n.id}: ${n.left},${n.top},${n.width},${n.height} vs ${vpN.w}×${vpN.h})`);
+          }
+          const lvN = nsN.filter((n) => leafIds.includes(String(n.id)));
+          for (const id of ['speech-prev', 'speech-toggle', 'speech-next', 'speech-stop']) {
+            const n = lvN.find((x) => x.id === id);
+            assert(n && n.width >= 44 && n.height >= 44, `${label}: ${id} 应 ≥44(实际 ${JSON.stringify(n && { w: n.width, h: n.height })})`);
+          }
+          for (let i = 0; i < lvN.length; i++) {
+            for (let j = i + 1; j < lvN.length; j++) {
+              const a = lvN[i];
+              const b = lvN[j];
+              const overlapN = a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height && a.top + a.height > b.top;
+              assert(!overlapN, `${label}: 朗读条节点不应重叠(${a.id} × ${b.id})`);
+            }
+          }
+        };
+        // #t203d2a-fix B1-1:自「网络开小差了」继续 → 播放成功后触发 audio error → 最大文案 1 + 窄屏布局
+        const playsNarrow0 = (await speechAudioCalls()).playCount;
+        await clickSpeechNode('speech-toggle');
+        await waitAudioPlays(playsNarrow0 + 1);
+        assert((await speechAudioTrigger('error')) === true, 'error 应触发当前音频回调');
+        await checkNarrowNotice('B1 audio error', '音频播放失败，检查网络或接口返回格式');
+        // #t203d2a-fix B1-2:注入自动播放拦截 → 点「继续」→ 最大文案 2 + 窄屏布局
+        await speechAudioFailNextPlay('NotAllowedError');
+        await clickSpeechNode('speech-toggle');
+        await checkNarrowNotice('B1 NotAllowedError', '浏览器拦住了自动播放，点「继续」重试');
+        // #t203d2a-fix B1-4:最大文案 2 后继续应成功(状态机可恢复,notice 清空)
+        const playsNarrow1 = (await speechAudioCalls()).playCount;
+        await clickSpeechNode('speech-toggle');
+        await waitAudioPlays(playsNarrow1 + 1);
+        await waitNoticeNull();
+        t.log('#t203d2a (e) 在飞切段迟到作废+块索引复位;停止清理(含自动滚动 tts 释放);模态隐藏保留会话;destroy 清理;320×640「网络开小差了」+两条最大 notice:文案/语义节点/视口/不重叠/≥44 且可恢复');
       }
 
       // ---------- 收尾 ----------
