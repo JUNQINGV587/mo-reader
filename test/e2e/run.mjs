@@ -14854,9 +14854,15 @@ const CASES = [
         await waitHttpCalls(2);
         hc = await speechHttpCalls();
         const chunks = [hc[1].text];
+        // #t203d2a-fix2 B3:chunk0(长段首块)已播放,先等 play 计数到位(标题块=1、chunk0=2),
+        // 再断言最新音频源为 URL——否则逐块断言时序偏移 1,srcs[1] 永不成为断言对象
+        await waitAudioPlays(2);
+        const acChunk0 = await speechAudioCalls();
+        assert(acChunk0.srcs[acChunk0.srcs.length - 1] === 'https://example.test/tts/sample.mp3', `块 0(长段首块)最新音频源应为 URL(实际 ${JSON.stringify(acChunk0.srcs)})`);
         const shPrev = (await readerOf()).speechHighlight;
         assert(shPrev && shPrev.chapterIndex === 0 && shPrev.paragraphIndex === 0, `长段高亮应为段 0(实际 ${JSON.stringify(shPrev)})`);
-        let playsC = 1;
+        // 标题块播放=1、chunk0=2;循环内每轮 playsC += 1(3、4…)与 chunks.length + 1 一致
+        let playsC = 2;
         while (chunks.join('').length < LONG_PARA.length) {
           assert((await speechAudioTrigger('ended')) === true, 'ended 应触发当前音频回调');
           await waitHttpCalls(chunks.length + 2);
