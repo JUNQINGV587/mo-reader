@@ -494,3 +494,60 @@ test('章题默认 28px：标题字号 = 正文字号 + 档位 px，仍可增档
   assert.equal(titleFontSizeOf(24, 8), 32)
   assert.equal(titleFontSizeOf(28, 0), 28)
 })
+
+// ---------- #204a 补丁白名单补齐:中文简繁/拼音注音与页面数值字段可保存 ----------
+
+test('#204a 补丁白名单:showPinyin/textShadow/autoNightTheme 布尔字段可保存,坏类型不覆盖旧值', () => {
+  assert.equal(normalizeReaderSettingsPatch({ showPinyin: true }).showPinyin, true)
+  assert.equal(normalizeReaderSettingsPatch({ showPinyin: false }).showPinyin, false)
+  assert.equal(normalizeReaderSettingsPatch({ textShadow: true }).textShadow, true)
+  assert.equal(normalizeReaderSettingsPatch({ autoNightTheme: false }).autoNightTheme, false)
+  // 坏类型直接丢弃(补丁无该键),旧值保留,不被坏值覆盖。
+  assert.equal('showPinyin' in normalizeReaderSettingsPatch({ showPinyin: 'yes' }), false)
+  assert.equal('textShadow' in normalizeReaderSettingsPatch({ textShadow: 1 }), false)
+  assert.equal('autoNightTheme' in normalizeReaderSettingsPatch({ autoNightTheme: null }), false)
+})
+
+test('#204a 补丁白名单:themeBgBlur/underlineWidth/underlineOffset/animationSpeed/gestureThreshold 数值可保存', () => {
+  // 补丁输出与全量归一一致(越界钳制同口径)。
+  assert.equal(normalizeReaderSettingsPatch({ themeBgBlur: 99 }).themeBgBlur, 30)
+  assert.equal(
+    normalizeReaderSettingsPatch({ themeBgBlur: 99 }).themeBgBlur,
+    normalizeReaderSettings({ themeBgBlur: 99 }).themeBgBlur,
+  )
+  assert.equal(normalizeReaderSettingsPatch({ underlineWidth: 99 }).underlineWidth, 10)
+  assert.equal(normalizeReaderSettingsPatch({ underlineOffset: 99 }).underlineOffset, 30)
+  assert.equal(normalizeReaderSettingsPatch({ animationSpeed: 1 }).animationSpeed, 1)
+  assert.equal(normalizeReaderSettingsPatch({ gestureThreshold: 80 }).gestureThreshold, 80)
+  // 坏类型丢弃,不覆盖旧值。
+  assert.equal('gestureThreshold' in normalizeReaderSettingsPatch({ gestureThreshold: '60' }), false)
+  assert.equal('animationSpeed' in normalizeReaderSettingsPatch({ animationSpeed: 'x' }), false)
+  assert.equal('themeBgBlur' in normalizeReaderSettingsPatch({ themeBgBlur: null }), false)
+})
+
+test('#204a 补丁白名单:nightThemeId 字符串可保存(与全量归一一致),坏类型丢弃', () => {
+  assert.equal(normalizeReaderSettingsPatch({ nightThemeId: 'dark' }).nightThemeId, 'dark')
+  assert.equal(
+    normalizeReaderSettingsPatch({ nightThemeId: 'midnight' }).nightThemeId,
+    normalizeReaderSettings({ nightThemeId: 'midnight' }).nightThemeId,
+  )
+  assert.equal('nightThemeId' in normalizeReaderSettingsPatch({ nightThemeId: 42 }), false)
+  assert.equal('nightThemeId' in normalizeReaderSettingsPatch({ nightThemeId: null }), false)
+})
+
+test('#204a chineseMode 补丁白名单仍收 off/simplified/traditional,坏值丢弃', () => {
+  for (const mode of ['off', 'simplified', 'traditional']) {
+    assert.equal(normalizeReaderSettingsPatch({ chineseMode: mode }).chineseMode, mode)
+  }
+  assert.equal('chineseMode' in normalizeReaderSettingsPatch({ chineseMode: 'bad' }), false)
+  assert.equal('chineseMode' in normalizeReaderSettingsPatch({ chineseMode: 42 }), false)
+})
+
+test('#204a chineseMode/showPinyin 为仅全局字段:不在 BOOK_OVERRIDE_FIELDS(写路径被服务端/夹具过滤)', async () => {
+  const { BOOK_OVERRIDE_FIELDS } = await import('../dist/core/reader/settings.js')
+  assert.equal(BOOK_OVERRIDE_FIELDS.includes('chineseMode'), false)
+  assert.equal(BOOK_OVERRIDE_FIELDS.includes('showPinyin'), false)
+  // 但它们是合法的全局补丁字段(归一白名单内)。
+  assert.equal(normalizeReaderSettingsPatch({ chineseMode: 'simplified' }).chineseMode, 'simplified')
+  assert.equal(normalizeReaderSettingsPatch({ showPinyin: true }).showPinyin, true)
+})

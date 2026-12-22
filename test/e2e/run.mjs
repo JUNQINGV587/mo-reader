@@ -16056,6 +16056,321 @@ const CASES = [
       t.log('#t203e reader-203-acceptance-gpu 全步骤通过(三桥同注入:搜索入口/输入/结果/键盘 Tab+Enter 激活跳转/高亮绿为主暗色笔画/重排映射锚点保持 rect 含命中字符/选区查词面板 Escape 关闭高亮不被清/朗读 more 入口 speaking rate1.5/自动跟随段 28/键盘 Tab+Enter 暂停/暂停重排映射保持/回滚搜索高亮稳定截图/继续重念/stop 清理无残留 tts 释放/语义层全带标签/无 DOM 正文排版/三桥调用计数/零 console error);旧 66 条零改');
     },
   },
+  // #204a 中文简繁/拼音阅读设置:patch 白名单修复 + 面板两控件 + 动态拼音表 + 设置应用通知。
+  {
+    name: 'reader-settings-chinese-gpu',
+    async run(t) {
+      const consoleErrs = [];
+      t.page.on('console', (msg) => { if (msg.type() === 'error') consoleErrs.push(msg.text().slice(0, 200)); });
+      const pageErrors = [];
+      t.page.on('pageerror', (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200)));
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      await openShellSmoke(t);
+      // 章节文本含 云/岚/山/风,pinyinMap 覆盖这四个字(卡 3.6 要求拼音表命中章节汉字)。
+      const filler = '段落填充:山水火风雷,草木鸟兽虫鱼。「壳层」——!?;:()《》、。';
+      const chapters = [
+        { index: 0, title: '第 1 章 云岚', text: ['云岚山风。', '云起岚生,山间风来。', '山川云雾,岚气成风。', '风过山岗,云入山林。', filler, filler].join('\n') },
+        { index: 1, title: '第 2 章 风山', text: ['山风云岚,各自成文。', '风行山上,云过岚间。', filler, filler, filler, filler].join('\n') },
+      ];
+      const opts = {
+        order: [0, 1],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        bookPercent: 52,
+        pointerCoarse: true,
+        settingsBridge: { bookId: 'book-1', initialScope: 'global' },
+        pinyinMap: { 云: 'yún', 岚: 'lán', 山: 'shān', 风: 'fēng' },
+      };
+      await shellOpen(t, opts);
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      // 等 reader.layout 视图形状存在。
+      await t.page.waitForFunction(() => {
+        const s = window.__SHELL__.state();
+        return !!s.reader && !!s.reader.layout && typeof s.reader.layout.contentWidth === 'number';
+      }, null, { timeout: 15000 });
+      const st = async () => t.page.evaluate(() => window.__SHELL__.state());
+      const nodes = async () => (await shellSemantic(t)).container.nodes;
+      const waitSettings = (fn, arg, timeout = 15000) => t.page.waitForFunction(fn, arg, { timeout });
+      const waitSettled = () =>
+        waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false && s.saving === false && s.error === null;
+        });
+      const openPanel = async () => {
+        await shellClickNode(t, 'shell-settings');
+        await waitSettings(() => {
+          const s = window.__SHELL__.state().settings;
+          return !!s && s.open === true && s.loading === false;
+        });
+      };
+      const byIdOf = (ns) => Object.fromEntries(ns.map((n) => [n.id, n]));
+      const CN_IDS = ['settings-chinese-mode', 'settings-pinyin-toggle', 'settings-reset-page'];
+      // 滚轮滚动面板:鼠标移到 dialog 中心,按方向 wheel 直到 ids 全部进入语义表。
+      const scrollPanel = async (direction, ids, maxTicks = 30) => {
+        const center = await shellNodeCenter(t, 'settings-dialog');
+        await t.page.mouse.move(center.x, center.y);
+        for (let i = 0; i < maxTicks; i++) {
+          const have = new Set((await nodes()).map((n) => n.id));
+          if (ids.every((id) => have.has(id))) return true;
+          await t.page.mouse.wheel(0, direction === 'down' ? 300 : -300);
+          await t.page.waitForTimeout(120);
+        }
+        const have = new Set((await nodes()).map((n) => n.id));
+        return ids.every((id) => have.has(id));
+      };
+      const waitNodeName = (id, name) =>
+        waitSettings(
+          ({ id, name }) => {
+            const sd = window.__SHELL__.semanticDom();
+            const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === id) : null;
+            return !!n && n.name === name;
+          },
+          { id, name },
+        );
+      const appliedLog = async () => t.page.evaluate(() => window.__SHELL__.settingsAppliedLog());
+      const fakeGlobal = async () =>
+        t.page.evaluate(() => {
+          const v = localStorage.getItem('mo-e2e-fake-settings-global');
+          return v ? JSON.parse(v) : null;
+        });
+      const focusedId = async () => {
+        const ns = await nodes();
+        const f = ns.find((n) => n.focused === 'true');
+        return f ? f.id : null;
+      };
+      // 画布像素采样(CSS 坐标入参;y 翻转;preserveDrawingBuffer 保证可读)。
+      const samplePx = (pts) =>
+        t.page.evaluate((pts) => {
+          const c = document.querySelector('canvas');
+          if (!c) return null;
+          const gl = c.getContext('webgl2');
+          if (!gl) return null;
+          const dpr = c.clientWidth > 0 ? c.width / c.clientWidth : 1;
+          const h = c.clientHeight;
+          return pts.map(([x, y]) => {
+            const buf = new Uint8Array(4);
+            gl.readPixels(Math.round(x * dpr), Math.round((h - y) * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            return [buf[0], buf[1], buf[2]];
+          });
+        }, pts);
+      const sumDelta = (a, b) =>
+        a.reduce((s, p, i) => s + Math.abs(p[0] - b[i][0]) + Math.abs(p[1] - b[i][1]) + Math.abs(p[2] - b[i][2]), 0);
+      // 阅读区像素网格(面板打开时 canvas 仍在渲染;dialog 遮罩不影响 readPixels)。
+      const GRID = [];
+      for (let x = 100; x <= 1180; x += 120) for (let y = 120; y <= 780; y += 66) GRID.push([x, y]);
+
+      // 步骤 1:默认值 + 打开面板滚到页面区 + 两控件语义结构断言 + 截图。
+      const s1 = await st();
+      assert(s1.settings.chineseMode === 'off', `默认 chineseMode 应 off(实际 ${s1.settings.chineseMode})`);
+      assert(s1.settings.showPinyin === false, `默认 showPinyin 应 false(实际 ${s1.settings.showPinyin})`);
+      assert(s1.reader.pinyinVisible === false, `默认 pinyinVisible 应 false(实际 ${s1.reader.pinyinVisible})`);
+      await t.page.mouse.click(640, 400);
+      await t.page.waitForFunction('window.__SHELL__.state().chromeVisible === true', null, { timeout: 5000 });
+      await shellWaitNode(t, 'shell-settings');
+      await openPanel();
+      assert(await scrollPanel('down', CN_IDS), '中文/拼音控件应能滚进语义表');
+      const dlg1 = byIdOf(await nodes())['settings-dialog'];
+      assert(dlg1, 'settings-dialog 应存在');
+      const ns1 = byIdOf(await nodes());
+      assert(ns1['settings-chinese-mode'].role === 'button', `简繁应为 button(实际 ${ns1['settings-chinese-mode'].role})`);
+      assert(ns1['settings-chinese-mode'].name === '简繁 原文', `初始名称应「简繁 原文」(实际 ${ns1['settings-chinese-mode'].name})`);
+      assert(ns1['settings-chinese-mode'].height >= 44, `简步行高应 ≥44(实际 ${ns1['settings-chinese-mode'].height})`);
+      assert(ns1['settings-pinyin-toggle'].role === 'button', `拼音应为 button(实际 ${ns1['settings-pinyin-toggle'].role})`);
+      assert(ns1['settings-pinyin-toggle'].name === '拼音注音', `拼音名称应「拼音注音」(实际 ${ns1['settings-pinyin-toggle'].name})`);
+      assert(ns1['settings-pinyin-toggle'].checked !== 'true', `拼音初始应未选中(实际 checked=${ns1['settings-pinyin-toggle'].checked})`);
+      assert(ns1['settings-pinyin-toggle'].height >= 44, `拼音行高应 ≥44(实际 ${ns1['settings-pinyin-toggle'].height})`);
+      for (const id of ['settings-chinese-mode', 'settings-pinyin-toggle']) {
+        assert(ns1[id].disabled !== 'true', `${id} 全局作用域不应禁用`);
+        assert(ns1[id].left >= dlg1.left && ns1[id].top >= dlg1.top
+          && ns1[id].left + ns1[id].width <= dlg1.left + dlg1.width
+          && ns1[id].top + ns1[id].height <= dlg1.top + dlg1.height, `${id} 应在 dialog 内`);
+      }
+      await t.shot('reader-settings-chinese-gpu');
+      t.log('#204a 步骤1:默认 off/false + 页面区两控件语义结构(44px/dialog 内/未选中)+ 截图 OK');
+
+      // 步骤 2:简繁循环 off→simplified→traditional→off(view/state/settingsAppliedLog/存储 patch)。
+      await shellClickNode(t, 'settings-chinese-mode');
+      await waitNodeName('settings-chinese-mode', '简繁 转简体');
+      await waitSettled();
+      let s2 = await st();
+      assert(s2.settings.chineseMode === 'simplified', `点击后应 simplified(实际 ${s2.settings.chineseMode})`);
+      let log2 = await appliedLog();
+      assert(log2.length >= 2 && log2[log2.length - 1].chineseMode === 'simplified',
+        `settingsAppliedLog 末条应 simplified(实际 ${JSON.stringify(log2.slice(-1))})`);
+      let saved2 = await fakeGlobal();
+      assert(saved2 && saved2.chineseMode === 'simplified',
+        `保存 patch 应含 chineseMode=simplified(实际 ${JSON.stringify(saved2 && saved2.chineseMode)})`);
+      // 键盘:Tab 聚焦简繁按钮 → Enter 激活 → traditional;焦点保持可见。
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      let focused = null;
+      for (let i = 0; i < 120; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(60);
+        focused = await focusedId();
+        if (focused === 'settings-chinese-mode') break;
+      }
+      assert(focused === 'settings-chinese-mode', `Tab 应能聚焦简繁按钮(实际 ${focused})`);
+      await t.page.keyboard.press('Enter');
+      await waitNodeName('settings-chinese-mode', '简繁 转繁体');
+      await waitSettled();
+      s2 = await st();
+      assert(s2.settings.chineseMode === 'traditional', `Enter 激活后应 traditional(实际 ${s2.settings.chineseMode})`);
+      const nsF2 = byIdOf(await nodes());
+      assert(nsF2['settings-chinese-mode'].focused === 'true', 'Enter 激活后焦点应仍在简繁按钮');
+      saved2 = await fakeGlobal();
+      assert(saved2 && saved2.chineseMode === 'traditional', `保存 patch 应含 chineseMode=traditional(实际 ${saved2 && saved2.chineseMode})`);
+      // 第三次点击回 off;日志三条依次 simplified/traditional/off。
+      await shellClickNode(t, 'settings-chinese-mode');
+      await waitNodeName('settings-chinese-mode', '简繁 原文');
+      await waitSettled();
+      s2 = await st();
+      assert(s2.settings.chineseMode === 'off', `第三次应 off(实际 ${s2.settings.chineseMode})`);
+      const log4 = await appliedLog();
+      // 保存后重载会再触发一次 onApply(同值),按连续去重取演进序列。
+      const modes = log4.map((e) => e.chineseMode).filter((m, i, a) => i === 0 || m !== a[i - 1]).slice(-3);
+      assert(JSON.stringify(modes) === JSON.stringify(['simplified', 'traditional', 'off']),
+        `settingsAppliedLog 应依次 simplified/traditional/off(实际 ${JSON.stringify(modes)})`);
+      // 无旧 DOM 布局回归:canvas 唯一排版、语义节点不重复。
+      const domFacts = await t.page.evaluate(() => ({
+        blocks: document.querySelectorAll('p, article, section, h1, h2, h3').length,
+        canvases: document.querySelectorAll('canvas').length,
+      }));
+      assert(domFacts.canvases === 1, `body 应只有 1 个 canvas(实际 ${domFacts.canvases})`);
+      assert(domFacts.blocks === 0, `body 不应有 DOM 正文排版块(实际 ${domFacts.blocks})`);
+      const idsAll = (await nodes()).map((n) => n.id);
+      assert(new Set(idsAll).size === idsAll.length, '语义节点 id 不应重复');
+      t.log('#204a 步骤2:简繁循环 off→simplified→traditional→off + 键盘 Enter 激活 + 存储 patch + 无 DOM 回归 OK');
+
+      // 步骤 3:拼音开关 + 像素变化 + setPinyinMap 动态更新(保锚)。
+      // 像素先行:OFF 态采网格(同态稳定性),再开开关采样对比拼音带引起的版面变化。
+      const px0a = await samplePx(GRID);
+      assert(px0a !== null, '画布应可 readPixels');
+      await t.page.waitForTimeout(120);
+      const px0b = await samplePx(GRID);
+      assert(sumDelta(px0a, px0b) < 15, `同态两次采样应稳定(实际 Δ=${sumDelta(px0a, px0b)})`);
+      await shellClickNode(t, 'settings-pinyin-toggle');
+      await waitSettings(() => {
+        const sd = window.__SHELL__.semanticDom();
+        const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'settings-pinyin-toggle') : null;
+        return !!n && n.checked === 'true';
+      });
+      await waitSettled();
+      await t.page.waitForTimeout(400);
+      const px1 = await samplePx(GRID);
+      const dPinyin = sumDelta(px0b, px1);
+      assert(dPinyin >= 40, `拼音开启后阅读区像素应显著变化(实际 Δ=${dPinyin})`);
+      const s3 = await st();
+      assert(s3.settings.showPinyin === true, `拼音开应 true(实际 ${s3.settings.showPinyin})`);
+      assert(s3.reader.pinyinVisible === true, `场景 pinyinVisible 应 true(实际 ${s3.reader.pinyinVisible})`);
+      const log3 = await appliedLog();
+      assert(log3[log3.length - 1].showPinyin === true,
+        `settingsAppliedLog 最新 showPinyin 应 true(实际 ${JSON.stringify(log3.slice(-1))})`);
+      const saved3 = await fakeGlobal();
+      assert(saved3 && saved3.showPinyin === true, `保存 patch 应含 showPinyin=true(实际 ${saved3 && saved3.showPinyin})`);
+      // setPinyinMap:换一张表(含章节未出现字)→ pinyinVisible 仍 true、锚点段落不变、无错误。
+      const anchorBefore = (await st()).reader.anchor;
+      assert(anchorBefore, 'setPinyinMap 前应存在阅读锚点');
+      await t.page.evaluate(() => window.__SHELL__.setPinyinMap({ 云: 'yún', 岚: 'lán', 海: 'hǎi' }));
+      await t.page.waitForTimeout(400);
+      const s3b = await st();
+      assert(s3b.reader.pinyinVisible === true, `setPinyinMap 后 pinyinVisible 应仍 true(实际 ${s3b.reader.pinyinVisible})`);
+      const anchorAfter = s3b.reader.anchor;
+      assert(anchorAfter && anchorAfter.chapterIndex === anchorBefore.chapterIndex
+        && anchorAfter.paragraphIndex === anchorBefore.paragraphIndex,
+        `setPinyinMap 应保锚(实际 ${JSON.stringify(anchorBefore)} → ${JSON.stringify(anchorAfter)})`);
+      assert(consoleErrs.length === 0, `步骤3 不应有 console error(实际 ${JSON.stringify(consoleErrs)})`);
+      assert(pageErrors.length === 0, `步骤3 不应有 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      t.log('#204a 步骤3:拼音开关 + 存储 patch + 像素变化 + setPinyinMap 保锚 OK');
+
+      // 步骤 4:关闭重开持久一致 + 恢复页面默认回 off/false。
+      assert(await scrollPanel('up', ['settings-close']), '关闭前应滚回顶部');
+      await shellClickNode(t, 'settings-close');
+      await waitSettings(() => window.__SHELL__.state().settings.open === false);
+      await openPanel();
+      assert(await scrollPanel('down', CN_IDS), '重开后页面区应可滚到');
+      const s4 = await st();
+      const savedBefore = await fakeGlobal();
+      assert(s4.settings.chineseMode === (savedBefore ? savedBefore.chineseMode : 'off'),
+        `重开 chineseMode 应与持久值一致(实际 ${s4.settings.chineseMode}, 持久 ${savedBefore && savedBefore.chineseMode})`);
+      assert(s4.settings.showPinyin === true && s4.reader.pinyinVisible === true,
+        `重开应保留拼音开启(实际 view ${s4.settings.showPinyin}/场景 ${s4.reader.pinyinVisible})`);
+      await shellClickNode(t, 'settings-reset-page');
+      await waitSettled();
+      const s4b = await st();
+      assert(s4b.settings.chineseMode === 'off', `恢复页面默认应回 off(实际 ${s4b.settings.chineseMode})`);
+      assert(s4b.settings.showPinyin === false, `恢复页面默认应回 showPinyin=false(实际 ${s4b.settings.showPinyin})`);
+      assert(s4b.reader.pinyinVisible === false, `恢复页面默认后 pinyinVisible 应 false(实际 ${s4b.reader.pinyinVisible})`);
+      const saved4 = await fakeGlobal();
+      assert(saved4 && saved4.showPinyin === false && saved4.chineseMode === 'off',
+        `恢复默认保存应生效(实际 ${JSON.stringify(saved4 && { chineseMode: saved4.chineseMode, showPinyin: saved4.showPinyin })})`);
+      const ns4 = byIdOf(await nodes());
+      assert(ns4['settings-chinese-mode'].name === '简繁 原文', `恢复后名称应「简繁 原文」(实际 ${ns4['settings-chinese-mode'].name})`);
+      assert(ns4['settings-pinyin-toggle'].checked !== 'true', `恢复后拼音应未选中(实际 ${ns4['settings-pinyin-toggle'].checked})`);
+      t.log('#204a 步骤4:关闭重开持久一致 + 恢复页面默认回 off/false OK');
+
+      // 步骤 5:本书作用域两控件禁用(名称带仅全局、不可聚焦、点击不改值不保存)。
+      assert(await scrollPanel('up', ['settings-scope-book']), '切作用域前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-book');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'book' && s.loading === false && s.saving === false;
+      });
+      assert(await scrollPanel('down', CN_IDS), '本书作用域页面区应可滚到');
+      const ns5 = byIdOf(await nodes());
+      assert(ns5['settings-chinese-mode'].disabled === 'true', `本书作用域简繁应禁用(实际 ${ns5['settings-chinese-mode'].disabled})`);
+      assert(ns5['settings-chinese-mode'].name === '简繁 原文 · 仅全局', `简繁名称应带仅全局(实际 ${ns5['settings-chinese-mode'].name})`);
+      assert(ns5['settings-pinyin-toggle'].disabled === 'true', `本书作用域拼音应禁用(实际 ${ns5['settings-pinyin-toggle'].disabled})`);
+      assert(ns5['settings-pinyin-toggle'].name === '拼音注音 · 仅全局', `拼音名称应带仅全局(实际 ${ns5['settings-pinyin-toggle'].name})`);
+      const logBefore5 = (await appliedLog()).length;
+      const savedBefore5 = await fakeGlobal();
+      await shellClickNode(t, 'settings-chinese-mode');
+      await shellClickNode(t, 'settings-pinyin-toggle');
+      await t.page.waitForTimeout(300);
+      const s5 = await st();
+      assert(s5.settings.chineseMode === 'off' && s5.settings.showPinyin === false,
+        `禁用点击不应改值(实际 ${s5.settings.chineseMode}/${s5.settings.showPinyin})`);
+      assert((await appliedLog()).length === logBefore5, '禁用点击不应触发 onApply');
+      const savedAfter5 = await fakeGlobal();
+      assert(JSON.stringify(savedBefore5) === JSON.stringify(savedAfter5), '禁用点击不应发 saveSettings');
+      // 不可聚焦:Tab 循环一周,两个禁用控件始终不获焦点(亮度加减在本书作用域同样禁用,
+      // 一并跳过;恢复页面默认必须出现在循环中,证明循环确实走完了页面区之后的控件)。
+      await t.page.evaluate(() => document.querySelector('canvas').focus());
+      const seen5 = new Set();
+      for (let i = 0; i < 60; i++) {
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(30);
+        const f5 = await focusedId();
+        if (f5) seen5.add(f5);
+      }
+      assert(!seen5.has('settings-chinese-mode'), `禁用的简繁不应可聚焦(实际出现在 Tab 循环: ${[...seen5].join(',')})`);
+      assert(!seen5.has('settings-pinyin-toggle'), `禁用的拼音不应可聚焦(实际出现在 Tab 循环: ${[...seen5].join(',')})`);
+      assert(seen5.has('settings-reset-page'), `Tab 循环应经过恢复页面默认(实际焦点集: ${[...seen5].join(',')})`);
+      // 切回全局:恢复可交互。
+      assert(await scrollPanel('up', ['settings-scope-global']), '切回前应滚回顶部');
+      await shellClickNode(t, 'settings-scope-global');
+      await waitSettings(() => {
+        const s = window.__SHELL__.state().settings;
+        return s.scope === 'global' && s.loading === false && s.saving === false;
+      });
+      assert(await scrollPanel('down', CN_IDS), '切回全局页面区应可滚到');
+      const ns6 = byIdOf(await nodes());
+      assert(ns6['settings-chinese-mode'].disabled !== 'true', `切回全局简繁应可交互(实际 ${ns6['settings-chinese-mode'].disabled})`);
+      assert(ns6['settings-chinese-mode'].name === '简繁 原文', `切回全局名称应无仅全局(实际 ${ns6['settings-chinese-mode'].name})`);
+      assert(ns6['settings-pinyin-toggle'].disabled !== 'true', `切回全局拼音应可交互(实际 ${ns6['settings-pinyin-toggle'].disabled})`);
+      await shellClickNode(t, 'settings-chinese-mode');
+      await waitNodeName('settings-chinese-mode', '简繁 转简体');
+      t.log('#204a 步骤5:本书作用域禁用/仅全局文案/不可聚焦/点击无副作用 + 切回全局恢复 OK');
+
+      // 收尾:零 console error / 零 pageerror。
+      assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      t.log('#204a reader-settings-chinese-gpu 全步骤通过(默认 off/false/语义结构 44px dialog 内/简繁循环+键盘 Enter/存储 patch/拼音开关+pinyinVisible/像素变化/setPinyinMap 保锚/关闭重开持久/恢复页面默认/本书作用域禁用跳过焦点/切回全局/零 console error);旧 67 条零改');
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

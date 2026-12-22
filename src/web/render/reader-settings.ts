@@ -27,6 +27,9 @@ import { TTS_ENGINES, TTS_ENGINE_LABELS, TTS_RATE_MAX, TTS_RATE_MIN, TTS_RATE_ST
 import type { TtsEngine } from '../../core/reader/tts'
 import { BUILTIN_THEME_NAMES, BUILTIN_THEMES, resolveThemeColors } from '../../core/reader/theme'
 import type { CustomTheme } from '../../core/reader/theme'
+// #204a 中文简繁模式(仅全局字段):枚举与标签来自核心 reader-details。
+import { CHINESE_MODES } from '../../core/reader/reader-details'
+import type { ChineseMode } from '../../core/reader/reader-details'
 import { readerFontFamily } from './text-fonts'
 import { NativeInputLayer, pickNativeFile } from './native-input'
 import type { NativeFieldEventRecord, NativeFieldSpec } from './native-input'
@@ -83,6 +86,10 @@ export interface ReaderSettingsView {
   compressPunctuation: boolean
   /** #201b4 避头尾。 */
   kinsoku: boolean
+  /** #204a 中文简繁模式(仅全局字段;off/simplified/traditional)。 */
+  chineseMode: ChineseMode
+  /** #204a 拼音注音开关(仅全局字段)。 */
+  showPinyin: boolean
   /** #201b5 页面边距(左右各 8..48,默认 24/24;上下分量不在本面板)。 */
   padding: { left: number; right: number }
   /** #201b5 阅读亮度(20..100,默认 100)。 */
@@ -249,6 +256,9 @@ const FOCUS_ORDER: readonly string[] = [
   'settings-page-right-plus',
   'settings-page-brightness-minus',
   'settings-page-brightness-plus',
+  // #204a 中文简繁(循环按钮)+ 拼音注音(开关):仅全局字段,本书作用域禁用。
+  'settings-chinese-mode',
+  'settings-pinyin-toggle',
   'settings-reset-page',
   // #201b6 操作区(页面区之下):自动滚动时长步进 ±1 + 开始/暂停/继续按钮(标题行不可聚焦)。
   'settings-auto-page-minus',
@@ -673,6 +683,9 @@ export class ReaderSettingsPanel {
       align: this.settings.align,
       compressPunctuation: this.settings.compressPunctuation,
       kinsoku: this.settings.kinsoku,
+      // #204a 中文简繁/拼音注音(仅全局字段,本书作用域下显示当前全局值但禁用)。
+      chineseMode: this.settings.chineseMode,
+      showPinyin: this.settings.showPinyin,
       // #201b5 页面字段(视图只露 left/right,核心 padding 的 top/bottom 不进面板)。
       padding: { left: this.settings.padding.left, right: this.settings.padding.right },
       readerBrightness: this.settings.readerBrightness,
@@ -1524,6 +1537,18 @@ export class ReaderSettingsPanel {
       case 'settings-page-brightness-plus':
         this.stepReaderBrightness(5)
         return
+      // #204a 中文简繁:整行循环按钮 off→simplified→traditional→off(仅全局字段)。
+      case 'settings-chinese-mode': {
+        const order: ChineseMode[] = ['off', 'simplified', 'traditional']
+        const idx = order.indexOf(this.settings.chineseMode)
+        const next = order[(idx + 1) % order.length] ?? 'off'
+        this.mutate({ chineseMode: next })
+        return
+      }
+      // #204a 拼音注音开关(仅全局字段)。
+      case 'settings-pinyin-toggle':
+        this.mutate({ showPinyin: !this.settings.showPinyin })
+        return
       case 'settings-reset-page':
         this.resetPage()
         return
@@ -1682,6 +1707,10 @@ export class ReaderSettingsPanel {
         return this.scope === 'book' || this.settings.readerBrightness <= 20
       case 'settings-page-brightness-plus':
         return this.scope === 'book' || this.settings.readerBrightness >= 100
+      // #204a 中文简繁/拼音注音为仅全局字段(不在 BOOK_OVERRIDE_FIELDS):本书作用域禁用置灰。
+      case 'settings-chinese-mode':
+      case 'settings-pinyin-toggle':
+        return this.scope === 'book'
       // #201b6 操作区:时长到 1..60 边界才禁用;开始/暂停/继续按钮永不禁用。
       case 'settings-auto-page-minus':
         return this.settings.autoPageSeconds <= 1
@@ -1949,8 +1978,8 @@ export class ReaderSettingsPanel {
     rowHeights.push(themeRows * ROW_H + (themeRows - 1) * GAP)
     // #201b4 更多排版区:标题行 + 字距 + 标题位置 + 标题字号 + 对齐/开关(共 5 行)。
     rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
-    // #201b5 页面区:标题行 + 左距 + 右距 + 阅读亮度 + 恢复页面默认(共 5 行)。
-    rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
+    // #201b5/#204a 页面区:标题行 + 左距 + 右距 + 阅读亮度 + 中文简繁 + 拼音注音 + 恢复页面默认(共 7 行)。
+    rowHeights.push(ROW_H, ROW_H, ROW_H, ROW_H, ROW_H, ROW_H, ROW_H)
     // #201b6 操作区:标题行 + 自动滚动时长步进 + 开始/暂停/继续按钮(共 3 行)。
     rowHeights.push(ROW_H, ROW_H, ROW_H)
     // #201b7 朗读区:标题行 + 引擎行 + 音色/规则行(互斥,恒占一行)+ 语速步进 + 连续朗读 + 恢复朗读默认(共 6 行)。
@@ -2271,6 +2300,57 @@ export class ReaderSettingsPanel {
     // 阅读亮度步进:±5,clamp 20..100。
     // 亮度仅全局:本书作用域按钮禁用置灰(dim),值标签带「仅全局」提示。
     y = this.drawStepperRow(env, text, 'settings-page-brightness-', this.brightnessLabel(), y, cx, cw, sy, t, this.scope === 'book')
+    // #204a 中文简繁(整行循环按钮:原文→转简体→转繁体;仅全局,本书作用域禁用置灰)。
+    {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      const disabled = this.scope === 'book'
+      this.drawRectBg(env, 'settings-chinese-mode', rect, t)
+      if (text) {
+        const label = CHINESE_MODES.find((m) => m.id === this.settings.chineseMode)?.label ?? '原文'
+        text.drawText(
+          env,
+          `简繁 ${label}${disabled ? ' · 仅全局' : ''}`,
+          rect.x + 12,
+          top + (ROW_H - FONT_BODY) / 2,
+          FONT_BODY,
+          css(disabled ? t.ink3 : t.ink),
+          { align: 'left' },
+        )
+      }
+      this.rects.set('settings-chinese-mode', rect)
+      y += ROW_H + GAP
+    }
+    // #204a 拼音注音(整行开关;开启 accentSoft 背景;仅全局,本书作用域禁用置灰)。
+    {
+      const top = sy(y)
+      const rect = { x: cx, y: top, width: cw, height: ROW_H }
+      const checked = this.settings.showPinyin
+      const disabled = this.scope === 'book'
+      this.drawRectBg(env, 'settings-pinyin-toggle', rect, t, checked && !disabled ? rgba(t.accentSoft) : undefined)
+      if (text) {
+        text.drawText(
+          env,
+          `拼音注音${disabled ? ' · 仅全局' : ''}`,
+          rect.x + 12,
+          top + (ROW_H - FONT_BODY) / 2,
+          FONT_BODY,
+          css(disabled ? t.ink3 : t.ink),
+          { align: 'left' },
+        )
+        text.drawText(
+          env,
+          checked ? '开' : '关',
+          rect.x + rect.width - 12,
+          top + (ROW_H - FONT_BODY) / 2,
+          FONT_BODY,
+          css(disabled ? t.ink3 : checked ? t.accent : t.ink3),
+          { align: 'right' },
+        )
+      }
+      this.rects.set('settings-pinyin-toggle', rect)
+      y += ROW_H + GAP
+    }
     // 恢复页面默认(resetGroup 'page';与「恢复本节默认」同款整行按钮)。
     {
       const top = sy(y)
@@ -2939,6 +3019,27 @@ export class ReaderSettingsPanel {
       name: '亮度增大',
       bounds: r('settings-page-brightness-plus'),
       states: { ...st('settings-page-brightness-plus'), disabled: this.isDisabled('settings-page-brightness-plus') },
+    })
+    // #204a 中文简繁(循环按钮)+ 拼音注音(开关):仅全局字段;本书作用域禁用,名称带「 · 仅全局」。
+    const chineseDisabled = this.isDisabled('settings-chinese-mode')
+    const chineseLabel = CHINESE_MODES.find((m) => m.id === this.settings.chineseMode)?.label ?? '原文'
+    add({
+      id: 'settings-chinese-mode',
+      role: 'button',
+      name: `简繁 ${chineseLabel}${chineseDisabled ? ' · 仅全局' : ''}`,
+      bounds: r('settings-chinese-mode'),
+      states: { ...st('settings-chinese-mode'), disabled: chineseDisabled },
+    })
+    add({
+      id: 'settings-pinyin-toggle',
+      role: 'button',
+      name: `拼音注音${this.isDisabled('settings-pinyin-toggle') ? ' · 仅全局' : ''}`,
+      bounds: r('settings-pinyin-toggle'),
+      states: {
+        ...st('settings-pinyin-toggle'),
+        checked: this.settings.showPinyin,
+        disabled: this.isDisabled('settings-pinyin-toggle'),
+      },
     })
     add({ id: 'settings-reset-page', role: 'button', name: '恢复页面默认', bounds: r('settings-reset-page'), states: st('settings-reset-page') })
     // #201b6 操作区:标题 + 时长步进 + 开始/暂停/继续按钮(name 含「自动滚动」+当前按钮文字)。

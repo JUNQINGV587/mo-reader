@@ -742,6 +742,21 @@ function nextFrame(): Promise<void> {
   })
 }
 
+/**
+ * #204a 拼音表归一(纯函数,setPinyinMap 用):null/undefined → {};只保留字符串键值对;
+ * 恒返回新的普通对象(不持有旧引用),setSettings 的引用比较才能识别为变化并保锚重排。
+ * '__proto__' 键跳过,避免赋值污染原型。
+ */
+export function normalizePinyinMap(map: Record<string, string> | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!map) return out
+  for (const [key, value] of Object.entries(map)) {
+    if (key === '__proto__') continue
+    if (typeof value === 'string') out[key] = value
+  }
+  return out
+}
+
 export class ReaderScene implements RenderScene {
   readonly id = 'reader'
 
@@ -1727,6 +1742,15 @@ export class ReaderScene implements RenderScene {
     this.syncAnchorProtection()
     this.notifyReadingProgress()
     this.env?.requestFrame()
+  }
+
+  /**
+   * #204a 动态更新拼音表:归一为普通新对象后走现有 setSettings({pinyinMap}) 的保锚重排路径。
+   * pinyinVisible 仍等于 settings.showPinyin(由注音开关控制,与表是否为空无关)。
+   * 未挂载实例(session/env 为 null)上调用安全:重排对空章集合是空操作。
+   */
+  setPinyinMap(map: Record<string, string> | null | undefined): void {
+    this.setSettings({ pinyinMap: normalizePinyinMap(map) })
   }
 
   /**

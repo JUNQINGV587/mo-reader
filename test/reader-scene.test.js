@@ -406,3 +406,63 @@ test('findSearchHitRanges:end 不含(end-start === query 长度)', () => {
   assert.equal(r[0].end - r[0].start, '关键词'.length)
   assert.equal('关键词在中间'.slice(r[0].start, r[0].end), '关键词', '切片精确还原命中词')
 })
+
+// ---------- #204a setPinyinMap:拼音表动态更新(未挂载实例,纯状态路径;真实保锚由 E2E 验收) ----------
+const { ReaderScene, normalizePinyinMap } = await import('../dist/test/reader-scene.js')
+
+/** 未挂载 ReaderScene:setPinyinMap 走 setSettings({pinyinMap}),空章集重排为空操作,Node 下安全。 */
+function mkPinyinScene(showPinyin, pinyinMap) {
+  return new ReaderScene({
+    order: [0],
+    startChapter: 0,
+    loadChapter: async () => null,
+    pinyinMap,
+    settings: { showPinyin },
+  })
+}
+
+test('#204a normalizePinyinMap:null/undefined → {},只保留字符串键值,恒为新对象', () => {
+  assert.deepEqual(normalizePinyinMap(null), {})
+  assert.deepEqual(normalizePinyinMap(undefined), {})
+  const src = { 云: 'yún', 岚: 'lán', bad: 42, alsoBad: null }
+  const out = normalizePinyinMap(src)
+  assert.deepEqual(out, { 云: 'yún', 岚: 'lán' })
+  // 恒为新对象:setSettings 的 Object.is 引用比较才能识别为变化并走保锚重排。
+  assert.notEqual(out, src)
+  // '__proto__' 键跳过,不污染原型。
+  const polluted = normalizePinyinMap(JSON.parse('{"__proto__":{"x":1},"a":"b"}'))
+  assert.deepEqual(polluted, { a: 'b' })
+  assert.equal({}.x, undefined)
+})
+
+test('#204a setPinyinMap:showPinyin 开时 pinyinVisible 为 true;更新/清空 map 不崩', () => {
+  const scene = mkPinyinScene(true, { 云: 'yún' })
+  assert.equal(scene.statePublic().pinyinVisible, true)
+  // 动态更新:归一为新 map(过滤非字符串值),场景不崩、注音态保持。
+  scene.setPinyinMap({ 云: 'yún', 岚: 'lán', 山: 'shān', bad: 42 })
+  assert.equal(scene.statePublic().pinyinVisible, true)
+  // null/undefined 清空 map 不崩;pinyinVisible 仍随 showPinyin(与表空否无关)。
+  scene.setPinyinMap(null)
+  assert.equal(scene.statePublic().pinyinVisible, true)
+  scene.setPinyinMap(undefined)
+  assert.equal(scene.statePublic().pinyinVisible, true)
+})
+
+test('#204a setPinyinMap:showPinyin 关时 pinyinVisible 恒 false,与 map 存在无关', () => {
+  const scene = mkPinyinScene(false, { 云: 'yún' })
+  assert.equal(scene.statePublic().pinyinVisible, false)
+  scene.setPinyinMap({ 岚: 'lán' })
+  assert.equal(scene.statePublic().pinyinVisible, false)
+  // 开关翻转即生效(setSettings 路径)。
+  scene.setSettings({ showPinyin: true })
+  assert.equal(scene.statePublic().pinyinVisible, true)
+  scene.setSettings({ showPinyin: false })
+  assert.equal(scene.statePublic().pinyinVisible, false)
+})
+
+test('#204a setPinyinMap:构造期 pinyinMap 行为不变(options.pinyinMap 直入 settings)', () => {
+  const scene = mkPinyinScene(true, { 云: 'yún', 岚: 'lán' })
+  scene.setSettings({ showPinyin: false })
+  scene.setSettings({ showPinyin: true })
+  assert.equal(scene.statePublic().pinyinVisible, true)
+})

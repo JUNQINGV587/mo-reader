@@ -43,6 +43,8 @@ export interface ShellOpenOptions {
   uiTheme?: 'light' | 'sepia' | 'dark'
   tapZones?: number[]
   settings?: Partial<ReaderSettings>
+  /** #204a E2E:初始拼音表(透传 ReaderSceneOptions.pinyinMap;注音表按汉字给读音)。 */
+  pinyinMap?: Record<string, string>
   theme?: { paper: [number, number, number, number]; text: [number, number, number, number] }
   anchor?: ParagraphAnchor | null
   maxChapters?: number
@@ -106,6 +108,8 @@ let shell: ReaderShell | null = null
 let renderer: SharedRenderer | null = null
 let semantic: SemanticDomLayer | null = null
 let eventLog: ShellEvent[] = []
+// #204a 设置应用日志(独立数组,不写 events()):onSettingsApplied 每次应用追加一条。
+const settingsAppliedLog: Array<{ chineseMode: string; showPinyin: boolean; fontSize: number }> = []
 let openError: string | null = null
 
 // ---- #201b1 设置假存储:镜像 src/server/service.ts 的设置契约(纯函数 + localStorage 持久化)。----
@@ -1463,6 +1467,8 @@ async function open(options: ShellOpenOptions): Promise<void> {
   host.innerHTML = ''
   eventLog = []
   openError = null
+  // #204a 设置应用日志随 open 重置(同页重复 open 也各自独立)。
+  settingsAppliedLog.length = 0
   // #t202b 假剪贴板记录与注入随 open 重置(同页重复 open 也各自独立)。
   clipboardCallLog.length = 0
   clipboardFailNext = false
@@ -1513,6 +1519,8 @@ async function open(options: ShellOpenOptions): Promise<void> {
     maxChars: options.maxChars,
     anchor: options.anchor ?? null,
     settings: options.settings,
+    // #204a 初始拼音表透传(注音开关关闭时不影响布局)。
+    pinyinMap: options.pinyinMap,
     theme: options.theme,
     tapZones: options.tapZones,
     bookName: options.bookName,
@@ -1533,6 +1541,14 @@ async function open(options: ShellOpenOptions): Promise<void> {
     onNightToggle: () => eventLog.push({ type: 'night' }),
     onMoreAction: (action) => eventLog.push({ type: 'more-action', action }),
     onTapAction: (code) => eventLog.push({ type: 'tap-action', code }),
+    // #204a 设置应用回调:记入独立日志数组(不进 events(),旧事件断言零影响)。
+    onSettingsApplied: (settings) => {
+      settingsAppliedLog.push({
+        chineseMode: settings.chineseMode,
+        showPinyin: settings.showPinyin,
+        fontSize: settings.fontSize,
+      })
+    },
   }
   // #t202d 笔记桥注入点(与设置桥同宿主 nativeHost)。
   if (options.notesBridge) {
@@ -1842,6 +1858,11 @@ const api = {
   setUiTheme,
   setSettingsFailNext,
   setSettingsDelayNext,
+  // #204a 动态更新拼音表(转发 ReaderShell.setPinyinMap)+ 设置应用日志浅拷贝。
+  setPinyinMap: (map: Record<string, string> | null) => {
+    shell?.setPinyinMap(map)
+  },
+  settingsAppliedLog: () => [...settingsAppliedLog],
   readerSelectionPoint,
   clipboardCalls,
   setClipboardFailNext,

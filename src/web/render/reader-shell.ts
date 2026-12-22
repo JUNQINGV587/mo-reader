@@ -36,6 +36,8 @@ import { morePanelEntries } from '../../core/reader/reader-more'
 import type { ReaderMoreAction, ReaderMoreEntry, ReaderMoreState } from '../../core/reader/reader-more'
 import { ReaderSettingsPanel, themeToSceneTheme } from './reader-settings'
 import type { ReaderSettingsCall, ReaderSettingsScope, ReaderSettingsView } from './reader-settings'
+// #204a 设置应用回调的参数类型(与核心设置同型)。
+import type { ReaderSettings } from '../../core/reader/settings'
 import {
   BM_HEADER_H,
   BM_MSG_H,
@@ -478,6 +480,12 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
     /** #t201b9 原生输入叠层宿主(如 #shell-host,position:relative);透传给设置面板。未注入时无原生字段。 */
     nativeHost?: HTMLElement
   }
+  /**
+   * #204a 设置应用完成回调:onApply 的 setSettings/setReaderTheme/setReaderFontMode/
+   * setAutoScrollSeconds 全部下发后调用,参数为最新设置(浅拷贝,防外部改内部状态);
+   * 回调异常被隔离,不得破坏设置应用。load/乐观修改/保存后重载/重置/重载成功全路径触发。
+   */
+  onSettingsApplied?: (settings: ReaderSettings) => void
   /**
    * #t202b 动作条剪贴板:注入后复制按钮走该实现(同步抛错或 rejected Promise
    * 统一按失败处理);未注入用 defaultClipboardWrite(navigator.clipboard.writeText,
@@ -1078,6 +1086,8 @@ export class ReaderShell implements RenderScene {
             titleSize: settings.titleSize,
             compressPunctuation: settings.compressPunctuation,
             kinsoku: settings.kinsoku,
+            // #204a 拼音注音开关:与中文简繁同批下发(showPinyin 是布局字段,走保锚重排)。
+            showPinyin: settings.showPinyin,
             // #201b5 页面字段:左右边距(核心 padding 的 left/right 分量)+ 阅读亮度。
             // 边距变化走 setSettings 保锚重排;仅亮度变化时场景只重绘不跳锚。
             padding: { left: settings.padding.left, right: settings.padding.right },
@@ -1090,6 +1100,12 @@ export class ReaderShell implements RenderScene {
           this.reader.setReaderFontMode(settings.fontMode)
           // #201b6 自动滚动时长:设置变化即下发生效(运行中重新计时,暂停中改值也即时保存)。
           this.reader.setAutoScrollSeconds(settings.autoPageSeconds)
+          // #204a 应用完成通知:传浅拷贝(外部不得改内部状态);异常隔离,不破坏设置应用。
+          try {
+            options.onSettingsApplied?.({ ...settings })
+          } catch {
+            // 回调异常吞掉:宿主通知失败不得影响已完成的设置下发。
+          }
         },
         // #201b3a 自定义字体:应用到 GPU 阅读(FontFace 注册 + 保锚重排);false → 面板回退默认并提示。
         onApplyCustomFont: async ({ id, family, dataBase64 }) => this.reader.setReaderCustomFont(id, family, dataBase64),
@@ -1270,6 +1286,14 @@ export class ReaderShell implements RenderScene {
   }
 
   // ---------- 状态与外部设置 ----------
+
+  /**
+   * #204a 动态更新拼音表:转发内层 ReaderScene.setPinyinMap(归一 + 保锚重排)。
+   * reader 未创建(构造早退等边角)时安全 no-op。
+   */
+  setPinyinMap(map: Record<string, string> | null | undefined): void {
+    this.reader?.setPinyinMap(map)
+  }
 
   statePublic(): ReaderShellStateView {
     const rs = this.reader.statePublic()
