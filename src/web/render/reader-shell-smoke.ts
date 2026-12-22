@@ -11,6 +11,7 @@ import type { ParagraphAnchor, ScrollChapter } from '../../core/reader/scroll-se
 import type { ReaderSettings, ReaderSelectionView } from './reader-scene'
 import type { ReaderMoreState, ReaderMoreAction } from '../../core/reader/reader-more'
 import type {
+  ReaderSpeechAudioLike,
   ReaderSpeechBridge,
   ReaderSpeechSynthLike,
   ReaderSpeechUtteranceLike,
@@ -1238,6 +1239,180 @@ function speechClear(): void {
   speechFake.cancelCount = 0
   speechFake.current = null
   speechFake.callLog.length = 0
+  // #t203d2a:HTTP 注入与假音频记录同清。
+  speechHttpClear()
+}
+
+// ---------- #t203d2a HTTP 朗读测试缝(ttsSynthesize 注入 + 假音频对象) ----------
+
+const speechHttp = {
+  /** 一次性:下次 ttsSynthesize 拒绝。 */
+  failNext: false,
+  failNextMsg: null as string | null,
+  /** 一次性:下次 ttsSynthesize 延迟 ms 毫秒返回(<=0 = 清除)。 */
+  delayNextMs: null as number | null,
+  /** 一次性:下次 ttsSynthesize 直接返回 result(null = 清除)。 */
+  resultNext: false,
+  resultNextValue: null as unknown,
+  /** 假音频记录(srcs = 每次赋值追加,含清理时的空串)。 */
+  audioSrcs: [] as string[],
+  audioSrcValue: '',
+  audioPlayCount: 0,
+  audioPauseCount: 0,
+  audioLoadCount: 0,
+  /** 最近一次假音频对象(speechAudioTrigger 触发其当前回调)。 */
+  audioCurrent: null as ReaderSpeechAudioLike | null,
+  /** 一次性:下次 play() 以指定 name 拒绝。 */
+  audioFailNextPlay: null as string | null,
+}
+
+/** #t203d2a 清 HTTP 注入与音频记录(speechClear/open 共用)。 */
+function speechHttpClear(): void {
+  speechHttp.failNext = false
+  speechHttp.failNextMsg = null
+  speechHttp.delayNextMs = null
+  speechHttp.resultNext = false
+  speechHttp.resultNextValue = null
+  speechHttp.audioSrcs.length = 0
+  speechHttp.audioSrcValue = ''
+  speechHttp.audioPlayCount = 0
+  speechHttp.audioPauseCount = 0
+  speechHttp.audioLoadCount = 0
+  speechHttp.audioCurrent = null
+  speechHttp.audioFailNextPlay = null
+}
+
+/** #t203d2a 假音频对象:记录 src 赋值/播放/暂停/load 计数;回调由控制器每次播放前重挂、取消时清 null。 */
+function speechCreateAudio(): ReaderSpeechAudioLike {
+  const audio: ReaderSpeechAudioLike = {
+    src: '',
+    onended: null,
+    onerror: null,
+    play(): Promise<void> {
+      speechHttp.audioPlayCount++
+      if (speechHttp.audioFailNextPlay !== null) {
+        const name = speechHttp.audioFailNextPlay
+        speechHttp.audioFailNextPlay = null
+        return Promise.reject(Object.assign(new Error(name), { name }))
+      }
+      return Promise.resolve()
+    },
+    pause(): void {
+      speechHttp.audioPauseCount++
+    },
+    load(): void {
+      speechHttp.audioLoadCount++
+    },
+  }
+  Object.defineProperty(audio, 'src', {
+    get: () => speechHttp.audioSrcValue,
+    set: (v: string) => {
+      speechHttp.audioSrcValue = String(v ?? '')
+      speechHttp.audioSrcs.push(speechHttp.audioSrcValue)
+    },
+    configurable: true,
+  })
+  speechHttp.audioCurrent = audio
+  return audio
+}
+
+/** #t203d2a 默认 ttsSynthesize 结果:当前规则 responseType==='json' → URL 结果;否则 → base64 音频结果(卡片 §6.1)。 */
+function speechDefaultHttpResult(ruleId: unknown): unknown {
+  try {
+    const stored = fakeRead(FAKE_GLOBAL_KEY)
+    const rules = isPlain(stored) && Array.isArray(stored.ttsHttpRules) ? stored.ttsHttpRules : []
+    const rule = rules.find((r) => isPlain(r) && r.id === ruleId)
+    if (rule && isPlain(rule) && rule.responseType === 'json') {
+      return { kind: 'url', url: 'https://example.test/tts/sample.mp3' }
+    }
+  } catch {
+    /* 容错:落默认音频结果 */
+  }
+  return { kind: 'audio', mime: 'audio/mpeg', base64: 'dGVzdA==' }
+}
+
+/** #t203d2a 桥 call 'ttsSynthesize':一次性失败/延迟/结果注入 + 默认成功;参数已由桥记入 callLog。 */
+function speechHttpSynthesize(params: Record<string, unknown> | undefined): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const armed = speechHttp.delayNextMs
+    const delayMs = armed !== null && armed > 0 ? armed : 0
+    if (armed !== null) speechHttp.delayNextMs = null
+    setTimeout(() => {
+      if (speechHttp.failNext) {
+        const msg = speechHttp.failNextMsg
+        speechHttp.failNext = false
+        speechHttp.failNextMsg = null
+        reject(new Error(msg || 'HTTP 朗读失败'))
+        return
+      }
+      if (speechHttp.resultNext) {
+        const value = speechHttp.resultNextValue
+        speechHttp.resultNext = false
+        speechHttp.resultNextValue = null
+        resolve(value)
+        return
+      }
+      resolve(speechDefaultHttpResult(params ? params.ruleId : undefined))
+    }, delayMs)
+  })
+}
+
+/** #t203d2a 一次性:下次 ttsSynthesize 以 message 拒绝(缺省/空 = 'HTTP 朗读失败')。 */
+function speechHttpFailNext(message?: string | null): void {
+  speechHttp.failNext = true
+  speechHttp.failNextMsg = message || null
+}
+
+/** #t203d2a 一次性:下次 ttsSynthesize 延迟 ms 毫秒返回(<=0 = 清除注入)。 */
+function speechHttpDelayNext(ms: number): void {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    speechHttp.delayNextMs = null
+    return
+  }
+  speechHttp.delayNextMs = ms
+}
+
+/** #t203d2a 一次性:下次 ttsSynthesize 直接返回 result(null = 清除注入)。 */
+function speechHttpResultNext(result: unknown): void {
+  if (result === null || result === undefined) {
+    speechHttp.resultNext = false
+    speechHttp.resultNextValue = null
+    return
+  }
+  speechHttp.resultNext = true
+  speechHttp.resultNextValue = result
+}
+
+/** #t203d2a 已记录 ttsSynthesize 参数副本数组(ruleId/text/rate;与 callLog 同序)。 */
+function speechHttpCalls(): Array<{ ruleId: unknown; text: unknown; rate: unknown }> {
+  return speechFake.callLog
+    .filter((e) => e.method === 'ttsSynthesize')
+    .map((e) => ({ ruleId: e.params.ruleId, text: e.params.text, rate: e.params.rate }))
+}
+
+/** #t203d2a 假音频记录副本。 */
+function speechAudioCalls(): { srcs: string[]; playCount: number; pauseCount: number; loadCount: number } {
+  return {
+    srcs: [...speechHttp.audioSrcs],
+    playCount: speechHttp.audioPlayCount,
+    pauseCount: speechHttp.audioPauseCount,
+    loadCount: speechHttp.audioLoadCount,
+  }
+}
+
+/** #t203d2a 手动触发当前假音频的 ended/error 回调;无音频或回调未挂(已被控制器清除)返回 false。 */
+function speechAudioTrigger(kind: 'ended' | 'error'): boolean {
+  const audio = speechHttp.audioCurrent
+  if (!audio) return false
+  const cb = kind === 'ended' ? audio.onended : audio.onerror
+  if (typeof cb !== 'function') return false
+  cb()
+  return true
+}
+
+/** #t203d2a 一次性:下次 audio.play() 以指定 name 拒绝(缺省 'NotAllowedError')。 */
+function speechAudioFailNextPlay(name?: string): void {
+  speechHttp.audioFailNextPlay = name || 'NotAllowedError'
 }
 
 /** #t203d1 自动滚动测试缝:启停场景自动滚动(组 g 'tts' 暂停原因断言用;不改旧 fake 行为)。 */
@@ -1248,7 +1423,14 @@ function autoScrollSeam(action: 'start' | 'stop', seconds?: number): void {
 }
 
 /** #t203d1 向假设置存储(全局 scope)种子 tts 字段(与现有值合并;normalize 补默认)。 */
-function seedSpeechSettings(patch: { ttsEngine?: string; ttsVoice?: string; ttsRate?: number }): void {
+function seedSpeechSettings(patch: {
+  ttsEngine?: string
+  ttsVoice?: string
+  ttsRate?: number
+  /** #t203d2a:HTTP 规则 id('' = 无)与规则列表(原样对象,写入假设置存储)。 */
+  ttsHttpRuleId?: string
+  ttsHttpRules?: unknown[]
+}): void {
   const cur = fakeRead(FAKE_GLOBAL_KEY)
   const base = isPlain(cur) ? cur : {}
   fakeWrite(FAKE_GLOBAL_KEY, { ...base, ...patch })
@@ -1305,6 +1487,8 @@ async function open(options: ShellOpenOptions): Promise<void> {
   speechFake.cancelCount = 0
   speechFake.current = null
   speechFake.callLog.length = 0
+  // #t203d2a HTTP 注入与假音频记录随 open 重置(与朗读记录同口径)。
+  speechHttpClear()
 
   const chapterMap = new Map<number, ScrollChapter>(options.chapters.map((c) => [c.index, c]))
   const loadDelayMs = Number.isFinite(options.loadDelayMs) ? (options.loadDelayMs as number) : 0
@@ -1394,12 +1578,16 @@ async function open(options: ShellOpenOptions): Promise<void> {
         const p = params ?? {}
         speechFake.callLog.push({ method, params: { ...p } })
         if (method === 'getSettings') return fakeSettingsCall('getSettings', p) as Promise<T>
+        // #t203d2a HTTP 合成注入点(一次性失败/延迟/结果 + 默认成功;参数已记 callLog)。
+        if (method === 'ttsSynthesize') return speechHttpSynthesize(p) as Promise<T>
         return Promise.reject(new Error(`未知朗读方法: ${method}`))
       },
       bookId: sb.bookId ?? 'e2e-book',
       // unsupported:不给 synth/utterance 工厂(全局在构造期被临时移除)→ 控制器解析为不支持。
       synth: unsupported ? null : speechFakeSynth(sb.withVoicesChanged !== false),
       createUtterance: unsupported ? undefined : speechCreateUtterance,
+      // #t203d2a 假音频对象 unsupported 时也提供(HTTP 播放不依赖系统合成)。
+      createAudio: speechCreateAudio,
     }
     shellOptions.speechBridge = bridge
   }
@@ -1696,6 +1884,14 @@ const api = {
   speechTrigger,
   speechClear,
   seedSpeechSettings,
+  // #t203d2a HTTP 朗读测试 API(ttsSynthesize 注入 + 假音频记录/回调触发)。
+  speechHttpCalls,
+  speechHttpFailNext,
+  speechHttpDelayNext,
+  speechHttpResultNext,
+  speechAudioCalls,
+  speechAudioTrigger,
+  speechAudioFailNextPlay,
   autoScrollSeam,
   setChapterLoadDelayNext,
   flush,

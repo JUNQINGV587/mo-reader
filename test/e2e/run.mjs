@@ -14245,26 +14245,43 @@ const CASES = [
         await clickSpeechNode('speech-dismiss');
         await t.page.waitForTimeout(120);
 
-        // i5 HTTP 未接入:ttsEngine='http' 开始 → idle/notice/0 utterance/无 pageerror/条显提示与关闭
+        // i5 #t203d2a HTTP 缺规则:点 more 条目后 blocked 承载禁用态(notice 保持 null),无合成/无 utterance/无 pageerror
         await t.page.evaluate(() => window.__SHELL__.seedSpeechSettings({ ttsEngine: 'http', ttsRate: 1.5, ttsVoice: 'zh-voice-2' }));
         const callsBeforeHttp = (await speechCalls()).speakCalls.length;
+        const httpBeforeHttp = (await t.page.evaluate(() => window.__SHELL__.speechHttpCalls())).length;
         await t.page.evaluate(() => window.__SHELL__.openMore());
         await t.page.waitForTimeout(100);
         await clickSpeechNode('shell-more-speech');
-        await waitNotice('HTTP 朗读暂未接入');
+        // blocked 承载禁用态:等 start() 重取设置后 view().blocked/blockedMessage 生效(卡片 §6.2)
+        await t.page.waitForFunction(
+          () => { const v = window.__SHELL__.state().speech; return !!v && v.blocked === true && v.blockedMessage === '还没有选择 HTTP 朗读规则'; },
+          null, { timeout: 15000, polling: 50 },
+        );
         await t.page.waitForTimeout(150);
         sv = await speechOf();
-        assert(sv.status === 'idle', `HTTP 应 idle(实际 ${sv.status})`);
-        assert(sv.notice === 'HTTP 朗读暂未接入', `HTTP notice(实际 ${sv.notice})`);
-        assert((await speechCalls()).speakCalls.length === callsBeforeHttp, `HTTP 不应产生 utterance`);
-        noticeNode = await speechNode('speech-notice');
-        dismissBtn = await speechNode('speech-dismiss');
-        assert(noticeNode && noticeNode.name === 'HTTP 朗读暂未接入', `HTTP 条应显提示(实际 ${JSON.stringify(noticeNode)})`);
-        assert(dismissBtn, `HTTP 条应有关闭按钮`);
-        await clickSpeechNode('speech-dismiss');
-        await t.page.waitForTimeout(120);
+        assert(sv.status === 'idle', `HTTP 缺规则应 idle(实际 ${sv.status})`);
+        assert(sv.notice === null, `HTTP 缺规则 notice 应保持 null(实际 ${JSON.stringify(sv.notice)})`);
+        assert((await speechCalls()).speakCalls.length === callsBeforeHttp, `HTTP 缺规则不应产生 utterance`);
+        assert((await t.page.evaluate(() => window.__SHELL__.speechHttpCalls())).length === httpBeforeHttp, `HTTP 缺规则不应产生 ttsSynthesize`);
+        // more 条目:disabled + 提示行文本与 blockedMessage 一致
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(150);
+        const moreNodesI5 = (await shellSemantic(t)).container.nodes.filter((n) => String(n.id).startsWith('shell-more-'));
+        const moreSpeechI5 = moreNodesI5.find((n) => n.id === 'shell-more-speech');
+        const moreHintI5 = moreNodesI5.find((n) => n.id === 'shell-more-speech-hint');
+        assert(moreSpeechI5 && moreSpeechI5.disabled === 'true', `HTTP 缺规则 more 条目应禁用(实际 ${JSON.stringify(moreSpeechI5)})`);
+        assert(moreHintI5 && moreHintI5.name === '还没有选择 HTTP 朗读规则', `HTTP 缺规则 more 提示行(实际 ${JSON.stringify(moreHintI5 && moreHintI5.name)})`);
+        // 关闭 more:无 notice/无朗读条
+        await t.page.evaluate(() => window.__SHELL__.closeMore());
+        await t.page.waitForTimeout(150);
+        assert((await speechNodes()).length === 0, `HTTP 缺规则关闭 more 后应无 speech-* 节点(实际 ${(await speechNodes()).map((n) => n.id).join(',')})`);
         // 恢复 system 设置
         await t.page.evaluate(() => window.__SHELL__.seedSpeechSettings({ ttsEngine: 'system', ttsRate: 1.5, ttsVoice: 'zh-voice-2' }));
+        // #t203d2a 重开壳:i5 之后控制器缓存停在 http 无规则(blocked、more 条目禁用);旧 i5 靠
+        // blocked 不感知引擎、条目恒可用,引擎感知 blocked 后须重开壳让新控制器构造期重取
+        // system 设置,否则 i6/j 的「开 more → 点条目开始朗读」会被禁用条目拦截(与主会话设置同模式)。
+        await shellOpen(t, openOpts());
+        await t.page.waitForTimeout(150);
 
         // i6 模态:朗读中开 more → speech-* 消失/点面板不被拦截/关闭后恢复且状态高亮保持
         await t.page.evaluate(() => window.__SHELL__.openMore());
@@ -14549,6 +14566,506 @@ const CASES = [
       assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
       assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
       t.log('#t203d1 reader-speech-gpu 全步骤通过(无桥回归/可用性阻断+voiceschanged/标题段+正文高亮像素+中部段续读/boundary 累加+自动跟随/暂停续读剩余文本+旧回调忽略/prev-next 边界+paused 静默切段/stop+autoScroll tts 联动/more 联动/章末+not-allowed+busy 重试+failed+HTTP+模态/Tab+Enter+Escape+320×640/destroy 清理;本用例注入 speechBridge,旧 63 条零改)');
+    },
+  },
+  {
+    // #t203d2a HTTP 朗读合成与播放:规则 blocked 文案/有效规则合成参数与分块/段级高亮/暂停继续失败恢复/切段停止清理/模态/窄屏。
+    // 注入 speechBridge(unsupported 系统合成,证明 HTTP 不依赖系统合成);旧 64 条零改(仅 reader-speech-gpu 的 i5 同步更新)。
+    name: 'reader-speech-http-gpu',
+    async run(t) {
+      // ---------- 夹具与工具(与 reader-speech-gpu 同形) ----------
+      const GAN = '甲乙丙丁戊己庚辛壬癸';
+      const mkParas = (ci) => {
+        const paras = [];
+        for (let pi = 0; pi < 40; pi++) paras.push(`第${ci + 1}章第${pi + 1}段,${GAN.repeat(4)}。`);
+        return paras;
+      };
+      const P = [mkParas(0), mkParas(1), mkParas(2), mkParas(3)];
+      const chapters = [
+        { index: 0, title: '第一章 觉醒', text: P[0].join('\n') },
+        { index: 1, title: '第二章 试炼', text: P[1].join('\n') },
+        { index: 2, title: '第三章 远行', text: P[2].join('\n') },
+        { index: 3, title: '第四章 归来', text: P[3].join('\n') },
+      ];
+      const BASE = {
+        order: [0, 1, 2, 3],
+        startChapter: 0,
+        chapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 4,
+        settings: { fontSize: 22, lineHeight: 34, paragraphSpacing: 14, showPinyin: false },
+      };
+      // HTTP 规则夹具(全部通过 normalizeTtsHttpRules;url:'' 被规范化丢弃 → 等价无规则,见 a 组注释)
+      const RULE_AUDIO = { id: 'rule-audio', name: '测试音频规则', method: 'GET', url: 'https://example.test/tts', bodyType: 'form', body: 'text={{text}}&rate={{rate}}', responseType: 'audio', mime: 'audio/mpeg', enabled: true, token: '' };
+      const RULE_DISABLED = { ...RULE_AUDIO, id: 'rule-disabled', enabled: false };
+      const RULE_TOKEN = { ...RULE_AUDIO, id: 'rule-token', body: 'text={{text}}&tok={{token}}', token: '' };
+      const RULE_NO_URL = { ...RULE_AUDIO, id: 'rule-nourl', url: '' };
+      const RULE_JSON = { ...RULE_AUDIO, id: 'rule-json', responseType: 'json', audioPath: 'data.url', audioValue: 'url' };
+      const openOptsUnsupported = () => ({ ...BASE, speechBridge: { unsupported: true } });
+      // 长段章(单段 640 字 > 600,json 规则分块测试):32 字句 × 20
+      const LONG_PARA = '这段话用来测试分块朗读的分块行为,每块都不应超过两百八十个字符。'.repeat(20);
+      const LONG_CHAPTERS = [{ index: 0, title: '长段章', text: LONG_PARA }];
+      const openOptsLong = () => ({ ...BASE, order: [0], chapters: LONG_CHAPTERS, maxChapters: 1, speechBridge: { unsupported: true } });
+
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const shellState = async () => (await t.page.evaluate(() => window.__SHELL__.state()));
+      const shellSemantic = async () => (await t.page.evaluate(() => window.__SHELL__.semanticDom()));
+      const speechOf = async () => (await shellState()).speech;
+      const readerOf = async () => (await shellState()).reader;
+      const speechCalls = async () => t.page.evaluate(() => window.__SHELL__.speechCalls());
+      const speechHttpCalls = async () => t.page.evaluate(() => window.__SHELL__.speechHttpCalls());
+      const speechAudioCalls = async () => t.page.evaluate(() => window.__SHELL__.speechAudioCalls());
+      const speechClear = async () => t.page.evaluate(() => window.__SHELL__.speechClear());
+      const speechHttpFailNext = async (msg) => t.page.evaluate((m) => window.__SHELL__.speechHttpFailNext(m), msg);
+      const speechHttpDelayNext = async (ms) => t.page.evaluate((m) => window.__SHELL__.speechHttpDelayNext(m), ms);
+      const speechAudioFailNextPlay = async (name) => t.page.evaluate((n) => window.__SHELL__.speechAudioFailNextPlay(n), name);
+      const speechAudioTrigger = async (kind) => t.page.evaluate((k) => window.__SHELL__.speechAudioTrigger(k), kind);
+      const seedHttp = async (ruleId, rules, engine = 'http') =>
+        t.page.evaluate(
+          ([id, rs, e]) => window.__SHELL__.seedSpeechSettings({ ttsEngine: e, ttsRate: 1.5, ttsVoice: 'zh-voice-2', ttsHttpRuleId: id, ttsHttpRules: rs }),
+          [ruleId, rules, engine],
+        );
+      const speechHighlightRects = async () => t.page.evaluate(() => window.__SHELL__.speechHighlightRects());
+      const speechNodes = async () => {
+        const s = await shellSemantic();
+        return s.container.nodes.filter((n) => String(n.id).startsWith('speech-'));
+      };
+      const speechNode = async (id) => {
+        const s = await shellSemantic();
+        return s.container.nodes.find((n) => n.id === id) || null;
+      };
+      const moreNodesOf = async () => {
+        const s = await shellSemantic();
+        return s.container.nodes.filter((n) => String(n.id).startsWith('shell-more-'));
+      };
+      const waitStatus = (status, timeout = 15000) =>
+        t.page.waitForFunction(
+          (s) => { const v = window.__SHELL__.state().speech; return !!v && v.status === s; },
+          status, { timeout, polling: 50 },
+        );
+      const waitNotice = (text, timeout = 15000) =>
+        t.page.waitForFunction(
+          (x) => { const v = window.__SHELL__.state().speech; return !!v && v.notice === x; },
+          text, { timeout, polling: 50 },
+        );
+      const waitNoticeNull = (timeout = 15000) =>
+        t.page.waitForFunction(
+          () => { const v = window.__SHELL__.state().speech; return !!v && v.notice === null; },
+          null, { timeout, polling: 50 },
+        );
+      const waitBlocked = (blocked, message, timeout = 15000) =>
+        t.page.waitForFunction(
+          ([b, m]) => {
+            const v = window.__SHELL__.state().speech;
+            if (!v || v.blocked !== b) return false;
+            return m === null ? v.blockedMessage === null : v.blockedMessage === m;
+          },
+          [blocked, message], { timeout, polling: 50 },
+        );
+      const waitHttpCalls = (n, timeout = 15000) =>
+        t.page.waitForFunction(
+          (c) => window.__SHELL__.speechHttpCalls().length >= c,
+          n, { timeout, polling: 50 },
+        );
+      const waitAudioPlays = (n, timeout = 15000) =>
+        t.page.waitForFunction(
+          (c) => window.__SHELL__.speechAudioCalls().playCount >= c,
+          n, { timeout, polling: 50 },
+        );
+      const clickSpeechNode = async (id) => {
+        await shellWaitNode(t, id, true);
+        await shellClickNode(t, id);
+        await t.page.waitForTimeout(120);
+      };
+      // 像素采样(与 reader-speech-gpu 同形):矩形内 7×4 网格,readPixels 取 RGB;紫调判据 b>r+5 且 b>140。
+      const samplePurpleCount = async (rects) => {
+        const pts = [];
+        for (const rect of rects) {
+          for (let iy = 0; iy < 4; iy++) {
+            for (let ix = 0; ix < 7; ix++) {
+              pts.push([rect.x + rect.width * ((ix + 0.5) / 7), rect.y + rect.height * ((iy + 0.5) / 4)]);
+            }
+          }
+        }
+        const px = await t.page.evaluate((points) => {
+          const cv = document.querySelector('canvas');
+          if (!cv) return [];
+          const gl = cv.getContext('webgl2');
+          if (!gl) return [];
+          const dpr = cv.clientWidth ? cv.width / cv.clientWidth : 1;
+          const h = cv.clientHeight;
+          return points.map(([x, y]) => {
+            const buf = new Uint8Array(4);
+            gl.readPixels(Math.round(x * dpr), Math.round((h - y) * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            return [buf[0], buf[1], buf[2]];
+          });
+        }, pts);
+        return px.filter(([r, g, b]) => b > r + 5 && b > g && b > 140).length;
+      };
+      const viewportSize = async () =>
+        t.page.evaluate(() => {
+          const cv = document.querySelector('canvas');
+          return cv ? { w: cv.clientWidth, h: cv.clientHeight } : { w: 0, h: 0 };
+        });
+      const rectsInViewport = async (rects) => {
+        const vp = await viewportSize();
+        return rects.length > 0 && rects.every((r) => r.x >= 0 && r.y >= 0 && r.x + r.width <= vp.w + 1 && r.y + r.height <= vp.h + 1);
+      };
+
+      // ========== webgl2 guard(firefox headless 无 WebGL2 → 错误页如实断言后通过,不产图) ==========
+      await openShellSmoke(t);
+      await shellOpen(t, openOptsUnsupported());
+      if (!(await shellState()).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+
+      // ========== a) 规则 blocked 与提示(unsupported 系统合成;http 规则有效性独立于系统) ==========
+      {
+        // 缺地址态说明:url:'' 被 normalizeTtsHttpRules 丢弃(smoke fake 与生产 service 双侧规范化)→ 等价无规则;
+        // ttsRuleProblem 的 !url 分支为防御死代码,端到端不可达(gap 如实报告)。
+        const states = [
+          ['rule-audio', [], '还没有选择 HTTP 朗读规则'],
+          ['rule-disabled', [RULE_DISABLED], '这条 HTTP 规则已停用'],
+          ['rule-token', [RULE_TOKEN], 'HTTP 规则还没填密钥'],
+          ['rule-nourl', [RULE_NO_URL], '还没有选择 HTTP 朗读规则'],
+        ];
+        for (const [ruleId, rules, message] of states) {
+          await seedHttp(ruleId, rules);
+          await shellOpen(t, openOptsUnsupported());
+          await waitBlocked(true, message);
+          const sv = await speechOf();
+          assert(sv.status === 'idle', `${message}:blocked 时应 idle(实际 ${sv.status})`);
+          assert(sv.notice === null, `${message}:blocked 不应写 notice(实际 ${JSON.stringify(sv.notice)})`);
+          await speechClear();
+          await t.page.evaluate(() => window.__SHELL__.openMore());
+          await t.page.waitForTimeout(150);
+          const nodes = await moreNodesOf();
+          const entry = nodes.find((n) => n.id === 'shell-more-speech');
+          const hint = nodes.find((n) => n.id === 'shell-more-speech-hint');
+          assert(entry && entry.disabled === 'true', `${message}:more 朗读条目应禁用(实际 ${JSON.stringify(entry)})`);
+          assert(hint && hint.name === message, `${message}:more 提示行应显禁用文案(实际 ${JSON.stringify(hint && hint.name)})`);
+          const sc = await speechCalls();
+          const hc = await speechHttpCalls();
+          const ac = await speechAudioCalls();
+          assert(sc.speakCalls.length === 0, `${message}:不应产生 utterance(实际 ${sc.speakCalls.length})`);
+          assert(hc.length === 0, `${message}:不应产生 ttsSynthesize(实际 ${hc.length})`);
+          assert(ac.playCount === 0, `${message}:不应播放音频(实际 ${ac.playCount})`);
+          await t.page.evaluate(() => window.__SHELL__.closeMore());
+          await t.page.waitForTimeout(100);
+        }
+        // a5 切回有效规则:系统 unsupported 下也不 blocked
+        await seedHttp('rule-audio', [RULE_AUDIO]);
+        await shellOpen(t, openOptsUnsupported());
+        await waitBlocked(false, null);
+        const sv = await speechOf();
+        assert(sv.blocked === false && sv.blockedMessage === null, `有效规则应解除 blocked(实际 ${JSON.stringify(sv)})`);
+        t.log('#t203d2a (a) 规则 blocked:无规则/停用/缺密钥/缺地址(规范化丢弃→无规则文案)与 core 一致;more 条目禁用+提示行;0 合成/0 utterance/0 播放;切回有效规则解除(unsupported 也 false)');
+      }
+
+      // ========== b) 有效音频规则(unsupported 系统合成):合成参数/data URL/在飞 notice/段级高亮/块推进 ==========
+      {
+        await seedHttp('rule-audio', [RULE_AUDIO]);
+        await shellOpen(t, openOptsUnsupported());
+        await waitBlocked(false, null);
+        await speechClear();
+        await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('start', 60));
+        await t.page.waitForTimeout(100);
+        // 在飞延迟注入:第一次合成延迟 200ms → 延迟期间断言「正在合成语音…」
+        await speechHttpDelayNext(1200);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        // 合成延迟(1200ms)必须大于 clickSpeechNode 自身开销(~270ms),否则在飞 notice 窗口在采样前已关闭。
+        await waitStatus('speaking');
+        await waitNotice('正在合成语音…');
+        // 在飞:恰 1 次 ttsSynthesize,参数精确(标题段文本 + rate=1.5)
+        let hc = await speechHttpCalls();
+        assert(hc.length === 1, `在飞应恰 1 次 ttsSynthesize(实际 ${hc.length})`);
+        assert(hc[0].ruleId === 'rule-audio', `ruleId 应为 rule-audio(实际 ${hc[0].ruleId})`);
+        assert(hc[0].text === '第一章 觉醒', `首块应为标题段文本(实际 ${JSON.stringify(hc[0].text)})`);
+        assert(hc[0].rate === 1.5, `rate 应为 1.5(实际 ${hc[0].rate})`);
+        // 延迟到 → 音频源 = data URL;播放 1 次;notice 清空
+        await waitAudioPlays(1);
+        let ac = await speechAudioCalls();
+        assert(ac.srcs.length >= 1 && ac.srcs[ac.srcs.length - 1] === 'data:audio/mpeg;base64,dGVzdA==', `音频源应为 data URL(实际 ${JSON.stringify(ac.srcs)})`);
+        await waitNoticeNull();
+        // 标题段无高亮;触发 ended → 正文段 0:新合成 + 高亮可见 + 紫调 + 自动滚动 'tts'
+        assert((await speechAudioTrigger('ended')) === true, 'ended 应触发当前音频回调');
+        await waitHttpCalls(2);
+        hc = await speechHttpCalls();
+        assert(hc[1].text === P[0][0], `ended 后应合成下一段(实际 ${JSON.stringify(hc[1].text)})`);
+        await waitAudioPlays(2);
+        await waitNoticeNull();
+        let sh = (await readerOf()).speechHighlight;
+        assert(sh && sh.chapterIndex === 0 && sh.paragraphIndex === 0, `高亮应为第 0 章段 0(实际 ${JSON.stringify(sh)})`);
+        let rects = await speechHighlightRects();
+        assert(rects.length > 0, `正文段高亮 rects 应非空`);
+        assert(await rectsInViewport(rects), `高亮应在视口内`);
+        const purple = await samplePurpleCount(rects);
+        assert(purple > 0, `高亮区应显紫调像素(实际 ${purple})`);
+        const as = (await readerOf()).autoScroll;
+        assert(as && Array.isArray(as.pausedReasons) && as.pausedReasons.includes('tts'), `HTTP 朗读期间 autoScroll.pausedReasons 应含 'tts'(实际 ${JSON.stringify(as && as.pausedReasons)})`);
+        // 截图:朗读条 HTTP 播放态 + 段高亮可见
+        await t.shot('reader-speech-http-gpu');
+        // 无旧回调污染:再次 ended → 严格段序列(正文段 1)
+        assert((await speechAudioTrigger('ended')) === true, 'ended 应再次触发当前音频回调');
+        await waitHttpCalls(3);
+        hc = await speechHttpCalls();
+        assert(hc[2].text === P[0][1], `第二段应合成正文段 1 文本(实际 ${JSON.stringify(hc[2].text)})`);
+        await waitAudioPlays(3);
+        sh = (await readerOf()).speechHighlight;
+        assert(sh && sh.paragraphIndex === 1, `高亮应随段推进(实际 ${JSON.stringify(sh)})`);
+        await t.page.evaluate(() => window.__SHELL__.autoScrollSeam('stop'));
+        t.log('#t203d2a (b) 有效音频规则(unsupported):合成参数精确(标题段/rate);data URL 播放;在飞 notice 与播放清空;段级高亮+紫调+自动滚动 tts;ended 推进段且无旧回调污染');
+      }
+
+      // ========== c) json URL 规则与分块(>600 字单段:≤280 字/块,拼接=剩余文本,块切换高亮不变) ==========
+      {
+        await seedHttp('rule-json', [RULE_JSON]);
+        await shellOpen(t, openOptsLong());
+        await waitBlocked(false, null);
+        await speechClear();
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        // 段 0 = 标题「长段章」(短文本 1 块)
+        await waitHttpCalls(1);
+        let hc = await speechHttpCalls();
+        assert(hc[0].text === '长段章', `首块应为标题文本(实际 ${JSON.stringify(hc[0].text)})`);
+        await waitAudioPlays(1);
+        let ac = await speechAudioCalls();
+        assert(ac.srcs.includes('https://example.test/tts/sample.mp3'), `json 规则音频源应为 URL 结果(实际 ${JSON.stringify(ac.srcs)})`);
+        // 触发 ended → 长段:逐块驱动,每块断言拼接与高亮不变
+        assert((await speechAudioTrigger('ended')) === true, 'ended 应触发当前音频回调');
+        await waitHttpCalls(2);
+        hc = await speechHttpCalls();
+        const chunks = [hc[1].text];
+        const shPrev = (await readerOf()).speechHighlight;
+        assert(shPrev && shPrev.chapterIndex === 0 && shPrev.paragraphIndex === 0, `长段高亮应为段 0(实际 ${JSON.stringify(shPrev)})`);
+        while (chunks.join('').length < LONG_PARA.length) {
+          assert((await speechAudioTrigger('ended')) === true, 'ended 应触发当前音频回调');
+          await waitHttpCalls(chunks.length + 2);
+          const all = await speechHttpCalls();
+          chunks.push(all[all.length - 1].text);
+          const shNow = (await readerOf()).speechHighlight;
+          assert(
+            shNow && shPrev && shNow.paragraphIndex === shPrev.paragraphIndex && shNow.start === shPrev.start && shNow.end === shPrev.end,
+            `块切换期间高亮应不变(实际 ${JSON.stringify(shNow)} vs ${JSON.stringify(shPrev)})`,
+          );
+        }
+        for (let i = 0; i < chunks.length; i++) {
+          assert(chunks[i].length <= 280, `块 ${i} 应 ≤280 字(实际 ${chunks[i].length})`);
+        }
+        assert(chunks.join('') === LONG_PARA, `块拼接应等于长段文本(长度 ${chunks.join('').length} vs ${LONG_PARA.length})`);
+        // 末块 ended → 章末(单段章):notice「已读完本章」+ idle + 高亮清除
+        assert((await speechAudioTrigger('ended')) === true, '末块 ended 应触发当前音频回调');
+        await waitStatus('idle');
+        await t.page.waitForTimeout(120);
+        const svEnd = await speechOf();
+        assert(svEnd.notice === '已读完本章', `章末 notice(实际 ${JSON.stringify(svEnd.notice)})`);
+        assert((await readerOf()).speechHighlight === null, `章末应清高亮`);
+        t.log('#t203d2a (c) json URL 规则:每块 ≤280 字且拼接=长段文本;URL 音频源;块切换高亮不变;末块 ended → 章末「已读完本章」');
+      }
+
+      // ========== d) 暂停/继续与失败恢复 ==========
+      {
+        await seedHttp('rule-audio', [RULE_AUDIO]);
+        await shellOpen(t, openOptsUnsupported());
+        await waitBlocked(false, null);
+        await speechClear();
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        // 先推进到正文段 0(有高亮可校验)
+        await waitAudioPlays(1);
+        assert((await speechAudioTrigger('ended')) === true, 'ended 应触发当前音频回调');
+        await waitHttpCalls(2);
+        await waitAudioPlays(2);
+        await waitNoticeNull();
+        const shD0 = (await readerOf()).speechHighlight;
+        assert(shD0 && shD0.paragraphIndex === 0, `d 组起点高亮应为段 0(实际 ${JSON.stringify(shD0)})`);
+        const hcPausedRef = (await speechHttpCalls()).slice(-1)[0];
+        // 暂停:paused + audio.pause≥1 + src 清空 + load 调用;旧 ended/error 忽略;无新合成
+        await clickSpeechNode('speech-toggle');
+        await waitStatus('paused');
+        await t.page.waitForTimeout(150);
+        let ac = await speechAudioCalls();
+        assert(ac.pauseCount >= 1, `暂停应调 audio.pause(实际 ${ac.pauseCount})`);
+        assert(ac.srcs.length >= 1 && ac.srcs[ac.srcs.length - 1] === '', `暂停应清音频源(实际 ${JSON.stringify(ac.srcs)})`);
+        assert(ac.loadCount >= 1, `暂停应调 audio.load(实际 ${ac.loadCount})`);
+        assert((await speechAudioTrigger('ended')) === false, `暂停后旧 ended 回调应被清除(触发返回 false)`);
+        assert((await speechAudioTrigger('error')) === false, `暂停后旧 error 回调应被清除(触发返回 false)`);
+        const hcCountPaused = (await speechHttpCalls()).length;
+        await t.page.waitForTimeout(200);
+        assert((await speechHttpCalls()).length === hcCountPaused, `暂停不应产生新合成(实际 ${(await speechHttpCalls()).length})`);
+        let sv = await speechOf();
+        assert(sv.segmentIndex === 1, `暂停应保留游标(实际 segmentIndex ${sv.segmentIndex})`);
+        // 继续:对同一块 text 重新 ttsSynthesize + 新 audio.play
+        await clickSpeechNode('speech-toggle');
+        await waitHttpCalls(hcCountPaused + 1);
+        await waitAudioPlays(3);
+        let hc = await speechHttpCalls();
+        assert(hc[hc.length - 1].text === hcPausedRef.text, `继续应重合成同一块(实际 ${JSON.stringify(hc[hc.length - 1].text)})`);
+        await waitNoticeNull();
+        const playsOk = (await speechAudioCalls()).playCount;
+        // 合成失败:paused + notice=message + 无额外播放
+        await clickSpeechNode('speech-toggle');
+        await waitStatus('paused');
+        await speechHttpFailNext('朗读服务暂时不可用');
+        await clickSpeechNode('speech-toggle');
+        await waitNotice('朗读服务暂时不可用');
+        await t.page.waitForTimeout(120);
+        sv = await speechOf();
+        assert(sv.status === 'paused', `合成失败应 paused(实际 ${sv.status})`);
+        assert(sv.notice === '朗读服务暂时不可用', `合成失败 notice(实际 ${JSON.stringify(sv.notice)})`);
+        let acFail = await speechAudioCalls();
+        assert(acFail.playCount === playsOk, `合成失败不应产生新播放(实际 ${acFail.playCount} vs ${playsOk})`);
+        let shFail = (await readerOf()).speechHighlight;
+        assert(shFail && shFail.paragraphIndex === shD0.paragraphIndex && shFail.start === shD0.start && shFail.end === shD0.end, `失败期间高亮不丢(实际 ${JSON.stringify(shFail)})`);
+        // 继续重试同一块成功
+        const hcFailRef = (await speechHttpCalls()).slice(-1)[0];
+        await clickSpeechNode('speech-toggle');
+        await waitAudioPlays(playsOk + 1);
+        hc = await speechHttpCalls();
+        assert(hc[hc.length - 1].text === hcFailRef.text, `重试应为同一块(实际 ${JSON.stringify(hc[hc.length - 1].text)})`);
+        await waitNoticeNull();
+        // audio error 回调:paused + notice=音频播放失败
+        assert((await speechAudioTrigger('error')) === true, 'error 应触发当前音频回调');
+        await waitNotice('音频播放失败，检查网络或接口返回格式');
+        await t.page.waitForTimeout(120);
+        sv = await speechOf();
+        assert(sv.status === 'paused', `audio error 应 paused(实际 ${sv.status})`);
+        assert(sv.notice === '音频播放失败，检查网络或接口返回格式', `audio error notice(实际 ${JSON.stringify(sv.notice)})`);
+        // NotAllowedError:合成成功但 play() 拒绝 → 自动播放拦截提示;重试后成功
+        await speechAudioFailNextPlay('NotAllowedError');
+        await clickSpeechNode('speech-toggle');
+        await waitNotice('浏览器拦住了自动播放，点「继续」重试');
+        await t.page.waitForTimeout(120);
+        sv = await speechOf();
+        assert(sv.status === 'paused', `NotAllowedError 应 paused(实际 ${sv.status})`);
+        assert(sv.notice === '浏览器拦住了自动播放，点「继续」重试', `NotAllowedError notice(实际 ${JSON.stringify(sv.notice)})`);
+        await clickSpeechNode('speech-toggle');
+        await waitNoticeNull();
+        const playsFinal = (await speechAudioCalls()).playCount;
+        assert(playsFinal >= playsOk + 2, `NotAllowedError 重试后应成功播放(实际 ${playsFinal})`);
+        // 失败/重试全程高亮不丢
+        const shEnd = (await readerOf()).speechHighlight;
+        assert(shEnd && shEnd.paragraphIndex === shD0.paragraphIndex && shEnd.start === shD0.start && shEnd.end === shD0.end, `失败/重试期间高亮不丢(实际 ${JSON.stringify(shEnd)})`);
+        t.log('#t203d2a (d) 暂停/继续/失败恢复:暂停停音频清源+旧回调忽略;继续重合同块;合成失败/audio error/NotAllowedError 三类 notice 精确且 paused 可重试;全程高亮不丢');
+      }
+
+      // ========== e) 切段/停止/清理/模态/窄屏 ==========
+      {
+        await seedHttp('rule-audio', [RULE_AUDIO]);
+        await shellOpen(t, openOptsUnsupported());
+        await waitBlocked(false, null);
+        await speechClear();
+        // 在飞切段:延迟注入 → 在飞时点下一段 → 迟到响应不改状态,块索引复位
+        await speechHttpDelayNext(300);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await waitHttpCalls(1);
+        await clickSpeechNode('speech-next');
+        await waitHttpCalls(2);
+        let hc = await speechHttpCalls();
+        assert(hc[0].text === '第一章 觉醒', `首块应为标题文本(实际 ${JSON.stringify(hc[0].text)})`);
+        assert(hc[1].text === P[0][0], `切段后应从块 0 开始(实际 ${JSON.stringify(hc[1].text)})`);
+        await waitAudioPlays(1);
+        // 迟到首块响应(300ms)到达:token 作废 → 不改状态、不新增合成
+        await t.page.waitForTimeout(400);
+        assert((await speechHttpCalls()).length === 2, `迟到响应不应新增合成(实际 ${(await speechHttpCalls()).length})`);
+        let sv = await speechOf();
+        assert(sv.status === 'speaking' && sv.segmentIndex === 1, `迟到响应不应改状态(实际 ${JSON.stringify(sv)})`);
+        // 停止:清音频/src/高亮/朗读条
+        await clickSpeechNode('speech-stop');
+        await waitStatus('idle');
+        await t.page.waitForTimeout(150);
+        let ac = await speechAudioCalls();
+        assert(ac.srcs.length >= 1 && ac.srcs[ac.srcs.length - 1] === '', `停止应清音频源(实际 ${JSON.stringify(ac.srcs)})`);
+        assert((await readerOf()).speechHighlight === null, `停止应清高亮`);
+        assert((await speechNodes()).length === 0, `停止后应无朗读条节点(实际 ${(await speechNodes()).map((n) => n.id).join(',')})`);
+        // 模态(more 面板):打开隐藏朗读条但保留会话,关闭恢复
+        // playsBeforeModal 必须在点击前读:点击后 status=speaking 与首块 play 之间存在竞态,
+        // 点后再读可能已含新播放,waitAudioPlays(+1) 将永久等待。
+        const playsBeforeModal = (await speechAudioCalls()).playCount;
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await waitAudioPlays(playsBeforeModal + 1);
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(150);
+        assert((await speechNodes()).length === 0, `打开 more 应隐藏朗读条(实际 ${(await speechNodes()).map((n) => n.id).join(',')})`);
+        sv = await speechOf();
+        assert(sv.status === 'speaking', `打开 more 应保留会话(实际 ${sv.status})`);
+        await t.page.evaluate(() => window.__SHELL__.closeMore());
+        await t.page.waitForTimeout(150);
+        assert((await speechNodes()).length > 0, `关闭 more 应恢复朗读条`);
+        sv = await speechOf();
+        assert(sv.status === 'speaking', `关闭 more 应保留状态(实际 ${sv.status})`);
+        // 清理:在飞时 destroy → 迟到响应与音频回调无 pageerror
+        await speechHttpDelayNext(250);
+        await clickSpeechNode('speech-next');
+        await t.page.waitForTimeout(50);
+        await t.page.evaluate(() => window.__SHELL__.destroy());
+        await t.page.waitForTimeout(400);
+        assert((await speechAudioTrigger('ended')) === false, `destroy 后音频回调应被清除(触发返回 false)`);
+        assert(pageErrors.length === 0, `e 组不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        // 窄屏 320×640:失败 notice 与按钮不越界不重叠,按钮 ≥44
+        await shellOpen(t, openOptsUnsupported());
+        await waitBlocked(false, null);
+        await speechClear();
+        await t.page.evaluate(() => window.__SHELL__.openMore());
+        await t.page.waitForTimeout(100);
+        await clickSpeechNode('shell-more-speech');
+        await waitStatus('speaking');
+        await waitAudioPlays(1);
+        await speechHttpFailNext('网络开小差了');
+        await clickSpeechNode('speech-toggle');
+        await waitStatus('paused');
+        await clickSpeechNode('speech-toggle');
+        await waitNotice('网络开小差了');
+        await t.page.evaluate(() => window.__SHELL__.setChromeVisible(false));
+        await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+        await t.page.waitForTimeout(250);
+        const nodes320 = await speechNodes();
+        assert(nodes320.length > 0, `320×640 朗读条应可见`);
+        const vp = await viewportSize();
+        for (const n of nodes320) {
+          assert(n.left >= 0 && n.top >= 0, `节点不应越左/上界(${n.id}: ${n.left},${n.top})`);
+          assert(n.left + n.width <= vp.w + 1 && n.top + n.height <= vp.h + 1, `节点应在视口内(${n.id}: ${n.left},${n.top},${n.width},${n.height} vs ${vp.w}×${vp.h})`);
+        }
+        const leafIds = ['speech-notice', 'speech-prev', 'speech-toggle', 'speech-next', 'speech-stop'];
+        const leaves = nodes320.filter((n) => leafIds.includes(String(n.id)));
+        for (const id of ['speech-prev', 'speech-toggle', 'speech-next', 'speech-stop']) {
+          const n = leaves.find((x) => x.id === id);
+          assert(n && n.width >= 44 && n.height >= 44, `${id} 应 ≥44(实际 ${JSON.stringify(n && { w: n.width, h: n.height })})`);
+        }
+        // 不重叠:叶子节点两两不相交
+        for (let i = 0; i < leaves.length; i++) {
+          for (let j = i + 1; j < leaves.length; j++) {
+            const a = leaves[i];
+            const b = leaves[j];
+            const overlap = a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height && a.top + a.height > b.top;
+            assert(!overlap, `朗读条节点不应重叠(${a.id} × ${b.id})`);
+          }
+        }
+        t.log('#t203d2a (e) 在飞切段迟到作废+块索引复位;停止清理;模态隐藏保留会话;destroy 清理;320×640 notice+按钮不越界不重叠且 ≥44');
+      }
+
+      // ---------- 收尾 ----------
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
+      t.log('#t203d2a reader-speech-http-gpu 全步骤通过(规则 blocked 文案+more 提示/有效规则合成参数+data URL/URL json 分块+段级高亮+自动滚动 tts/暂停继续+三类失败恢复/切段停止清理+模态+窄屏;本用例注入 speechBridge,旧 64 条零改(仅 i5 同步更新))');
     },
   },
 ];

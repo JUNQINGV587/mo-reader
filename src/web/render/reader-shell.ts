@@ -659,6 +659,20 @@ export interface ReaderSpeechSynthLike {
 }
 
 /**
+ * #t203d2a HTTP 播放对象最小面(生产用 HTMLAudioElement,测试注入替身)。
+ * src 赋值即装载;onended/onerror 由控制器每次播放前重挂、取消时清 null;
+ * play() 兼容同步抛错与 Promise 拒绝(NotAllowedError 走自动播放拦截提示)。
+ */
+export interface ReaderSpeechAudioLike {
+  src: string
+  onended: (() => void) | null
+  onerror: (() => void) | null
+  play(): Promise<void> | void
+  pause(): void
+  load?(): void
+}
+
+/**
  * 朗读桥:注入后壳层创建 SpeechController,出现底部朗读条与 speech-* 语义;
  * more 面板 speech/speech-stop 条目由壳层内控制器处理。未注入时朗读条/焦点
  * 顺序/动作/渲染逐字不变(旧行为)。call 走宿主通用 RPC(取语音设置等);
@@ -670,6 +684,11 @@ export interface ReaderSpeechBridge {
   bookId?: string
   synth?: ReaderSpeechSynthLike | null
   createUtterance?: (text: string) => ReaderSpeechUtteranceLike
+  /**
+   * #t203d2a HTTP 播放对象工厂(缺省取全局 Audio;都无 = HTTP 播放失败走统一失败路径,
+   * 不在构造期抛错)。测试注入替身以驱动 ended/error/play 拒绝等路径。
+   */
+  createAudio?: () => ReaderSpeechAudioLike
 }
 
 /** 朗读实时视图(statePublic().speech / more 面板条目推导共用);无桥 = null。 */
