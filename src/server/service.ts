@@ -58,6 +58,7 @@ import { buildReviewSummaryRequest, parseReviewSummary, reviewRule, summaryIsCon
 import { dedupeSearchResults } from '../core/source/search-results.js'
 import { mapSwitchProgress, matchBookName, sameAuthorName } from '../core/source/switch.js'
 import { openReaderStorage } from './storage.js'
+import { clearLegacyReadingDataOnce } from './legacy-reading-cleanup.js'
 import { convertChineseText, pinyinEntries } from './chinese.js'
 import { clearAllChapterCache, clearChapterCache, readCachedChapter, writeCachedChapter } from './cache.js'
 import {
@@ -696,6 +697,14 @@ export class ReaderService extends TypertRemoteService {
 
   async [Service.init]() {
     this.db = await openReaderStorage(this.ctx)
+    // 升级到 GPU 文字阅读后的一次性清理（#204）：只清空旧的笔记/书签/阅读进度，
+    // 书籍/章节/书源/字典/分组/每本书设置/全局设置（含登录态与 WebDAV）/订阅/作业/
+    // 下载与媒体索引/日志全部保留。失败不阻止启动，也不写已清理标记，下次启动重试。
+    try {
+      await clearLegacyReadingDataOnce(this.db)
+    } catch {
+      // 清理失败不影响启动；标记未写入，下次启动会重试。
+    }
     // 重启后残留的 running/queued 作业没人接手：标为暂停并注明原因。
     try {
       await recoverInterruptedJobs(this.db.jobs)

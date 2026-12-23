@@ -378,6 +378,8 @@ export const ReaderDomain = defineDomain({
     subscriptions: domainTable(identified),
     auto_tasks: domainTable(identified),
     app_logs: domainTable(identified),
+    /** 一次性清理的持久标记表（#204）：存 legacy-reading-data-cleared 等标记，不进备份/导出。 */
+    meta: domainTable(identified),
   },
 })
 
@@ -401,6 +403,7 @@ export async function openReaderStorage(ctx: any) {
     subscriptions: domain.table('subscriptions'),
     autoTasks: domain.table('auto_tasks'),
     appLogs: domain.table('app_logs'),
+    meta: domain.table('meta'),
     settings: domain.global,
   }
 }
