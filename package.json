@@ -20,7 +20,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "npm run build:server && npm run build:client && npm run build:smoke && npm run build:text && npm run build:controls && npm run build:reader && npm run build:adapter && npm run build:shell && npm run build:gpu-reader",
+    "build": "npm run build:server && npm run build:client && npm run build:smoke && npm run build:text && npm run build:controls && npm run build:reader && npm run build:adapter && npm run build:shell && npm run build:gpu-reader && npm run build:app-shell",
     "build:server": "tsc -p tsconfig.server.json",
     "build:client": "vite build --config vite.client.config.ts && node scripts/wrap-client.mjs",
     "build:smoke": "esbuild src/web/render/smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/render-smoke.js",
@@ -30,6 +30,7 @@
     "build:adapter": "esbuild src/web/reader/gpu-text-reader-adapter.ts --bundle --format=esm --target=es2022 --outfile=dist/test/gpu-text-reader-adapter.js",
     "build:shell": "esbuild src/web/render/reader-shell-smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/reader-shell-smoke.js",
     "build:gpu-reader": "esbuild src/web/reader/gpu-text-reader-smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/gpu-text-reader-smoke.js",
+    "build:app-shell": "esbuild src/web/app/gpu-app-shell-smoke.ts --bundle --format=iife --target=es2022 --outfile=dist/client/gpu-app-shell-smoke.js && esbuild src/web/app/gpu-app-shell.ts --bundle --format=esm --target=es2022 --outfile=dist/test/gpu-app-shell.js",
     "typecheck": "tsc -p tsconfig.json && vue-tsc --noEmit -p tsconfig.web.json",
     "test": "node --test test/*.test.js",
     "test:e2e": "node test/e2e/run.mjs",

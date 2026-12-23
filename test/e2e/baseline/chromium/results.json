@@ -1924,6 +1924,35 @@
         "maxLongTaskMs": 170,
         "longTaskTotalMs": 1070
       }
+    },
+    {
+      "name": "gpu-app-shell-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 9865,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 9833,
+        "frameCount": 503,
+        "avgFrameMs": 19.52,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 33.399999999999636,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 355,
+        "longTaskTotalMs": 518
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

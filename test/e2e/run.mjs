@@ -17546,6 +17546,592 @@ await openBookFromShelf(t.page, '三体');
       }
     },
   },
+  {
+    name: 'gpu-app-shell-gpu',
+    async run(t) {
+      // #t205a (#194) GPU 应用壳与首页场景:纯 TS 壳层(共享 WebGL2 渲染层)+ 冒烟页/E2E。
+      // server.mjs 是固定路由表(本卡白名单外,不得修改),故本用例自带临时静态服务,
+      // 只服务冒烟页与 bundle;旧 69 条用例、旧 helper、旧基线条目全部零改。
+      const { createServer } = await import('node:http');
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-app-shell-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-app-shell-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-app-shell-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-app-shell-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-app-shell-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      const onConsole = (msg) => { if (msg.type() === 'error') consoleErrs.push(msg.text().slice(0, 200)); };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const appState = () => t.page.evaluate(() => window.__APPSHELL__.state());
+      const appEvents = () => t.page.evaluate(() => window.__APPSHELL__.events());
+      const appRendererState = () => t.page.evaluate(() => window.__APPSHELL__.rendererState());
+      const appWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      /** 语义节点等待(存在/消失)。 */
+      const appWaitNode = (id, present = true) =>
+        appWait(
+          ({ id, present }) => {
+            const sd = window.__APPSHELL__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            return present === nodes.some((n) => n.id === id);
+          },
+          { id, present },
+        );
+      const appNodes = () =>
+        t.page.evaluate(() => {
+          const sd = window.__APPSHELL__.semanticDom();
+          return sd && sd.container ? sd.container.nodes : [];
+        });
+      const appNode = async (id) => {
+        const nodes = await appNodes();
+        const n = nodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      const appNodeCenter = async (id) => {
+        const n = await appNode(id);
+        return { x: n.left + n.width / 2, y: n.top + n.height / 2 };
+      };
+      const appClickNode = async (id) => {
+        const pt = await appNodeCenter(id);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(120);
+      };
+      /** 焦点检查:语义 focused 标记 + state.focusId 双口径。
+       * focusId 在按键处理中同步更新,但 data-focused 要等下一次渲染帧的语义同步才落,
+       * 故轮询等帧到位再断言(5s 超时后落入带明细的断言报错)。 */
+      const appFocus = async (expectedId) => {
+        let synced = false;
+        try {
+          await appWait(({ id }) => {
+            const st = window.__APPSHELL__.state();
+            if (st.focusId !== id) return false;
+            const sd = window.__APPSHELL__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            const n = nodes.find((x) => x.id === id);
+            return !!n && n.focused === 'true';
+          }, { id: expectedId }, 5000);
+          synced = true;
+        } catch { /* 落到下方带明细的断言 */ }
+        const st = await appState();
+        const n = await appNode(expectedId).catch(() => null);
+        assert(synced && st.focusId === expectedId,
+          `focusId 应为 ${expectedId}(实际 ${st.focusId},帧同步=${synced})`);
+        assert(n && n.focused === 'true', `${expectedId} 应带 data-focused=true(实际 ${n ? n.focused : '节点缺失'})`);
+      };
+      /** 像素采样:合成器截图(decodePngShot),坐标按截图宽/视口宽缩放。 */
+      const sampleShot = async (points) => {
+        const buf = await t.page.screenshot();
+        const png = decodePngShot(buf);
+        // #t205a 修订 1:按当前视口缩放(原硬编码 1280×800,移动端 375×667 会错位)
+        const vpShot = t.page.viewportSize();
+        const sx = png.width / vpShot.width;
+        const sy = png.height / vpShot.height;
+        const near = (px, rgb, tol = 4) =>
+          Math.abs(px[0] - rgb[0]) <= tol && Math.abs(px[1] - rgb[1]) <= tol && Math.abs(px[2] - rgb[2]) <= tol;
+        const out = {};
+        for (const [label, x, y, rgb] of points) {
+          const px = [
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels],
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels + 1],
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels + 2],
+          ];
+          out[label] = { px, ok: near(px, rgb) };
+          assert(near(px, rgb), `${label} 像素应≈rgb(${rgb.join(',')}) 容差±4(实际 ${px.join(',')})`);
+        }
+        return out;
+      };
+      // #t205a 修订 1:无内置断言的采样(条带恒等对比/残留检查,期望色不是单一已知值时用)
+      const sampleShotRaw = async (points) => {
+        const buf = await t.page.screenshot();
+        const png = decodePngShot(buf);
+        const vpShot = t.page.viewportSize();
+        const sx = png.width / vpShot.width;
+        const sy = png.height / vpShot.height;
+        const out = {};
+        for (const [label, x, y] of points) {
+          out[label] = [
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels],
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels + 1],
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels + 2],
+          ];
+        }
+        return out;
+      };
+      try {
+        await t.page.goto(smokeUrl, { waitUntil: 'domcontentloaded' });
+        await appWait(() => window.__APPSHELL__ && window.__APPSHELL__.ready === true, null, 10000);
+        await t.page.evaluate(() => window.__APPSHELL__.open());
+        const st0 = await appState();
+        if (!st0.webgl2) {
+          // firefox no-webgl2 guard(现有 GPU 用例同口径):open() 不挂起、错误页如实断言、不产图。
+          assert(st0.rendererStatus === 'no-webgl2', `无 WebGL2 时 rendererStatus 应为 no-webgl2(实际 ${st0.rendererStatus})`);
+          assert(st0.error === 'webgl2-unavailable', `无 WebGL2 时 error 应为 webgl2-unavailable(实际 ${st0.error})`);
+          assert(st0.rootExists === true, '无 WebGL2 时挂载 root 应存在(错误页在 root 内)');
+          const errPage = await t.page.evaluate(() => {
+            const el = document.querySelector('[data-testid="render-error-page"]');
+            return el ? { text: el.textContent ?? '' } : null;
+          });
+          assert(errPage !== null, '无 WebGL2 时 root 内应有 render-error-page');
+          assert(errPage.text.includes('渲染不可用'), `错误页应含『渲染不可用』(实际 ${errPage.text.slice(0, 80)})`);
+          const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+          assert(canvases === 0, `无 WebGL2 不应有 canvas(实际 ${canvases})`);
+          assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+          assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+          t.log('#t205a 引擎无 WebGL2(环境事实):open() 正常 resolve、rendererStatus no-webgl2、错误页如实断言、无 canvas 残留;不产图');
+          return;
+        }
+
+        // ---- 1) 挂载与适配 ----
+        assert(st0.route === 'home', `route 应为 home(实际 ${st0.route})`);
+        assert(st0.rootExists === true, '挂载 root 应存在');
+        assert(st0.phase === 'ready', `初始 phase 应为 ready(实际 ${st0.phase})`);
+        const canvases1 = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases1 === 1, `首帧后 canvas 应恰为 1(实际 ${canvases1})`);
+        const rs1 = await appRendererState();
+        assert(rs1.webgl2 === true, 'rendererState.webgl2 应为 true');
+        assert(rs1.status === 'ready', `rendererState.status 应为 ready(实际 ${rs1.status})`);
+        assert(rs1.frameCount >= 1, `首帧后 frameCount 应 ≥1(实际 ${rs1.frameCount})`);
+        assert(rs1.canvasWidth > 0 && rs1.canvasHeight > 0, 'canvas 尺寸应 >0');
+        const sd1 = await t.page.evaluate(() => window.__APPSHELL__.semanticDom());
+        assert(sd1.active === true, '语义容器应存在');
+        assert(sd1.container.opacity === '0', `语义容器应 opacity=0(实际 ${sd1.container.opacity})`);
+        assert(sd1.container.pointerEvents === 'none', `语义容器应 pointer-events:none(实际 ${sd1.container.pointerEvents})`);
+        assert(sd1.canvas && sd1.canvas.role === 'application', `canvas role 应为 application(实际 ${sd1.canvas?.role})`);
+        assert(sd1.canvas && (sd1.canvas.ariaLabel ?? '').length > 0, 'canvas 应有 aria-label');
+        t.log('#t205a 步骤1:挂载 OK(WebGL2 canvas=1、role=application、语义容器 opacity=0/pointer-events none)');
+
+        // ---- 2) 桌面截图(先于任何交互,画面=夹具首页) ----
+        await t.page.evaluate(() => window.__APPSHELL__.flush());
+        await t.page.waitForTimeout(400); // 等字体/首帧沉降
+        await t.shot('gpu-app-shell-desktop-gpu');
+
+        // ---- 3) 语义布局 ----
+        const nodes3 = await appNodes();
+        const byId3 = Object.fromEntries(nodes3.map((n) => [n.id, n]));
+        const required3 = [
+          'shell-brand', 'shell-search', 'shell-refresh', 'shell-status',
+          'nav-home', 'nav-shelf', 'nav-explore', 'nav-rss', 'nav-profile',
+          'home-title', 'home-updates-heading', 'home-search', 'home-continue',
+          'home-all-books', 'home-book-0', 'home-book-1', 'home-book-2',
+          'home-today', 'home-streak', 'home-total',
+          'home-link-rss', 'home-link-notes', 'home-link-sources',
+        ];
+        for (const id of required3) assert(byId3[id], `固定节点 ${id} 应存在`);
+        for (const n of nodes3) {
+          assert((n.role ?? '').length > 0, `节点 ${n.id} role 应非空`);
+          assert((n.name ?? '').length > 0, `节点 ${n.id} name 应非空`);
+          assert(n.left >= 0 && n.top >= 0, `节点 ${n.id} bounds 不应为负(${n.left},${n.top})`);
+          assert(n.left + n.width <= 1280.5, `节点 ${n.id} 右界应 ≤1280(实际 ${n.left + n.width})`);
+          assert(n.top + n.height <= 800.5, `节点 ${n.id} 下界应 ≤800(实际 ${n.top + n.height})`);
+        }
+        // 业务文案与数值(夹具口径)
+        assert(byId3['home-title'].name.includes('晚上好') && byId3['home-title'].name.includes('今晚读点什么'),
+          `home-title 应含问候+引导语(实际 ${byId3['home-title'].name})`);
+        assert(byId3['home-title'].role === 'heading', 'home-title role 应为 heading');
+        assert(byId3['home-continue'].name.includes('三体') && byId3['home-continue'].name.includes('42%'),
+          `home-continue 应含书名与进度(实际 ${byId3['home-continue'].name})`);
+        assert(byId3['home-book-0'].name.includes('三体') && byId3['home-book-0'].name.includes('更新 黑暗森林'),
+          `home-book-0 应含最新章节名(实际 ${byId3['home-book-0'].name})`);
+        assert(byId3['home-book-1'].name.includes('更新 11 章'), `home-book-1 应含章数(实际 ${byId3['home-book-1'].name})`);
+        assert(byId3['home-book-2'].name.includes('更新 第 9 章'), `home-book-2 应兜底宿主 updateLabel(实际 ${byId3['home-book-2'].name})`);
+        assert(byId3['home-all-books'].name === '全部 7 本', `home-all-books 文案(实际 ${byId3['home-all-books'].name})`);
+        assert(byId3['home-today'].name === '今天 45 分', `home-today 文案(实际 ${byId3['home-today'].name})`);
+        assert(byId3['home-streak'].name === '连续 6 天', `home-streak 文案(实际 ${byId3['home-streak'].name})`);
+        assert(byId3['home-total'].name === '累计 12.5 时', `home-total 文案(实际 ${byId3['home-total'].name})`);
+        assert(byId3['home-link-rss'].name.includes('3 篇未读'), `home-link-rss 文案(实际 ${byId3['home-link-rss'].name})`);
+        assert(byId3['home-link-notes'].name.includes('5 条'), `home-link-notes 文案(实际 ${byId3['home-link-notes'].name})`);
+        assert(byId3['home-link-sources'].name.includes('2 个'), `home-link-sources 文案(实际 ${byId3['home-link-sources'].name})`);
+        // 桌面:left nav(208)与 topbar(55)不侵占主区;home 内容左边界 ≥208
+        assert(st0.layout.navMode === 'side', `桌面 navMode 应为 side(实际 ${st0.layout.navMode})`);
+        assert(byId3['nav-home'].left < 208, `nav-home x 应 <208(实际 ${byId3['nav-home'].left})`);
+        for (const id of ['shell-brand', 'shell-search', 'shell-refresh', 'shell-status']) {
+          assert(byId3[id].top + byId3[id].height <= 55.5, `${id} 应在顶栏内(实际底 ${byId3[id].top + byId3[id].height})`);
+        }
+        for (const id of ['nav-home', 'nav-shelf', 'nav-explore', 'nav-rss', 'nav-profile']) {
+          assert(byId3[id].left + byId3[id].width <= 208.5, `${id} 应在左栏内(实际右 ${byId3[id].left + byId3[id].width})`);
+        }
+        for (const id of required3.filter((x) => x.startsWith('home-'))) {
+          assert(byId3[id].left >= 208, `${id} 左边界应 ≥208(实际 ${byId3[id].left})`);
+        }
+        t.log('#t205a 步骤3:语义布局 OK(23 固定节点全在、role/name 非空、业务文案数值、bounds 视口内、topbar/nav 与主区不重叠、nav-home x<208、home 左边界≥208)');
+
+        // ---- 4) 像素(纸底/墨块/accent,容差±4) ----
+        const contNode = byId3['home-continue'];
+        await sampleShot([
+          ['纸底-左上主区', 250, 62, [248, 245, 238]],
+          ['纸底-右主区', 1240, 400, [248, 245, 238]],
+          ['墨块-品牌mark', 20, 14, [38, 35, 29]],
+          ['accent-继续按钮', contNode.left + contNode.width - 63, contNode.top + 74, [61, 107, 83]],
+          ['accent-进度条', contNode.left + 234, contNode.top + 87, [61, 107, 83]],
+        ]);
+        t.log('#t205a 步骤4:像素 OK(纸底#f8f5ee、墨块#26231d、accent#3d6b53 各点容差±4)');
+
+        // ---- 5) 指针点击 12 连(顺序与次数) ----
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        const clickPlan = [
+          ['home-search', { type: 'navigate', view: 'search' }],
+          ['home-continue', { type: 'home-action', action: 'continue', bookId: 'b1' }],
+          ['home-book-0', { type: 'home-action', action: 'book', bookId: 'b1' }],
+          ['home-today', { type: 'home-action', action: 'stats', bookId: null }],
+          ['home-all-books', { type: 'home-action', action: 'all-books', bookId: null }],
+          ['home-link-rss', { type: 'home-action', action: 'rss', bookId: null }],
+          ['home-link-notes', { type: 'home-action', action: 'notes', bookId: null }],
+          ['home-link-sources', { type: 'home-action', action: 'sources', bookId: null }],
+          ['nav-explore', { type: 'navigate', view: 'explore' }],
+          ['nav-home', { type: 'navigate', view: 'home' }],
+          ['shell-search', { type: 'navigate', view: 'search' }],
+          ['shell-refresh', { type: 'refresh' }],
+        ];
+        for (const [id, expect] of clickPlan) {
+          await appClickNode(id);
+          const evs = await appEvents();
+          const last = evs[evs.length - 1];
+          assert(last && last.type === expect.type, `点击 ${id} 应产生 ${expect.type}(实际 ${JSON.stringify(last ?? null)})`);
+          if (expect.view !== undefined) assert(last.view === expect.view, `${id} view 应为 ${expect.view}(实际 ${last.view})`);
+          if (expect.action !== undefined) {
+            assert(last.action === expect.action, `${id} action 应为 ${expect.action}(实际 ${last.action})`);
+            assert(last.bookId === expect.bookId, `${id} bookId 应为 ${expect.bookId}(实际 ${last.bookId})`);
+          }
+        }
+        const evs5 = await appEvents();
+        assert(evs5.length === 12, `12 连应各触发一次(实际 ${evs5.length})`);
+        t.log('#t205a 步骤5:指针点击 OK(home-search/continue/book-0/today/all-books/3 链接/2 导航/搜索/刷新 顺序正确各一次)');
+
+        // ---- 6) 键盘(桌面):Tab 循环/焦点环/Enter/Space/Shift+Tab/不落不可交互节点 ----
+        // 先点空白纸面聚焦 canvas(不命中控件 → focus 清空)。
+        await t.page.mouse.click(1240, 400);
+        await t.page.waitForTimeout(100);
+        await t.page.keyboard.press('Tab');
+        await appFocus('shell-brand');
+        await t.page.keyboard.press('Tab');
+        await appFocus('shell-refresh');
+        await t.page.keyboard.press('Tab');
+        await appFocus('shell-search');
+        await t.page.keyboard.press('Shift+Tab');
+        await appFocus('shell-refresh'); // 反向
+        // Enter 激活:Tab 到 nav-explore(brand→refresh→search→nav-home→nav-shelf→nav-explore 共 6 次,现已在 refresh,再 4 次)
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        for (let i = 0; i < 4; i++) await t.page.keyboard.press('Tab');
+        await appFocus('nav-explore');
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(100);
+        let evs6 = await appEvents();
+        assert(evs6.length === 1 && evs6[0].type === 'navigate' && evs6[0].view === 'explore',
+          `Enter 应激活 nav-explore 一次(实际 ${JSON.stringify(evs6)})`);
+        // Space 激活:Shift+Tab 回 nav-shelf,再按 Space
+        await t.page.keyboard.press('Shift+Tab');
+        await appFocus('nav-shelf');
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        await t.page.keyboard.press(' ');
+        await t.page.waitForTimeout(100);
+        evs6 = await appEvents();
+        assert(evs6.length === 1 && evs6[0].type === 'navigate' && evs6[0].view === 'shelf',
+          `Space 应激活 nav-shelf 一次(实际 ${JSON.stringify(evs6)})`);
+        // 焦点不落不可交互节点:连按 25 次 Tab,focusId 始终在可交互集合内(shell-status 永不)
+        const focusableSet = new Set([
+          'shell-brand', 'shell-refresh', 'shell-search',
+          'nav-home', 'nav-shelf', 'nav-explore', 'nav-rss', 'nav-profile',
+          'home-search', 'home-continue', 'home-all-books', 'home-book-0', 'home-book-1', 'home-book-2',
+          'home-today', 'home-streak', 'home-total', 'home-link-rss', 'home-link-notes', 'home-link-sources',
+        ]);
+        for (let i = 0; i < 25; i++) {
+          await t.page.keyboard.press('Tab');
+          const st = await appState();
+          assert(st.focusId !== null && focusableSet.has(st.focusId),
+            `Tab 焦点应落在可交互节点(实际 ${st.focusId})`);
+        }
+        t.log('#t205a 步骤6:键盘 OK(Tab 进入/循环、焦点环 data-focused、Enter/Space 各激活一次、Shift+Tab 反向、25 次 Tab 不落不可交互节点)');
+
+        // ---- 7) 移动 375×667:底部导航/单列/无溢出/顶部截图/滚动裁剪+封面回归 ----
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__APPSHELL__.flush());
+        // t205a 修订 1 §9.4:mobile 截图必须在 scrollOffset===0 顶部状态截取
+        await t.page.evaluate(() => window.__APPSHELL__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        const st7 = await appState();
+        assert(st7.scrollOffset === 0, `截图前置:scrollOffset 应为 0(实际 ${st7.scrollOffset})`);
+        assert(st7.layout.navMode === 'bottom', `移动 navMode 应为 bottom(实际 ${st7.layout.navMode})`);
+        assert(st7.layout.homeColumns.single === true, '移动应为单列');
+        const nodes7 = await appNodes();
+        const byId7 = Object.fromEntries(nodes7.map((n) => [n.id, n]));
+        for (const id of ['nav-home', 'nav-shelf', 'nav-explore', 'nav-rss', 'nav-profile']) {
+          assert(byId7[id].top >= 600, `${id} 底栏 y 应 ≥600(实际 ${byId7[id].top})`);
+        }
+        for (const n of nodes7) {
+          assert(n.left >= -0.5 && n.left + n.width <= 375.5, `节点 ${n.id} 水平越界(${n.left}..${n.left + n.width})`);
+        }
+        // 单列:三张统计卡同一行(同 top)
+        assert(byId7['home-today'].top === byId7['home-streak'].top && byId7['home-streak'].top === byId7['home-total'].top,
+          '移动统计卡应同排(单列三列 grid)');
+        // 封面色调守护:残留断言(容差 ±4)要求封面底色互异(距离 >8)
+        const { coverTone } = await import(new URL('../../dist/test/gpu-app-shell.js', import.meta.url).href);
+        const tone0 = coverTone('三体');
+        const toneDist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        assert(toneDist(tone0, coverTone('黑暗森林')) > 8 && toneDist(tone0, coverTone('带上她的眼睛')) > 8,
+          '三封面底色应互异(残留断言前提)');
+        // 顶/底栏条带格点(滚动裁剪回归:滚动前后像素应恒等;顶栏以 layout.main.y 为下界)
+        const topbarBottom = st7.layout.main.y;
+        const navTop7 = byId7['nav-home'].top;
+        const stripPts = [];
+        for (const y of [6, Math.round(topbarBottom / 2), topbarBottom - 6]) {
+          for (const x of [6, 94, 187, 281, 369]) stripPts.push([`p${stripPts.length}`, x, y, [0, 0, 0]]);
+        }
+        for (const y of [navTop7 + 6, navTop7 + 30, 661]) {
+          for (const x of [6, 94, 187, 281, 369]) stripPts.push([`p${stripPts.length}`, x, y, [0, 0, 0]]);
+        }
+        const capStrip0 = await sampleShotRaw(stripPts);
+        // 顶部截图(scrollOffset===0;t205a 修订 1 §9.4)
+        await t.shot('gpu-app-shell-mobile-gpu');
+        // 滚动:滚轮 300px → scrollOffset>0,顶栏/底栏 bounds 不变
+        await t.page.mouse.move(187, 300);
+        await t.page.mouse.wheel(0, 300);
+        await t.page.waitForTimeout(200);
+        const st7b = await appState();
+        assert(st7b.scrollOffset > 0, `滚轮后 scrollOffset 应 >0(实际 ${st7b.scrollOffset})`);
+        const nodes7b = Object.fromEntries((await appNodes()).map((n) => [n.id, n]));
+        assert(nodes7b['nav-home'].top === byId7['nav-home'].top, '滚动后底栏 bounds 不应变');
+        assert(nodes7b['shell-brand'].top === byId7['shell-brand'].top, '滚动后顶栏 bounds 不应变');
+        // 焦点自动滚入视口:先点右侧空白(内容右缘 361 之外)清空焦点,保证 Tab 序从头数,
+        // Tab×20 到最后一个 home 控件(home-link-sources),再 Shift+Tab×11 回到 home-search
+        // —— 它已在视口上方,焦点应把滚动拉回。
+        const offBefore = st7b.scrollOffset;
+        await t.page.mouse.click(370, 300);
+        await t.page.waitForTimeout(100);
+        assert((await appState()).focusId === null, '点击移动空白应清空焦点');
+        for (let i = 0; i < 20; i++) await t.page.keyboard.press('Tab');
+        await appFocus('home-link-sources');
+        for (let i = 0; i < 11; i++) await t.page.keyboard.press('Shift+Tab');
+        await appFocus('home-search');
+        const st7c = await appState();
+        const hsNode = await appNode('home-search');
+        assert(st7c.scrollOffset < offBefore, `焦点应把 home-search 滚入视口(offset ${offBefore}→${st7c.scrollOffset})`);
+        assert(hsNode.top >= 0 && hsNode.top + hsNode.height <= 667, `home-search 应在视口内(实际 ${hsNode.top}..${hsNode.top + hsNode.height})`);
+        // t205a 修订 1 §9.1/§9.2 回归:定格滚动状态(≤180px,按 maxScroll 收敛)
+        const scrollTarget = Math.min(180, st7b.maxScroll);
+        await t.page.evaluate((o) => window.__APPSHELL__.scrollTo(o), scrollTarget);
+        await t.page.waitForTimeout(150);
+        const st7d = await appState();
+        assert(st7d.scrollOffset === scrollTarget && scrollTarget > 0, `scrollTo(${scrollTarget}) 应生效(实际 ${st7d.scrollOffset})`);
+        // ① 滚动裁剪:顶/底栏条带像素与 scroll-0 态恒等(主页文字须严格被 layout.main 裁剪)
+        const capStripS = await sampleShotRaw(stripPts);
+        for (const p of stripPts) {
+          const a = capStrip0[p[0]], b = capStripS[p[0]];
+          assert(Math.abs(a[0] - b[0]) <= 1 && Math.abs(a[1] - b[1]) <= 1 && Math.abs(a[2] - b[2]) <= 1,
+            `顶/底栏条带 ${p[0]} 滚动前后应恒等(${a}→${b},主页文字越出裁剪)`);
+        }
+        // ② 封面随滚动:cover0 视口 y 应减 scrollOffset;语义节点 home-book-0 同步
+        const geom0 = st7.homeGeom;
+        const geomS = st7d.homeGeom;
+        assert(geom0 && geomS && geomS.updateCovers.length >= 1, 'homeGeom 应可用(updateCovers)');
+        const dCover = geom0.updateCovers[0].y - geomS.updateCovers[0].y;
+        assert(Math.abs(dCover - scrollTarget) <= 1, `cover0 视口 y 应减滚动量(Δ=${dCover.toFixed(1)},期望 ${scrollTarget})`);
+        const nodes7d = Object.fromEntries((await appNodes()).map((n) => [n.id, n]));
+        const dBook = byId7['home-book-0'].top - nodes7d['home-book-0'].top;
+        assert(Math.abs(dBook - scrollTarget) <= 1, `home-book-0 语义节点应随滚动同步(Δ=${dBook.toFixed(1)},期望 ${scrollTarget})`);
+        // ③ 封面积像素:新位置(内容对应处)=三体封面底色;原未滚动坐标无封面底色残留
+        const nearArr = (px, rgb, tol = 4) =>
+          Math.abs(px[0] - rgb[0]) <= tol && Math.abs(px[1] - rgb[1]) <= tol && Math.abs(px[2] - rgb[2]) <= tol;
+        const cS = geomS.updateCovers[0];
+        const c0 = geom0.updateCovers[0];
+        const pxNew = await sampleShotRaw([['new', cS.x + cS.width * 0.25, cS.y + cS.height * 0.15]]);
+        assert(nearArr(pxNew.new, tone0), `滚动后封面应出现在内容对应位置(期望 ${tone0},实际 ${pxNew.new})`);
+        const residualPts = [];
+        for (const fx of [0.15, 0.5, 0.85]) {
+          for (const fy of [0.15, 0.5, 0.85]) {
+            residualPts.push([`r${fx}-${fy}`, c0.x + c0.width * fx, c0.y + c0.height * fy, tone0]);
+          }
+        }
+        const pxRes = await sampleShotRaw(residualPts);
+        for (const p of residualPts) {
+          assert(!nearArr(pxRes[p[0]], tone0), `原未滚动坐标残留封面底色(${p[0]}: ${pxRes[p[0]]})`);
+        }
+        // ④ 封面与 stats/links 不重叠(视口坐标)
+        const rectOverlap = (a, b) =>
+          a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+        for (const c of [...geomS.updateCovers, ...(geomS.continueCover ? [geomS.continueCover] : [])]) {
+          for (const s of [...geomS.stats, ...geomS.links]) {
+            assert(!rectOverlap(c, s), `封面(${c.x.toFixed(0)},${c.y.toFixed(0)})不应与 stats/links(${s.x.toFixed(0)},${s.y.toFixed(0)})重叠`);
+          }
+        }
+        // 滚动后截图(新基线:记录裁剪/封面/阴影修复后状态;t205a 修订 1 §9.4 允许新增,此处说明)
+        await t.shot('gpu-app-shell-mobile-scrolled-gpu');
+        // 回桌面视口
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__APPSHELL__.flush());
+        t.log('#t205a 步骤7:移动 OK(375×667 底部导航 y≥600、单列统计同排、无水平溢出;顶部截图 scrollOffset===0;滚轮 scrollOffset>0 且顶/底栏不动;焦点 Shift+Tab 滚入视口;scrollTo(≤180) 回归:顶/底栏条带像素恒等、cover0/语义节点减滚动量、原坐标无封面残留、封面不重叠 stats/links)');
+
+        // ---- 8) phase 切换:loading/empty/error + 恢复 ready ----
+        await t.page.evaluate(() => window.__APPSHELL__.updateHome({ phase: 'loading' }));
+        await appWaitNode('home-loading');
+        const loadNode = await appNode('home-loading');
+        assert(loadNode.role === 'status', `home-loading role 应为 status(实际 ${loadNode.role})`);
+        assert(loadNode.name === '正在准备首页…', `home-loading 文案(实际 ${loadNode.name})`);
+        assert((await appNodes()).every((n) => n.id !== 'home-search' && n.id !== 'home-continue'), 'loading 下搜索/继续卡不应出现');
+        await t.page.evaluate(() => window.__APPSHELL__.updateHome({ phase: 'empty' }));
+        await appWaitNode('home-empty');
+        await appWaitNode('home-empty-sources');
+        const emptyNode = await appNode('home-empty');
+        assert(emptyNode.role === 'status', `home-empty role 应为 status(实际 ${emptyNode.role})`);
+        assert(emptyNode.name === '书架还是空的', `home-empty 文案(实际 ${emptyNode.name})`);
+        assert((await appNodes()).every((n) => n.id !== 'home-continue' && n.id !== 'home-book-0'), 'empty 下继续/更新卡不应出现');
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        await appClickNode('home-empty-sources');
+        let evs8 = await appEvents();
+        assert(evs8.some((e) => e.type === 'home-action' && e.action === 'empty-sources'),
+          `home-empty-sources 点击应触发 empty-sources(实际 ${JSON.stringify(evs8)})`);
+        // empty 下导航仍可用
+        await appClickNode('nav-explore');
+        evs8 = await appEvents();
+        assert(evs8.some((e) => e.type === 'navigate' && e.view === 'explore'), 'empty 下导航应仍可用');
+        await t.page.evaluate(() => window.__APPSHELL__.updateHome({ phase: 'error', error: '网络异常' }));
+        await appWaitNode('home-error');
+        await appWaitNode('home-retry');
+        const errNode = await appNode('home-error');
+        assert(errNode.role === 'alert', `home-error role 应为 alert(实际 ${errNode.role})`);
+        assert(errNode.name === '首页加载失败', `home-error 文案(实际 ${errNode.name})`);
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        await appClickNode('home-retry');
+        evs8 = await appEvents();
+        assert(evs8.some((e) => e.type === 'home-action' && e.action === 'retry'),
+          `home-retry 点击应触发 retry(实际 ${JSON.stringify(evs8)})`);
+        await t.page.evaluate(() => window.__APPSHELL__.updateHome());
+        await appWaitNode('home-search');
+        assert((await appState()).phase === 'ready', '应恢复 ready');
+        t.log('#t205a 步骤8:phase OK(loading status/empty+empty-sources 点击/error+retry 点击/empty 无继续卡导航可用/恢复 ready)');
+
+        // ---- 9) 宿主 API:status/toast/dialog 焦点陷阱 ----
+        // shell-status 节点恒在,setStatus 后 role/name 要等下一帧语义同步才落 —— 轮询等帧。
+        const appWaitStatus = (text, role) =>
+          appWait(({ text, role }) => {
+            const sd = window.__APPSHELL__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            const n = nodes.find((x) => x.id === 'shell-status');
+            return !!n && n.name === text && n.role === role;
+          }, { text, role }, 5000);
+        await t.page.evaluate(() => window.__APPSHELL__.setStatus('正在刷新…', false));
+        await appWaitStatus('正在刷新…', 'status');
+        let statusNode = await appNode('shell-status');
+        assert(statusNode.role === 'status', `普通 status role 应为 status(实际 ${statusNode.role})`);
+        assert(statusNode.name === '正在刷新…', `status 文案(实际 ${statusNode.name})`);
+        await t.page.evaluate(() => window.__APPSHELL__.setStatus('加载失败', true));
+        await appWaitStatus('加载失败', 'alert');
+        statusNode = await appNode('shell-status');
+        assert(statusNode.role === 'alert', `alert status role 应为 alert(实际 ${statusNode.role})`);
+        assert(statusNode.name === '加载失败', `alert 文案(实际 ${statusNode.name})`);
+        // toast:出现 → ~2s 内消失
+        await t.page.evaluate(() => window.__APPSHELL__.showToast('已刷新'));
+        await appWaitNode('shell-toast');
+        const toastNode = await appNode('shell-toast');
+        assert(toastNode.role === 'status' && toastNode.name === '已刷新', `toast 节点(实际 ${toastNode.role}/${toastNode.name})`);
+        await appWaitNode('shell-toast', false);
+        // dialog:焦点陷阱 + Escape + 确认/取消
+        await t.page.mouse.click(1240, 400); // 聚焦 canvas、清焦点
+        await t.page.keyboard.press('Tab');
+        await t.page.keyboard.press('Tab');
+        await appFocus('shell-refresh'); // 记住原焦点控件
+        await t.page.evaluate(() => window.__APPSHELL__.openDialog());
+        await appWaitNode('shell-dialog');
+        const dlgNode = await appNode('shell-dialog');
+        assert(dlgNode.role === 'dialog', `shell-dialog role 应为 dialog(实际 ${dlgNode.role})`);
+        assert(dlgNode.name === '确认操作', `shell-dialog 名称(实际 ${dlgNode.name})`);
+        assert(dlgNode.modal === 'true', 'shell-dialog 应 modal');
+        await appFocus('dialog-confirm'); // 打开即聚焦确认
+        await t.page.keyboard.press('Tab');
+        await appFocus('dialog-cancel'); // 陷阱内循环
+        await t.page.keyboard.press('Tab');
+        await appFocus('dialog-confirm');
+        // 弹窗打开时背景控件不可点
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        const navPt = await appNodeCenter('nav-home');
+        await t.page.mouse.click(navPt.x, navPt.y);
+        await t.page.waitForTimeout(100);
+        assert((await appEvents()).length === 0, '弹窗打开时背景控件不应响应点击');
+        // Escape 关闭,焦点回原控件
+        await t.page.keyboard.press('Escape');
+        await appWaitNode('shell-dialog', false);
+        await appFocus('shell-refresh');
+        // 再开:Enter 触发确认回调并关闭
+        await t.page.evaluate(() => window.__APPSHELL__.openDialog());
+        await appWaitNode('shell-dialog');
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        await t.page.keyboard.press('Enter');
+        await appWaitNode('shell-dialog', false);
+        let evs9 = await appEvents();
+        assert(evs9.length === 1 && evs9[0].type === 'dialog-confirm' && evs9[0].id === 'd1',
+          `Enter 应触发确认回调一次(实际 ${JSON.stringify(evs9)})`);
+        // 再开:点 dialog-cancel 不触发确认
+        await t.page.evaluate(() => window.__APPSHELL__.openDialog());
+        await appWaitNode('shell-dialog');
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        await appClickNode('dialog-cancel');
+        await appWaitNode('shell-dialog', false);
+        evs9 = await appEvents();
+        assert(evs9.length === 0, `dialog-cancel 不应触发确认(实际 ${JSON.stringify(evs9)})`);
+        t.log('#t205a 步骤9:宿主 API OK(status status/alert、toast 出现~2s 消失、dialog 焦点陷阱/背景隔离/Escape 回焦/Enter 确认/取消不确认)');
+
+        // ---- 10) 静态不重绘 ----
+        await t.page.evaluate(() => window.__APPSHELL__.setStatus('', false));
+        await t.page.waitForTimeout(300);
+        const f1 = (await appRendererState()).frameCount;
+        await t.page.waitForTimeout(400);
+        const f2 = (await appRendererState()).frameCount;
+        assert(f2 === f1, `静态不应重绘(300ms 后 ${f1},再 400ms 后 ${f2})`);
+        // 滚动/交互后应增长
+        await t.page.evaluate(() => window.__APPSHELL__.scrollTo(0));
+        await t.page.waitForTimeout(120);
+        const f3 = (await appRendererState()).frameCount;
+        assert(f3 > f2, `scrollTo 后 frameCount 应增长(${f2}→${f3})`);
+        await appClickNode('nav-home');
+        await t.page.waitForTimeout(120);
+        const f4 = (await appRendererState()).frameCount;
+        assert(f4 > f3, `点击后 frameCount 应增长(${f3}→${f4})`);
+        t.log('#t205a 步骤10:静态不重绘 OK(400ms frameCount 不变;scrollTo/点击后增长)');
+
+        // ---- 收尾 ----
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        await t.page.evaluate(() => window.__APPSHELL__.destroy());
+        await t.page.waitForTimeout(100);
+        const stEnd = await appState();
+        // root 即调用方传入的 host 节点:destroy 只清壳层自己的产物(canvas/语义容器),host 本身留在 DOM。
+        assert(stEnd.opened === false, `destroy 后 opened 应为 false(实际 ${stEnd.opened})`);
+        assert(stEnd.rootExists === true, 'host 为调用方节点,destroy 后应仍在 DOM(壳层只清自己的产物)');
+        const sdEnd = await t.page.evaluate(() => window.__APPSHELL__.semanticDom());
+        assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');
+        assert(sdEnd.canvas === null, 'destroy 后 canvas 应移除');
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页不应残留 canvas');
+        t.log('#t205a gpu-app-shell-gpu 全步骤通过(挂载/语义 23 节点/像素三色/12 连点击/键盘 Tab 焦点环 Enter Space/移动 375×667 底部导航单列滚动/phase 四态/status toast dialog 焦点陷阱/静态不重绘/destroy 清场);旧 65 条零改');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
