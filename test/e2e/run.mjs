@@ -1130,6 +1130,9 @@ await openBookFromShelf(t.page, '三体');
       assert((await drawerCount()) === 0, '打开 GPU 目录面板不得渲染旧目录抽屉');
       const countLabel = await t.page.getAttribute('[data-semantic-id="toc-count"]', 'aria-label');
       assert(countLabel === '共 3 章', `目录计数应为「共 3 章」(实际 ${JSON.stringify(countLabel)})`);
+      // #t204c1-fix B1 回归:toc-close 宽度预算 ≥56(修复前 TOC_CLOSE_W=44 → maxWidth 36 容不下 15px「关闭」两字 30px,红;修复后 64,绿)。
+      const closeBox = await t.page.locator('[data-semantic-id="toc-close"]').boundingBox();
+      assert(closeBox && closeBox.width >= 56, `toc-close 宽度应 ≥56(实际 ${closeBox && closeBox.width})`);
       for (const [id, title] of [
         ['toc-row-0', '第一章 坠落'],
         ['toc-row-1', '第二章 红岸'],
@@ -12451,6 +12454,11 @@ await openBookFromShelf(t.page, '三体');
       const cnt = await nodeById('toc-count');
       assert(cnt && cnt.role === 'status' && cnt.name === '共 211 章',
         `toc-count 应 role=status+「共 211 章」(实际 role=${cnt && cnt.role} name=${cnt && cnt.name})`);
+      // #t204c1-fix B1 回归:关闭按钮宽度预算 ≥56(修复前 44 红 / 修复后 64 绿)。
+      {
+        const cn = await nodeById('toc-close');
+        assert(cn && cn.width >= 56, `toc-close 宽度应 ≥56(实际 ${cn && cn.width})`);
+      }
       assert((await focusedGpuId()) === 'toc-close', `初始焦点应在关闭按钮(实际 ${await focusedGpuId()})`);
       // 状态窗口行:第 1 页 = 200 行(语义节点仅可见行,行数断言以状态为准)。
       assert(st.toc.rows.length === 200, `窗口行应为 200(实际 ${st.toc.rows.length})`);

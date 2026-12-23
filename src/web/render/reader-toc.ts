@@ -131,8 +131,8 @@ export const TOC_PAD_X = 14
 export const TOC_PAD_Y = 12
 /** 区块间距。 */
 export const TOC_GAP = 8
-/** 关闭按钮宽(≥44)。 */
-export const TOC_CLOSE_W = 44
+/** 关闭按钮宽(≥44;64 让 15px「关闭」二字连省略号预算都够,不被截成「关…」。 */
+export const TOC_CLOSE_W = 64
 /** 倒序/正序按钮宽(2 字)。 */
 export const TOC_REV_W = 64
 /** 当前章按钮宽(3 字)。 */
@@ -231,9 +231,9 @@ export function computeTocLayout(
   }
   const close: SemanticRect = {
     x: panelX + panelW - TOC_PAD_X - TOC_CLOSE_W,
-    y: headerY + (TOC_HEADER_H - TOC_CLOSE_W) / 2,
+    y: headerY,
     width: TOC_CLOSE_W,
-    height: TOC_CLOSE_W,
+    height: TOC_HEADER_H,
   }
   // 操作行:倒序 + 当前章(左对齐;320 宽时 64+8+76=148 < inner 276,不溢出)。
   const btnY = headerY + TOC_HEADER_H + TOC_GAP
