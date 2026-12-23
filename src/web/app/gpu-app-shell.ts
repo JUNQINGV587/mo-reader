@@ -50,6 +50,7 @@ export interface GpuHomeBook {
   id: string
   name: string
   coverUrl?: string
+  /** 当前章索引(0 基,非总章数);继续卡显示「第 N+1 章」,更新副标无 chapterLabel 时回退「更新 N 章」(N=round)。 */
   chapterIndex?: number
   chapterLabel?: string
   timeLabel?: string
@@ -161,10 +162,24 @@ export interface GpuAppShellStateView {
   homeGeom: GpuHomeGeomView | null
 }
 
+/** 统计卡文本适配诊断(t205a-fix 阻断 3):自适应字号 + 是否仍截断。 */
+export interface GpuHomeStatFit {
+  label: number
+  value: number
+  note: number
+  truncated: boolean
+}
+
+/** 统计卡几何视图项:SemanticRect + id + fit 诊断。 */
+export interface GpuHomeGeomStatView extends SemanticRect {
+  id: string
+  fit: GpuHomeStatFit | null
+}
+
 /** 视口坐标几何(scrollOffset 已减),供 E2E 滚动回归断言(t205a 修订 1)。 */
 export interface GpuHomeGeomView {
   updateCovers: SemanticRect[]
-  stats: SemanticRect[]
+  stats: GpuHomeGeomStatView[]
   links: SemanticRect[]
   continueCover: SemanticRect | null
 }
@@ -228,8 +243,8 @@ export function homeShortDuration(ms: number): string {
 }
 
 /**
- * 更新卡副标:优先『更新 最新章节名』(chapterLabel),否则章数
- * 『更新 N 章』(chapterIndex),否则空串(渲染层再兜底宿主 updateLabel)。
+ * 更新卡副标:优先『更新 最新章节名』(chapterLabel),否则回退当前章索引 chapterIndex
+ * (0 基,近似显示『更新 N 章』N=round;非总章数),否则空串(渲染层再兜底宿主 updateLabel)。
  */
 export function homeUpdateLabel(book: GpuHomeBook): string {
   const latest = (book.chapterLabel ?? '').trim()
@@ -400,6 +415,64 @@ export function coverTone(name: string): UiRgb {
   return hslToRgb(hashString(name || '?') % 360, 0.24, 0.44)
 }
 
+/** 文本装得下判据:与 drawText 截断口径一致(超宽即截断加『…』)——measure ≤ maxWidth - measure('…') 才算完整显示。 */
+export function textFits(measure: (t: string, s: number) => number, text: string, fontSize: number, maxWidth: number): boolean {
+  if (maxWidth <= 0) return true
+  return measure(text, fontSize) <= maxWidth - measure('…', fontSize)
+}
+
+/** 超宽自适应缩排:从 baseSize 以 0.5 步进缩小到 textFits 为止,触底 minSize(仍装不下则返回 minSize)。 */
+export function fitFontSize(
+  measure: (t: string, s: number) => number,
+  text: string,
+  baseSize: number,
+  maxWidth: number,
+  minSize = 8.5,
+): number {
+  let fs = baseSize
+  while (fs > minSize && !textFits(measure, text, fs, maxWidth)) fs -= 0.5
+  return fs
+}
+
+/** 命中测试单控件结构约束(GpuAppShell.Control 结构满足)。 */
+export interface HitControl {
+  id: string
+  region: 'home' | 'topbar' | 'nav' | 'dialog'
+  rect: SemanticRect
+  focusable?: boolean
+}
+
+/**
+ * 命中测试纯函数(单测 seam):弹窗最上 → 固定区(顶栏/底栏,后声明在上)→ home 区。
+ * home 控件受 main 视口矩形裁剪(命中点须落在 main 内,cy=rect.y-scrollOffset),main=null 永不命中;
+ * home 区内后声明者在上,命中随 scrollOffset 平移。固定区恒优先于 home(绘制/命中层级:顶栏/底栏在最上)。
+ */
+export function hitTestControls<T extends HitControl>(
+  controls: T[],
+  main: SemanticRect | null,
+  scrollOffset: number,
+  x: number,
+  y: number,
+): T | null {
+  const hitIn = (c: T, cy: number): boolean =>
+    x >= c.rect.x && x <= c.rect.x + c.rect.width && y >= cy && y <= cy + c.rect.height
+  // 弹窗最上。
+  const dialogs = controls.filter((c) => c.region === 'dialog')
+  for (let i = dialogs.length - 1; i >= 0; i--) if (hitIn(dialogs[i], dialogs[i].rect.y)) return dialogs[i]
+  // 固定区(顶栏/底栏):恒在最上、不受 main 裁剪;后声明在上 → 逆序。
+  const fixed = controls.filter((c) => c.region === 'topbar' || c.region === 'nav')
+  for (let i = fixed.length - 1; i >= 0; i--) if (hitIn(fixed[i], fixed[i].rect.y)) return fixed[i]
+  // home 区:受 main 视口矩形裁剪,main 缺失或命中点在 main 外永不命中;后声明在上 → 逆序。
+  if (!main) return null
+  if (x < main.x || x > main.x + main.width || y < main.y || y > main.y + main.height) return null
+  const home = controls.filter((c) => c.region === 'home')
+  for (let i = home.length - 1; i >= 0; i--) {
+    const c = home[i]
+    if (hitIn(c, c.rect.y - scrollOffset)) return c
+  }
+  return null
+}
+
 function firstGrapheme(name: string): string {
   return Array.from(name || '书')[0] ?? '书'
 }
@@ -482,7 +555,7 @@ interface HomeGeom {
   updatesHeading?: SemanticRect
   allBooks?: SemanticRect
   updateCards: { card: SemanticRect; cover: SemanticRect; nameY: number; subY: number }[]
-  stats: { id: string; label: string; value: string; note: string; rect: SemanticRect }[]
+  stats: { id: string; label: string; value: string; note: string; rect: SemanticRect; fit: GpuHomeStatFit | null }[]
   links: { id: string; segments: { text: string; color: string }[]; rect: SemanticRect }[]
   /** loading/empty/error 状态区。 */
   stateCard?: SemanticRect
@@ -577,7 +650,7 @@ class GpuAppShellScene implements RenderScene {
     const off = this.scrollOffset
     return {
       updateCovers: g.updateCards.map((s) => ({ ...s.cover, y: s.cover.y - off })),
-      stats: g.stats.map((s) => ({ ...s.rect, y: s.rect.y - off })),
+      stats: g.stats.map((s) => ({ ...s.rect, y: s.rect.y - off, id: s.id, fit: s.fit })),
       links: g.links.map((l) => ({ ...l.rect, y: l.rect.y - off })),
       continueCover: g.continueCover ? { ...g.continueCover, y: g.continueCover.y - off } : null,
     }
@@ -689,13 +762,18 @@ class GpuAppShellScene implements RenderScene {
         this.pressStart = { x: ev.x, y: ev.y }
         this.pressLast = { x: ev.x, y: ev.y }
         this.pressMoved = false
-        this.pressScrollable = !this.dialog && hit?.region === 'home'
+        const m0 = this.layout?.main
+        this.pressScrollable =
+          !this.dialog &&
+          !!m0 &&
+          ev.x >= m0.x && ev.x <= m0.x + m0.width &&
+          ev.y >= m0.y && ev.y <= m0.y + m0.height
         if (hit?.focusable) this.setFocus(hit.id)
         else if (!this.dialog) this.setFocus(null)
         break
       }
       case 'pointermove': {
-        if (!this.pressedId || !this.pressStart || !this.pressLast) break
+        if (!this.pressStart || !this.pressLast) break
         const dx = ev.x - this.pressStart.x
         const dy = ev.y - this.pressStart.y
         if (!this.pressMoved && Math.hypot(dx, dy) >= 8) this.pressMoved = true
@@ -838,13 +916,9 @@ class GpuAppShellScene implements RenderScene {
   private hitTest(x: number, y: number): Control | null {
     // 弹窗打开时背景控件不可点。
     const list = this.dialog ? this.controls.filter((c) => c.region === 'dialog') : this.controls
-    // 逆序 = 后绘制者在上(内容 → 导航 → 顶栏)。
-    for (let i = list.length - 1; i >= 0; i--) {
-      const c = list[i]
-      const cy = c.region === 'home' ? c.rect.y - this.scrollOffset : c.rect.y
-      if (x >= c.rect.x && x <= c.rect.x + c.rect.width && y >= cy && y <= cy + c.rect.height) return c
-    }
-    return null
+    // 命中层级与绘制层级一致:弹窗最上 → 固定区(顶栏/底栏)→ home 区(受 layout.main 视口矩形裁剪)。
+    // 见 hitTestControls 纯函数(单测 seam);修正旧注释「逆序=内容→导航→顶栏」与实际(固定区恒在上)不符。
+    return hitTestControls(list, this.layout?.main ?? null, this.scrollOffset, x, y)
   }
 
   // -- 动作绑定 -------------------------------------------------------------
@@ -1060,7 +1134,7 @@ class GpuAppShellScene implements RenderScene {
         const statW = (leftW - gapS * 2) / 3
         statDefs.forEach((s, i) => {
           const rect: SemanticRect = { x: leftX + i * (statW + gapS), y: sy, width: statW, height: 76 }
-          g.stats.push({ ...s, rect })
+          g.stats.push({ ...s, rect, fit: null })
           addHome({
             id: s.id, role: 'button', name: `${s.label} ${s.value}`, focusable: true,
             rect, action: () => this.homeAction('stats'),
@@ -1070,7 +1144,7 @@ class GpuAppShellScene implements RenderScene {
       } else {
         statDefs.forEach((s, i) => {
           const rect: SemanticRect = { x: rightX, y: sectionTop + i * 88, width: rightW, height: 76 }
-          g.stats.push({ ...s, rect })
+          g.stats.push({ ...s, rect, fit: null })
           addHome({
             id: s.id, role: 'button', name: `${s.label} ${s.value}`, focusable: true,
             rect, action: () => this.homeAction('stats'),
@@ -1377,9 +1451,24 @@ class GpuAppShellScene implements RenderScene {
         d.roundRect(s.rect.x, y, s.rect.width, s.rect.height, 10, rgba(THEME.paper2), 1)
         this.strokeRoundRect(env, s.rect.x, y, s.rect.width, s.rect.height, 10, THEME.line, THEME.paper2)
         const padX = 14
-        text.drawText(env, s.label, s.rect.x + padX, y + 12, 11.5, C.ink3, { maxWidth: s.rect.width - padX * 2 })
-        text.drawText(env, s.value, s.rect.x + padX, y + 28, 20, C.ink, { maxWidth: s.rect.width - padX * 2 })
-        text.drawText(env, s.note, s.rect.x + padX, y + 56, 10.5, C.ink3, { maxWidth: s.rect.width - padX * 2 })
+        const maxW = s.rect.width - padX * 2
+        const m = (t: string, fs: number) => text.measure(t, fs)
+        // t205a-fix 阻断 3:375 宽三列统计卡按可用宽度自适应缩排,数值/脚注完整不截断。
+        const labelSize = fitFontSize(m, s.label, 11.5, maxW)
+        const valueSize = fitFontSize(m, s.value, 20, maxW)
+        const noteSize = fitFontSize(m, s.note, 10.5, maxW)
+        s.fit = {
+          label: labelSize,
+          value: valueSize,
+          note: noteSize,
+          truncated:
+            !textFits(m, s.label, labelSize, maxW) ||
+            !textFits(m, s.value, valueSize, maxW) ||
+            !textFits(m, s.note, noteSize, maxW),
+        }
+        text.drawText(env, s.label, s.rect.x + padX, y + 12, labelSize, C.ink3, { maxWidth: maxW })
+        text.drawText(env, s.value, s.rect.x + padX, y + 28, valueSize, C.ink, { maxWidth: maxW })
+        text.drawText(env, s.note, s.rect.x + padX, y + 56, noteSize, C.ink3, { maxWidth: maxW })
       }
       // 链接胶囊
       for (const l of g.links) {

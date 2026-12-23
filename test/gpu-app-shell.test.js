@@ -215,3 +215,76 @@ test('maxScrollFor:内容高超出主区才可滚、clamp 到 ≥0、非法输�
   const M = computeGpuAppShellLayout(375, 667) // main.height=552
   assert.equal(M.maxScrollFor(900), 348)
 })
+
+// ---------------------------------------------------------------------------
+// #t205a-fix:命中测试与统计卡自适应缩排(复核 3 阻断的单测可测 seam)。
+// 用命名空间导入:导出缺失时只让本节用例失败,不影响既有 11 条。
+// ---------------------------------------------------------------------------
+
+const shellMod = await import('../dist/test/gpu-app-shell.js')
+
+/** 伪 measure:宽 = 字符数 × fontSize × 0.5('…' 亦按 1 字符计)。 */
+const fakeMeasure = (t, s) => [...t].length * s * 0.5
+const T9 = '比昨天多 12 分' // 9 字符 → measure = 4.5s,measure('…') = 0.5s,装得下判据 5s ≤ maxWidth
+
+test('hitTestControls:固定区(顶栏/底栏)在最上——与 home 统计卡重叠时命中固定区', () => {
+  assert.equal(typeof shellMod.hitTestControls, 'function', 'hitTestControls 应导出(单测 seam)')
+  // 375×667:底栏 y 607..667;统计卡内容 y 637..713(scroll=0 时视口 y 同值),两者重叠。
+  const controls = [
+    { id: 'shell-brand', region: 'topbar', rect: { x: 12, y: 6, width: 130, height: 44 }, focusable: true },
+    { id: 'nav-home', region: 'nav', rect: { x: 0, y: 607, width: 75, height: 60 }, focusable: true },
+    { id: 'home-today', region: 'home', rect: { x: 14, y: 637, width: 109, height: 76 }, focusable: true },
+  ]
+  const main = { x: 0, y: 55, width: 375, height: 552 }
+  // (37.5, 637) 同时落在 nav 列与统计卡:绘制/命中层级固定区在上 → 必须命中 nav-home。
+  assert.equal(shellMod.hitTestControls(controls, main, 0, 37.5, 637)?.id, 'nav-home')
+  // 顶栏内任意点命中顶栏控件,不受 home 区干扰。
+  assert.equal(shellMod.hitTestControls(controls, main, 0, 77, 28)?.id, 'shell-brand')
+})
+
+test('hitTestControls:home 控件被滚出主区视口矩形后不可命中(顶栏空白返回 null)', () => {
+  // scrollTo(180) 后 home-search 内容 y 183..225 → 视口 y 3..45,越入顶栏带;
+  // 点顶栏空白 (250,28) 不得命中 home-search(旧实现的错误:触发 navigate search)。
+  const controls = [
+    { id: 'shell-brand', region: 'topbar', rect: { x: 12, y: 6, width: 130, height: 44 }, focusable: true },
+    { id: 'home-search', region: 'home', rect: { x: 14, y: 183, width: 347, height: 42 }, focusable: true },
+  ]
+  const main = { x: 0, y: 55, width: 375, height: 552 }
+  assert.equal(shellMod.hitTestControls(controls, main, 180, 250, 28), null,
+    '顶栏空白不应命中滚出主区的 home-search')
+  assert.equal(shellMod.hitTestControls(controls, main, 180, 77, 28)?.id, 'shell-brand')
+  // 同一控件在 scroll=0(视口 y 183..225,主区内)时可命中。
+  assert.equal(shellMod.hitTestControls(controls, main, 0, 187, 200)?.id, 'home-search')
+})
+
+test('hitTestControls:home 区内重叠后声明者在上;命中随 scrollOffset 平移并受 main 裁剪', () => {
+  const controls = [
+    { id: 'home-a', region: 'home', rect: { x: 0, y: 100, width: 375, height: 60 }, focusable: true }, // 100..160
+    { id: 'home-b', region: 'home', rect: { x: 0, y: 130, width: 375, height: 60 }, focusable: true }, // 130..190,与 a 重叠 130..160
+    { id: 'home-x', region: 'home', rect: { x: 0, y: 200, width: 375, height: 40 }, focusable: true }, // 200..240
+  ]
+  const main = { x: 0, y: 55, width: 375, height: 552 }
+  assert.equal(shellMod.hitTestControls(controls, main, 0, 187, 115)?.id, 'home-a', '非重叠区命中 home-a')
+  assert.equal(shellMod.hitTestControls(controls, main, 0, 187, 145)?.id, 'home-b', '重叠区后声明者 home-b 在上')
+  // scroll=100:home-x 视口 y 100..140 → (187,120) 命中。
+  assert.equal(shellMod.hitTestControls(controls, main, 100, 187, 120)?.id, 'home-x')
+  // scroll=100:原视口坐标 (187,220) 已不在控件(视口 100..140)→ miss。
+  assert.equal(shellMod.hitTestControls(controls, main, 100, 187, 220), null)
+  // scroll=200:home-x 视口 y 0..40,整体在 main(55..607)之上 → 被裁剪,不可命中。
+  assert.equal(shellMod.hitTestControls(controls, main, 200, 187, 20), null)
+  // main 为 null(首帧前):home 永不命中。
+  assert.equal(shellMod.hitTestControls(controls, null, 0, 187, 145), null)
+})
+
+test('fitFontSize:超宽按 0.5 步进缩排,装得下不缩,触底返回 minSize', () => {
+  assert.equal(typeof shellMod.fitFontSize, 'function', 'fitFontSize 应导出(单测 seam)')
+  assert.equal(typeof shellMod.textFits, 'function', 'textFits 应导出(单测 seam)')
+  assert.equal(shellMod.fitFontSize(fakeMeasure, T9, 10.5, 60), 10.5, 'maxWidth 60:10.5px 装得下,不缩')
+  assert.equal(shellMod.fitFontSize(fakeMeasure, T9, 10.5, 50), 10, 'maxWidth 50:10.5 超宽 → 缩到 10')
+  assert.equal(shellMod.fitFontSize(fakeMeasure, T9, 20, 55), 11, '大字号多步缩排到首个装得下尺寸(55/5=11)')
+  assert.equal(shellMod.fitFontSize(fakeMeasure, T9, 10.5, 20), 8.5, '装不下时触底 minSize=8.5')
+  assert.equal(shellMod.textFits(fakeMeasure, T9, 8.5, 20), false, '触底仍超宽 → fits=false')
+  // 边界:恰等于阈值(≤)算装得下。
+  assert.equal(shellMod.textFits(fakeMeasure, T9, 10, 50), true)
+  assert.equal(shellMod.textFits(fakeMeasure, T9, 10.25, 50), false)
+})

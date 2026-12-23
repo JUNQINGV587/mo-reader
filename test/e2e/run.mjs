@@ -17862,6 +17862,21 @@ await openBookFromShelf(t.page, '三体');
           assert(st.focusId !== null && focusableSet.has(st.focusId),
             `Tab 焦点应落在可交互节点(实际 ${st.focusId})`);
         }
+        // 焦点环断言(非空/几何):focusId 非空时 state().focusRing 必须存在、id 一致、几何与焦点节点一致(±2px)。
+        {
+          const stF = await appState();
+          if (stF.focusId !== null) {
+            const ring = stF.focusRing;
+            assert(ring && typeof ring === 'object', `焦点环应非空(focusId=${stF.focusId})`);
+            assert(ring.id === stF.focusId, `焦点环 id 应与 focusId 一致(${ring.id} vs ${stF.focusId})`);
+            assert(ring.width > 0 && ring.height > 0, `焦点环几何应非零(${ring.width}×${ring.height})`);
+            const fn = await appNode(stF.focusId);
+            if (fn) {
+              assert(Math.abs(ring.width - fn.width) <= 2 && Math.abs(ring.height - fn.height) <= 2,
+                `焦点环尺寸应与节点一致(环 ${ring.width}×${ring.height} vs 节点 ${fn.width}×${fn.height})`);
+            }
+          }
+        }
         t.log('#t205a 步骤6:键盘 OK(Tab 进入/循环、焦点环 data-focused、Enter/Space 各激活一次、Shift+Tab 反向、25 次 Tab 不落不可交互节点)');
 
         // ---- 7) 移动 375×667:底部导航/单列/无溢出/顶部截图/滚动裁剪+封面回归 ----
@@ -17903,6 +17918,9 @@ await openBookFromShelf(t.page, '三体');
           for (const x of [6, 94, 187, 281, 369]) stripPts.push([`p${stripPts.length}`, x, y, [0, 0, 0]]);
         }
         const capStrip0 = await sampleShotRaw(stripPts);
+        // 初始 mobile 截图前清掉遗留焦点环(点右侧空白,内容右缘之外,不触控件/不滚动)
+        await t.page.mouse.click(370, 300);
+        await t.page.waitForTimeout(80);
         // 顶部截图(scrollOffset===0;t205a 修订 1 §9.4)
         await t.shot('gpu-app-shell-mobile-gpu');
         // 滚动:滚轮 300px → scrollOffset>0,顶栏/底栏 bounds 不变
@@ -17978,6 +17996,37 @@ await openBookFromShelf(t.page, '三体');
         }
         // 滚动后截图(新基线:记录裁剪/封面/阴影修复后状态;t205a 修订 1 §9.4 允许新增,此处说明)
         await t.shot('gpu-app-shell-mobile-scrolled-gpu');
+        // t205a-fix 阻断回归:① 初始 375×667 点底栏命中底栏(非 home 统计卡)且不自动滚动;② 触摸拖动空白纸面可滚动不误点;③ 移动统计卡无 … 截断。
+        await t.page.evaluate(() => window.__APPSHELL__.scrollTo(0));
+        await t.page.waitForTimeout(120);
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        const stNav0 = await appState();
+        const navShelfNode = await appNode('nav-shelf');
+        await t.page.mouse.click(navShelfNode.left + navShelfNode.width / 2, navShelfNode.top + navShelfNode.height / 2);
+        await t.page.waitForTimeout(150);
+        const stNav1 = await appState();
+        assert(stNav1.focusId === 'nav-shelf', `初始 375×667 点底栏应命中底栏导航(焦点=${stNav1.focusId},期望 nav-shelf)`);
+        assert(stNav1.scrollOffset === stNav0.scrollOffset, `pointerdown 不应把隐藏 home 控件滚入视口(${stNav0.scrollOffset}→${stNav1.scrollOffset})`);
+        const evsNav = await appEvents();
+        assert(evsNav.some((e) => e.type === 'navigate' && e.view === 'shelf'), `点底栏应触发 navigate(shelf)(events=${JSON.stringify(evsNav)})`);
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        const stDrag0 = await appState();
+        await t.page.mouse.move(368, 320);
+        await t.page.mouse.down();
+        await t.page.mouse.move(368, 280);
+        await t.page.mouse.move(368, 220);
+        await t.page.mouse.up();
+        await t.page.waitForTimeout(150);
+        const stDrag1 = await appState();
+        assert(stDrag1.scrollOffset > stDrag0.scrollOffset, `触摸拖动空白纸面应滚动 scrollOffset(${stDrag0.scrollOffset}→${stDrag1.scrollOffset})`);
+        const evsDrag = await appEvents();
+        assert(evsDrag.length === 0, `触摸拖动不应误点控件(events=${JSON.stringify(evsDrag)})`);
+        for (const s of st7.homeGeom.stats) {
+          assert(s.fit && s.fit.truncated === false, `移动统计卡应无截断(${s.id}: fit=${JSON.stringify(s.fit)})`);
+          assert(s.fit.label >= 8.5 && s.fit.value >= 8.5 && s.fit.note >= 8.5, `统计卡字号不应低于下限(${s.id}: ${JSON.stringify(s.fit)})`);
+        }
+        await t.page.evaluate(() => window.__APPSHELL__.scrollTo(0));
+        await t.page.waitForTimeout(100);
         // 回桌面视口
         await t.page.setViewportSize({ width: 1280, height: 800 });
         await t.page.waitForTimeout(400);
