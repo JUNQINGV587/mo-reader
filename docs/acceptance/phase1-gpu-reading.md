@@ -68,13 +68,13 @@ E2E 与已提交基线一致：纯追加用例，旧截图未改动。`reader-pd
 | --- | --- | --- | --- |
 | 4 | 连续滚动、章界无缝切换、段落锚点、段落窗口、自动滚动 | `reader-scene-core`（连续滚动/段落锚点）、`reader-scene-chapters`（章界切换/章链）、`reader-scene-progress`（段落窗）、`reader-scene-auto-scroll`（自动滚动开关与时长）、`reader-scene-perf`（滚动采样） | 自动化已覆盖 |
 | 5 | 退出重开准确段落定位、跨章滚动连续 | `reader-scene-progress`（进度回传与恢复）、`reader-bookmarks-gpu`、`gpu-reader-production-gpu`（生产接入进度链路） | 自动化已覆盖 |
-| 6 | 字体/字号/行距/段距/正文宽度/主题/纸书外观 | `reader-settings-layout`（字号/行距/段距/首行缩进/纸书·微信读书等预设）、`reader-settings-typography-gpu`（字距/标题字号/对齐/标点压缩/避头尾）、`reader-settings-page-gpu`（左右边距/亮度）、`reader-settings-theme-gpu`、`reader-settings-theme-custom-gpu`（亮/sepia/暗/自定义） | **部分覆盖（已交付子集）**：见下方说明 |
+| 6 | 字体、字号、行高、段距、正文限宽、主题与纸书外观 | `reader-settings-layout`（字号/行距/段距/首行缩进/纸书·微信读书等预设）、`reader-settings-typography-gpu`（字距/标题字号/对齐/标点压缩/避头尾）、`reader-settings-page-gpu`（左右边距/亮度）、`reader-settings-theme-gpu`、`reader-settings-theme-custom-gpu`（亮/sepia/暗/自定义） | **部分覆盖（已交付子集）**：见下方说明 |
 | 7 | 简繁转换、拉丁/数字/标点/emoji/拼音混排 | `text-multilang`（混排缺字=0、字形图集、墨迹 confined 版心）、`reader-settings-chinese-gpu`（简繁模式、拼音开关） | 自动化已覆盖 |
 | 8 | 自定义字体与主题 | `reader-settings-font-upload`（字体上传）、`text-custom-font`（自定义字体生效）、`reader-settings-theme-custom-gpu`（自定义主题色） | 自动化已覆盖 |
 | 9 | 鼠标/触屏/键盘选择文本并复制 | 鼠标：`reader-selection-gpu`；触屏：`reader-selection-touch-gpu`；复制/选择工具条：`reader-selection-bar-gpu`、`native-ime-clipboard`；键盘选区：`test/text-layout.test.js` 纯函数单测（`hitTestText`/`selectionRects`/`reanchor`，含 emoji 簇按比例切宽、跨行多矩形、反向纠正/越界夹取） | **部分覆盖**：键盘选区仅有排版层纯函数单测，端到端键盘选区未覆盖 |
-| 10 | 划线、下划线、笔记与重排后锚定 | `reader-annotations-gpu`、`reader-note-gpu`、`reader-note-edit-gpu`、`reader-notes-panel-gpu`；重排锚定：`test/text-layout.test.js`（`captureAnchor`/`reanchor`）与各场景用例的 320 窄视口重排断言 | 自动化已覆盖 |
+| 10 | 划线、下划线、笔记与重排后锚定 | `reader-annotations-gpu`、`reader-note-gpu`、`reader-note-edit-gpu`、`reader-notes-panel-gpu`；重排锚定：`test/text-layout.test.js`（`captureAnchor`/`reanchor`）、`reader-annotations-gpu`（字号 22→26 重排后批注视图顺序与选区口径不变）、`reader-search-highlight-gpu`（320 内容宽度重排，高亮矩形按新布局重算并经选区交叉验证对齐）；`reader-note-gpu`/`reader-bookmarks-gpu`/`reader-speech-gpu`/`reader-dict-gpu` 等另有 320×640 窄视口 UI 断言（面板/动作条/按钮不越界、命中目标 ≥44） | 自动化已覆盖 |
 | 11 | 书签、进度跨章保存 | `reader-bookmarks-gpu`、`reader-scene-progress`、`reader-scene-chapters` | 自动化已覆盖 |
-| 12 | 朗读播放、高亮、自动跟随、语速 | `reader-speech-gpu`（播放/当前句高亮）、`reader-speech-continuous-gpu`（跨章连续）、`reader-speech-http-gpu`（HTTP 音色）、`reader-settings-speak-gpu`（音色选择/语速调节/连续朗读） | 自动化已覆盖 |
+| 12 | 朗读播放、高亮、自动跟随、语速 | `reader-speech-gpu`（播放/当前句高亮/自动跟随/暂停续读）、`reader-speech-continuous-gpu`（跨章连续）、`reader-speech-http-gpu`（HTTP 音色）、`reader-settings-speak-gpu`（音色选择/语速调节/连续朗读）、`reader-203-acceptance-gpu`（朗读自动跟随段、键盘 Tab+Enter 暂停与继续重念） | 自动化已覆盖 |
 | 13 | 书内搜索跳转与结果高亮 | `reader-search-gpu`、`reader-search-highlight-gpu` | 自动化已覆盖 |
 | 14 | 查词词典 | `reader-dict-gpu`（查词面板与 `dict_rules` 规则） | 自动化已覆盖 |
 
@@ -83,10 +83,10 @@ E2E 与已提交基线一致：纯追加用例，旧截图未改动。`reader-pd
 - **WebGL2 不可用与上下文丢失**：`renderer-no-webgl2`（错误页如实断言、无回退）、`renderer-context-loss`（丢失恢复）、`renderer-single-canvas`、`renderer-static-no-redraw`（静态不重绘）。
 - **键盘焦点/语义 DOM/原生输入**：`semantic-dom-layer`、`semantic-keyboard-arrows`、`native-input-layer`、`native-ime-clipboard`、`renderer-scenes-input`、`reader-scene-input`（翻页/End 等键盘导航）；`reader-203-acceptance-gpu` 另覆盖键盘 Tab+Enter 激活跳转/暂停的端到端链路。
 - **触屏选区**：`reader-selection-touch-gpu`。
-- **窗口重排/窄屏**：各用例的 320×640 窄视口断言（如 `reader-selection-bar-gpu` 的 320/1280 两态、阅读场景的窄屏重排断言，口径见 [browser-e2e.md](../agents/browser-e2e.md)）。
+- **窗口重排/窄屏**：`reader-note-gpu`/`reader-bookmarks-gpu`/`reader-speech-gpu`/`reader-dict-gpu` 等用例的 320×640 窄视口断言（面板/动作条/按钮不越界、关闭按钮 ≥44）、`reader-search-highlight-gpu` 的 320 内容宽度重排重算、`reader-selection-bar-gpu` 的 900×500 动作条夹紧（口径见 [browser-e2e.md](../agents/browser-e2e.md)）。
 - **性能采样**：`reader-scene-perf`、`text-scroll-perf`、`controls-scroll-perf` 仅作自动回归采样，**不等于**规格的真机性能判据（§5）。
 
-故事 6 的「已交付子集」说明：第一期设置面板交付了 排版（字号/行距/段距/首行缩进/预设含纸书与微信读书）、字体（黑体/宋体/上传字体）、主题（亮/sepia/暗/自定义）、更多排版（字距/标题字号/对齐/标点压缩/避头尾）、页面（左右边距/亮度）、操作（自动滚动）、朗读（音色/语速/连续）、替换、简繁与拼音。**双栏、页眉页脚插槽、主题背景图**未在第一期设置面板暴露（对应字段仍保留在全局设置存储中，未删除），如实列为未交付子集。
+故事 6 的「已交付子集」说明：第一期设置面板交付了 排版（字号/行距/段距/首行缩进/预设含纸书与微信读书）、字体（黑体/宋体/上传字体）、主题（亮/sepia/暗/自定义）、更多排版（字距/标题字号/对齐/标点压缩/避头尾）、页面（左右边距/亮度）、操作（自动滚动）、朗读（音色/语速/连续）、替换、简繁与拼音。**未交付子集**如实列出：**正文限宽**——规格 #194 故事 6 要求的设置项，第一期无独立控件，`src/core/reader/settings.ts` 无 max-width/限宽字段，版心宽度由视口与页边距派生，最接近的已交付控制是 `reader-settings-page-gpu` 的左右边距/亮度（口径见 [browser-e2e.md](../agents/browser-e2e.md)）；**双栏、页眉页脚插槽、主题背景图**——旧字段（`dualColumn`/`headerSlots`/`footerSlots`/`themeBgImage`）仍保留在设置存储中作为旧数据，但 GPU 渲染与设置面板未读取、未暴露，不生效，本报告不宣称其生效。
 
 ## 5. 已知缺口与未验证项（诚实签收）
 
@@ -115,7 +115,16 @@ VoiceOver（iOS/macOS）、TalkBack（Android）、桌面读屏（NVDA/JAWS/Voic
 
 ### 5.5 已知环境 flake 与隔离复跑
 
-本环境存在与代码无关的偶发超时/语义差异（历史记录见 `/tmp/proofs/t204d2-parent2.log`、`/tmp/proofs/t204e2*.log`）：chromium `reader-settings-theme-custom-gpu`/`reader-dict-gpu` 偶发 `page.waitForFunction: Timeout 15000ms exceeded`；webkit `semantic-dom-layer` 曾出现 DOM15 vs registry14 的节点数差异。处理口径：遇到先隔离复跑该用例确认是否复现，复现才记为真失败；本次全量运行未触发上述 flake（三引擎均 0 fail）。
+本环境存在与代码无关的偶发超时/语义差异。处理口径：遇到先隔离复跑该用例确认是否复现，复现才记为真失败。`/tmp/proofs/` 下日志为本次/历史临时记录、非长期证据，复现以 §7 命令为准。
+
+**本卡父全量（t204e3）chromium `controls-scroll-perf` 一次 flake，隔离复跑通过**：父全量日志 `/tmp/proofs/t204e3-parent.log:1148` 记录 `✗ [chromium] controls-scroll-perf (8845ms) — p95 帧间隔应 ≤33ms(实际 33.3ms)`（边界值偶发越阈，与本卡纯文档改动无因果），该次汇总 chromium `pass=63 known-fail=1 fail=1`、webkit/firefox 各 `pass=64 known-fail=1 fail=0`、`PARENT_EXIT=1`（`/tmp/proofs/t204e3-parent.log:2049-2054`）。隔离复跑 `/tmp/proofs/t204e3-parent-flake.log`：`✓ [chromium] controls-scroll-perf`，`p95 31.0ms`，`chromium: pass=1 known-fail=0 fail=0`；该日志中 `text-scroll-perf`/`reader-scene-perf` 等「本次未运行(--only 过滤?)」的基线差异是 `--only` 过滤噪声，非缺口。写手全量 `/tmp/proofs/t204e3.log` 未触发该 flake（node 997 pass/0 fail、三引擎各 64/1/0、`FULL_EXIT=0`）。
+
+**历史 flake 与隔离复验结论**（日志均为 `/tmp/proofs/` 临时记录，非长期证据）：
+
+- chromium `reader-dict-gpu` 偶发 `page.waitForFunction: Timeout 10000ms exceeded`（t204d1 父全量 `/tmp/proofs/t204d1-parent.log:1442`）：隔离复跑 `/tmp/proofs/t204d1-parent-iso-dict.log` 通过（`✓ [chromium] reader-dict-gpu`，`chromium: pass=1 known-fail=0 fail=0`），未复现，判环境 flake。
+- `reader-settings-theme-custom-gpu` 偶发 `page.waitForFunction: Timeout 15000ms exceeded`（webkit：`/tmp/proofs/t204d2-parent.log:1644`；chromium：`/tmp/proofs/t204e2-parent2.log:1239`）：隔离复跑 `/tmp/proofs/t204e2-flake-parent.log` 中 chromium 该用例 `✓`（2742ms，`pass=1 known-fail=0 fail=0`；该日志「本次未运行(--only 过滤?)」为过滤噪声），且后续多次全量（`/tmp/proofs/t204d2-parent2.log`、`/tmp/proofs/t204e3.log` 及本卡父全量的 webkit/firefox）该用例均通过，未再复现，判环境 flake。
+- webkit `semantic-dom-layer` DOM15 vs registry14 节点数差异（`/tmp/proofs/t204e2-attempt1.log:1545`、`/tmp/proofs/t204e2-parent.log:1550`）：隔离复跑 `/tmp/proofs/t204e2-flake-recheck-webkit.log` **曾复现一次**（`✗ …(DOM 15 vs registry 14)`，`fail=1`）；但后续全量 `/tmp/proofs/t204e2-parent2.log`、`/tmp/proofs/t204d2-parent2.log` 及本卡父全量的 webkit 中该用例均通过。综合判断为 webkit 下偶发的语义树窗口计数差异，非稳定产品失败；如再现按真失败单独排查，不据此签收，也不据此掩盖。
+- chromium/webkit `reader-selection-touch-gpu` 偶发 `page.waitForFunction: Timeout 5000ms exceeded`（`/tmp/proofs/t204e2-attempt1.log:1189`、`/tmp/proofs/t204e2.log:1594`）：隔离复跑 `/tmp/proofs/t204e2-flake-recheck.log` 通过（chromium `✓`，`pass=1 known-fail=0 fail=0`；「与基线不一致」条目为 `--only` 过滤噪声），未复现，判环境 flake。
 
 ### 5.6 结论
 
