@@ -133,7 +133,9 @@ test('buildHomeView stats 六字段（旧口径）', () => {
       todayMs: 45 * 60000,
       streak: 6,
       heat: [{ ms: 1 }, { ms: 0 }, { ms: 5 }],
-      last7Days: [{ ms: 3600000 }, { ms: 30 * 60000 }],
+      // 旧口径（App.vue yesterdayMs）取「倒数第二项」为昨天:days[days.length-2]。
+      // 用三项数组让「倒数第二」与首/末项区分开——两项数组里首项即倒数第二项,测不出下标规则。
+      last7Days: [{ ms: 3600000 }, { ms: 30 * 60000 }, { ms: 45 * 60000 }],
       totalMs: 9.5 * 3600000,
       last30Ms: 9.5 * 3600000,
     },

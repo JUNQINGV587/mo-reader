@@ -18250,9 +18250,9 @@ await openBookFromShelf(t.page, '三体');
         // ---- 无 WebGL2 引擎(headless firefox 等):错误页 + DOM 书库入口,不产截图 ----
         const errPage = t.page.locator('[data-testid="render-error-page"]');
         if (await errPage.count()) {
-          assert.strictEqual(await errPage.count(), 1, '错误页应是唯一可见视图');
-          assert.strictEqual(await errPage.getAttribute('data-render-error'), 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
-          assert.strictEqual((await canvasGl()).total, 0, '无 WebGL2 首页应无 canvas');
+          assert((await errPage.count()) === 1, '错误页应是唯一可见视图');
+          assert((await errPage.getAttribute('data-render-error')) === 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
+          assert((await canvasGl()).total === 0, '无 WebGL2 首页应无 canvas');
           const old = await t.page.evaluate(() => ({
             head: document.querySelectorAll('.mo-head').length,
             shell: document.querySelectorAll('.mo-shell').length,
@@ -18263,14 +18263,18 @@ await openBookFromShelf(t.page, '三体');
           assert(await btn.count(), '无 WebGL2 首页应有「进入书库」入口按钮');
           await btn.click();
           await t.page.waitForSelector('[data-testid="nav-shelf"]', { timeout: 5000 });
-          assert.strictEqual(await t.page.locator('[data-testid="home-error-shelf"]').count(), 0, '进入书库后首页入口按钮应移除');
-          assert.deepStrictEqual(pageErrors, [], '全用例不应产生 pageerror');
-          assert.deepStrictEqual(caseConsoleErrors, [], '全用例不应产生 console error');
+          assert((await t.page.locator('[data-testid="home-error-shelf"]').count()) === 0, '进入书库后首页入口按钮应移除');
+          assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+          assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
           t.log('无 WebGL2 引擎(环境事实):GPU 首页错误页 + DOM 书库入口断言 OK,不回落旧首页,不产截图');
           return;
         }
 
         // ---- chromium/webkit:真实 GPU 首页 ----
+        // GPU 首页数据异步加载:nav/shell 语义节点先于 home bindings 就绪出现,
+        // home-search 要等 home.phase==='ready' 才注入 DOM(gpu-app-shell.ts addHome 分支),
+        // 先等 ready 标记再断言九个语义节点,避免与挂载竞态。
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 20000 });
         // 1) 默认落地 + 无 DOM 排版:语义节点存在、旧首页 DOM 全零、恰 1 张 WebGL2 canvas、body 无旧首页文字。
         for (const id of ['nav-home', 'nav-shelf', 'nav-explore', 'nav-rss', 'nav-profile', 'shell-brand', 'shell-search', 'shell-refresh', 'home-search']) {
           assert(await t.page.locator(`[data-semantic-id="${id}"]`).count(), `GPU 首页语义节点 ${id} 应存在`);
@@ -18417,8 +18421,8 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForTimeout(300);
 
         // ---- 收尾:干净 home 状态,零错误 ----
-        assert.deepStrictEqual(pageErrors, [], '全用例不应产生 pageerror');
-        assert.deepStrictEqual(caseConsoleErrors, [], '全用例不应产生 console error');
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
         t.log('#t205b gpu-home-production-gpu 全步骤通过(默认落地/无 DOM 排版/语义节点/映射口径/8 路由往返/继续阅读往返/滚动保持/收尾干净)');
       } finally {
         t.page.off('console', onConsole);

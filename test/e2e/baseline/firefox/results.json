@@ -1959,6 +1959,38 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "gpu-home-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 813,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 墨 书库 ve2e-mock 书库 发现 订阅 我的 <DATE> 我的书架 5 本 · 1 本在读 三 接着读 · 第 1 章 三体 1 时 · 已读 0% 继续 今天 0 分 昨天没读 连续 0 天 · 累计 0 分 在读 1 本 三 全部书籍 5 本 三 三体 刘慈欣 读至 第一章 坠落 读了 1 时 更新 第三章 三体问题 漫 漫画·测试 E2E 未读 更新 第一话 有 有声·测试 E2E 未读 更新 第一集 视 视频·测试 E2E 未读 更新 第一段 P PDF·本地 E2E 未读 更新 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 627,
+        "frameCount": 33,
+        "avgFrameMs": 18.54,
+        "p50FrameMs": 17.10000000000001,
+        "p95FrameMs": 33.30000000000001,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:58:59.747Z"

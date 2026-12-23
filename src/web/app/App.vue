@@ -9241,6 +9241,11 @@ async function mountHomeShell(): Promise<void> {
     return
   }
   homeShellHandle = handle
+  // #194 t205b-fix:挂载完成后的补偿同步。数据洪峰（E2E mock 为同步、真实后端为快路径）可能在
+  // mountGpuAppShell 的 twoFrames 挂载窗口内完成，homeShellView watch 会在 homeShellHandle 赋值前
+  // 触发并被 `if (!handle) return` 丢弃；此后 bindings 不再变化，首页会永远卡在 'loading' 阶段。
+  // 赋值句柄后立即按当前 bindings 重推一次视图，覆盖这个窗口。
+  handle.updateHome(buildHomeView(homeBindingsInput()))
   const state = handle.statePublic()
   homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')

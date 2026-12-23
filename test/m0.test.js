@@ -8,6 +8,17 @@ import { createRoot } from 'react-dom/client'
 
 const require = createRequire(import.meta.url)
 
+/** 轮询直到 predicate 返回真值,并返回该值;超时抛出带说明的错误(用于等异步 GPU 壳挂载/视图切换完成)。 */
+async function waitFor(predicate, what, timeoutMs = 8000, intervalMs = 20) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = predicate()
+    if (value) return value
+    if (Date.now() >= deadline) throw new Error(`waitFor 超时(${timeoutMs}ms): ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+  }
+}
+
 test('SSRF 守卫：私网、协议与凭据', async () => {
   const { assertPublicHttpUrl, isPrivateAddress, parseHttpUrl, UnsafeUrlError } = await import('../dist/core/net/guard.js')
 
@@ -97,6 +108,28 @@ test('client：bundle 可加载并注册 main 与 sidebar', async () => {
       Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true })
     }
   }
+  // #t205b: JSDOM 不实现 requestAnimationFrame/cancelAnimationFrame(上面的循环拷到的是 undefined)。
+  // GPU 应用壳挂载流程(gpu-app-shell 的 twoFrames、FrameScheduler)依赖 rAF;没有 polyfill 时
+  // mountGpuAppShell 在 twoFrames 处 reject,homeNoWebgl2 永不置位,「进入书库」入口不会渲染。
+  // 这里补 setTimeout 版 polyfill,让无 WebGL2 的错误页 + DOM 入口链路在 JSDOM 里走完整。
+  if (typeof globalThis.requestAnimationFrame !== 'function') {
+    Object.defineProperty(globalThis, 'requestAnimationFrame', {
+      value: (callback) => setTimeout(() => callback(Date.now()), 16),
+      configurable: true,
+    })
+  }
+  if (typeof globalThis.cancelAnimationFrame !== 'function') {
+    Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+      value: (handle) => clearTimeout(handle),
+      configurable: true,
+    })
+  }
+  // #t205b: JSDOM 无布局引擎,不实现 Element.prototype.scrollIntoView;切到书库视图时
+  // App 的 scrollActiveNav 会调它(Vue 会接住并 console.error,留下噪音堆栈)。补 no-op,
+  // 真实浏览器里该方法天然存在,测试环境对齐即可。
+  if (typeof dom.window.Element.prototype.scrollIntoView !== 'function') {
+    dom.window.Element.prototype.scrollIntoView = function scrollIntoView() {}
+  }
 
   let entry = null
   dom.window.__ModuleLoader__ = {
@@ -165,19 +198,53 @@ test('client：bundle 可加载并注册 main 与 sidebar', async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   const host = dom.window.document.createElement('div')
   dom.window.document.body.appendChild(host)
+  const doc = dom.window.document
   const root = createRoot(host)
-  await act(async () => {
-    root.render(createElement(registered[0].component))
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  })
-  const text = dom.window.document.body.textContent ?? ''
-  assert.match(text, /书库/)
-  assert.ok(dom.window.document.querySelector('.mo-shelf-tool-btn'))
-  assert.match(text, /发现/)
-  assert.doesNotMatch(text, /首页/)
-  const nav = dom.window.document.querySelectorAll('.mo-nav button')
-  assert.equal(nav.length, 4)
-  assert.match(nav[0]?.textContent ?? '', /书库/)
-  await act(async () => root.unmount())
-  await dispose()
+  try {
+    // #t205b: 默认落地 GPU 首页。React 19 的 act 把提交/被动效果推迟到 act resolve 时才统一
+    // flush(回调内等待多久都不提交),所以挂载等待必须放在 act 外:act resolve 后错误页已在
+    // DOM(JSDOM 无 WebGL2 → 共享错误页是唯一可见视图,ADR-0002 严格支持面),「进入书库」
+    // 入口则等 GPU 壳挂载流程(twoFrames)完成后由 Vue 补渲染。
+    await act(async () => {
+      root.render(createElement(registered[0].component))
+    })
+    await waitFor(
+      () => doc.querySelector('[data-testid="render-error-page"]'),
+      'GPU 首页无 WebGL2 错误页应挂载',
+    )
+    const errPage = doc.querySelector('[data-testid="render-error-page"]')
+    assert.ok(errPage, '无 WebGL2 时首页应渲染共享错误页')
+    assert.equal(errPage.getAttribute('data-render-error'), 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable')
+    assert.equal(errPage.getAttribute('role'), 'alert', '错误页应以 role=alert 宣告')
+    const text = doc.body.textContent ?? ''
+    assert.match(text, /渲染不可用/, '错误页应含标题「渲染不可用」')
+    assert.match(text, /当前浏览器不支持 WebGL2,渲染器无法启动。/, '错误页应含 WebGL2 不可用文案')
+    // 旧首页/书库 DOM 不再渲染:旧书库工具条、旧导航、旧壳顶栏/旧壳容器全部缺席。
+    assert.equal(doc.querySelector('.mo-shelf-tool-btn'), null, '首页不渲染旧书库工具条')
+    assert.equal(doc.querySelectorAll('.mo-nav button').length, 0, '首页不渲染旧导航')
+    assert.equal(doc.querySelector('[data-testid="nav-shelf"]'), null, '首页不渲染旧书库导航')
+    assert.equal(doc.querySelector('.mo-head'), null, '首页不渲染旧壳顶栏')
+    assert.equal(doc.querySelector('.mo-shell'), null, '首页不渲染旧壳容器')
+    // 「进入书库」入口存在;点击切换到旧书库(错误页与入口随首页宿主移除)。
+    const btn = await waitFor(
+      () => doc.querySelector('[data-testid="home-error-shelf"]'),
+      '「进入书库」入口应渲染(等 GPU 壳挂载流程完成)',
+    )
+    assert.equal((btn.textContent ?? '').trim(), '进入书库', '入口按钮文案应为「进入书库」')
+    // 视图切换纯 Vue 侧(navTo→watch(view)→旧壳渲染),无 React 更新,不需要 act 包裹。
+    btn.click()
+    await waitFor(() => doc.querySelector('[data-testid="nav-shelf"]'), '进入书库后旧书库导航应出现')
+    assert.ok(doc.querySelector('[data-testid="nav-shelf"]'), '进入书库后旧书库导航应出现')
+    assert.equal(doc.querySelector('[data-testid="render-error-page"]'), null, '离开首页后错误页随首页宿主移除')
+    assert.equal(doc.querySelector('[data-testid="home-error-shelf"]'), null, '离开首页后「进入书库」入口移除')
+  } finally {
+    // #t205b: 无论断言是否通过都清理 React root 与插件——Vue 卸载会清空全部定时器/监听,
+    // node --test 才能快速退出(此前断言抛出后未 unmount,pending 句柄吊住测试进程)。
+    try {
+      await act(async () => root.unmount())
+    } catch { /* 清理失败不掩盖原始断言错误 */ }
+    try {
+      await dispose()
+    } catch { /* 清理失败不掩盖原始断言错误 */ }
+  }
 })
