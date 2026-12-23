@@ -8,7 +8,7 @@ import { mountGpuTextReader } from '../reader/gpu-text-reader'
 import type { GpuTextReaderHandle } from '../reader/gpu-text-reader'
 import { mountGpuAppShell } from './gpu-app-shell'
 import type { GpuAppShellHandle, GpuHomeAction } from './gpu-app-shell'
-import { buildHomeView, homeShellStatus, mapHomeAction } from './gpu-home-bindings'
+import { buildHomeView, homeShellStatus, homeVersionLabel, mapHomeAction } from './gpu-home-bindings'
 import type { HomeBindingsBook, HomeBindingsInput } from './gpu-home-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
@@ -9176,6 +9176,9 @@ const homeNoWebgl2 = ref(false)
 let homeShellHandle: GpuAppShellHandle | null = null
 let homeMountToken = 0
 let savedHomeScroll = 0
+// #t205b-fix2 B2：最近一次挂载/重挂载传给壳的版本标签（homeVersionLabel 口径）。
+// watch(version) 据此判断是否需要重挂：标签未变（如仅空白差异）不重挂，避免无谓销毁重建。
+let mountedHomeVersionLabel = ''
 
 function homeBookSource(book: any): HomeBindingsBook {
   const progress = book?.progress ?? null
@@ -9219,12 +9222,16 @@ async function mountHomeShell(): Promise<void> {
   const host = homeHost.value
   if (!host) return
   homeNoWebgl2.value = false
+  // #t205b-fix2 B2：记录挂载时刻的版本标签（homeVersionLabel 口径，含 v 前缀；空版本为 ''）。
+  // 冷启动挂载窗口内 refresh() 异步回写 version 时，watch(version) 会因句柄未赋值被丢弃；
+  // 句柄赋值后的变化检测负责用最新版本重挂，修复顶栏版本胶囊丢失。
+  const mountedVersion = homeVersionLabel(version.value)
   let handle: GpuAppShellHandle
   try {
     handle = await mountGpuAppShell(host, {
       home: buildHomeView(homeBindingsInput()),
       initialScrollOffset: savedHomeScroll,
-      version: version.value,
+      version: mountedVersion,
       onNavigate: (next) => {
         // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
         if (next === 'explore') openExplore()
@@ -9241,6 +9248,7 @@ async function mountHomeShell(): Promise<void> {
     return
   }
   homeShellHandle = handle
+  mountedHomeVersionLabel = mountedVersion
   // #194 t205b-fix:挂载完成后的补偿同步。数据洪峰（E2E mock 为同步、真实后端为快路径）可能在
   // mountGpuAppShell 的 twoFrames 挂载窗口内完成，homeShellView watch 会在 homeShellHandle 赋值前
   // 触发并被 `if (!handle) return` 丢弃；此后 bindings 不再变化，首页会永远卡在 'loading' 阶段。
@@ -9249,6 +9257,14 @@ async function mountHomeShell(): Promise<void> {
   const state = handle.statePublic()
   homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
+  // #t205b-fix2 B2：挂载窗口内版本已变化（refresh() 异步回写、watch 被 !homeShellHandle 丢弃）——
+  // 保存当前滚动位置后销毁本句柄，用最新版本重挂；homeMountToken/destroyHomeShell 机制防竞态，
+  // 先销毁再挂载不会残留双 canvas。版本稳定后标签一致，不再触发（无重挂循环）。
+  if (homeVersionLabel(version.value) !== mountedVersion) {
+    savedHomeScroll = handle.scrollOffset()
+    destroyHomeShell()
+    void mountHomeShell()
+  }
 }
 
 function destroyHomeShell(): void {
@@ -9299,7 +9315,10 @@ watch(view, (next, prev) => {
 })
 watch(version, () => {
   // #t205b: 版本随 home 重挂载传入（顶栏版本号在壳层 options.version，无增量 API）；保持滚动位置。
+  // #t205b-fix2 B2：按 homeVersionLabel 口径判断——展示标签未变（如仅空白差异）不重挂；
+  // 挂载窗口内的版本变化（句柄未赋值）由 mountHomeShell 赋值后的变化检测覆盖，这里只处理赋值后场景。
   if (view.value !== 'home' || !homeShellHandle) return
+  if (homeVersionLabel(version.value) === mountedHomeVersionLabel) return
   savedHomeScroll = homeShellHandle.scrollOffset()
   destroyHomeShell()
   void mountHomeShell()
@@ -9401,6 +9420,7 @@ onMounted(async () => {
       ref="homeHost"
       class="mo-gpu-home-host"
       data-testid="gpu-home-host"
+      :data-home-version="homeVersionLabel(version)"
     ></div>
     <button
       v-if="view === 'home' && homeNoWebgl2"

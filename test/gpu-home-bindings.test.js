@@ -12,6 +12,7 @@ const {
   homeReadPrompt,
   homeTodayLabel,
   homeShortDuration,
+  homeVersionLabel,
 } = await import('../dist/test/gpu-home-bindings.js')
 
 const BASE_INPUT = {
@@ -228,4 +229,45 @@ test('homeShortDuration 与旧 shortDuration 同口径', () => {
   assert.equal(homeShortDuration(59 * 60000), '59 分')
   assert.equal(homeShortDuration(9.5 * 3600000), '9.5 时')
   assert.equal(homeShortDuration(12.5 * 3600000), '13 时') // ≥10 时取整
+})
+
+// #t205b-fix2 B1：旧 shortDuration（App.vue）逐值复刻的边界断言。
+// 旧口径：<1h 分支先取整且 Math.max(1, …)（1–29 秒也是「1 分」）；59.5–60 分钟仍走
+// 「分」分支（round(59.5)=60 → 「60 分」，不进小时分支）；=1h 起才进小时分支。
+test('homeShortDuration 边界与旧 shortDuration 逐值一致（t205b-fix2 B1）', () => {
+  // <=0 → '0 分'
+  assert.equal(homeShortDuration(1), '1 分') // 旧 max(1, round(1/60000))；旧实现此前误出 '0 分'
+  assert.equal(homeShortDuration(-5), '0 分')
+  // <1h：取整分钟且至少 1
+  assert.equal(homeShortDuration(15000), '1 分') // round(0.25)=0 → max(1,0)=1
+  assert.equal(homeShortDuration(29999), '1 分') // round(0.49998)=0 → max(1,0)=1
+  assert.equal(homeShortDuration(30000), '1 分') // round(0.5)=1
+  assert.equal(homeShortDuration(89999), '1 分') // round(1.49998)=1
+  assert.equal(homeShortDuration(90000), '2 分') // round(1.5)=2
+  assert.equal(homeShortDuration(59 * 60000), '59 分')
+  // 59.5–60 分钟：仍 <1h 分支 → round 到 60「分」（旧实现此前误出 '1.0 时'）
+  assert.equal(homeShortDuration(3570000), '60 分') // 59.5 分 → round=60
+  assert.equal(homeShortDuration(3599000), '60 分') // 59.98 分 → round=60
+  assert.equal(homeShortDuration(3599999), '60 分') // 59.99998 分 → round=60
+  // =1h 整：进小时分支，1.0 <10 → 一位小数
+  assert.equal(homeShortDuration(3600000), '1.0 时')
+  // <10h：一位小数
+  assert.equal(homeShortDuration(9.5 * 3600000), '9.5 时')
+  assert.equal(homeShortDuration(35999999), '10.0 时') // 9.99999…时 toFixed(1)='10.0'（旧口径仍是一位小数分支）
+  // ≥10h：四舍五入整小时
+  assert.equal(homeShortDuration(10 * 3600000), '10 时')
+  assert.equal(homeShortDuration(12.5 * 3600000), '13 时')
+})
+
+// #t205b-fix2 B2：顶栏版本胶囊展示标签。约定（卡 §3.3）：数据源（App version ref）必须是
+// 裸版本号；本函数按旧顶栏 `v{{ version }}` 模板恒加 `v` 前缀——传入已带 v 的值会得到双前缀。
+test('homeVersionLabel 版本胶囊标签（t205b-fix2 B2）', () => {
+  // 裸版本 → 加 v 前缀（与旧顶栏 `v{{ version }}` 一致）
+  assert.equal(homeVersionLabel('0.3.0'), 'v0.3.0')
+  assert.equal(homeVersionLabel('e2e-mock'), 've2e-mock')
+  // 空/空白 → ''（壳层 options.version 为空时不绘制胶囊）
+  assert.equal(homeVersionLabel(''), '')
+  assert.equal(homeVersionLabel('   '), '')
+  // 恒加 v（旧模板口径）：数据源必须裸版本；已带 v 前缀会得到双前缀（约定测试，防口径漂移）
+  assert.equal(homeVersionLabel('v0.3.0'), 'vv0.3.0')
 })

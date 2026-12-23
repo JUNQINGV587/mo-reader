@@ -18364,6 +18364,19 @@ await openBookFromShelf(t.page, '三体');
         }
         const allLabel = await t.page.getAttribute('[data-semantic-id="home-all-books"]', 'aria-label');
         assert(/^全部 \d+ 本$/.test(allLabel || ''), `全部书应为旧计数口径(实际 ${allLabel})`);
+        // #t205b-fix2 B2:冷启动异步 version 回写——宿主诊断标记 data-home-version 应等到
+        // 从空态变到最终值(mock version e2e-mock → homeVersionLabel 口径 've2e-mock'),
+        // 顶栏版本胶囊随壳重挂绘制;再等壳稳定(canvas 恰 1 张、语义节点在位)后拍照,确保截图含版本胶囊。
+        await t.page.waitForFunction(
+          () => {
+            const host = document.querySelector('[data-testid="gpu-home-host"]');
+            return !!host && host.getAttribute('data-home-version') === 've2e-mock';
+          }, null, { timeout: 20000 },
+        );
+        await t.page.waitForFunction(
+          () => document.querySelectorAll('canvas').length === 1 && !!document.querySelector('[data-semantic-id="home-search"]'),
+          null, { timeout: 20000 },
+        );
         await t.shot('gpu-home-production-gpu');
 
         // 3) 路由/动作映射:各语义入口 → 旧视图 DOM 存在 → 旧壳 brand 回 home → GPU 语义节点重现、无旧壳残留。
@@ -18454,7 +18467,7 @@ await openBookFromShelf(t.page, '三体');
         // ---- 收尾:干净 home 状态,零错误 ----
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
         assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
-        t.log('#t205b gpu-home-production-gpu 全步骤通过(默认落地/无 DOM 排版/语义节点/映射口径/8 路由往返/继续阅读往返/滚动保持/收尾干净)');
+        t.log('#t205b gpu-home-production-gpu 全步骤通过(默认落地/无 DOM 排版/语义节点/映射口径/版本胶囊 data-home-version=ve2e-mock/8 路由往返/继续阅读往返/滚动保持/收尾干净)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);

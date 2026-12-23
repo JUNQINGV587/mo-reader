@@ -98,14 +98,30 @@ export function homeTodayLabel(now: Date = new Date()): string {
   return `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${WEEKDAYS[now.getDay()]}`
 }
 
-/** 与 gpu-app-shell.ts homeShortDuration 相同算法（旧 App shortDuration 同口径）。 */
+/**
+ * 与旧 App shortDuration（App.vue）逐值一致（#t205b-fix2 B1 修正）：
+ * <=0 → '0 分'；<1h → 取整分钟且至少 1（1–29 秒也是 '1 分'；59.5–60 分钟 round 到 '60 分'，
+ * 仍走「分」分支）；≥1h 且 <10h → 一位小数；≥10h → 四舍五入整小时。
+ * 与 gpu-app-shell.ts homeShortDuration 同口径（壳层内部副本不可改，此处对齐旧 App 公式）。
+ */
 export function homeShortDuration(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 60000))
-  if (total <= 0) return '0 分'
-  if (total < 60) return `${total} 分`
-  const hours = total / 60
-  if (hours < 10) return `${hours.toFixed(1)} 时`
-  return `${Math.round(hours)} 时`
+  const value = Number(ms) || 0
+  if (value <= 0) return '0 分'
+  if (value < 60 * 60 * 1000) return `${Math.max(1, Math.round(value / 60000))} 分`
+  const hours = value / 3600000
+  return hours < 10 ? `${hours.toFixed(1)} 时` : `${Math.round(hours)} 时`
+}
+
+/**
+ * #t205b-fix2 B2：顶栏版本胶囊展示标签，与旧顶栏 `v{{ version }}` 口径一致：
+ * trim 后非空返回 `v${trimmed}`；空/空白返回 ''（gpu-app-shell 仅在 version 非空时绘制胶囊）。
+ * 约定（卡 §3.3）：数据源（App 的 version ref）必须是裸版本号（如 '0.3.0'、'e2e-mock'）；
+ * 本函数按旧模板恒加 `v` 前缀，传入已带 v 的值会得到双前缀。只做展示层前缀，不改 version 数据源/存储。
+ */
+export function homeVersionLabel(version: string): string {
+  const trimmed = `${version ?? ''}`.trim()
+  if (!trimmed) return ''
+  return `v${trimmed}`
 }
 
 // ---------------------------------------------------------------------------
