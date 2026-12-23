@@ -22,6 +22,7 @@ import { mkdir, writeFile, readFile, readdir, rm, cp, stat } from 'node:fs/promi
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import { buildVendor } from './host/vendor.mjs';
 import { startServer } from './host/server.mjs';
 
@@ -1155,7 +1156,51 @@ await openBookFromShelf(t.page, '三体');
       await t.page.waitForSelector('[data-semantic-id="toc-dialog"]', { timeout: 5000 });
       const sel = await t.page.getAttribute('[data-semantic-id="toc-row-1"]', 'aria-selected');
       assert(sel === 'true', `重开后当前章行应选中(实际 aria-selected=${sel})`);
+      // #t204c1-b2b B2 像素防回归(截图前采样):toc-count 计数区暗像素阈值 80。
+      // 标定:修复前 12px+ink3(Noto Sans CJK 细笔画低覆盖)chromium 实测 45 / webkit 42 → 红;
+      // 修复后 14px+ink2 实测见 t.log → 绿。区域由语义 bbox(=heading 布局)+ 布局常量派生,非绝对坐标:
+      // 计数左缘 = heading.x+72(reader-shell drawTocPanel: panel.x+TOC_PAD_X+72,heading.x=padX);
+      // 竖带 heading.y+12..+38 覆盖 12/14px 行盒;右缘 = heading 右缘(关闭按钮在其外 8px)。
+      const countBox = await t.page.locator('[data-semantic-id="toc-count"]').boundingBox();
+      const closeBoxB2 = await t.page.locator('[data-semantic-id="toc-close"]').boundingBox();
+      assert(countBox && closeBoxB2, 'toc-count/toc-close 语义节点应有矩形');
+      assert(closeBoxB2.x >= countBox.x + countBox.width, '1280 计数区不应与关闭按钮重叠');
+      const imgB2 = decodePngShot(await t.page.screenshot());
+      const cx0 = Math.round(countBox.x + 72);
+      const cy0 = Math.round(countBox.y + 12);
+      const cx1 = Math.round(countBox.x + countBox.width);
+      const cy1 = cy0 + 26;
+      let darkB2 = 0;
+      for (let y = cy0; y < cy1; y++) {
+        for (let x = cx0; x < cx1; x++) {
+          const i = (y * imgB2.width + x) * imgB2.channels;
+          if (0.2126 * imgB2.data[i] + 0.7152 * imgB2.data[i + 1] + 0.0722 * imgB2.data[i + 2] < 200) darkB2++;
+        }
+      }
+      assert(darkB2 >= 80, `toc-count 区域暗像素应≥80(计数完整可读;修复前 12px ink3 实测 45/42)实际 ${darkB2}`);
+      t.log(`#t204c1-b2b toc-count 区域暗像素 ${darkB2}(区域 x${cx0}-${cx1} y${cy0}-${cy1},阈值 80)`);
       await t.shot('gpu-reader-toc-production-gpu');
+      // #t204c1-b2b 320×640:计数/关闭不重叠、不溢出(布局常量通用保证;防回归)。
+      await t.page.setViewportSize({ width: 320, height: 640 });
+      await t.page.waitForFunction(() => {
+        const n = document.querySelector('[data-semantic-id="toc-count"]');
+        return !!n && n.getBoundingClientRect().width <= 200;
+      }, null, { timeout: 5000 }).catch(() => {});
+      await t.page.waitForTimeout(250);
+      const rect320 = await t.page.evaluate(() => {
+        const g = (id) => {
+          const n = document.querySelector(`[data-semantic-id="${id}"]`);
+          const r = n && n.getBoundingClientRect();
+          return r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null;
+        };
+        return { count: g('toc-count'), close: g('toc-close') };
+      });
+      assert(rect320.count && rect320.close, '320 布局应仍有 toc-count/toc-close');
+      assert(rect320.count.left >= 0 && rect320.count.top >= 0 && rect320.count.right <= 320 && rect320.count.bottom <= 640,
+        `320 计数区不应溢出(实际 ${JSON.stringify(rect320.count)})`);
+      assert(rect320.close.left >= rect320.count.right, '320 计数与关闭按钮不应重叠');
+      await t.page.setViewportSize({ width: 1280, height: 800 });
+      await t.page.waitForTimeout(250);
       await t.page.keyboard.press('Escape');
       await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="toc-dialog"]'), null, { timeout: 5000 });
 
@@ -12764,6 +12809,22 @@ await openBookFromShelf(t.page, '三体');
       await openPanel();
       await waitS(() => window.__SHELL__.state().toc.open === true, 3000);
       await settleSem();
+      // #t204c1-b2b:smoke 计数可读性守护(与生产用例同区域口径;「共 211 章」修复前实测 ~133,修复后应更高)。
+      const countBoxS = await t.page.locator('[data-semantic-id="toc-count"]').boundingBox();
+      assert(countBoxS, 'smoke toc-count 语义节点应有矩形');
+      const imgS = decodePngShot(await t.page.screenshot());
+      const sx0 = Math.round(countBoxS.x + 72);
+      const sy0 = Math.round(countBoxS.y + 12);
+      const sx1 = Math.round(countBoxS.x + countBoxS.width);
+      let darkS = 0;
+      for (let y = sy0; y < sy0 + 26; y++) {
+        for (let x = sx0; x < sx1; x++) {
+          const i = (y * imgS.width + x) * imgS.channels;
+          if (0.2126 * imgS.data[i] + 0.7152 * imgS.data[i + 1] + 0.0722 * imgS.data[i + 2] < 200) darkS++;
+        }
+      }
+      assert(darkS >= 80, `smoke toc-count 区域暗像素应≥80(「共 211 章」完整可读)实际 ${darkS}`);
+      t.log(`#t204c1-b2b smoke toc-count 区域暗像素 ${darkS}(阈值 80)`);
       await t.shot('reader-toc-gpu');
       await t.page.keyboard.press('Escape');
       await waitS(() => window.__SHELL__.state().toc.open === false, 3000);
@@ -17583,6 +17644,59 @@ async function runBrowser(browserName, server, runDir) {
     await browser.close();
   }
   return result;
+}
+
+// ---------- 像素采样(共享) ----------
+// #t204c1-b2b:PNG 页内解码(node:zlib + 逐扫描线 unfilter,无三方依赖),与 #204a 用例内联实现同口径。
+// 用于 toc-count 等区域像素防回归:page.screenshot() 字节 = 合成器真相(headless readPixels 滞后)。
+function decodePngShot(buf) {
+  let off = 8;
+  const chunks = [];
+  while (off + 8 <= buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString('ascii', off + 4, off + 8);
+    chunks.push([type, off + 8, len]);
+    off += 12 + len;
+    if (type === 'IEND') break;
+  }
+  const ihdr = chunks.find((c) => c[0] === 'IHDR');
+  const width = buf.readUInt32BE(ihdr[1]);
+  const height = buf.readUInt32BE(ihdr[1] + 4);
+  const bitDepth = buf[ihdr[1] + 8];
+  const colorType = buf[ihdr[1] + 9];
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2)) {
+    throw new Error(`decodePngShot: 不支持的 PNG 格式(depth=${bitDepth}, color=${colorType})`);
+  }
+  const channels = colorType === 6 ? 4 : 3;
+  const raw = inflateSync(Buffer.concat(chunks.filter((c) => c[0] === 'IDAT').map((c) => buf.subarray(c[1], c[1] + c[2]))));
+  const stride = width * channels;
+  const out = Buffer.alloc(height * stride);
+  let rp = 0;
+  for (let y = 0; y < height; y++) {
+    const filter = raw[rp++];
+    const row = raw.subarray(rp, rp + stride);
+    rp += stride;
+    const cur = out.subarray(y * stride, (y + 1) * stride);
+    const prev = y ? out.subarray((y - 1) * stride, y * stride) : null;
+    for (let x = 0; x < stride; x++) {
+      const a = x >= channels ? cur[x - channels] : 0;
+      const b = prev ? prev[x] : 0;
+      const c = prev && x >= channels ? prev[x - channels] : 0;
+      let v = row[x];
+      if (filter === 1) v += a;
+      else if (filter === 2) v += b;
+      else if (filter === 3) v += (a + b) >> 1;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      cur[x] = v & 0xff;
+    }
+  }
+  return { width, height, channels, data: out };
 }
 
 // ---------- 基线对比 ----------

@@ -229,6 +229,10 @@ const DRAG_SLOP = 8
 const FONT_TITLE = 16
 const FONT_PROGRESS = 12
 const FONT_ENTRY = 15
+/** #t204c1-b2b B2: 目录头部计数字号。12px(FONT_PROGRESS)+ink3 对 Noto Sans CJK 细笔画
+ * 覆盖过低(修复前生产截图计数区暗像素 chromium 45 / webkit 42,近乎不可读);
+ * 14px+ink2 为通用小字号可读性修复(字号取设计令牌 sm 档同值),不针对特定字形。 */
+const FONT_TOC_COUNT = 14
 
 /** #t203b 书内搜索跳转失败提示(全角标点;两类明确区分:目标章文本无匹配 vs 章节加载失败)。 */
 const SEARCH_JUMP_HINT_NO_MATCH = '未能定位匹配内容，请重试或更换关键词'
@@ -7015,7 +7019,8 @@ export class ReaderShell implements RenderScene {
         align: 'left',
         maxWidth: 64,
       })
-      text.drawText(env, tocCountText(this.tocTotal), layout.panel.x + TOC_PAD_X + 72, titleY + 2, FONT_PROGRESS, css(tokens.ink3), {
+      // #t204c1-b2b B2:计数改用 FONT_TOC_COUNT(14)+ink2;纵向偏移由字号差派生(与标题光学居中)。
+      text.drawText(env, tocCountText(this.tocTotal), layout.panel.x + TOC_PAD_X + 72, titleY + (FONT_TITLE - FONT_TOC_COUNT) / 2, FONT_TOC_COUNT, css(tokens.ink2), {
         align: 'left',
         maxWidth: Math.max(0, layout.heading.width - 72),
       })
