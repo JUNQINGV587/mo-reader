@@ -44,3 +44,7 @@
 - 词表：[src/core/reader/GLOSSARY.md](../../src/core/reader/GLOSSARY.md)
 - 前置决策：[docs/adr/0001-scroll-only-reading.md](0001-scroll-only-reading.md)
 - 调研记录（EdgeEver）：http://192.168.233.1:8787/memo/memo_e59692a16bed45dba78842c206014b59
+
+## 实施状态（2026-12-23）
+
+第一期（共享渲染底座 + 文字阅读）已落地：文字阅读经共享 WebGL2 渲染层 `src/web/render/**`（单画布、单上下文、场景切换；文字排版/命中/重排引擎、控件库、语义 DOM 层、原生输入叠层）绘制，生产经 `mountGpuTextReader` 接入 `App.vue`（ReaderShell + ReaderScene + 设置/批注/书签/搜索/词典/朗读等桥 + 目录面板）。旧 DOM 文字阅读路径（CanvasReader / ScrollReader）已删除，不留回退。第二、三期页面迁移（书库/详情/发现/书源/订阅/我的与漫画/PDF/音视频界面）尚未进行，这些界面仍为 DOM 渲染。旧阅读数据清理、发布说明与第一期验收按 #204 执行；E2E 验收缝与基线见 `docs/agents/browser-e2e.md`。

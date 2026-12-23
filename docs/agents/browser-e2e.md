@@ -1,4 +1,4 @@
-# 浏览器 E2E 验收(#195 真实浏览器验收缝与旧版基线;#196 共享 WebGL2 渲染器验收缝;#197 文字排版/命中/重排引擎验收缝;#198 控件库验收缝;#199b 原生输入叠层验收缝;#200b5 阅读主场景性能验收缝)
+# 浏览器 E2E 验收(真实浏览器验收缝与基线;#195–#200b5 各阶段验收缝;#202–#204 GPU 文字阅读、集成与生产挂载)
 
 ## 这是什么
 
@@ -9,8 +9,9 @@
 ```bash
 npm run test:e2e                # 三个浏览器全跑(需先 npm run build)
 node test/e2e/run.mjs --browsers=chromium          # 只跑一个引擎
-node test/e2e/run.mjs --only=reader-select-copy    # 只跑指定用例
+node test/e2e/run.mjs --only=gpu-reader-production-gpu  # 只跑指定用例(逗号分隔可多个)
 node test/e2e/run.mjs --update                     # 增量追加基线(旧条目/旧截图不覆盖)
+node test/e2e/run.mjs --help                       # 用法
 PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏览器不在默认缓存位置时
 ```
 
@@ -38,53 +39,160 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
   `test/fixtures/cjk-subset.otf`(68 个 BMP 码位的 CJK 子集)经 `/fonts/cjk-subset.otf`
   服务,供 #197 `text-custom-font` 用例走 FontFace 加载。
 
+除产品页面外,各阶段 GPU 用例另有独立验收场景页:`render-smoke.html`(#196)、
+`text-smoke.html`(#197)、`controls-smoke.html`(#198/#199a/#199b)、
+`reader-smoke.html`(#200–#202 阅读主场景)、`reader-shell-smoke.html`(#203 壳层)、
+`gpu-text-reader-smoke.html`(#204 挂载控制器,用例自起 mini-http 服务);
+产品挂载用例(`gpu-reader-production-gpu`/`gpu-reader-toc-production-gpu`)与
+`webgl2-render-path` 直接走产品页面(真实 `App.vue`,非冒烟页)。
+
 种子数据(书库《三体》3 章文本 / 漫画·测试 / 有声·测试 / 视频·测试 / PDF·本地、
 书源、订阅源、设置、存储用量、getPinyinMap 注音表、about 信息)见
 `test/e2e/host/mock-data.mjs`;mock 只实现验收面需要的契约,不做真实后端。
 
-## 用例与断言面(32 个)
+## 用例与断言面(65 个)
+
+当前 `test/e2e/run.mjs` 共 **65 个 CASES**;三引擎基线各 `pass=64 known-fail=1 fail=0`
+(唯一 known-fail = `reader-pdf-original`)。按功能域分组如下,每个用例一句话断言面;
+名称/数量以 `run.mjs` 与 `test/e2e/baseline/` 为准。
+
+### 产品页面与媒体阅读(仍 DOM 路径,第二/三期)
 
 | 用例 | 断言 |
 | --- | --- |
-| boot-shelf | 加载后书库出现种子书、侧栏注册「墨读」面板 |
-| nav-pages | 发现/订阅/我的/书源/存储 页面可导航、语义正确 |
-| detail-toc | 书籍详情显示作者/章节数 |
-| reader-text | 文本阅读器渲染正文(含 emoji) |
-| reader-select-copy | 鼠标拖选产生非空选区 → 出现 mark-bar → 点复制写入剪贴板桩,内容含选中文本 |
-| reader-settings-typography | 字号/行距/左距滑块改变 `--mo-*` 变量与计算样式;字型 serif 切换字体栈 |
-| reader-settings-theme | 米黄主题改变背景;「纸书」预设背景=#fbfbf8、字号=17px |
-| reader-pinyin | 勾选拼音注音后渲染 `ruby rt`,注音含「黑→hēi」 |
-| reader-custom-font | 字体下拉列出自定义字体,选择后 FontFace 生效(环境无字体文件时如实失败) |
-| reader-comic | 漫画阅读器渲染 `<img>` 且加载完成 |
-| reader-audio | 音频阅读器渲染 `<audio>`,src 指向 mock 音频;播放尝试结果如实记录 |
-| reader-video | 视频阅读器渲染 `<video>`(环境无 ffmpeg 生成 mp4 时如实失败) |
-| reader-pdf-original | **known-fail**:当前构建无本地 PDF 可加载,原版 PDF 路径不启用 |
-| webgl2-render-path | **known-fail**:断言 WebGL2 canvas 存在;#184 后统一 DOM 渲染,如实失败记录旧 DOM 现状 |
-| perf-sample | Performance API 采样帧时间/长任务,随用例落盘 |
-| renderer-single-canvas | #196:全页唯一 canvas、单 WebGL2 上下文(generation=1、切换场景上下文对象同一);宿主改尺寸 backing 随 dpr |
-| renderer-scenes-input | #196:shapes 场景图元 readPixels 精确取色(红/蓝/黄);点击/移动/滚轮/键盘到达场景且坐标映射正确;texture 场景纹理上传、缓存复用不重传、场景卸载重挂计数 |
-| renderer-no-webgl2 | #196:独立页面把 getContext('webgl2') 桩成 null → 错误页(data-render-error=webgl2-unavailable)、无画布、不排帧、无回退 |
-| renderer-context-loss | #196:WEBGL_lose_context 注入丢失 → 恢复 → 资源重建+纹理重传+回到当前场景;再丢失不恢复 → 超时 → 错误页(context-lost-unrecoverable) |
-| renderer-static-no-redraw | #196:静态场景帧数稳定后 rAF 自停;requestFrame 恰重画一帧再自停;pulse 动画期连续排帧、结束后自停;dt 样本合理 |
-| text-multilang | #197:简繁中文/拉丁/数字/标点/emoji/拼音同场,missingGlyphs=0、行/字形/拼音数据合理、画布有真实墨迹像素(网格采样) |
-| text-custom-font | #197:FontFace 加载 /fonts/cjk-subset.otf → 字体族注册生效、document.fonts.check 覆盖样张、字形归属计数 >0、子集外字符回退字体栈无缺字、有像素 |
-| text-theme | #197:昼/夜两主题纸色字色切换 + 字号/行高/段距/限宽变更后几何更新正确(版心宽、行数变化、同点像素随配置变化) |
-| text-scroll-perf | #197:300 段长文连续滚动 ≥5s(剔首 1s 预热),p95 帧间隔 ≤33ms、无 >50ms longtask,记录实际采样值;停止后 rAF 自停不回归 |
-| controls-gallery | #198:唯一画布 + 控件墨迹像素;语义集合角色/状态/边界齐全;Tab 焦点 + 焦点环、Enter/Space 激活弹 toast、弹窗开合(modal 语义)、页签切换 selected 同步、toast alert 语义、列表拖动偏移增大 |
-| controls-scroll-perf | #198:滚轮滚动偏移增大;≥5s 指针拖动采样 p95 帧间隔 ≤33ms、无 >50ms longtask;滚动期间布局次数不增长、可见项窗口化受限;停止后停帧不回归 |
-| controls-theme-image | #198:封面/大图 loaded、坏地址 error 占位;纹理缓存 entries≤30(复用不重传);图片非纸色、角像素=主题纸色;light→sepia→dark 无旧主题残留 |
-| semantic-dom-layer | #199a:语义容器 opacity:0/pointer-events:none(非 display/visibility/aria-hidden)、canvas role=application;registry↔DOM 节点一一对应(增/改/删、无重复);角色映射(button/tab/tablist/list/listitem/grid/gridcell/alert/img)与 ARIA 状态(disabled/selected/busy/invalid/modal);节点几何对齐语义矩形 ≤1px;不拦截 canvas 指针(elementFromPoint 仍 canvas)、角像素=纸色(不改截图);列表滚动窗口化 DOM 随 registry 增删;弹窗开/关节点同步 + aria-activedescendant 随焦点;toast 出现/过期清除;无 WebGL2 引擎走错误页且无语义节点残留 |
-| semantic-keyboard-arrows | #199a:Tab 落首个可用按钮;方向键每步与几何 oracle(rect 中心最近候选)精确一致;禁用按钮永不被聚焦;无候选保持不动;Enter 开弹窗焦点入弹窗、四方向游走不越出弹窗、Esc 恢复原焦点且 dlg 节点清除;Space 激活/Tab 顺序无回归;data-focused 与 aria-activedescendant 同焦点同步;无 WebGL2 引擎走错误页且无语义节点残留 |
-| native-input-layer | #199b:controls-smoke 默认 0 原生字段;开启后真实 input/textarea/select 叠层——字段数/几何(±1.5px)/data-native-field/aria-label/宿主容器内且语义容器外/不进语义集合;真实键入中文+选区(focus/input 事件、selectionStart/End);textarea 换行与 select 事件(setSelectionRange);selectOption 改值 + change 事件 + 三选项标签;Tab 焦点序;nativeFocus 可编程聚焦 + blur/focus 事件;关闭→0 字段 + 叠层移除;重开恢复默认值;无 WebGL2 引擎走错误页分支且无原生字段 |
-| native-ime-clipboard | #199b:chromium 走 CDP IME 真实组合(imeSetComposition→compositionstart/update 带 data、composing=true;insertText 提交→compositionend、最终值);webkit 走 keyboard.insertText 真实输入 + 合成 CompositionEvent 序列(start/update/end 事件 data/composing 断言);copy 事件携带选区文本、paste 事件携带 clipboardData 文本且不 preventDefault;真实剪贴板往返(chromium grantPermissions + Ctrl+C/Ctrl+V,不可用时如实记录不判失败);无 WebGL2 引擎走错误页分支 |
-| reader-scene-perf | #200b5:单章 320 段长文(布局高度 >8000px 不触底)ready 后 perfStart 采样,页面内 rAF 循环每帧 scrollBy(4) 连续 ≥6s(剔首 1s 预热);断言帧数 ≥60、p95 帧间隔 ≤33ms、无 >50ms longtask、scrollTop 前进;采样与滚动结束后 frameCount 700ms 内不再增长;实际采样值记入用例日志与基线;无 WebGL2 引擎走既有 reader 错误页 guard 如实通过;无截图 |
+| boot-shelf | 加载后书库显示种子书(《三体》/《漫画·测试》/《有声·测试》),侧栏注册「墨读」面板 |
+| nav-pages | 发现页列 mock 书源、订阅页列 mock 订阅、我的页渲染 profile-pane,书源/存储入口可导航 |
+| detail-toc | 书籍详情显示作者与章节数 |
+| reader-comic | 漫画阅读器渲染 `<img>` 且加载完成(naturalWidth>0) |
+| reader-audio | 音频阅读器渲染 `<audio>`,src 指向 mock tone.wav,播放尝试结果如实记录 |
+| reader-video | 视频阅读器渲染 `<video>`,src 指向现场录制的 clip.webm,环境录不出时如实失败 |
+| reader-pdf-original | **known-fail**:mock 的 `getLocalPdfStatus` 返回 `available=false`,原版 PDF(pdfjs canvas/textLayer)路径不启用,如实记录缺口 |
+
+### WebGL2 渲染路径与生产挂载(#184 现状守卫 + #204)
+
+| 用例 | 断言 |
+| --- | --- |
+| webgl2-render-path | normal 用例(t204b3 由 known-fail 转来,带环境守卫)。有 WebGL2:打开《三体》首章,断言 `gpu-reader-host` 内 ≥1 张 WebGL2 canvas;无 WebGL2(firefox headless 环境事实):断言错误页 `data-render-error="webgl2-unavailable"`、无 canvas、不回落旧 DOM 文字阅读 |
+| gpu-reader-production-gpu | 生产页真实 `App.vue` 的 GPU 文字阅读:章节正文(含 emoji 与「黑暗森林」)经 canvas 绘制、设置持久化生效、全程零 pageerror;无 WebGL2 走与 webgl2-render-path 同口径的错误页断言 |
+| gpu-reader-toc-production-gpu | 生产页 GPU 目录面板(真实 tocBridge,非冒烟页):「共 3 章」计数、行跳转、计数/关闭按钮语义且不重叠、旧目录抽屉不渲染;无 WebGL2 同错误页口径 |
+| gpu-text-reader-smoke-gpu | `mountGpuTextReader` 控制器冒烟(独立主机 gpu-text-reader-smoke.html):getContent/convertChinese(简→繁)/getPinyinMap 桥、原生搜索输入框、close 后语义容器清除且 root 销毁;无 WebGL2 走错误页 |
+
+### 共享 WebGL2 渲染器底座(#196)
+
+| 用例 | 断言 |
+| --- | --- |
+| renderer-single-canvas | 全页唯一 canvas、单 WebGL2 上下文(generation=1、切换场景上下文对象同一);宿主改尺寸 backing 随 dpr |
+| renderer-scenes-input | shapes 场景图元 readPixels 精确取色(红/蓝/黄);点击/移动/滚轮/键盘到达场景且坐标映射正确;texture 场景纹理上传、缓存复用不重传、场景卸载重挂计数 |
+| renderer-no-webgl2 | 独立页面把 getContext('webgl2') 桩成 null → 错误页(data-render-error=webgl2-unavailable)、无画布、不排帧、无回退 |
+| renderer-context-loss | WEBGL_lose_context 注入丢失 → 恢复 → 资源重建+纹理重传+回到当前场景;再丢失不恢复 → 超时 → 错误页(context-lost-unrecoverable) |
+| renderer-static-no-redraw | 静态场景帧数稳定后 rAF 自停;requestFrame 恰重画一帧再自停;pulse 动画期连续排帧、结束后自停;dt 样本合理 |
+
+### 文字排版/命中/重排引擎(#197)
+
+| 用例 | 断言 |
+| --- | --- |
+| text-multilang | 简繁中文/拉丁/数字/标点/emoji/拼音同场,missingGlyphs=0、行/字形/拼音数据合理、画布有真实墨迹像素(网格采样) |
+| text-custom-font | FontFace 加载 /fonts/cjk-subset.otf → 字体族注册生效、document.fonts.check 覆盖样张、字形归属计数 >0、子集外字符回退字体栈无缺字、有像素 |
+| text-theme | 昼/夜两主题纸色字色切换 + 字号/行高/段距/限宽变更后几何更新正确(版心宽、行数变化、同点像素随配置变化) |
+| text-scroll-perf | 300 段长文连续滚动 ≥5s(剔首 1s 预热),p95 帧间隔 ≤33ms、无 >50ms longtask,记录实际采样值;停止后 rAF 自停不回归 |
+
+### 控件库(#198)
+
+| 用例 | 断言 |
+| --- | --- |
+| controls-gallery | 唯一画布 + 控件墨迹像素;语义集合角色/状态/边界齐全;Tab 焦点 + 焦点环、Enter/Space 激活弹 toast、弹窗开合(modal 语义)、页签切换 selected 同步、toast alert 语义、列表拖动偏移增大 |
+| controls-scroll-perf | 滚轮滚动偏移增大;≥5s 指针拖动采样 p95 帧间隔 ≤33ms、无 >50ms longtask;滚动期间布局次数不增长、可见项窗口化受限;停止后停帧不回归 |
+| controls-theme-image | 封面/大图 loaded、坏地址 error 占位;纹理缓存 entries≤30(复用不重传);图片非纸色、角像素=主题纸色;light→sepia→dark 无旧主题残留 |
+
+### 语义 DOM 层与原生输入叠层(#199a/#199b)
+
+| 用例 | 断言 |
+| --- | --- |
+| semantic-dom-layer | 语义容器不可见(opacity:0/pointer-events:none,不用 display/visibility/aria-hidden)、canvas role=application;registry↔DOM 节点一一对应且角色/ARIA 状态映射齐全(button/tab/tablist/list/listitem/grid/gridcell/alert/img;disabled/selected/busy/invalid/modal);节点几何对齐语义矩形 ≤1px;不拦截 canvas 指针(elementFromPoint 仍 canvas)、角像素=纸色;弹窗/toast/列表窗口化节点同步;无 WebGL2 引擎走错误页且无语义节点残留 |
+| semantic-keyboard-arrows | Tab 落首个可用按钮;方向键每步与几何 oracle(rect 中心最近候选)精确一致;禁用按钮永不被聚焦、无候选保持不动;Enter 开弹窗焦点入弹窗、四方向不越出、Esc 恢复原焦点且 dlg 节点清除;data-focused 与 aria-activedescendant 同焦点同步;无 WebGL2 引擎走错误页且无语义节点残留 |
+| native-input-layer | controls-smoke 默认 0 原生字段;开启后真实 input/textarea/select 叠层——字段数/几何(±1.5px)/data-native-field/aria-label/在宿主内且语义容器外/不进语义集合;真实键入中文+选区、textarea 换行与 select 事件、selectOption 改值 + change;Tab 焦点序;nativeFocus 可编程聚焦 + blur/focus 事件;关闭→0 字段 + 叠层移除、重开恢复默认;无 WebGL2 引擎走错误页分支且无原生字段 |
+| native-ime-clipboard | chromium 走 CDP IME 真实组合(imeSetComposition→compositionstart/update 带 data、composing=true;insertText 提交→compositionend、最终值);webkit 走 keyboard.insertText 真实输入 + 合成 CompositionEvent 序列(data/composing 断言);copy 事件携带选区文本、paste 携带 clipboardData 文本且不 preventDefault;真实剪贴板往返(chromium grantPermissions + Ctrl+C/Ctrl+V,不可用时如实记录不判失败);无 WebGL2 引擎走错误页分支 |
+
+### 阅读主场景(#200–#202,ReaderScene)
+
+| 用例 | 断言 |
+| --- | --- |
+| reader-scene-core | 夹具 open→ready:段落锚点与长章扩窗(向下扩窗不移动窗口头)、拼音注音开关(pinyinVisible true/false)、章几何与窗口一一对应;无 WebGL2 走错误页 |
+| reader-scene-chapters | 3 章无缝衔接:章标记/「本章完」/章几何与窗口一一对应、到底后窗口长度 ≤2;短章与振荡夹具 open 后 ready |
+| reader-scene-auto-scroll | 自动滚动状态机:idle/running/paused 与按钮标签、暂停标签、load-failed 通知、已到全书末尾通知 |
+| reader-scene-input | 九宫格点按码:中心点按只记录不滚动、左上 nextScreen、左中 previousScreen 等;整屏翻页/End 不触钳底、3 章章链可被观察 |
+| reader-selection-gpu | 拖选产生可见选区矩形(像素取样),初始选区 null;滚出视口与 resize 后选区保留 |
+| reader-selection-bar-gpu | 选区动作条:复制成功、失败注入(失败后选区与动作条保持、重试成功)、role=status「已复制」、Esc/取消关闭、dark 主题下仍显示 |
+| reader-selection-touch-gpu | 触摸指针序列(pointerType:'touch',与 input.ts 同一坐标映射路径):窄拉丁/字内空格/全角空格 U+3000/行尾行首簇等边界夹具选区 |
+| reader-scene-progress | 进度回调:初始锚点章 0 段首且与 state.anchor 三值一致、滚动后计数增加、chapterOffset 合法;loading/load-failed 状态 |
+| reader-scene-loading | 加载中/失败行:rect 在视口内、墨迹>0、DOM 无文本、点按不触发九宫格;真实点击行中心重试成功 |
+| reader-scene-perf | 单章 320 段长文(布局高度 >8000px 不触底)ready 后采样 ≥6s(剔首 1s 预热):帧数 ≥60、p95 帧间隔 ≤33ms、无 >50ms longtask、scrollTop 前进;采样与滚动结束后 frameCount 700ms 内不再增长;实际采样值记入用例日志与基线;无截图 |
+
+### 阅读壳(#203,ReaderShell)
+
+| 用例 | 断言 |
+| --- | --- |
+| reader-shell-bars | bars 视图:标题「墨读测试 · 第 1 章」、语义层激活(canvas role=application、button/status/heading/dialog 语义)、「全书 37%」进度、下一章条目与返回;壳层隐藏时壳层节点一律不注册,隐藏时 openMore 先显示壳层再开面板 |
+| reader-shell-rail | rail 视图(宽视口精确指针):壳层恒显、settings/night/fullscreen/back/toc/search 语义节点与点击事件顺序、nightActive 由宿主 setNightActive 同步、同模式 resize 后语义 rect 随最新布局更新 |
+| reader-shell-more | more 面板:加书签/书签/换源/停止朗读条目、点禁用条目面板保持打开、setMoreState 不自动关闭面板 |
+
+### GPU 设置(#204)
+
+| 用例 | 断言 |
+| --- | --- |
+| reader-settings-layout | 设置面板语义:settings-* 节点(title/close/scope-global/scope-book/retry/reload)与 button 角色、book 作用域覆盖保持、保存失败有重试 |
+| reader-settings-theme-gpu | 主题选择:light/sepia/dark selected 互斥(默认不选中 sepia/dark)、book 作用域选主题后 bookOverridden=true |
+| reader-settings-theme-custom-gpu | 自定义主题:custom-0 矩形落面板内、点击后 selected 且与 light 互斥、book 作用域覆盖 |
+| reader-settings-font-gpu | 字体选择:黑体/宋体/自定义字体 selected 互斥、status 语义提示 |
+| reader-settings-font-upload | 字体上传:点击上传后存在临时 input[type=file]、上传后 fontId 为新 id、重复上传不变、取消后 fontId/提示不变、失败提示 |
+| reader-settings-typography-gpu | 排版:对齐(默认 justify)/缩进复位/标点压缩/避头尾/标题模式默认 selected 与 checked、左距滑块、settings-reset-layout 重置回默认 |
+| reader-settings-page-gpu | 页面:左/右距与亮度滑块及边界禁用(左距 48 禁增、右距 8 禁减、亮度 20 禁减/100 禁增)、关闭后焦点回设置按钮、restore-global |
+| reader-settings-operate-gpu | 操作:自动滚动开关与 running/paused 状态、auto-page、scope 切换 |
+| reader-settings-speak-gpu | 朗读:系统音色(system/voice-1/voice-2)与 HTTP 规则、连续朗读开关、scope 切换 |
+| reader-settings-replace-gpu | 替换规则:标题/正文/both 作用域、添加/重置规则、book 作用域覆盖、加规则仍启用 |
+| reader-settings-replace-input-gpu | 替换规则输入字段(查找内容/替换为):聚焦与 IME 组合、r1 上移/r2 删除语义保留、Escape、重置 |
+| reader-settings-chinese-gpu | 简繁模式(settings-chinese-mode:原文/simplified/traditional,Enter 激活后焦点仍在简繁按钮)与拼音注音开关(settings-pinyin-toggle)、画布可 readPixels、book/global 作用域 |
+
+### GPU 批注/笔记/书签/搜索/目录/词典/朗读(#202–#203)
+
+| 用例 | 断言 |
+| --- | --- |
+| reader-annotations-gpu | 3 条有效批注 → 3 视图(note 两段 + underline 一段)、invalid 批注零矩形;GPU 像素差分(note 角点/underline 扫描条)、滚动重锚、字号重排、主题切换、与选区共存不互扰、清空后像素恢复(8 断言组) |
+| reader-note-gpu | 选区动作条笔记:划线后 underline 批注视图与非空矩形、原生 textarea 编辑器(聚焦 textarea、背景点击/滚轮不改选区)、保存后选区保留且原生字段消失、取消/Escape、失败后编辑器保持打开并重试、跨章选区划线/笔记禁用而复制可用、无 notesBridge 回退 2 按钮 |
+| reader-bookmarks-gpu | 书签:more 面板加书签、bookmarks-dialog(计数/页码/章-段位置/删除)、首载空列表与 loading/加载失败提示、B2 未知字段透传与 anchor 规范化 |
+| reader-notes-panel-gpu | 笔记面板:notes-dialog(role=dialog+aria-modal)、loading/空/错误+重试、note-jump 跳转、note-delete 删除、通知 |
+| reader-note-edit-gpu | 笔记编辑:note-edit 入口、edit 模式 note-editor-dialog、updateNote 成功/失败提示、无 id 行删除按钮禁用 |
+| reader-search-gpu | 书内搜索:原生输入框、继续/停止/busy 状态、首搜 7 章 ≤200ms done、命中/失败章计数与提示、结果行点击跳转(滚动后旧坐标不穿背景)、失败/空/格式异常响应处理、迟到响应不重开面板、320×640 布局输入框在面板内 |
+| reader-toc-gpu | 目录面板:正序/倒序持久、过滤与「共 N 章/没有匹配章节」提示、当前章定位与清过滤恢复、320 布局计数/关闭不重叠、打开失败保留面板 |
+| reader-search-highlight-gpu | 搜索命中高亮:结果行语义(search-result-i/listitem)、跳转成功关面板、命中矩形带段号与段内区间、像素采样 28 点、字号/主题/内容宽度变化后矩形仍在且字符在视口、跨章跳转、失败保留面板与 query、rail→bars 模式切换强制关面板 |
+| reader-dict-gpu | 查词:动作条查词入口(selection-dict ≥44)、模态 dialog、多词典标签(tablist/≥44)、释义复制(在飞/空释义禁用)、打开原页(有 url 才可用)、查询失败与重试、空规则表不是错误态、长名面板不越出 dialog |
+| reader-speech-gpu | 系统 TTS 朗读:无桥/无中文音色/浏览器不支持提示、开始/暂停/继续/停止、段落进度(朗读 · 第 1/41 段)与已读完本章、朗读失败(音频设备忙/合成出错)提示 |
+| reader-speech-http-gpu | HTTP 朗读规则:音频播放(data:audio/https url)与段推进、已到全书末尾、服务不可用/播放失败/自动播放被拦提示 |
+| reader-speech-continuous-gpu | 跨章连续朗读:正在加载下一章提示、已读完本章/已到全书末尾、下一章加载失败/无正文时停止、暂停/继续 |
+| reader-203-acceptance-gpu | #203 集成验收:搜索→词典→朗读跨桥协同——重排后命中字符仍在视口且命中矩形仍在、同章选区查词打开词典面板、起读产生 utterance、回滚到搜索命中段、搜索桥收到调用 |
+
+## 已退役 → GPU 替代(迁移对照)
+
+t204b3(提交 bc27636)在 `App.vue` 接入生产 GPU 文字阅读时退役了 7 条旧 DOM 生产用例,
+它们的断言面由下列现存 GPU 用例覆盖(旧名仅出现在本表,其余正文/用例表不再出现):
+
+| 已退役旧用例 | 当时的断言面 | 现在的覆盖 |
+| --- | --- | --- |
+| reader-text | 文本阅读器渲染正文(含 emoji) | gpu-reader-production-gpu(生产 GPU 文字阅读,正文含 emoji 与「黑暗森林」) |
+| reader-select-copy | 鼠标拖选产生非空选区 → mark-bar → 复制写入剪贴板桩 | reader-selection-gpu / reader-selection-bar-gpu(GPU 选区 + 动作条复制,含失败注入) |
+| reader-settings-typography | 字号/行距/左距滑块改变 `--mo-*` 变量;serif 切换字体栈 | reader-settings-typography-gpu / reader-settings-page-gpu(GPU 排版与页面设置) |
+| reader-settings-theme | 米黄主题改变背景;「纸书」预设背景=#fbfbf8、字号=17px | reader-settings-theme-gpu / reader-settings-theme-custom-gpu(GPU 主题与自定义主题) |
+| reader-pinyin | 勾选拼音注音后渲染 `ruby rt`,注音含「黑→hēi」 | text-multilang(拼音数据)/ reader-scene-core(pinyinVisible 开关)/ reader-settings-chinese-gpu(注音开关设置;GPU 路径不再渲染 DOM ruby) |
+| reader-custom-font | 字体下拉列出自定义字体,选择后 FontFace 生效 | text-custom-font(FontFace 加载/归属)/ reader-settings-font-gpu(自定义字体选中)/ reader-settings-font-upload(上传) |
+| perf-sample | Performance API 采样帧时间/长任务,随用例落盘 | reader-scene-perf(阅读主场景性能采样,同口径:剔预热/p95/longtask/停帧) |
 
 ## 共享 WebGL2 渲染器验收缝(#196)
 
 渲染底座在 `src/web/render/**`(术语见 `src/web/render/GLOSSARY.md`,架构见
 `docs/adr/0002-webgl2-only-rendering.md`):单画布、单 WebGL2 上下文,场景在其中切换;
 基础图元/纹理缓存/rAF 时间差调度(静态不重绘)/输入分发/DPI/上下文丢失恢复/错误页。
-**产品页面与阅读器未迁移**(仍为 DOM 路径),本卡只加底座与最小验收场景。
+该卡时点**产品页面与阅读器未迁移**(仍为 DOM 路径),只加底座与最小验收场景;
+文字阅读已于 #204 迁到该底座,见下文「GPU 文字阅读与生产挂载(#202–#204,现状)」。
 
 - 验收场景页:`test/e2e/host/render-smoke.html` 加载 `dist/client/render-smoke.js`
   (`npm run build:smoke`:esbuild 独立打包 `src/web/render/smoke.ts`,不进产品包;
@@ -187,9 +295,9 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
 - 纯模块单测:`test/controls-arrow-nav.test.js`(方向键导航 9 例 + 语义层同步 4 例,
   node --test 直引 .ts,无 jsdom/Canvas 依赖)。
 - 用例计数(2026-12-19,#199a 收尾后):三引擎各跑同一套 29 用例,均 `pass=27 known-fail=2 fail=0`
-  (known-fail 仍为 reader-pdf-original、webgl2-render-path);firefox 无 WebGL2 →
+  (known-fail 当时仍为 reader-pdf-original、webgl2-render-path);firefox 无 WebGL2 →
   两个 semantic-* 用例走错误页分支(断言错误页 + 无语义节点残留),chromium/webkit 走完整语义断言。
-- 原生输入框/文本域/下拉/IME/选区/复制粘贴留待下一卡(t199b),本卡不实现(见下节)。
+- 原生输入框/文本域/下拉/IME/选区/复制粘贴留待下一卡(t199b),本卡不实现(已在 #199b 实现,见下节)。
 
 ## 原生输入叠层与 IME 验收缝(#199b)
 
@@ -227,7 +335,7 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
   外部值采纳策略/选项键/字段差分/令牌样式,node --test + resolve hook 直引 .ts,
   无 jsdom/Canvas 依赖)。
 - 用例计数(2026-12-19,#199b 收尾后):三引擎各跑同一套 31 用例,均 `pass=29 known-fail=2 fail=0`
-  (known-fail 仍为 reader-pdf-original、webgl2-render-path);旧 27 用例结果与截图零变化。
+  (known-fail 当时仍为 reader-pdf-original、webgl2-render-path);旧 27 用例结果与截图零变化。
 
 ## 阅读主场景性能验收缝(#200b5)
 
@@ -246,6 +354,30 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
 - 三引擎行为(如实):chromium/webkit 真实采样;headless firefox 无 WebGL2(环境事实,
   同 #196–#199),走既有 reader 错误页 guard 如实通过,不新增 known-fail;本用例无截图。
 
+## GPU 文字阅读与生产挂载(#202–#204,现状)
+
+文字阅读已全站迁移到共享 WebGL2 渲染层,旧 DOM 文字阅读路径已删除:
+
+- 生产接入:`App.vue` 文本阅读经 `mountGpuTextReader`(`src/web/reader/gpu-text-reader.ts`,
+  t204b2 挂载控制器)挂载 `ReaderShell`(`src/web/render/reader-shell.ts`,#203 壳层:
+  bars/rail 两种 chrome 模式 + more 面板)+ `ReaderScene`(`src/web/render/reader-scene.ts`,
+  #200a–b4 阅读主场景)+ 六桥(settings/notes/bookmarks/search/dict/speech,全部经宿主 RPC;
+  t204c1 另接 tocBridge 目录面板)+ 阅读进度 600ms 防抖落盘;首帧/无 WebGL2 不挂起,
+  外部回调异常隔离。生产页宿主槽 `[data-testid="gpu-reader-host"]`。
+- 旧 DOM 文字阅读(`CanvasReader.vue`/`ScrollReader.vue` 及相关死代码)已由 t204d1
+  (d896034)删除;t204b3(bc27636)退役 7 条旧 DOM 生产用例(见「已退役 → GPU 替代」对照表),
+  并把 `webgl2-render-path` 从 known-fail 转为带环境守卫的普通用例(与
+  `gpu-reader-production-gpu` 同口径:有 WebGL2 断言真实 canvas,无 WebGL2 断言错误页且不回落)。
+- #204a 简繁/拼音设置(reader-settings-chinese-gpu);#203 搜索/词典/朗读集成验收
+  (reader-203-acceptance-gpu);t204c1 GPU 目录面板 + 生产接线(gpu-reader-toc-production-gpu);
+  t204b3-fix2 退出/重进同步阅读进度。
+- 验收场景页:`test/e2e/host/reader-smoke.html`(`window.__READER__`;`npm run build:reader`
+  另打 `dist/test/reader-scene.js`)、`test/e2e/host/reader-shell-smoke.html`
+  (`window.__SHELL__`;`npm run build:shell`)、`test/e2e/host/gpu-text-reader-smoke.html`
+  (`npm run build:gpu-reader` → `dist/client/gpu-text-reader-smoke.js`;用例自起 mini-http 服务)。
+- 三引擎行为(如实):chromium/webkit 真实 GPU 渲染;headless firefox 无 WebGL2(环境事实,
+  同前),各 GPU 用例走既有错误页 guard 如实通过,不新增 known-fail。
+
 ## 基线语义
 
 - 首次运行(或 `--update`)把每个浏览器每个用例的结果写入
@@ -260,39 +392,41 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
   Performance 数值只记录不比对(帧时间受机器负载影响,不做门禁)。
 - 截图与语义快照一起看:语义快照抓「内容/结构漂移」,截图供人眼对照。
 - **known-fail** 用例:失败 = 缺口仍在(如实记录,不算败);通过 = 缺口被填上
-  (`gap-closed`),运行以 exit 1 提醒复核基线。
+  (`gap-closed`),运行以 exit 1 提醒复核基线。当前唯一 known-fail 为
+  `reader-pdf-original`(三引擎一致)。
 - 任何 normal 用例失败、引擎启动失败或基线漂移 → exit 1。
 
 ## 已知限制(如实)
 
 1. **无真实 DSH 服务端**:远程方法走内存 mock,验的是「插件在真实浏览器里
    加载构建产物并正确驱动 UI」这条缝,不是服务端实现。
-2. **产品页 WebGL2 渲染路径未迁移**:#184 之后文本阅读统一为 DOM(ScrollReader/CanvasReader
-   均为 DOM/canvas2D);#196 落地了共享 WebGL2 渲染底座(`src/web/render/**`,经
-   `renderer-*` 用例验收),但产品页面/阅读器尚未迁移到该底座,`webgl2-render-path`
-   用例按当前现状设计为如实失败。
+2. **文字阅读已迁 GPU,其余页面与媒体阅读器仍 DOM**:`App.vue` 文本阅读经
+   `mountGpuTextReader`(ReaderShell+ReaderScene+六桥)走共享 WebGL2 渲染层,旧 DOM
+   文字阅读已由 t204d1(d896034)删除;`webgl2-render-path` 为 normal 用例(带环境守卫):
+   有 WebGL2 断言 `gpu-reader-host` 内 ≥1 张 WebGL2 canvas,无 WebGL2 断言错误页且不回落。
+   书库/详情/发现/书源/订阅/我的等产品页面与漫画/PDF/音视频界面仍为 DOM,属第二、三期。
 3. **PDF 原版不可达**:mock 的 `getLocalPdfStatus` 返回 `available=false`,
    PDF 回落文本模式;原版 pdfjs 渲染路径(依赖 `./pdf.worker.mjs`,宿主未服务该
-   静态文件)如实记录为缺口。
+   静态文件)如实记录为缺口(即当前唯一 known-fail 用例)。
 4. **视频取决于 Chromium 录制**:视频素材由 Chromium `recordVideo` 现场录制;
    录制不可用时 `reader-video` 如实失败,不伪造素材。
 5. **浏览器引擎可用性**:三个引擎都需要本机已安装(见
    `PLAYWRIGHT_BROWSERS_PATH`);引擎缺失时记 `engine-launch` 失败并继续其他引擎。
-6. **「限宽」无独立控件**:issue 基线清单里的「限宽」在当前构建没有对应设置
-   (排版设置只有字号/行距/段距/字距/左距/右距/上距滑块,阅读器内容无 max-width);
-   `reader-settings-typography` 用「左距」滑块(24→44,断言 `.mo-scroll-content`
-   computed padding-left ≥ 40)覆盖最接近的现有控制,不虚构不存在的限宽断言。
-7. **控件库未接入产品 UI**:#198 的控件库落在 `src/web/render/ui-*.ts`,验收经独立画廊页
-   `controls-smoke.html`;产品页面/阅读器仍为 DOM 路径。#199a 已落地不可见 DOM 语义层
-   (`semantic-dom.ts`,经画廊页 `semantic-*` 用例验收)与画布内方向键空间导航;
-   #199b 已落地原生输入叠层(`native-input.ts`,经 `native-*` 用例验收,默认关闭);
-   产品页面接入仍不在这些卡。
+6. **「限宽」无独立控件**:issue 基线清单里的「限宽」在当前 GPU 设置没有对应设置项
+   (settings.ts 无 max-width/限宽字段,版心宽度由视口与页边距派生);
+   `reader-settings-page-gpu` 用「左距/右距/亮度」滑块与边界禁用(左距 48 禁增、
+   右距 8 禁减、亮度 20 禁减/100 禁增)覆盖最接近的现有控制,不虚构不存在的限宽断言。
+7. **控件库已接入文字阅读壳,其余页面仍 DOM**:#198 控件库(`src/web/render/ui-*.ts`)、
+   #199a 语义 DOM 层、#199b 原生输入叠层已用于阅读壳 `ReaderShell`(文字阅读);
+   验收经独立场景页(controls-smoke/reader-shell-smoke 等)。书库/详情/发现/书源/订阅/我的
+   与漫画/PDF/音视频界面的接入仍属第二、三期。
 
 ## 新增用例约定
 
 新用例追加到 `run.mjs` 的 `CASES`,默认 normal(必须通过);当前能力缺口用
 `kind: 'known-fail'` + `reason` 写清缺口是什么,让运行如实暴露而不是跳过。
 改动 UI 语义后跑 `--update` 重录基线,并在 diff 里说明漂移原因。
+
 ## 依赖记录(体积 / 许可证 / 必要性)
 
 e2e 只新增 **devDependencies**,产品运行时依赖零新增;`package.json` 的 `files`
@@ -314,6 +448,9 @@ e2e 只新增 **devDependencies**,产品运行时依赖零新增;`package.json` 
 #199b 无新增依赖:原生输入叠层零第三方(真实 input/textarea/select + 平台 CompositionEvent/
 ClipboardEvent/Selection API),复用既有 esbuild(controls-smoke 入口)、Playwright
 (CDP IME/剪贴板权限)与 UiTokens 令牌。
+#200–#204 无新增依赖:阅读主场景/壳/设置/桥/生产挂载全部为纯 WebGL2 渲染层 + 平台 API,
+复用既有 esbuild(`build:reader`/`build:shell`/`build:gpu-reader` 独立入口,不进产品包)
+与 Playwright。
 
 浏览器二进制(不入库、不随 npm 分发):`/root/.cache/ms-playwright` 共 1.3G
 (chromium-1259、chromium_headless_shell-1259、webkit-2405、firefox-1586、

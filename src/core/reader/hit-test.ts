@@ -2,7 +2,7 @@
  * 正文命中测试：把画布上的指针位置换算成行、字符，再扩展成词。
  *
  * 纯函数，测量函数由调用方注入（阅读器传 canvas.measureText，测试传固定字宽）。
- * 坐标口径与 CanvasReader 的绘制一致：
+ * 坐标口径与文字排版（text-layout.ts）的行约定一致：
  * - 第 index 行的行顶 = top + index * lineHeight；
  * - 行内文字从 left 开始绘制，缩进已经算在行文本里，按实际测量宽度定位。
  *
