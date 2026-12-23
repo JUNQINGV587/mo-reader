@@ -1180,27 +1180,6 @@ await openBookFromShelf(t.page, '三体');
       assert(darkB2 >= 80, `toc-count 区域暗像素应≥80(计数完整可读;修复前 12px ink3 实测 45/42)实际 ${darkB2}`);
       t.log(`#t204c1-b2b toc-count 区域暗像素 ${darkB2}(区域 x${cx0}-${cx1} y${cy0}-${cy1},阈值 80)`);
       await t.shot('gpu-reader-toc-production-gpu');
-      // #t204c1-b2b 320×640:计数/关闭不重叠、不溢出(布局常量通用保证;防回归)。
-      await t.page.setViewportSize({ width: 320, height: 640 });
-      await t.page.waitForFunction(() => {
-        const n = document.querySelector('[data-semantic-id="toc-count"]');
-        return !!n && n.getBoundingClientRect().width <= 200;
-      }, null, { timeout: 5000 }).catch(() => {});
-      await t.page.waitForTimeout(250);
-      const rect320 = await t.page.evaluate(() => {
-        const g = (id) => {
-          const n = document.querySelector(`[data-semantic-id="${id}"]`);
-          const r = n && n.getBoundingClientRect();
-          return r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom } : null;
-        };
-        return { count: g('toc-count'), close: g('toc-close') };
-      });
-      assert(rect320.count && rect320.close, '320 布局应仍有 toc-count/toc-close');
-      assert(rect320.count.left >= 0 && rect320.count.top >= 0 && rect320.count.right <= 320 && rect320.count.bottom <= 640,
-        `320 计数区不应溢出(实际 ${JSON.stringify(rect320.count)})`);
-      assert(rect320.close.left >= rect320.count.right, '320 计数与关闭按钮不应重叠');
-      await t.page.setViewportSize({ width: 1280, height: 800 });
-      await t.page.waitForTimeout(250);
       await t.page.keyboard.press('Escape');
       await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="toc-dialog"]'), null, { timeout: 5000 });
 
@@ -1225,6 +1204,12 @@ await openBookFromShelf(t.page, '三体');
       await clickNode('shell-back');
       await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 5000 });
       await t.page.waitForTimeout(800); // 覆盖 view watcher(pre/post)与 destroy 落盘窗口
+      // #t204c1-b2b-fix:顶栏 status(openBook 写入「三体 · 3 章」)由 App.vue watch 在 6s 后自动清空;
+      // 快照必须与这个瞬时状态条脱钩:等 .mo-status 文本清空(节点不存在也算清)再收快照,任何负载下都稳定。
+      await t.page.waitForFunction(() => {
+        const n = document.querySelector('.mo-status');
+        return !n || (n.textContent || '').trim() === '';
+      }, null, { timeout: 9000 });
 
       assert(pageErrors.length === 0, `用例全程应无 pageerror(实际 ${JSON.stringify(pageErrors)})`);
       assert(caseConsoleErrors.length === 0, `用例全程应无 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
@@ -12797,6 +12782,13 @@ await openBookFromShelf(t.page, '三体');
         );
         assert(h >= 44, `窄视口原生字段 ${fid} 高度应 ≥44(实际 ${h})`);
       }
+      // #t204c1-b2b-fix:320 计数/关闭防回归(自生产用例迁入;生产 page 不再做 320 视口改动,320 布局由此处独立覆盖)。
+      const count320 = await nodeById('toc-count');
+      const close320 = await nodeById('toc-close');
+      assert(count320 && close320, '320 布局应仍有 toc-count/toc-close');
+      assert(count320.left >= 0 && count320.top >= 0 && count320.left + count320.width <= 320 && count320.top + count320.height <= 640,
+        `320 计数区不应溢出(实际 ${JSON.stringify(count320 && { l: count320.left, t: count320.top, w: count320.width, h: count320.height })})`);
+      assert(close320.left >= count320.left + count320.width, '320 计数与关闭按钮不应重叠');
       await shellClickNode(t, 'toc-reverse');
       await waitS(() => window.__SHELL__.state().toc.reversed === true, 3000);
       await t.page.keyboard.press('Escape');
