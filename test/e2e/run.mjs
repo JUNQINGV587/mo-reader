@@ -182,19 +182,31 @@ async function gotoShelf(page) {
   if (await railBack.count()) { await railBack.first().click({ timeout: 5000 }); await page.waitForTimeout(300); }
   const back = page.locator('[data-testid="reader-back"]');
   if (await back.count()) { await back.first().click({ timeout: 5000 }); await page.waitForTimeout(300); }
-  // 漫画/音视频阅读器的返回按钮可能没有 testid:仍停在阅读页就整页重载兜底(宿主重载后必回书架)
+  // 漫画/音视频阅读器的返回按钮可能没有 testid:仍停在阅读页就整页重载兜底(宿主重载后默认回 GPU 首页,再走下面的首页→书库导航)
   const stillReader = await page.locator('[data-testid="reader-content"]').count();
   if (stillReader) {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
     await page.waitForTimeout(400);
   }
-  const brand = page.locator('[aria-label="回到书库"]');
-  if (await brand.count()) { await brand.first().click({ timeout: 5000 }); }
-  else {
-    const nav = page.locator('[data-testid="nav-shelf"]');
-    if (await nav.count()) await nav.first().click({ timeout: 5000 });
+  // #t205b:默认落地 GPU 首页。在旧壳页面直接点旧 nav 的书库按钮(brand 已改为回首页,不能再当回书库用)。
+  const nav = page.locator('[data-testid="nav-shelf"]');
+  if (await nav.count()) { await nav.first().click({ timeout: 5000 }); await page.waitForTimeout(300); return; }
+  // 在 GPU 首页(无旧 nav):等语义节点或无 WebGL2 错误页入口挂载;错误页环境先点「进入书库」,否则点语义 nav-shelf 中心。
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="home-error-shelf"]') || document.querySelector('[data-semantic-id="nav-shelf"]'),
+    null, { timeout: 15000 },
+  );
+  const errShelf = page.locator('[data-testid="home-error-shelf"]');
+  if (await errShelf.count()) {
+    await errShelf.first().click({ timeout: 5000 });
+  } else {
+    const box = await page.locator('[data-semantic-id="nav-shelf"]').boundingBox();
+    assert(box, 'GPU 首页语义节点 nav-shelf 应有矩形');
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   }
+  // 替换旧 300ms 硬等:等旧书库 nav 出现。
+  await page.waitForSelector('[data-testid="nav-shelf"]', { timeout: 5000 });
   await page.waitForTimeout(300);
 }
 async function openBookFromShelf(page, bookName) {
@@ -553,6 +565,8 @@ const CASES = [
   {
     name: 'boot-shelf',
     async run(t) {
+      // #t205b:默认落地 GPU 首页——先经首页进入旧书库,再做原有旧书库断言与快照(断言/快照口径不变)。
+      await gotoShelf(t.page);
       // 快照前等书架内容就绪:__E2E__.ready 先于列表 DOM 渲染,高负载下 webkit 会偶发快照早于种子书标题(flaky 源,2026-12-15 修)。断言不变,只加等待。
       await t.page.waitForFunction(
         () => {
@@ -575,6 +589,8 @@ const CASES = [
   {
     name: 'nav-pages',
     async run(t) {
+      // #t205b:默认落地 GPU 首页——首步先回旧书库,再点旧 nav(其余断言/截图不变)。
+      await gotoShelf(t.page);
       // 发现
       await t.page.locator('[data-testid="nav-explore"]').click();
       await t.page.waitForTimeout(700);
@@ -18178,6 +18194,235 @@ await openBookFromShelf(t.page, '三体');
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);
         await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
+  {
+    name: 'gpu-home-production-gpu',
+    async run(t) {
+      // #194 t205b:生产 GPU 首页集成用例(真实 App.vue + mountGpuAppShell,非冒烟页)。
+      // 用例级收集 pageerror/console error:挂载/交互/路由往返/继续阅读/滚动保持/收尾全程不得产生任何错误。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper:语义节点视口中心点击(生产无 __SHELL__,走 DOM 查询 + boundingBox,与 gpu-reader-production-gpu 同口径)。
+        const clickNode = async (id) => {
+          const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        // 本地 helper:canvas 计数 + 逐 canvas WebGL2 探测(与 gpu-reader-production-gpu 同口径)。
+        const canvasGl = () => t.page.evaluate(() => {
+          const all = [...document.querySelectorAll('canvas')];
+          let webgl2 = 0;
+          for (const c of all) { try { if (c.getContext('webgl2')) webgl2++; } catch {} }
+          return { total: all.length, webgl2 };
+        });
+        // 回 home 断言:GPU 语义节点重新出现、旧壳/旧首页 DOM 全零、恰 1 张 WebGL2 canvas。
+        const assertHomeAgain = async (what) => {
+          await t.page.waitForSelector('[data-semantic-id="nav-shelf"]', { timeout: 10000 });
+          const old = await t.page.evaluate(() => ({
+            head: document.querySelectorAll('.mo-head').length,
+            shell: document.querySelectorAll('.mo-shell').length,
+            navShelf: document.querySelectorAll('[data-testid="nav-shelf"]').length,
+            homePane: document.querySelectorAll('[data-testid="home-pane"]').length,
+          }));
+          assert(old.head === 0 && old.shell === 0 && old.navShelf === 0 && old.homePane === 0,
+            `${what}:回 home 后不得残留旧壳 DOM(${JSON.stringify(old)})`);
+          const gl = await canvasGl();
+          assert(gl.total === 1, `${what}:回 home 后应恰好 1 张 canvas(实际 ${gl.total})`);
+          assert(gl.webgl2 === 1, `${what}:canvas 应为 WebGL2(实际 webgl2=${gl.webgl2})`);
+        };
+        // 从默认落地点开始:重载保证干净的 home 起点。
+        await t.page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+        // 等 GPU 首页挂载:语义节点(WebGL2)或无 WebGL2 错误页入口。
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="nav-shelf"]') || document.querySelector('[data-testid="render-error-page"]'),
+          null, { timeout: 20000 },
+        );
+
+        // ---- 无 WebGL2 引擎(headless firefox 等):错误页 + DOM 书库入口,不产截图 ----
+        const errPage = t.page.locator('[data-testid="render-error-page"]');
+        if (await errPage.count()) {
+          assert.strictEqual(await errPage.count(), 1, '错误页应是唯一可见视图');
+          assert.strictEqual(await errPage.getAttribute('data-render-error'), 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
+          assert.strictEqual((await canvasGl()).total, 0, '无 WebGL2 首页应无 canvas');
+          const old = await t.page.evaluate(() => ({
+            head: document.querySelectorAll('.mo-head').length,
+            shell: document.querySelectorAll('.mo-shell').length,
+            homePane: document.querySelectorAll('[data-testid="home-pane"]').length,
+          }));
+          assert(old.head === 0 && old.shell === 0 && old.homePane === 0, `无 WebGL2 首页不得回落旧首页(${JSON.stringify(old)})`);
+          const btn = t.page.locator('[data-testid="home-error-shelf"]');
+          assert(await btn.count(), '无 WebGL2 首页应有「进入书库」入口按钮');
+          await btn.click();
+          await t.page.waitForSelector('[data-testid="nav-shelf"]', { timeout: 5000 });
+          assert.strictEqual(await t.page.locator('[data-testid="home-error-shelf"]').count(), 0, '进入书库后首页入口按钮应移除');
+          assert.deepStrictEqual(pageErrors, [], '全用例不应产生 pageerror');
+          assert.deepStrictEqual(caseConsoleErrors, [], '全用例不应产生 console error');
+          t.log('无 WebGL2 引擎(环境事实):GPU 首页错误页 + DOM 书库入口断言 OK,不回落旧首页,不产截图');
+          return;
+        }
+
+        // ---- chromium/webkit:真实 GPU 首页 ----
+        // 1) 默认落地 + 无 DOM 排版:语义节点存在、旧首页 DOM 全零、恰 1 张 WebGL2 canvas、body 无旧首页文字。
+        for (const id of ['nav-home', 'nav-shelf', 'nav-explore', 'nav-rss', 'nav-profile', 'shell-brand', 'shell-search', 'shell-refresh', 'home-search']) {
+          assert(await t.page.locator(`[data-semantic-id="${id}"]`).count(), `GPU 首页语义节点 ${id} 应存在`);
+        }
+        const oldHome = await t.page.evaluate(() => ({
+          head: document.querySelectorAll('.mo-head').length,
+          shell: document.querySelectorAll('.mo-shell').length,
+          pane: document.querySelectorAll('.mo-home, .mo-pane').length,
+          homePane: document.querySelectorAll('[data-testid="home-pane"]').length,
+        }));
+        assert(oldHome.head === 0 && oldHome.shell === 0 && oldHome.pane === 0 && oldHome.homePane === 0,
+          `首页不得渲染旧壳/旧首页(.mo-head/.mo-shell/.mo-home/.mo-pane/home-pane 应全 0,实际 ${JSON.stringify(oldHome)})`);
+        const bodyText = await t.page.evaluate(() => document.body.innerText);
+        assert(!bodyText.includes('书架有更新') && !bodyText.includes('接着读'),
+          `首页 body 不应含旧首页布局文字(实际 ${JSON.stringify(bodyText.slice(0, 120))})`);
+        const gl0 = await canvasGl();
+        assert(gl0.total === 1, `GPU 首页应恰好 1 张 canvas(实际 ${gl0.total})`);
+        assert(gl0.webgl2 === 1, `首页 canvas 应为 WebGL2(实际 webgl2=${gl0.webgl2})`);
+
+        // 2) 等数据就绪(快照先行、真实数据随后覆盖):接着读卡/更新书/链接/统计全部就绪。
+        await t.page.waitForSelector('[data-semantic-id="home-continue"]', { timeout: 20000 });
+        await t.page.waitForSelector('[data-semantic-id="home-book-0"]', { timeout: 10000 });
+        await t.page.waitForSelector('[data-semantic-id="home-link-sources"]', { timeout: 10000 });
+        await t.page.waitForFunction(
+          () => {
+            const n = document.querySelector('[data-semantic-id="home-today"]');
+            return !!n && (n.getAttribute('aria-label') || '').includes('0 分');
+          }, null, { timeout: 20000 },
+        );
+        // 映射口径断言(与旧首页一致):接着读=三体第 1 章、更新书⊆种子书、链接=旧计数、stats 六字段。
+        const contLabel = await t.page.getAttribute('[data-semantic-id="home-continue"]', 'aria-label');
+        assert(contLabel.includes('三体') && contLabel.includes('第 1 章'), `接着读卡应映射三体/第 1 章(实际 ${contLabel})`);
+        const updates = [];
+        for (let i = 0; i < 3; i++) {
+          const n = t.page.locator(`[data-semantic-id="home-book-${i}"]`);
+          if (await n.count()) updates.push(await n.getAttribute('aria-label'));
+        }
+        const seedNames = ['三体', '漫画·测试', '有声·测试', '视频·测试', 'PDF·本地'];
+        assert(updates.length > 0 && updates.every((u) => seedNames.some((name) => (u || '').startsWith(name + '，'))),
+          `更新书应为种子书(实际 ${JSON.stringify(updates)})`);
+        for (const [id, re] of [
+          ['home-link-rss', /^订阅 \d+ 篇未读$/],
+          ['home-link-notes', /^笔记 \d+ 条$/],
+          ['home-link-sources', /^书源 \d+ 个$/],
+        ]) {
+          const label = await t.page.getAttribute(`[data-semantic-id="${id}"]`, 'aria-label');
+          assert(re.test(label || ''), `${id} aria-label 应为旧计数口径(实际 ${label})`);
+        }
+        for (const [id, re] of [
+          ['home-today', /^今天 0 分$/],
+          ['home-streak', /^连续 0 天$/],
+          ['home-total', /^累计 0 分$/],
+        ]) {
+          const label = await t.page.getAttribute(`[data-semantic-id="${id}"]`, 'aria-label');
+          assert(re.test(label || ''), `${id} 统计应为旧口径(实际 ${label})`);
+        }
+        const allLabel = await t.page.getAttribute('[data-semantic-id="home-all-books"]', 'aria-label');
+        assert(/^全部 \d+ 本$/.test(allLabel || ''), `全部书应为旧计数口径(实际 ${allLabel})`);
+        await t.shot('gpu-home-production-gpu');
+
+        // 3) 路由/动作映射:各语义入口 → 旧视图 DOM 存在 → 旧壳 brand 回 home → GPU 语义节点重现、无旧壳残留。
+        const brandHome = async (what) => {
+          await t.page.locator('[aria-label="回到首页"]').first().click({ timeout: 5000 });
+          await assertHomeAgain(what);
+        };
+        await clickNode('home-search');
+        await t.page.waitForSelector('[data-testid="search-key"]', { timeout: 5000 });
+        await brandHome('home-search→search');
+        await clickNode('nav-explore');
+        await t.page.waitForFunction(() => document.body.innerText.includes('E2E 测试书源'), null, { timeout: 8000 });
+        await brandHome('nav-explore→explore');
+        await clickNode('nav-rss');
+        await t.page.waitForFunction(() => document.body.innerText.includes('E2E 测试订阅'), null, { timeout: 8000 });
+        await brandHome('nav-rss→rss');
+        await clickNode('nav-profile');
+        await t.page.waitForSelector('[data-testid="profile-pane"]', { timeout: 5000 });
+        await brandHome('nav-profile→profile');
+        await clickNode('nav-shelf');
+        await t.page.waitForSelector('[data-testid="shelf-book"]', { timeout: 5000 });
+        await brandHome('nav-shelf→shelf');
+        await clickNode('home-today');
+        await t.page.waitForSelector('[data-testid="profile-pane"]', { timeout: 5000 });
+        await brandHome('home-today→profile');
+        await clickNode('home-book-0');
+        await t.page.waitForSelector('.mo-detail-pane', { timeout: 10000 });
+        await brandHome('home-book-0→detail');
+        await clickNode('home-link-sources');
+        await t.page.waitForSelector('.mo-sources-pane', { timeout: 5000 });
+        await brandHome('home-link-sources→sources');
+
+        // 4) 继续阅读动作:home-continue → GPU 文字阅读宿主 → shell-back 回详情 → brand 回 home。
+        await clickNode('home-continue');
+        await t.page.waitForSelector('[data-testid="gpu-reader-host"]', { timeout: 20000 });
+        await t.page.waitForSelector('[data-semantic-id="shell-back"]', { timeout: 20000 });
+        await clickNode('shell-back');
+        await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 5000 });
+        await t.page.waitForSelector('.mo-detail-pane', { timeout: 10000 });
+        await t.page.locator('[aria-label="回到首页"]').first().click({ timeout: 5000 });
+        await assertHomeAgain('继续阅读往返');
+
+        // 5) 返回位置保持:缩视口保证可滚 → 滚轮滚动 → 语义节点 y 变化 → 去书库 → 回 home → 同一节点 y 一致、数据仍就绪。
+        await t.page.setViewportSize({ width: 1280, height: 600 });
+        await t.page.waitForTimeout(300); // resize 后壳层重排
+        const nodeY = async (id) => {
+          const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `语义节点 ${id} 应有矩形`);
+          return box.y;
+        };
+        const waitStableY = async (id) => {
+          let last = await nodeY(id);
+          for (let i = 0; i < 30; i++) {
+            await t.page.waitForTimeout(100);
+            const y = await nodeY(id);
+            if (Math.abs(y - last) < 0.5) return y;
+            last = y;
+          }
+          return last;
+        };
+        const y0 = await waitStableY('home-link-sources');
+        await t.page.mouse.move(700, 300);
+        await t.page.mouse.wheel(0, 200);
+        await t.page.waitForTimeout(150);
+        await t.page.mouse.wheel(0, 200);
+        const y1 = await waitStableY('home-link-sources');
+        assert(y1 < y0 - 20, `首页应可滚动(节点 y ${y0} → ${y1})`);
+        await clickNode('nav-shelf');
+        await t.page.waitForSelector('[data-testid="shelf-book"]', { timeout: 5000 });
+        await t.page.locator('[aria-label="回到首页"]').first().click({ timeout: 5000 });
+        await t.page.waitForSelector('[data-semantic-id="home-link-sources"]', { timeout: 10000 });
+        const y2 = await waitStableY('home-link-sources');
+        assert(Math.abs(y2 - y1) <= 2, `回 home 后滚动位置应保持(离开 ${y1},现在 ${y2})`);
+        // 数据仍就绪(不闪 loading/空):接着读卡立即存在;旧壳无残留。
+        assert(await t.page.locator('[data-semantic-id="home-continue"]').count(), '回 home 后接着读卡应仍就绪');
+        const oldAfter = await t.page.evaluate(() => ({
+          head: document.querySelectorAll('.mo-head').length,
+          shell: document.querySelectorAll('.mo-shell').length,
+        }));
+        assert(oldAfter.head === 0 && oldAfter.shell === 0, '回 home 后不得残留旧壳');
+        // 滚回顶部、恢复视口,供后续用例干净状态。
+        await t.page.mouse.wheel(0, -400);
+        await t.page.waitForTimeout(150);
+        await t.page.mouse.wheel(0, -400);
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(300);
+
+        // ---- 收尾:干净 home 状态,零错误 ----
+        assert.deepStrictEqual(pageErrors, [], '全用例不应产生 pageerror');
+        assert.deepStrictEqual(caseConsoleErrors, [], '全用例不应产生 console error');
+        t.log('#t205b gpu-home-production-gpu 全步骤通过(默认落地/无 DOM 排版/语义节点/映射口径/8 路由往返/继续阅读往返/滚动保持/收尾干净)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
       }
     },
   },

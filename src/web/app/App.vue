@@ -6,6 +6,10 @@ import AudioReader from '../reader/AudioReader.vue'
 import VideoReader from '../reader/VideoReader.vue'
 import { mountGpuTextReader } from '../reader/gpu-text-reader'
 import type { GpuTextReaderHandle } from '../reader/gpu-text-reader'
+import { mountGpuAppShell } from './gpu-app-shell'
+import type { GpuAppShellHandle, GpuHomeAction } from './gpu-app-shell'
+import { buildHomeView, homeShellStatus, mapHomeAction } from './gpu-home-bindings'
+import type { HomeBindingsBook, HomeBindingsInput } from './gpu-home-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
@@ -259,9 +263,9 @@ function plainText(input?: string | null): string {
     .trim()
 }
 
-const view = ref<View>('shelf')
+const view = ref<View>('home') // #t205b: 默认落地 GPU 首页
 // 详情页沿用进入前的导航高亮（从书架进就亮书架，从搜索进就亮搜索）
-const navHome = ref<View>('shelf')
+const navHome = ref<View>('home') // #t205b: 与默认 view 同步
 watch(view, (next) => {
   if (next !== 'detail' && next !== 'reader') navHome.value = next
 })
@@ -9166,7 +9170,140 @@ function onBundleVisibility(): void {
   if (document.visibilityState === 'visible') void checkBundleFreshness()
 }
 
+// ---- #t205b 生产应用壳：GPU 首页挂载、数据/动作映射与滚动保持 ----
+const homeHost = ref<HTMLElement | null>(null)
+const homeNoWebgl2 = ref(false)
+let homeShellHandle: GpuAppShellHandle | null = null
+let homeMountToken = 0
+let savedHomeScroll = 0
+
+function homeBookSource(book: any): HomeBindingsBook {
+  const progress = book?.progress ?? null
+  return {
+    id: String(book?.id ?? ''),
+    name: String(book?.name ?? ''),
+    chapterIndex: progress ? Number(progress.chapterIndex ?? 0) : undefined,
+    chapterLabel: String(book?.latestChapterTitle ?? '').trim(),
+    totalChapterNum: Number(book?.totalChapterNum ?? 0),
+    timeLabel: bookTimeShort(book),
+    percent: shelfProgress(book)?.percent ?? null,
+    updateLabel: shelfUpdateLabel(book),
+  }
+}
+
+function homeBindingsInput(): HomeBindingsInput {
+  return {
+    hasSnapshot: initialHomeSnapshot !== null,
+    homeReady: homeReady.value,
+    notesReady: notesReady.value,
+    rssReady: rssReady.value,
+    shelfError: shelfError.value,
+    shelfBookCount: shelfBooks.value.length,
+    snapshotBookCount: initialHomeSnapshot?.count ?? 0,
+    snapshotRss: initialHomeSnapshot?.rss ?? 0,
+    snapshotNotes: initialHomeSnapshot?.notes ?? 0,
+    snapshotSources: initialHomeSnapshot?.sources ?? 0,
+    rssUnread: rssUnreadCount.value,
+    notesCount: allNotes.value.length,
+    sourcesCount: sources.value.length,
+    continueBook: continueBook.value ? homeBookSource(continueBook.value) : null,
+    updatesBooks: shelfSortedBooks.value.slice(0, 3).map(homeBookSource),
+    stats: stats.value,
+  }
+}
+
+async function mountHomeShell(): Promise<void> {
+  const token = ++homeMountToken
+  await nextTick()
+  if (token !== homeMountToken || view.value !== 'home') return
+  const host = homeHost.value
+  if (!host) return
+  homeNoWebgl2.value = false
+  let handle: GpuAppShellHandle
+  try {
+    handle = await mountGpuAppShell(host, {
+      home: buildHomeView(homeBindingsInput()),
+      initialScrollOffset: savedHomeScroll,
+      version: version.value,
+      onNavigate: (next) => {
+        // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
+        if (next === 'explore') openExplore()
+        else navTo(next)
+      },
+      onHomeAction: (action: GpuHomeAction, bookId?: string) => runHomeAction(action, bookId),
+      onRefresh: () => { void refresh() },
+    })
+  } catch {
+    return
+  }
+  if (token !== homeMountToken || view.value !== 'home') {
+    try { handle.destroy() } catch { /* 幂等 */ }
+    return
+  }
+  homeShellHandle = handle
+  const state = handle.statePublic()
+  homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
+  handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
+}
+
+function destroyHomeShell(): void {
+  homeMountToken++
+  const handle = homeShellHandle
+  homeShellHandle = null
+  if (!handle) return
+  try { handle.destroy() } catch { /* 幂等 */ }
+}
+
+function runHomeAction(action: GpuHomeAction, bookId?: string): void {
+  const target = mapHomeAction(action, bookId)
+  if (target.kind === 'continue') {
+    const book = shelfBooks.value.find((item: any) => item.id === target.bookId) ?? continueBook.value
+    if (book) void continueShelfBook(book)
+    return
+  }
+  if (target.kind === 'open-book') {
+    const book = shelfBooks.value.find((item: any) => item.id === target.bookId)
+    if (book) void openShelfBook(book)
+    return
+  }
+  if (target.kind === 'navigate') {
+    navTo(target.view)
+    return
+  }
+  void refresh()
+}
+
+const homeShellView = computed(() => buildHomeView(homeBindingsInput()))
+watch(homeShellView, (nextView) => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateHome(nextView)
+})
+watch([status, statusAlert, busy], () => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
+})
+watch(view, (next, prev) => {
+  if (prev === 'home' && next !== 'home') {
+    if (homeShellHandle) savedHomeScroll = homeShellHandle.scrollOffset()
+    destroyHomeShell()
+  } else if (next === 'home' && prev !== 'home') {
+    void mountHomeShell()
+  }
+})
+watch(version, () => {
+  // #t205b: 版本随 home 重挂载传入（顶栏版本号在壳层 options.version，无增量 API）；保持滚动位置。
+  if (view.value !== 'home' || !homeShellHandle) return
+  savedHomeScroll = homeShellHandle.scrollOffset()
+  destroyHomeShell()
+  void mountHomeShell()
+})
+onUnmounted(() => { destroyHomeShell() })
+
 onMounted(async () => {
+  // #t205b: 默认落地 GPU 首页——立即挂应用壳（快照先行，真实数据随后覆盖）。
+  void mountHomeShell()
   if (typeof window.matchMedia === 'function') {
     systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)')
     systemPrefersDark.value = systemDarkQuery.matches
@@ -9254,9 +9391,22 @@ onMounted(async () => {
       <symbol id="mo-i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" /><path d="M14.6 9.4l-1.5 3.5-3.7 1.5 1.5-3.6z" /></symbol>
       <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
     </svg>
-    <template v-if="view !== 'reader'">
+    <div
+      v-if="view === 'home'"
+      ref="homeHost"
+      class="mo-gpu-home-host"
+      data-testid="gpu-home-host"
+    ></div>
+    <button
+      v-if="view === 'home' && homeNoWebgl2"
+      class="mo-home-error-shelf"
+      type="button"
+      data-testid="home-error-shelf"
+      @click="navTo('shelf')"
+    >进入书库</button>
+    <template v-if="view !== 'reader' && view !== 'home'">
       <header class="mo-head" :class="{ 'mo-head-shelf': view === 'shelf', 'mo-head-detail': view === 'detail' }">
-        <button class="mo-brand" type="button" aria-label="回到书库" @click="navTo('shelf')">
+        <button class="mo-brand" type="button" aria-label="回到首页" @click="navTo('home')">
           <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
           <svg v-if="compactChrome" class="mo-i mo-brand-icon" aria-hidden="true"><use href="#mo-i-book" /></svg>
           <span class="mo-brand-text">
@@ -9315,7 +9465,7 @@ onMounted(async () => {
       </header>
     </template>
 
-    <div class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
+    <div v-if="view !== 'home'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
       <nav v-if="view !== 'reader'" class="mo-nav" aria-label="主要页面">
         <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="navTo('shelf')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书库</span></button>
         <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-compass" /></svg><span class="mo-nav-label">发现</span></button>
@@ -9323,89 +9473,6 @@ onMounted(async () => {
         <button :class="{ on: navOn('profile') }" data-testid="nav-profile" @click="navTo('profile')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-person" /></svg><span class="mo-nav-label">我的</span></button>
       </nav>
     <main class="mo-body" tabindex="-1" :class="{ 'mo-body-reader': view === 'reader' }">
-      <section v-if="view === 'home'" class="mo-pane mo-home" data-testid="home-pane">
-        <div class="mo-home-hero">
-          <p class="mo-home-kicker">{{ todayLabel }}</p>
-          <h2 class="mo-home-title">{{ greeting }}，<br />{{ readPrompt }}</h2>
-          <button class="mo-home-search" type="button" data-testid="home-search" @click="view = 'search'">
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
-            <span>搜书名、作者，或一句话找书</span>
-          </button>
-        </div>
-
-        <button
-          v-if="continueBook"
-          class="mo-home-continue"
-          type="button"
-          data-testid="home-continue"
-          @click="continueShelfBook(continueBook)"
-        >
-          <span class="mo-home-cover" :style="coverStyle(continueBook)">
-            <img v-if="continueBook.coverUrl" :src="continueBook.coverUrl" alt="" loading="lazy" />
-            <span v-else class="mo-cover-glyph">{{ String(continueBook.name || '书').slice(0, 1) }}</span>
-          </span>
-          <span class="mo-home-body">
-            <small>接着读 · 第 {{ Number(continueBook.progress?.chapterIndex ?? 0) + 1 }} 章</small>
-            <b>{{ continueBook.name }}</b>
-            <span class="mo-home-meta">{{ bookTimeShort(continueBook) || '刚开始读' }} · 已读 {{ shelfProgress(continueBook)?.percent ?? 0 }}%</span>
-            <span class="mo-home-bar"><i :style="{ width: `${shelfProgress(continueBook)?.percent ?? 0}%` }" /></span>
-          </span>
-          <span class="mo-home-go">继续</span>
-        </button>
-
-        <div class="mo-home-grid">
-          <div class="mo-home-main">
-        <div class="mo-home-sec">
-          <div class="mo-home-sec-head">
-            <h3>书架有更新</h3>
-            <button type="button" class="mo-link-btn" @click="view = 'shelf'">全部 {{ homeShelfCount }} 本</button>
-          </div>
-          <div class="mo-home-updates">
-            <button
-              v-for="book in shelfSortedBooks.slice(0, 3)"
-              :key="book.id"
-              type="button"
-              class="mo-home-update"
-              :data-testid="`home-book-${book.id}`"
-              @click="openShelfBook(book)"
-            >
-              <span class="mo-home-upcover" :style="coverStyle(book)">
-                <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
-                <span v-else class="mo-cover-glyph">{{ String(book.name || '书').slice(0, 1) }}</span>
-              </span>
-              <b>{{ book.name }}</b>
-              <small>{{ shelfUpdateLabel(book) || '本地书' }}</small>
-            </button>
-          </div>
-        </div>
-
-          </div>
-
-          <aside class="mo-home-side">
-            <div class="mo-home-stats">
-              <button type="button" class="mo-home-stat" data-testid="home-today" @click="view = 'profile'">
-                <span>今天</span><b>{{ stats ? shortDuration(stats.todayMs) : "…" }}</b>
-                <small>{{ todayDelta }}</small>
-              </button>
-              <button type="button" class="mo-home-stat" data-testid="home-streak" @click="view = 'profile'">
-                <span>连续</span><b>{{ stats ? `${stats.streak} 天` : "…" }}</b>
-                <small>累计 {{ stats?.heat?.filter((d: any) => d.ms > 0).length ?? 0 }} 天有记录</small>
-              </button>
-              <button type="button" class="mo-home-stat" data-testid="home-total" @click="view = 'profile'">
-                <span>累计</span><b>{{ stats ? shortDuration(stats.totalMs) : "…" }}</b>
-                <small>近 30 天 {{ shortDuration(stats?.last30Ms ?? 0) }}</small>
-              </button>
-            </div>
-
-            <div class="mo-home-links">
-              <button type="button" @click="view = 'rss'"><span>订阅</span><b>{{ homeRssUnread }} 篇未读</b></button>
-              <button type="button" @click="view = 'profile'"><span>笔记</span><b>{{ homeNotesCount }} 条</b></button>
-              <button type="button" @click="view = 'sources'"><span>书源</span><b>{{ homeSourcesCount }} 个</b></button>
-            </div>
-          </aside>
-        </div>
-      </section>
-
       <section v-if="view === 'shelf'" class="mo-pane mo-shelf-pane">
         <input
           ref="localInput"
@@ -20918,5 +20985,28 @@ html.mo-reading button[aria-label="Open sidebar"] {
   .mo .mo-shelf {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+}
+
+/* #t205b 生产应用壳：GPU 首页宿主与无 WebGL2 兜底入口 */
+.mo .mo-gpu-home-host {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  background: var(--mo-paper, #f8f5ee);
+}
+.mo .mo-home-error-shelf {
+  position: fixed;
+  left: 50%;
+  bottom: 32px;
+  transform: translateX(-50%);
+  z-index: 20;
+  padding: 10px 22px;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  border-radius: 999px;
+  background: #1c2330;
+  color: #f2f4f8;
+  font-size: 14px;
+  cursor: pointer;
 }
 </style>
