@@ -434,6 +434,60 @@ export function fitFontSize(
   return fs
 }
 
+/** 品牌标题布局参数:drawTopbar 的 drawSpaced 与 computeGpuTopbar 的测量共用(视觉/rect 一致,t205a-fix2)。 */
+const BRAND_TITLE_TEXT = '首页'
+const BRAND_TITLE_X = 60
+const BRAND_TITLE_FONT = 20
+const BRAND_TITLE_SPACING = BRAND_TITLE_FONT * 0.16
+
+/** 顶栏控件布局视图(单测 seam):rebuildGeometry 与 drawTopbar 共用同一套 rect(t205a-fix2)。 */
+export interface GpuTopbarLayout {
+  brand: SemanticRect
+  search: SemanticRect
+  status: SemanticRect
+  refresh: SemanticRect
+  /** 版本胶囊;null = 空间不足让位(不绘制)。 */
+  version: SemanticRect | null
+  /** 品牌标题安全区右缘(标题视觉终点 + 12 内边距),drawSpaced 逐字符推进口径。 */
+  brandEnd: number
+}
+
+/**
+ * 顶栏布局纯函数(t205a-fix2 单测 seam):右侧自右向左 刷新 44 → 版本胶囊 → 状态(≤240) → 搜索 44,
+ * 左侧为品牌保留 brandEnd + gap 安全区;标题终点用 measure 结果计算,不硬编码。
+ * t205a-fix2 修复:搜索固定 44×44 在品牌安全区右侧;版本胶囊放不下即让位(隐藏),
+ * 状态右对齐、宽 = 剩余空间(≤240)可压到 0 —— 任何宽度下顶栏控件两两不重叠、不出视口。
+ */
+export function computeGpuTopbar(opts: {
+  width: number
+  version: string | null
+  measure: (t: string, s: number) => number
+}): GpuTopbarLayout {
+  const refresh: SemanticRect = { x: opts.width - 16 - 44, y: (TOPBAR_HEIGHT - 44) / 2, width: 44, height: 44 }
+  // 品牌标题终点按 drawSpaced 逐字符推进口径算(与绘制一致),+12 内边距 = 安全区右缘。
+  let brandEndX = BRAND_TITLE_X
+  for (const ch of Array.from(BRAND_TITLE_TEXT)) {
+    brandEndX += opts.measure(ch, BRAND_TITLE_FONT) + BRAND_TITLE_SPACING
+  }
+  const brandEnd = brandEndX + 12
+  // 品牌命中区:不缩小旧 130 宽(命中余量),标题实测更宽时随宽。
+  const brand: SemanticRect = { x: 12, y: 6, width: Math.max(130, Math.ceil(brandEnd) + 8 - 12), height: 44 }
+  const searchMinX = brand.x + brand.width + 8
+  const versionW = opts.version ? Math.ceil(opts.measure(opts.version, 10)) + 14 : 0
+  // 版本胶囊:放得下(不挤掉搜索 44+gap)才显示,否则让位(隐藏)。
+  let version: SemanticRect | null = null
+  if (opts.version && refresh.x - 10 - 10 - versionW >= searchMinX + 44 + 10) {
+    version = { x: refresh.x - 10 - versionW, y: (TOPBAR_HEIGHT - 18) / 2, width: versionW, height: 18 }
+  }
+  const statusRight = version ? version.x - 10 : refresh.x - 10
+  // 状态:右对齐,宽 = 可用空间(≤240),可压到 0 让位;搜索固定 44×44 在状态左侧、品牌右侧。
+  const statusAvail = statusRight - 10 - (searchMinX + 44 + 10)
+  const statusW = statusAvail > 0 ? clamp(statusAvail, 0, 240) : 0
+  const status: SemanticRect = { x: statusRight - statusW, y: (TOPBAR_HEIGHT - 16) / 2, width: statusW, height: 16 }
+  const search: SemanticRect = { x: Math.max(searchMinX, statusRight - statusW - 10 - 44), y: (TOPBAR_HEIGHT - 44) / 2, width: 44, height: 44 }
+  return { brand, search, status, refresh, version, brandEnd }
+}
+
 /** 命中测试单控件结构约束(GpuAppShell.Control 结构满足)。 */
 export interface HitControl {
   id: string
@@ -583,6 +637,7 @@ class GpuAppShellScene implements RenderScene {
   private version: string
   private layout: GpuAppShellLayout | null = null
   private geom: HomeGeom | null = null
+  private topbarGeom: GpuTopbarLayout | null = null
   private geomDirty = true
   private env: SceneEnv | null = null
   private fonts: FontManager | null = null
@@ -977,17 +1032,18 @@ class GpuAppShellScene implements RenderScene {
     const g: HomeGeom = { contentHeight: 0, updateCards: [], stats: [], links: [] }
     const measure = text ? (t: string, s: number) => text.measure(t, s) : (_t: string, s: number) => s
 
-    // -- 顶栏控件 ------------------------------------------------------------
+    // -- 顶栏控件(t205a-fix2:computeGpuTopbar 纯函数 seam,drawTopbar 共用同一套 rect)----
+    const topbar = computeGpuTopbar({ width: layout.width, version: this.version, measure })
+    this.topbarGeom = topbar
     controls.push({
       id: 'shell-brand', role: 'button', name: '墨读 首页', focusable: true,
-      rect: { x: 12, y: 6, width: 130, height: 44 }, region: 'topbar',
+      rect: topbar.brand, region: 'topbar',
       action: () => this.navigate('home'),
     })
     // 右侧自右向左:刷新 44 → 版本胶囊 → 状态(≤240) → 搜索 44。
-    const refreshRect: SemanticRect = { x: layout.width - 16 - 44, y: (TOPBAR_HEIGHT - 44) / 2, width: 44, height: 44 }
     controls.push({
       id: 'shell-refresh', role: 'button', name: '刷新', focusable: true,
-      rect: refreshRect, region: 'topbar',
+      rect: topbar.refresh, region: 'topbar',
       action: () => {
         try {
           this.options.onRefresh?.()
@@ -996,23 +1052,15 @@ class GpuAppShellScene implements RenderScene {
         }
       },
     })
-    const versionW = this.version ? Math.ceil(measure(this.version, 10)) + 14 : 0
-    const versionRect: SemanticRect | null = this.version
-      ? { x: refreshRect.x - 10 - versionW, y: (TOPBAR_HEIGHT - 18) / 2, width: versionW, height: 18 }
-      : null
-    const statusRight = versionRect ? versionRect.x - 10 : refreshRect.x - 10
-    const brandEnd = 60 + measure('首页', 20) + 20 * 0.16 * 2 + 12
-    const statusW = clamp(statusRight - 10 - brandEnd, 0, 240)
     controls.push({
       id: 'shell-status', role: this.status.alert ? 'alert' : 'status',
       name: this.status.text.trim() || '状态', focusable: false,
-      rect: { x: statusRight - statusW, y: (TOPBAR_HEIGHT - 16) / 2, width: statusW, height: 16 },
+      rect: topbar.status,
       region: 'topbar', action: null,
     })
-    const searchRect: SemanticRect = { x: statusRight - statusW - 10 - 44, y: (TOPBAR_HEIGHT - 44) / 2, width: 44, height: 44 }
     controls.push({
       id: 'shell-search', role: 'button', name: '搜索', focusable: true,
-      rect: searchRect, region: 'topbar', action: () => this.navigate('search'),
+      rect: topbar.search, region: 'topbar', action: () => this.navigate('search'),
     })
 
     // -- 导航控件 ------------------------------------------------------------
@@ -1296,10 +1344,10 @@ class GpuAppShellScene implements RenderScene {
     const text = this.text!
     d.rect(0, 0, layout.width, TOPBAR_HEIGHT, rgba(THEME.paper), 1)
     d.rect(0, TOPBAR_HEIGHT - 1, layout.width, 1, rgba(THEME.line), 1)
-    // 品牌:墨 mark + 标题
+    // 品牌:墨 mark + 标题(t205a-fix2:常量与 computeGpuTopbar 同源,rect 与视觉一致)
     d.roundRect(16, 10, 34, 34, 8, rgba(THEME.ink), 1)
     text.drawText(env, '墨', 33, centerY(10, 34, 17), 17, C.paper, { align: 'center' })
-    this.drawSpaced(env, '首页', 60, centerY(0, TOPBAR_HEIGHT, 20), 20, C.ink, 20 * 0.16)
+    this.drawSpaced(env, BRAND_TITLE_TEXT, BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING)
     // 右:搜索 / 状态 / 版本 / 刷新
     const search = this.controls.find((c) => c.id === 'shell-search')!.rect
     d.roundRect(search.x, search.y, 44, 44, 10, rgba(THEME.paper2), 1)
@@ -1312,9 +1360,9 @@ class GpuAppShellScene implements RenderScene {
         maxWidth: status.width,
       })
     }
-    if (this.version) {
-      const versionW = Math.ceil(text.measure(this.version, 10)) + 14
-      const pill: SemanticRect = { x: refreshX(layout) - 10 - versionW, y: (TOPBAR_HEIGHT - 18) / 2, width: versionW, height: 18 }
+    // 版本胶囊(t205a-fix2:用 rebuildGeometry 存下的 rect,与命中/语义一致;让位时 null 不画)
+    if (this.topbarGeom?.version) {
+      const pill = this.topbarGeom.version
       d.roundRect(pill.x, pill.y, pill.width, pill.height, 9, rgba(THEME.line), 1)
       d.roundRect(pill.x + 1, pill.y + 1, pill.width - 2, pill.height - 2, 8, rgba(THEME.paper), 1)
       text.drawText(env, this.version, pill.x + pill.width / 2, centerY(pill.y, pill.height, 10), 10, C.ink3, { align: 'center' })
@@ -1780,10 +1828,6 @@ class GpuAppShellScene implements RenderScene {
       this.semanticSnapshot = desired
     }
   }
-}
-
-function refreshX(layout: GpuAppShellLayout): number {
-  return layout.width - 16 - 44
 }
 
 function sameRect(a: SemanticRect | undefined, b: SemanticRect | undefined): boolean {

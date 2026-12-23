@@ -17895,6 +17895,35 @@ await openBookFromShelf(t.page, '三体');
         }
         t.log('#t205a 步骤6:键盘 OK(Tab 进入/循环、焦点环 data-focused、Enter/Space 各激活一次、Shift+Tab 反向、25 次 Tab 不落不可交互节点)');
 
+        // t205a-fix2:390×844(生产证据视口)顶栏语义控件两两不重叠、视口内、44×44 不减。
+        const tbIds = ['shell-brand', 'shell-search', 'shell-status', 'shell-refresh'];
+        const assertTopbarTidy = (byId, label, vw) => {
+          for (const id of tbIds) {
+            const n = byId[id];
+            assert(n, `${label} ${id} 应存在`);
+            assert(n.left >= -0.5 && n.left + n.width <= vw + 0.5 && n.top >= -0.5 && n.top + n.height <= 55.5,
+              `${label} ${id} 应在视口内(实际 ${n.left}..${n.left + n.width} × ${n.top}..${n.top + n.height})`);
+          }
+          for (let i = 0; i < tbIds.length; i++) {
+            for (let j = i + 1; j < tbIds.length; j++) {
+              const a = byId[tbIds[i]], b = byId[tbIds[j]];
+              assert(a.left + a.width <= b.left + 0.5 || b.left + b.width <= a.left + 0.5,
+                `${label} ${tbIds[i]} 与 ${tbIds[j]} 顶栏不应重叠(${a.left}..${a.left + a.width} vs ${b.left}..${b.left + b.width})`);
+            }
+          }
+        };
+        await t.page.setViewportSize({ width: 390, height: 844 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__APPSHELL__.flush());
+        const tbNodes390 = Object.fromEntries((await appNodes()).map((n) => [n.id, n]));
+        assertTopbarTidy(tbNodes390, 't205a-fix2 390×844', 390);
+        for (const id of ['shell-search', 'shell-refresh']) {
+          assert(tbNodes390[id].width === 44 && tbNodes390[id].height === 44,
+            `t205a-fix2 390×844 ${id} 应 44×44(实际 ${tbNodes390[id].width}×${tbNodes390[id].height})`);
+        }
+        assert(tbNodes390['shell-brand'].height === 44, 't205a-fix2 390×844 shell-brand 高应 44');
+        t.log('#t205a-fix2 390×844 顶栏 OK(brand/search/status/refresh 两两不重叠、视口内、44×44 不减)');
+
         // ---- 7) 移动 375×667:底部导航/单列/无溢出/顶部截图/滚动裁剪+封面回归 ----
         await t.page.setViewportSize({ width: 375, height: 667 });
         await t.page.waitForTimeout(400);
@@ -17908,6 +17937,8 @@ await openBookFromShelf(t.page, '三体');
         assert(st7.layout.homeColumns.single === true, '移动应为单列');
         const nodes7 = await appNodes();
         const byId7 = Object.fromEntries(nodes7.map((n) => [n.id, n]));
+        // t205a-fix2:375×667 顶栏语义控件两两不重叠(搜索不再压品牌/状态)。
+        assertTopbarTidy(byId7, 't205a-fix2 375×667', 375);
         for (const id of ['nav-home', 'nav-shelf', 'nav-explore', 'nav-rss', 'nav-profile']) {
           assert(byId7[id].top >= 600, `${id} 底栏 y 应 ≥600(实际 ${byId7[id].top})`);
         }

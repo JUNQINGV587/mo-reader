@@ -288,3 +288,73 @@ test('fitFontSize:超宽按 0.5 步进缩排,装得下不缩,触底返回 minSiz
   assert.equal(shellMod.textFits(fakeMeasure, T9, 10, 50), true)
   assert.equal(shellMod.textFits(fakeMeasure, T9, 10.25, 50), false)
 })
+
+// ---------------------------------------------------------------------------
+// t205a-fix2:顶栏语义控件布局不变量(computeGpuTopbar seam)
+// 生产探针(390×844)曾见 shell-search 压住「首页」标题;此处锁死
+// 320/375/390/1280 顶栏控件两两不重叠、都在视口内、44×44 不减、搜索在品牌右侧。
+// ---------------------------------------------------------------------------
+
+const TB_VERSION = 'v0.3.0'
+
+test('computeGpuTopbar:320/375/390/1280 顶栏控件两两不重叠、视口内、44×44 不减、搜索在品牌右侧', () => {
+  assert.equal(typeof shellMod.computeGpuTopbar, 'function', 'computeGpuTopbar 应导出(单测 seam)')
+  for (const width of [320, 375, 390, 1280]) {
+    const tb = shellMod.computeGpuTopbar({ width, version: TB_VERSION, measure: fakeMeasure })
+    const labeled = [
+      ['shell-brand', tb.brand],
+      ['shell-search', tb.search],
+      ['shell-status', tb.status],
+      ['shell-refresh', tb.refresh],
+      ...(tb.version ? [['shell-version', tb.version]] : []),
+    ]
+    for (const [id, r] of labeled) {
+      assert.ok(r.width > 0 && r.height > 0, `w${width} ${id} rect 应为正(实际 ${r.width}×${r.height})`)
+      assert.ok(r.x >= 0 && r.x + r.width <= width + 1e-9, `w${width} ${id} 水平越出视口(${r.x}..${r.x + r.width})`)
+      assert.ok(r.y >= 0 && r.y + r.height <= 55 + 1e-9, `w${width} ${id} 越出顶栏(${r.y}..${r.y + r.height})`)
+    }
+    for (let i = 0; i < labeled.length; i++) {
+      for (let j = i + 1; j < labeled.length; j++) {
+        const [ida, a] = labeled[i]
+        const [idb, b] = labeled[j]
+        assert.ok(a.x + a.width <= b.x + 1e-9 || b.x + b.width <= a.x + 1e-9,
+          `w${width} ${ida} 与 ${idb} 顶栏重叠(${a.x}..${a.x + a.width} vs ${b.x}..${b.x + b.width})`)
+      }
+    }
+    // 交互控件命中区不减:search/refresh 44×44,brand 高 44。
+    assert.equal(tb.search.width, 44, `w${width} search 宽应 44`)
+    assert.equal(tb.search.height, 44, `w${width} search 高应 44`)
+    assert.equal(tb.refresh.width, 44, `w${width} refresh 宽应 44`)
+    assert.equal(tb.refresh.height, 44, `w${width} refresh 高应 44`)
+    assert.equal(tb.brand.height, 44, `w${width} brand 高应 44`)
+    assert.ok(tb.brand.width >= 44, `w${width} brand 宽应 ≥44`)
+    // 搜索必须在品牌右侧(不压品牌标题)。
+    assert.ok(tb.search.x >= tb.brand.x + tb.brand.width,
+      `w${width} search 应在 brand 右侧(${tb.search.x} < ${tb.brand.x + tb.brand.width})`)
+    // 状态宽 ≤240 上限不变。
+    assert.ok(tb.status.width <= 240, `w${width} status 宽应 ≤240`)
+  }
+})
+
+test('computeGpuTopbar:空间不足版本胶囊/状态让位;1280 与旧内联口径逐值一致', () => {
+  assert.equal(typeof shellMod.computeGpuTopbar, 'function', 'computeGpuTopbar 应导出(单测 seam)')
+  // 320:版本胶囊让位(null 不绘制);搜索仍在品牌安全区右侧。
+  const t320 = shellMod.computeGpuTopbar({ width: 320, version: TB_VERSION, measure: fakeMeasure })
+  assert.equal(t320.version, null, 'w320 版本胶囊应让位(null)')
+  assert.ok(t320.search.x >= t320.brand.x + t320.brand.width, 'w320 搜索仍在品牌右侧')
+  // 1280:版本胶囊显示,且与修复前内联公式逐值一致(桌面零像素变化的回归锁)。
+  const t1280 = shellMod.computeGpuTopbar({ width: 1280, version: TB_VERSION, measure: fakeMeasure })
+  const versionW = Math.ceil(fakeMeasure(TB_VERSION, 10)) + 14
+  assert.ok(t1280.version, 'w1280 版本胶囊应显示')
+  assert.equal(t1280.version.x, 1280 - 16 - 44 - 10 - versionW, 'w1280 版本胶囊 x 与旧口径一致')
+  assert.equal(t1280.version.width, versionW, 'w1280 版本胶囊宽与旧口径一致')
+  assert.equal(t1280.status.width, 240, 'w1280 状态应触 240 上限')
+  assert.equal(t1280.status.x, 1280 - 16 - 44 - 10 - versionW - 10 - 240, 'w1280 状态 x 与旧口径一致')
+  assert.equal(t1280.search.x, 1280 - 16 - 44 - 10 - versionW - 10 - 240 - 10 - 44, 'w1280 搜索 x 与旧口径一致')
+  assert.equal(t1280.refresh.x, 1280 - 16 - 44, 'w1280 刷新 x 与旧口径一致')
+  // 无版本(version=null)也可算:状态右缘 = refresh.x - 10。
+  const tNoV = shellMod.computeGpuTopbar({ width: 390, version: null, measure: fakeMeasure })
+  assert.equal(tNoV.version, null)
+  assert.ok(tNoV.search.x >= tNoV.brand.x + tNoV.brand.width, 'w390 无版本时搜索仍在品牌右侧')
+  assert.ok(tNoV.status.width <= 240)
+})
