@@ -2749,6 +2749,67 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "reader-toc-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 9900,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 9876,
+        "frameCount": 587,
+        "avgFrameMs": 16.81,
+        "p50FrameMs": 16,
+        "p95FrameMs": 22,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-reader-toc-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 6063,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 详情 三体 · 3 章 ve2e-mock 书库 发现 订阅 我的 三 三体 刘慈欣 · 连载 https://e2e.source.test · 3 章 连载中已在书架 累计 1 小时 继续阅读 换源 更多 已读 0% 第二章 红岸 作品简介 收起 文化大革命期间，叶文洁向宇宙发出信息，三体文明决定入侵地球。 目录 共 3 章 跳 第一章 坠落 第二章 红岸 当前 第三章 三体问题",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 6493,
+        "frameCount": 353,
+        "avgFrameMs": 18.35,
+        "p50FrameMs": 16,
+        "p95FrameMs": 25,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:57:16.174Z"

@@ -78,6 +78,11 @@ export interface ShellOpenOptions {
   dictBridge?: {
     bookId?: string
   }
+  /** #t204c1 E2E:注入目录桥(假章节表 + nativeHost);不注入时壳层保持旧 onToc 行为。 */
+  tocBridge?: {
+    /** 假目录(打开面板时快照);缺省空表(共 0 章/还没有打开章节路径)。 */
+    chapters?: Array<{ index: number; title: string; isVolume?: boolean; url?: string }>
+  }
   /**
    * #t203d1 E2E:注入朗读桥(假合成器 + 假设置存储 getSettings + 调用记录);
    * 不注入时壳层保持旧无朗读行为(无朗读条/speech-* 语义,more speech 走旧 onMoreAction)。
@@ -1585,6 +1590,20 @@ async function open(options: ShellOpenOptions): Promise<void> {
       openUrl: (url: string) => {
         dictOpenUrlLog.push(url)
       },
+    }
+  }
+  // #t204c1 目录桥注入点(假章节表 + nativeHost;默认不注入,旧用例保持旧 onToc 行为)。
+  if (options.tocBridge) {
+    const tocSeed = options.tocBridge.chapters ?? []
+    shellOptions.tocBridge = {
+      chapters: () =>
+        tocSeed.map((c) => ({
+          index: c.index,
+          title: c.title,
+          isVolume: c.isVolume === true,
+          url: typeof c.url === 'string' ? c.url : undefined,
+        })),
+      nativeHost: host,
     }
   }
   // #t203d1 朗读桥注入点(假合成器 + 假设置存储;默认不注入,旧用例保持旧无朗读行为)。

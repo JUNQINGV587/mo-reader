@@ -18,9 +18,15 @@ import { SpeechController } from './reader-speech'
 import type { ReaderAnnotationInput, ReaderAnnotationKind } from './reader-scene'
 import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
 import { SemanticRegistry } from './ui-semantic'
-import type { SemanticNode, SemanticRect } from './ui-semantic'
+import type { SemanticNode, SemanticRect, SemanticRole } from './ui-semantic'
+
+/** #t204c1 目录语义角色:卡契约要求 textbox/text;SemanticRole 联合未含此二值且
+ * ui-semantic.ts 不在本卡白名单。语义注册表按原值存储(E2E 可断言),DOM 镜像对未知
+ * 角色回退 generic(不影响命中/焦点/读屏名称)。 */
+const TOC_ROLE_TEXTBOX = 'textbox' as unknown as SemanticRole
+const TOC_ROLE_TEXT = 'text' as unknown as SemanticRole
 import { NativeInputLayer } from './native-input'
-import type { NativeFieldEventRecord } from './native-input'
+import type { NativeFieldEventRecord, NativeFieldSpec } from './native-input'
 import { UiTextRenderer } from './ui-text'
 import { FontManager, fontSpec, SYSTEM_FONT_STACK } from './text-fonts'
 import { resolveUiTheme } from './ui-tokens'
@@ -129,6 +135,53 @@ import {
   DICT_SEL_LABEL,
 } from './reader-dict'
 import type { DictLayout, DictRule, ReaderDictBridge, ReaderDictView } from './reader-dict'
+// #t204c1 目录面板:纯布局/文案/倒序持久化(无 tocBridge 时壳层不使用本模块任何状态;
+// shell-toc 保持旧 onToc 回调行为)。
+import {
+  computeTocLayout,
+  tocCountText,
+  tocMoreText,
+  tocReadReversed,
+  tocWriteReversed,
+  TOC_CLOSE_LABEL,
+  TOC_CURRENT_FILTERED,
+  TOC_CURRENT_LABEL,
+  TOC_CURRENT_NONE,
+  TOC_EMPTY_BOOK,
+  TOC_EMPTY_FILTER,
+  TOC_JUMP_FOCUS,
+  TOC_JUMP_FIELD_ID,
+  TOC_JUMP_INPUT_LABEL,
+  TOC_JUMP_LABEL,
+  TOC_HEADER_H,
+  TOC_INPUT_H,
+  TOC_NOTICE_H,
+  TOC_OPEN_FAILED,
+  TOC_PAD_X,
+  TOC_PAD_Y,
+  TOC_PANEL_TITLE,
+  TOC_QUERY_FOCUS,
+  TOC_QUERY_FIELD_ID,
+  TOC_QUERY_LABEL,
+  TOC_REVERSED_KEY_DEFAULT,
+  TOC_REVERSED_LABEL,
+  TOC_REVERSE_LABEL,
+  TOC_ROW_H,
+} from './reader-toc'
+import type { ReaderTocBridge, ReaderTocView, TocRow, TocLayout, TocRowLayout } from './reader-toc'
+import {
+  TOC_PAGE_SIZE,
+  tocFilterRows,
+  tocDisplayRows,
+  tocIsNavigable,
+  tocNavTotal,
+  tocPageForIndex,
+  tocRowPosForChapter,
+  tocRowPosForNumber,
+  tocWindowRows,
+  parseChapterJump,
+  type TocChapterSource,
+} from '../../core/reader/toc-page'
 import { enabledDictRules, lookupAll } from '../../core/dict/lookup-all'
 import type { DictLookupOutcome } from '../../core/dict/lookup-all'
 // #t202f 笔记面板:纯布局/行标签/排序(无 notesBridge 时壳层不使用本模块任何状态)。
@@ -152,6 +205,9 @@ type SearchPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | 'poi
 
 /** #t203c 词典面板指针事件收窄(含 pointerId;touch* 不进面板指针路径)。 */
 type DictPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | 'pointermove' | 'pointerup' }>
+
+/** #t204c1 目录面板指针事件收窄(含 pointerId;touch* 不进面板指针路径)。 */
+type TocPointerEvent = Extract<RenderInputEvent, { type: 'pointerdown' | 'pointermove' | 'pointerup' }>
 
 // ---------- 布局常量(逻辑 CSS px) ----------
 
@@ -523,6 +579,11 @@ export interface ReaderShellOptions extends ReaderSceneOptions {
    * 未注入时朗读条/焦点顺序/动作/渲染逐字不变(旧行为)。
    */
   speechBridge?: ReaderSpeechBridge
+  /**
+   * #t204c1 目录桥:注入后 shell-toc 打开 GPU 目录面板(模态,画在最上层);
+   * 未注入时 shell-toc 保持旧 onToc 回调行为(逐字不变)。
+   */
+  tocBridge?: ReaderTocBridge
 }
 
 /** #t202d 笔记桥:call RPC(listNotes/saveNote)+ 书籍上下文 + 原生 textarea 宿主。 */
@@ -585,6 +646,8 @@ export interface ReaderShellStateView {
   dict: ReaderDictView | null
   /** #t203d1 朗读实时视图(未注入 speechBridge = null)。 */
   speech: ReaderSpeechView | null
+  /** #t204c1 目录实时视图(未注入 tocBridge = null)。 */
+  toc: ReaderTocView | null
   reader: ReaderSceneStateView
 }
 
@@ -1042,6 +1105,58 @@ export class ReaderShell implements RenderScene {
   private dictLayoutW = 0
   private dictLayoutH = 0
 
+  // ---------- #t204c1 目录面板状态 ----------
+
+  /** #t204c1 目录桥;未注入 = null(目录视图/面板/语义一律不创建,shell-toc 走旧 onToc)。 */
+  private readonly tocBridge: ReaderTocBridge | null
+  /** 目录面板打开态;打开即模态(输入全给面板;背景吞掉)。 */
+  private tocPanelOpen = false
+  /** 打开面板时缓存的章节目录快照(每次 chapters() 读一次;打开期间不再变)。 */
+  private tocChapters: readonly TocChapterSource[] = []
+  /** 过滤/倒序/分页计算结果缓存(输入/倒序/加载变化时重算)。 */
+  private tocRows: TocRow[] = []
+  /** 过滤后可导航章数(头部计数/分页同源)。 */
+  private tocTotal = 0
+  /** 倒序态(localStorage 持久化;打开面板时读,切换时写)。 */
+  private tocReversed = false
+  /** 倒序状态持久化键(桥缺省 = TOC_REVERSED_KEY_DEFAULT)。 */
+  private tocReversedKey = TOC_REVERSED_KEY_DEFAULT
+  /** 搜索框当前值(原生 input 实时同步;空串 = 不过滤)。 */
+  private tocQuery = ''
+  /** 章节号输入框当前值(原生 input 实时同步)。 */
+  private tocJumpValue = ''
+  /** 提示/错误文案(toc-notice;跳转失败/当前章不可用/打开失败;空态文案另行派生)。 */
+  private tocNotice: string | null = null
+  /** 当前页码(1 起;过滤/倒序变化复位 1)。 */
+  private tocPage = 1
+  /** 已加载页数(加载更多递增;≥1)。 */
+  private tocLoadedPages = 1
+  /** 打开章节在飞(章自然下标;防重入:在飞期间重复激活忽略)。 */
+  private tocLoadingChapter: number | null = null
+  /** 打开章节代际:关面板/卸载递增,迟到完成作废(不关新面板/不改状态)。 */
+  private tocOpenToken = 0
+  /** 列表滚动偏移(px;布局内钳制;过滤/倒序/resize 复位 0)。 */
+  private tocScrollTop = 0
+  /** 面板按钮 press 跟踪(同按钮 pointerup 才激活;拖出即废)。 */
+  private tocPress: { id: string; x0: number; y0: number; moved: boolean } | null = null
+  /** 列表拖动滚动跟踪(超过 DRAG_SLOP 即滚动)。 */
+  private tocDrag: { pointerId: number; startY: number; startScrollTop: number; moved: boolean } | null = null
+  /** 遮罩关闭后吞掉随后的 pointerup/touchend(不落到背景场景)。 */
+  private tocSwallowUp = false
+  /** 目录面板本帧布局(绘制/命中/语义/原生字段规格同源);未打开 = null。 */
+  private layoutToc: TocLayout | null = null
+  /** 原生输入叠层(打开时创建;关闭/卸载移除)。 */
+  private tocNativeLayer: NativeInputLayer | null = null
+  /** 打开面板后需要聚焦搜索框一次。 */
+  private tocNeedFocus = false
+  /** 宿主 keydown 监听(Enter/Escape/Tab;关闭时摘除)。 */
+  private tocHostKeyHandler: ((ev: KeyboardEvent) => void) | null = null
+  /** document beforeinput 捕获守卫(按钮聚焦时拦截注入;关闭时摘除)。 */
+  private tocBeforeInputHandler: ((ev: Event) => void) | null = null
+  /** 上次布局的环境宽高(resize 时复位列表滚动)。 */
+  private tocLayoutW = 0
+  private tocLayoutH = 0
+
   constructor(options: ReaderShellOptions) {
     this.options = options
     this.bookName = options.bookName ?? ''
@@ -1136,6 +1251,8 @@ export class ReaderShell implements RenderScene {
     this.searchBridge = options.searchBridge ?? null
     // #t203c 词典桥:注入即持有(打开面板才拉规则/查询;无桥时查词按钮不出现,旧行为逐字不变)。
     this.dictBridge = options.dictBridge ?? null
+    // #t204c1 目录桥:注入即持有(打开面板才读目录快照;无桥时 shell-toc 保持旧 onToc 行为)。
+    this.tocBridge = options.tocBridge ?? null
     // #t203d1 朗读桥:注入即创建控制器(状态机/计划/游标/utterance 生命周期);
     // 无桥时 speech 恒 null,朗读条/speech-* 语义/焦点顺序逐字不变。
     this.speechBridge = options.speechBridge ?? null
@@ -1269,6 +1386,14 @@ export class ReaderShell implements RenderScene {
     this.dictCopyGen++
     this.destroyDictNativeLayer()
     this.layoutDict = null
+    // #t204c1 目录清理:代际递增作废在飞打开(迟到完成不改状态/不关新面板);
+    // 面板/滚动/press/drag/在飞/提示复位;原生字段/监听移除;布局清空。
+    this.tocOpenToken++
+    this.tocPanelOpen = false
+    this.resetTocState()
+    this.tocSwallowUp = false
+    this.destroyTocNativeLayer()
+    this.layoutToc = null
     this.env = null
     this.text = null
     this.fonts = null
@@ -1320,6 +1445,8 @@ export class ReaderShell implements RenderScene {
       search: this.searchView(),
       // #t203c 词典实时视图(未注入桥 = null)。
       dict: this.dictView(),
+      // #t204c1 目录实时视图(未注入 tocBridge = null)。
+      toc: this.tocView(),
       // #t203d1 朗读实时视图(未注入桥 = null)。
       // #t203d1-fix 合并布局视图(条隐藏 = layout null;只读验收/诊断出口)。
       speech: this.speech ? { ...this.speech.view(), layout: this.speechLayoutView() } : null,
@@ -1382,12 +1509,14 @@ export class ReaderShell implements RenderScene {
     this.searchNativeLayer?.setTokens(this.tokens)
     // #t203c 词典原生输入样式随主题。
     this.dictNativeLayer?.setTokens(this.tokens)
+    // #t204c1 目录原生输入样式随主题。
+    this.tocNativeLayer?.setTokens(this.tokens)
     this.requestFrame()
   }
 
   /** 打开 more 面板(幂等);bars 壳层隐藏时先显示壳层再打开。 */
   openMore(): void {
-    if (this.moreOpen || this.bookmarksPanelOpen || this.notesPanelOpen || this.searchPanelOpen || this.dictPanelOpen) return
+    if (this.moreOpen || this.bookmarksPanelOpen || this.notesPanelOpen || this.searchPanelOpen || this.dictPanelOpen || this.tocPanelOpen) return
     // bars 模式壳层隐藏时先显示:面板只画在可见 chrome 上,
     // 避免 chromeVisible=false + moreOpen=true 的死输入态(面板不可见、输入被吞)。
     if (this.currentMode() === 'bars') this.chromeVisible = true
@@ -1468,6 +1597,11 @@ export class ReaderShell implements RenderScene {
       this.dictSwallowUp = false
       if (ev.type === 'pointerup' || ev.type === 'touchend') return
     }
+    // #t204c1 遮罩关闭目录面板后:吞掉随后的 pointerup/touchend(不落到背景场景)。
+    if (this.tocSwallowUp) {
+      this.tocSwallowUp = false
+      if (ev.type === 'pointerup' || ev.type === 'touchend') return
+    }
     // 设置面板打开:输入全给面板,背景 ReaderScene 不接收(touch* 也吞掉,激活走指针事件)。
     if (this.settingsPanel && this.settingsPanel.isOpen) {
       if (ev.type === 'pointerdown') this.settingsPanel.onPointerDown(ev)
@@ -1490,6 +1624,11 @@ export class ReaderShell implements RenderScene {
     // #t203c 词典面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
     if (this.dictPanelOpen) {
       this.onDictInput(ev)
+      return
+    }
+    // #t204c1 目录面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
+    if (this.tocPanelOpen) {
+      this.onTocInput(ev)
       return
     }
     // #t202f 笔记面板打开:输入全给面板(模态;touch* 也吞掉,激活走指针事件)。
@@ -1551,6 +1690,8 @@ export class ReaderShell implements RenderScene {
     if (this.searchPanelOpen) return true
     // #t203c 词典面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
     if (this.dictPanelOpen) return true
+    // #t204c1 目录面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
+    if (this.tocPanelOpen) return true
     // #t202f 笔记面板打开:全部 prevent(面板自己处理;Escape/Tab 等不得漏给背景)。
     if (this.notesPanelOpen) return true
     // #t202d 笔记编辑器打开:全部 prevent(模态;Escape/Tab/Enter 由编辑器分支处理)。
@@ -1668,6 +1809,12 @@ export class ReaderShell implements RenderScene {
       this.handleDictKey(ev)
       return
     }
+    // #t204c1 目录面板打开:keydown 全给面板(Escape=关,Tab=循环,Enter/空格=激活聚焦按钮;
+    // 章节号输入聚焦时 Enter=跳转,由宿主 keydown 处理)。
+    if (this.tocPanelOpen) {
+      this.handleTocKey(ev)
+      return
+    }
     if (ev.key === 'Escape') {
       if (this.moreOpen) {
         this.closeMore()
@@ -1726,7 +1873,9 @@ export class ReaderShell implements RenderScene {
         else this.options.onSearch?.()
         return
       case 'shell-toc':
-        this.options.onToc?.()
+        // #t204c1 有目录桥:打开 GPU 目录面板;无桥:只打事件(旧行为不变)。
+        if (this.tocBridge) this.openTocPanel()
+        else this.options.onToc?.()
         return
       case 'shell-settings':
         // 有设置桥:打开 GPU 绘制设置面板;无桥:只打事件(t201a 行为不变)。
@@ -1907,6 +2056,9 @@ export class ReaderShell implements RenderScene {
     // #t203c 词典面板打开:Tab 循环只有面板控件(关闭/查询/标签/复制/打开/重试;
     // 输入框是原生焦点,循环经 cycleDictFocus 以 null 表示,不落背景)。
     if (this.dictPanelOpen) return this.dictFocusable()
+    // #t204c1 目录面板打开:Tab 循环只有面板控件(关闭/倒序/当前章/跳转/可见行/加载更多;
+    // 两个输入框是原生焦点,循环经 cycleTocFocus 以哨兵 toc-query/toc-jump-input 表示,不落背景)。
+    if (this.tocPanelOpen) return this.tocFocusable()
     // #t202f 笔记面板打开:Tab 循环只有面板内按钮(关闭/重试/可见行跳转+删除;不落背景)。
     // #t202g edit 编辑器打开时 Tab 循环归编辑器(取消/保存两按钮)。
     if (this.notesPanelOpen && this.noteEditorSnapshot === null) return this.notesFocusable()
@@ -2020,6 +2172,7 @@ export class ReaderShell implements RenderScene {
     this.layoutNotes = null
     this.layoutSearch = null
     this.layoutDict = null
+    this.layoutToc = null
 
     // #t202b 选区变化检测:变化/清除时清 notice、作废在飞结果(选区身份按端点+文本)。
     this.syncSelectionChange()
@@ -2048,6 +2201,8 @@ export class ReaderShell implements RenderScene {
     this.drawSearchPanel(env)
     // #t203c 词典面板:模态,画在最上层(打开时动作条/more/设置/搜索已隐藏,不重叠)。
     this.drawDictPanel(env)
+    // #t204c1 目录面板:模态,画在最上层(打开时动作条/more/设置/搜索/词典已隐藏,不重叠)。
+    this.drawTocPanel(env)
     this.text?.flushQuads(env)
     // #t202d 原生 textarea 叠层:字段规格与几何同绘制同源(文字绘制之后)。
     this.syncEditorNativeLayer()
@@ -2055,6 +2210,8 @@ export class ReaderShell implements RenderScene {
     this.syncSearchNativeLayer()
     // #t203c 词典原生输入叠层:字段规格与 GPU 输入框几何同源(文字绘制之后)。
     this.syncDictNativeLayer()
+    // #t204c1 目录原生输入叠层:两个字段规格与 GPU 输入框几何同源(文字绘制之后)。
+    this.syncTocNativeLayer()
     // #t202b 焦点清理:原控件消失(隐藏/禁用)时清 focusId,不残留 selection-* 焦点。
     this.syncSelectionFocus()
     // #t203c-fix 焦点自愈:词典面板聚焦控件消失/禁用时清 focusId,不残留悬空焦点(与动作条同口径)。
@@ -3012,6 +3169,8 @@ export class ReaderShell implements RenderScene {
       this.searchBridge ? this.searchBridge.nativeHost : undefined,
       // #t203c 词典面板关闭后焦点回词典宿主画布(无桥时 undefined 跳过,不影响旧行为)。
       this.dictBridge ? this.dictBridge.nativeHost : undefined,
+      // #t204c1 目录面板关闭后焦点回目录宿主画布(无桥时 undefined 跳过,不影响旧行为)。
+      this.tocBridge ? this.tocBridge.nativeHost : undefined,
     ]
     for (const host of hosts) {
       const canvas = host ? host.querySelector('canvas') : null
@@ -6201,6 +6360,878 @@ export class ReaderShell implements RenderScene {
     return nodes
   }
 
+  // ---------- #t204c1 目录面板(模态;仅 tocBridge 注入时可达;无桥 shell-toc 走旧 onToc) ----------
+
+  /** 目录面板可用:桥注入即可(无 nativeHost 时两个文本输入禁用,其余照常)。 */
+  private tocAvailable(): boolean {
+    return this.tocBridge !== null
+  }
+
+  /** 当前章自然下标(reader anchor;无 = null)。 */
+  private tocCurrentIndex(): number | null {
+    const anchor = this.reader.currentAnchor()
+    return anchor !== null && anchor !== undefined ? anchor.chapterIndex : null
+  }
+
+  /** 目录实时视图(statePublic 用;未注入 tocBridge = null)。 */
+  private tocView(): ReaderTocView | null {
+    if (!this.tocBridge) return null
+    const win = tocWindowRows(this.tocRows, this.tocPage, this.tocLoadedPages)
+    const cur = this.tocCurrentIndex()
+    return {
+      open: this.tocPanelOpen,
+      total: this.tocTotal,
+      chapterCount: this.tocChapters.length,
+      filteredCount: this.tocRows.length,
+      currentIndex: cur,
+      reversed: this.tocReversed,
+      query: this.tocQuery,
+      jumpValue: this.tocJumpValue,
+      jumpNotice: this.tocNotice,
+      page: this.tocPage,
+      loadedPages: this.tocLoadedPages,
+      loadingChapter: this.tocLoadingChapter,
+      rows: win.rows.map((r) => ({
+        chapterIndex: r.chapterIndex,
+        title: r.title,
+        isVolume: r.isVolume,
+        selected: cur !== null && r.chapterIndex === cur && tocIsNavigable(r),
+      })),
+    }
+  }
+
+  /** 目录运行态复位(关闭/卸载共用;不清桥本身;重开时重读 chapters/倒序)。 */
+  private resetTocState(): void {
+    this.tocChapters = []
+    this.tocRows = []
+    this.tocTotal = 0
+    this.tocReversed = false
+    this.tocQuery = ''
+    this.tocJumpValue = ''
+    this.tocNotice = null
+    this.tocPage = 1
+    this.tocLoadedPages = 1
+    this.tocLoadingChapter = null
+    this.tocScrollTop = 0
+    this.tocPress = null
+    this.tocDrag = null
+    this.tocLayoutW = 0
+    this.tocLayoutH = 0
+    this.layoutToc = null
+  }
+
+  /** 过滤/显示序重算(chapters+query+reversed → 显示序行 + 可导航总数)。 */
+  private recomputeToc(): void {
+    const filtered = tocFilterRows(this.tocChapters, this.tocQuery)
+    this.tocRows = tocDisplayRows(filtered, this.tocReversed)
+    this.tocTotal = tocNavTotal(filtered)
+  }
+
+  /**
+   * 打开目录面板(幂等;模态):先关其他面板(互斥),重读 chapters 快照与倒序态,
+   * query 清空、过滤全量;当前章在可导航列表则初始页定位到它,否则第 1 页;
+   * 初始焦点在关闭按钮(真实焦点回画布)。
+   */
+  private openTocPanel(): void {
+    if (!this.tocBridge || this.tocPanelOpen) return
+    // 互斥(卡 3.2):其他面板/弹层已开时先关,再开目录。
+    if (this.moreOpen) this.closeMore()
+    if (this.searchPanelOpen) this.closeSearchPanel()
+    if (this.dictPanelOpen) this.closeDictPanel()
+    if (this.notesPanelOpen) this.closeNotesPanel()
+    if (this.bookmarksPanelOpen) this.closeBookmarksPanel()
+    if (this.settingsPanel && this.settingsPanel.isOpen) this.closeSettings()
+    this.layoutPanel = null
+    const raw = typeof this.tocBridge.chapters === 'function' ? this.tocBridge.chapters() : this.tocBridge.chapters
+    this.tocChapters = raw ?? []
+    this.tocReversedKey = this.tocBridge.reversedStorageKey ?? TOC_REVERSED_KEY_DEFAULT
+    this.tocReversed = tocReadReversed(this.tocReversedKey)
+    this.tocQuery = ''
+    this.tocJumpValue = ''
+    this.tocNotice = null
+    this.tocPage = 1
+    this.tocLoadedPages = 1
+    this.tocScrollTop = 0
+    this.tocPress = null
+    this.tocDrag = null
+    this.tocSwallowUp = false
+    this.tocLoadingChapter = null
+    this.recomputeToc()
+    // 当前章定位(卡 3.2):在可导航列表中 → 初始页 = 它所在页;否则第 1 页。
+    const cur = this.tocCurrentIndex()
+    if (cur !== null) {
+      const rowPos = tocRowPosForChapter(this.tocRows, cur)
+      const row = rowPos !== null ? this.tocRows[rowPos] : null
+      if (rowPos !== null && row !== null && tocIsNavigable(row)) {
+        this.tocPage = tocPageForIndex(rowPos)
+        const rowInWindow = rowPos - (this.tocPage - 1) * TOC_PAGE_SIZE
+        this.tocScrollTop = Math.max(0, rowInWindow * TOC_ROW_H - TOC_ROW_H)
+      }
+    }
+    this.tocPanelOpen = true
+    this.focusId = 'toc-close'
+    this.focusCanvas()
+    this.requestFrame()
+  }
+
+  /** 关闭目录面板(幂等):代际递增作废在飞打开(迟到结算不改状态/不关新面板);焦点回画布。 */
+  private closeTocPanel(): void {
+    if (!this.tocPanelOpen) return
+    this.tocPanelOpen = false
+    this.tocOpenToken++
+    this.resetTocState()
+    this.destroyTocNativeLayer()
+    this.focusId = null
+    this.focusCanvas()
+    this.requestFrame()
+  }
+
+  /** 移除原生输入叠层 + 宿主/document 监听(关闭/卸载路径;可重复调用)。 */
+  private destroyTocNativeLayer(): void {
+    const host = this.tocBridge ? this.tocBridge.nativeHost : undefined
+    if (host && this.tocHostKeyHandler) host.removeEventListener('keydown', this.tocHostKeyHandler)
+    if (this.tocBeforeInputHandler) document.removeEventListener('beforeinput', this.tocBeforeInputHandler, true)
+    this.tocHostKeyHandler = null
+    this.tocBeforeInputHandler = null
+    this.tocNativeLayer?.destroy()
+    this.tocNativeLayer = null
+    this.tocNeedFocus = false
+  }
+
+  /**
+   * 宿主级键盘(与词典面板同口径):target 为目录 input 才处理;IME 组合期间不拦截;
+   * Tab 循环/Escape 关闭/章节号输入 Enter = 跳转。
+   */
+  private attachTocHostKeydown(): void {
+    const host = this.tocBridge ? this.tocBridge.nativeHost : undefined
+    if (!host || this.tocHostKeyHandler) return
+    const handler = (ev: KeyboardEvent): void => {
+      if (!this.tocPanelOpen) return
+      if (ev.isComposing) return
+      const target = ev.target
+      if (!(target instanceof HTMLElement)) return
+      const field = target.getAttribute('data-native-field')
+      if (field !== TOC_QUERY_FIELD_ID && field !== TOC_JUMP_FIELD_ID) return
+      if (ev.key === 'Tab') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.cycleTocFocus(ev.shiftKey === true)
+        return
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.closeTocPanel()
+        return
+      }
+      if (ev.key === 'Enter' && field === TOC_JUMP_FIELD_ID) {
+        // 章节号输入框回车 = 跳转(搜索框 Enter 无操作,卡 3.4.7)。
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.activateTocJump()
+      }
+    }
+    host.addEventListener('keydown', handler)
+    this.tocHostKeyHandler = handler
+    // GPU 按钮聚焦时拦截原生注入(词典同口径:防 IME 把键入重定向进输入框)。
+    const guard = (ev: Event): void => {
+      if (!this.tocPanelOpen || this.focusId === null) return
+      if (this.focusId === TOC_QUERY_FOCUS || this.focusId === TOC_JUMP_FOCUS) return
+      const t = ev.target
+      if (t instanceof HTMLElement) {
+        const field = t.getAttribute('data-native-field')
+        if (field === TOC_QUERY_FIELD_ID || field === TOC_JUMP_FIELD_ID) {
+          ev.preventDefault()
+          ev.stopPropagation()
+        }
+      }
+    }
+    document.addEventListener('beforeinput', guard, true)
+    this.tocBeforeInputHandler = guard
+  }
+
+  /**
+   * 每帧同步目录原生输入:创建/复用层、几何与 GPU 输入框同源(含 320×640)、值=镜像。
+   * 面板未打开/无宿主 → 销毁层(无宿主时输入禁用是常态,不报错)。
+   */
+  private syncTocNativeLayer(): void {
+    const host = this.tocBridge ? this.tocBridge.nativeHost : undefined
+    if (!this.tocPanelOpen || !host) {
+      if (this.tocNativeLayer) this.destroyTocNativeLayer()
+      return
+    }
+    const layout = this.layoutToc
+    if (!layout) return // 本帧未布局(首帧前):等下一帧。
+    if (!this.tocNativeLayer || this.tocNativeLayer.root.parentNode !== host) {
+      this.destroyTocNativeLayer()
+      this.tocNativeLayer = new NativeInputLayer({
+        container: host,
+        tokens: this.tokens,
+        onEvent: (rec) => this.onTocEvent(rec),
+      })
+      this.attachTocHostKeydown()
+    } else {
+      this.tocNativeLayer.setTokens(this.tokens)
+    }
+    const fields: NativeFieldSpec[] = [
+      {
+        id: TOC_QUERY_FIELD_ID,
+        name: TOC_QUERY_LABEL,
+        kind: 'input',
+        x: layout.queryInput.x,
+        y: layout.queryInput.y,
+        width: layout.queryInput.width,
+        height: layout.queryInput.height,
+        value: this.tocQuery,
+        placeholder: TOC_QUERY_LABEL,
+      },
+      {
+        id: TOC_JUMP_FIELD_ID,
+        name: TOC_JUMP_INPUT_LABEL,
+        kind: 'input',
+        x: layout.jumpInput.x,
+        y: layout.jumpInput.y,
+        width: layout.jumpInput.width,
+        height: layout.jumpInput.height,
+        value: this.tocJumpValue,
+        placeholder: TOC_JUMP_INPUT_LABEL,
+      },
+    ]
+    this.tocNativeLayer.setFields(fields)
+    if (this.tocNeedFocus) {
+      this.tocNeedFocus = false
+      this.tocNativeLayer.focusField(TOC_QUERY_FIELD_ID)
+    }
+  }
+
+  /** 原生字段事件 → 镜像同步:input/change/blur/compositionend;focus 复位语义焦点。 */
+  private onTocEvent(rec: NativeFieldEventRecord): void {
+    if (!this.tocPanelOpen) return
+    if (rec.type === 'focus') {
+      // 输入框拿回真实焦点:语义焦点置对应哨兵(按钮聚焦与真实焦点互斥)。
+      this.focusId = rec.fieldId === TOC_JUMP_FIELD_ID ? TOC_JUMP_FOCUS : TOC_QUERY_FOCUS
+      this.requestFrame()
+      return
+    }
+    if (rec.type === 'input' || rec.type === 'change' || rec.type === 'blur' || rec.type === 'compositionend') {
+      if (rec.fieldId === TOC_QUERY_FIELD_ID) {
+        this.onTocQueryChange(rec.value)
+      } else if (rec.fieldId === TOC_JUMP_FIELD_ID) {
+        this.tocJumpValue = rec.value
+        this.requestFrame()
+      }
+    }
+  }
+
+  /** 搜索输入变化(卡 3.4.1):实时过滤;页/加载页复位;提示清空;保留倒序;滚动复位。 */
+  private onTocQueryChange(value: string): void {
+    this.tocQuery = value
+    this.tocPage = 1
+    this.tocLoadedPages = 1
+    this.tocNotice = null
+    this.tocScrollTop = 0
+    this.recomputeToc()
+    this.syncTocFocus()
+    this.requestFrame()
+  }
+
+  /** 画布 keydown 路径(面板打开且画布聚焦):Escape 关/Tab 循环/Enter/空格激活聚焦按钮。 */
+  private handleTocKey(ev: RenderInputEvent & { type: 'keydown' }): void {
+    if (ev.key === 'Escape') {
+      this.closeTocPanel()
+      return
+    }
+    if (ev.key === 'Tab') {
+      this.cycleTocFocus(ev.shiftKey === true)
+      return
+    }
+    if ((ev.key === 'Enter' || ev.key === ' ') && this.focusId !== null) {
+      // 激活前自愈:焦点所落控件可能已消失(过滤/加载变化),不激活悬空焦点。
+      this.syncTocFocus()
+      if (this.focusId !== null) this.activateTocButton(this.focusId)
+    }
+  }
+
+  /**
+   * Tab 循环序(卡 3.4.7;不落背景):
+   * 关闭 → 倒序 → 当前章 → (有宿主:搜索输入 → 章节号输入) → 跳转 → 可见可导航行 → 加载更多。
+   * 卷行不可聚焦;两个输入框以哨兵 id 表示(真实焦点在 NativeInputLayer)。
+   */
+  private tocFocusOrder(): string[] {
+    const order: string[] = ['toc-close', 'toc-reverse', 'toc-current']
+    const hasNative = this.tocBridge !== null && this.tocBridge.nativeHost !== undefined
+    if (hasNative) order.push(TOC_QUERY_FOCUS, TOC_JUMP_FOCUS)
+    order.push('toc-jump')
+    const layout = this.layoutToc
+    if (layout) {
+      for (const row of layout.rows) {
+        if (row.navigable) order.push(`toc-row-${row.chapterIndex}`)
+      }
+      if (layout.more) order.push('toc-more')
+    }
+    return order
+  }
+
+  /** focusableButtons 用(面板打开时只有目录控件;输入框哨兵也在列)。 */
+  private tocFocusable(): string[] {
+    return this.tocFocusOrder()
+  }
+
+  /** 焦点循环:按钮与输入框哨兵间往返;按钮聚焦→真实焦点回画布,哨兵→focusField。 */
+  private cycleTocFocus(shiftKey: boolean): void {
+    this.syncTocFocus()
+    const order = this.tocFocusOrder()
+    if (order.length === 0) return
+    const cur = this.focusId !== null ? order.indexOf(this.focusId) : -1
+    const idx = cur < 0 ? 0 : cur
+    const next = shiftKey ? (idx <= 0 ? order.length - 1 : idx - 1) : (idx + 1) % order.length
+    this.setTocFocus(order[next])
+  }
+
+  private setTocFocus(id: string): void {
+    this.focusId = id
+    if (id === TOC_QUERY_FOCUS) {
+      this.tocNativeLayer?.focusField(TOC_QUERY_FIELD_ID)
+    } else if (id === TOC_JUMP_FOCUS) {
+      this.tocNativeLayer?.focusField(TOC_JUMP_FIELD_ID)
+    } else {
+      this.tocNativeLayer?.blurField()
+      this.focusCanvas()
+    }
+    this.requestFrame()
+  }
+
+  /** 焦点自愈:面板打开时焦点控件已消失/被禁(过滤/加载/滚动变化)→ 回关闭按钮,不残留悬空焦点。 */
+  private syncTocFocus(): void {
+    if (!this.tocPanelOpen) return
+    if (this.focusId === null) return
+    if (!this.tocFocusOrder().includes(this.focusId)) {
+      this.focusId = 'toc-close'
+      this.tocNativeLayer?.blurField()
+      this.focusCanvas()
+    }
+  }
+
+  /** 面板指针路由(模态;touch* 一律吞掉,激活/滚动走 pointer 事件)。 */
+  private onTocInput(ev: RenderInputEvent): void {
+    switch (ev.type) {
+      case 'pointerdown':
+        this.onTocPointerDown(ev)
+        return
+      case 'pointermove':
+        this.onTocPointerMove(ev)
+        return
+      case 'pointerup':
+        this.onTocPointerUp(ev)
+        return
+      case 'wheel':
+        this.onTocWheel(ev)
+        return
+      case 'touchstart':
+      case 'touchmove':
+      case 'touchend':
+        return
+      case 'keydown':
+        this.handleTocKey(ev)
+        return
+      default:
+        return
+    }
+  }
+
+  private onTocPointerDown(ev: TocPointerEvent): void {
+    const layout = this.layoutToc
+    if (!layout) {
+      // 首帧未布局(极小窗口):按遮罩口径关闭。
+      this.closeTocPanel()
+      return
+    }
+    const x = ev.x
+    const y = ev.y
+    const btn = this.hitTocButton(x, y)
+    if (btn !== null) {
+      this.tocPress = { id: btn, x0: x, y0: y, moved: false }
+      return
+    }
+    if (this.rectHit(layout.panel, x, y)) {
+      // 面板内非按钮(列表区等):拖动滚动跟踪(不穿背景)。
+      this.tocDrag = { pointerId: ev.pointerId, startY: y, startScrollTop: this.tocScrollTop, moved: false }
+      this.tocPress = null
+      return
+    }
+    // 面板外(遮罩):关闭 + 吞掉随后的 pointerup/touchend(模态;背景不响应)。
+    this.tocSwallowUp = true
+    this.closeTocPanel()
+  }
+
+  private onTocPointerMove(ev: TocPointerEvent): void {
+    const press = this.tocPress
+    if (press) {
+      const dx = ev.x - press.x0
+      const dy = ev.y - press.y0
+      if (dx * dx + dy * dy > DRAG_SLOP * DRAG_SLOP) {
+        press.moved = true
+        this.tocPress = null
+      }
+    }
+    const drag = this.tocDrag
+    if (drag && ev.pointerId === drag.pointerId) {
+      const dy = ev.y - drag.startY
+      if (Math.abs(dy) > 2) drag.moved = true
+      this.tocScrollTop = drag.startScrollTop - dy
+      this.clampTocScroll()
+      this.requestFrame()
+    }
+  }
+
+  private onTocPointerUp(ev: TocPointerEvent): void {
+    const drag = this.tocDrag
+    if (drag) {
+      this.tocDrag = null
+      this.requestFrame()
+      if (drag.moved) return // 真实拖动只滚动不激活。
+    }
+    const press = this.tocPress
+    this.tocPress = null
+    if (!press || press.moved) return
+    // 同按钮释放才激活(与壳层按钮同口径)。
+    if (this.hitTocButtonAt(press.id, ev.x, ev.y) !== press.id) return
+    this.activateTocButton(press.id)
+  }
+
+  private onTocWheel(ev: RenderInputEvent): void {
+    if (ev.type !== 'wheel') return
+    const layout = this.layoutToc
+    if (!layout) return
+    // 仅面板内滚轮滚动列表区;遮罩上滚轮不滚动背景(模态屏蔽)。
+    if (!this.rectHit(layout.panel, ev.x, ev.y)) return
+    this.tocScrollTop += ev.deltaY
+    this.clampTocScroll()
+    this.requestFrame()
+  }
+
+  /** 滚动偏移钳制(布局同源;列表未超出时为 0)。 */
+  private clampTocScroll(): void {
+    const layout = this.layoutToc
+    if (!layout) return
+    const max = Math.max(0, layout.contentH - layout.list.height)
+    this.tocScrollTop = Math.min(Math.max(0, this.tocScrollTop), max)
+  }
+
+  /** 坐标命中可激活控件(按钮 + 可导航行;卷行/禁用行不命中)。 */
+  private hitTocButton(x: number, y: number): string | null {
+    const layout = this.layoutToc
+    if (!layout) return null
+    if (this.rectHit(layout.close, x, y)) return 'toc-close'
+    if (this.rectHit(layout.reverse, x, y)) return 'toc-reverse'
+    if (this.rectHit(layout.current, x, y)) return 'toc-current'
+    if (this.rectHit(layout.jumpButton, x, y)) return 'toc-jump'
+    if (layout.more && this.rectHit(layout.more, x, y)) return 'toc-more'
+    for (const row of layout.rows) {
+      if (!row.navigable) continue
+      if (this.rectHit(row.rect, x, y)) return `toc-row-${row.chapterIndex}`
+    }
+    return null
+  }
+
+  /** 释放点复核:同 id 控件仍在该坐标才激活(按钮移动/消失即废)。 */
+  private hitTocButtonAt(id: string, x: number, y: number): string | null {
+    const hit = this.hitTocButton(x, y)
+    return hit === id ? hit : null
+  }
+
+  /** 激活目录控件(按钮/行;重入保护在 activateTocRow 内)。 */
+  private activateTocButton(id: string): void {
+    switch (id) {
+      case 'toc-close':
+        this.closeTocPanel()
+        return
+      case 'toc-reverse':
+        this.toggleTocReverse()
+        return
+      case 'toc-current':
+        this.activateTocCurrent()
+        return
+      case 'toc-jump':
+        this.activateTocJump()
+        return
+      case 'toc-more':
+        this.tocLoadedPages += 1
+        this.requestFrame()
+        return
+      default:
+        if (id.startsWith('toc-row-')) {
+          const idx = Number(id.slice('toc-row-'.length))
+          if (Number.isFinite(idx)) this.activateTocRow(idx)
+        }
+        return
+    }
+  }
+
+  /** 倒序切换(卡 3.4.2):写 localStorage;页/加载页复位;提示清空;显示序重算。 */
+  private toggleTocReverse(): void {
+    this.tocReversed = !this.tocReversed
+    tocWriteReversed(this.tocReversedKey, this.tocReversed)
+    this.tocPage = 1
+    this.tocLoadedPages = 1
+    this.tocNotice = null
+    this.tocScrollTop = 0
+    this.recomputeToc()
+    this.syncTocFocus()
+    this.requestFrame()
+  }
+
+  /**
+   * 章节号跳转(卡 3.4.3):parseChapterJump(过滤后可导航总数) → 自然序号经倒序映射到
+   * 显示序行位置 → 页定位(loadedPages=1,目标行在窗口内并滚入可视);不自动开章、不清 query。
+   * 失败显示 message(目录还没有加载完成/请输入章节号/请输入整数章节号/章节号需在 1–N 之间)。
+   */
+  private activateTocJump(): void {
+    const result = parseChapterJump(this.tocJumpValue, this.tocTotal)
+    if (!result.ok) {
+      this.tocNotice = result.message
+      this.requestFrame()
+      return
+    }
+    const rowPos = tocRowPosForNumber(this.tocRows, result.index + 1, this.tocTotal, this.tocReversed)
+    if (rowPos === null) {
+      // 防御:parse 通过但显示序定位失败(数据竞态) → 按未就绪提示。
+      this.tocNotice = TOC_EMPTY_BOOK
+      this.requestFrame()
+      return
+    }
+    this.tocPage = tocPageForIndex(rowPos)
+    this.tocLoadedPages = 1
+    this.tocNotice = null
+    const rowInWindow = rowPos - (this.tocPage - 1) * TOC_PAGE_SIZE
+    this.tocScrollTop = Math.max(0, rowInWindow * TOC_ROW_H - TOC_ROW_H)
+    this.requestFrame()
+  }
+
+  /**
+   * 当前章定位(卡 3.4.4):无当前章/可导航为 0/不在过滤结果 → 对应提示;
+   * 否则页定位到它所在页并滚入可视;不关闭面板。
+   */
+  private activateTocCurrent(): void {
+    const cur = this.tocCurrentIndex()
+    if (cur === null) {
+      this.tocNotice = TOC_CURRENT_NONE
+      this.requestFrame()
+      return
+    }
+    if (this.tocTotal === 0) {
+      this.tocNotice = TOC_EMPTY_BOOK
+      this.requestFrame()
+      return
+    }
+    const rowPos = tocRowPosForChapter(this.tocRows, cur)
+    const row = rowPos !== null ? this.tocRows[rowPos] : null
+    if (rowPos === null || row === null || !tocIsNavigable(row)) {
+      this.tocNotice = TOC_CURRENT_FILTERED
+      this.requestFrame()
+      return
+    }
+    this.tocPage = tocPageForIndex(rowPos)
+    this.tocLoadedPages = 1
+    this.tocNotice = null
+    const rowInWindow = rowPos - (this.tocPage - 1) * TOC_PAGE_SIZE
+    this.tocScrollTop = Math.max(0, rowInWindow * TOC_ROW_H - TOC_ROW_H)
+    this.requestFrame()
+  }
+
+  /**
+   * 点击章节行(卡 3.4.5):卷行/不可加载 index 不响应;在飞重入忽略;
+   * await openChapter 成功 → 关面板+焦点回画布;失败 → 面板保留 + notice「打开章节失败」。
+   * 代际守卫:关面板/卸载后迟到结算作废。
+   */
+  private activateTocRow(chapterIndex: number): void {
+    if (this.tocLoadingChapter !== null) return
+    const row = this.tocRows.find((r) => r.chapterIndex === chapterIndex)
+    if (row === undefined || !tocIsNavigable(row)) return
+    // index 必须可加载(场景 order 白名单;无 order 配置时放行,由 openChapter 自判)。
+    const order = this.options.order
+    if (Array.isArray(order) && order.length > 0 && !order.includes(chapterIndex)) return
+    const token = this.tocOpenToken
+    this.tocLoadingChapter = chapterIndex
+    this.requestFrame()
+    void (async () => {
+      try {
+        const ok = await this.reader.openChapter(chapterIndex)
+        if (this.tocOpenToken !== token) return // 面板已关/重开:迟到结算作废。
+        this.tocLoadingChapter = null
+        if (!ok) {
+          this.tocNotice = TOC_OPEN_FAILED
+          this.requestFrame()
+          return
+        }
+        this.closeTocPanel()
+      } catch {
+        if (this.tocOpenToken !== token) return
+        this.tocLoadingChapter = null
+        this.tocNotice = TOC_OPEN_FAILED
+        this.requestFrame()
+      }
+    })()
+  }
+
+  /** 目录面板绘制(模态最上层;遮罩+面板+标题/计数+按钮+输入+提示+列表+加载更多)。 */
+  private drawTocPanel(env: SceneEnv): void {
+    if (!this.tocPanelOpen || !this.tocAvailable()) {
+      this.layoutToc = null
+      return
+    }
+    // resize 复位列表滚动(卡 3.3:尺寸变化旧偏移无意义)。
+    if (this.tocLayoutW !== env.width || this.tocLayoutH !== env.height) {
+      this.tocScrollTop = 0
+      this.tocLayoutW = env.width
+      this.tocLayoutH = env.height
+    }
+    const win = tocWindowRows(this.tocRows, this.tocPage, this.tocLoadedPages)
+    const layout = computeTocLayout(this.envWidth(), this.envHeight(), {
+      windowRows: win.rows,
+      hasMore: win.hasMore,
+      notice: this.tocNotice,
+      selectedIndex: this.tocCurrentIndex(),
+      scrollTop: this.tocScrollTop,
+    })
+    if (!layout) {
+      this.layoutToc = null
+      return
+    }
+    this.tocScrollTop = layout.scrollTop
+    this.layoutToc = layout
+    const tokens = this.tokens
+    const d = env.draw
+    // 遮罩:背景压暗(模态;与词典面板同口径)。
+    d.rect(0, 0, env.width, env.height, rgba(tokens.ink, 120))
+    // 面板:外描边 + 纸色底。
+    d.roundRect(layout.panel.x, layout.panel.y, layout.panel.width, layout.panel.height, 12, rgba(tokens.line))
+    d.roundRect(layout.panel.x + 1, layout.panel.y + 1, layout.panel.width - 2, layout.panel.height - 2, 11, rgba(tokens.paper2))
+    const text = this.text
+    if (text) {
+      // 标题 + 计数(左;关闭按钮单独绘制)。
+      const titleY = layout.panel.y + TOC_PAD_Y + (TOC_HEADER_H - FONT_TITLE) / 2
+      text.drawText(env, TOC_PANEL_TITLE, layout.panel.x + TOC_PAD_X, titleY, FONT_TITLE, css(tokens.ink), {
+        align: 'left',
+        maxWidth: 64,
+      })
+      text.drawText(env, tocCountText(this.tocTotal), layout.panel.x + TOC_PAD_X + 72, titleY + 2, FONT_PROGRESS, css(tokens.ink3), {
+        align: 'left',
+        maxWidth: Math.max(0, layout.heading.width - 72),
+      })
+    }
+    this.drawTocButton(env, 'toc-close', layout.close, TOC_CLOSE_LABEL, false, false)
+    this.drawTocButton(env, 'toc-reverse', layout.reverse, this.tocReversed ? TOC_REVERSED_LABEL : TOC_REVERSE_LABEL, false, false)
+    this.drawTocButton(env, 'toc-current', layout.current, TOC_CURRENT_LABEL, false, false)
+    // 输入框:GPU 底(描边+纸面);原生 input 叠层几何同源。
+    d.roundRect(layout.queryInput.x, layout.queryInput.y, layout.queryInput.width, layout.queryInput.height, 8, rgba(tokens.line))
+    d.roundRect(layout.queryInput.x + 1, layout.queryInput.y + 1, layout.queryInput.width - 2, layout.queryInput.height - 2, 7, rgba(tokens.paper))
+    d.roundRect(layout.jumpInput.x, layout.jumpInput.y, layout.jumpInput.width, layout.jumpInput.height, 8, rgba(tokens.line))
+    d.roundRect(layout.jumpInput.x + 1, layout.jumpInput.y + 1, layout.jumpInput.width - 2, layout.jumpInput.height - 2, 7, rgba(tokens.paper))
+    // 占位文案:无原生叠层时 GPU 自绘(有叠层时原生字段自带 placeholder,避免双影)。
+    const hasNativeField = this.tocNativeLayer !== null
+    if (text && !hasNativeField) {
+      if (this.tocQuery.length === 0) {
+        text.drawText(env, TOC_QUERY_LABEL, layout.queryInput.x + 10, layout.queryInput.y + (TOC_INPUT_H - FONT_ENTRY) / 2, FONT_ENTRY, css(tokens.ink3), {
+          align: 'left',
+          maxWidth: layout.queryInput.width - 20,
+        })
+      }
+      if (this.tocJumpValue.length === 0) {
+        text.drawText(env, TOC_JUMP_INPUT_LABEL, layout.jumpInput.x + 8, layout.jumpInput.y + (TOC_INPUT_H - FONT_ENTRY) / 2, FONT_ENTRY, css(tokens.ink3), {
+          align: 'left',
+          maxWidth: layout.jumpInput.width - 16,
+        })
+      }
+    }
+    this.drawTocButton(env, 'toc-jump', layout.jumpButton, TOC_JUMP_LABEL, true, false)
+    // 提示行(notice;跳转失败/当前章不可用/打开失败)。
+    if (layout.notice && this.tocNotice !== null && text) {
+      text.drawText(env, this.tocNotice, layout.notice.x, layout.notice.y + (TOC_NOTICE_H - FONT_PROGRESS) / 2, FONT_PROGRESS, css(tokens.danger), {
+        align: 'left',
+        maxWidth: layout.notice.width,
+      })
+    }
+    // 列表区:底 + 可见行(裁切由布局保证)。
+    d.roundRect(layout.list.x, layout.list.y, layout.list.width, layout.list.height, 8, rgba(tokens.line))
+    d.roundRect(layout.list.x + 1, layout.list.y + 1, layout.list.width - 2, layout.list.height - 2, 7, rgba(tokens.paper))
+    if (text) {
+      for (const row of layout.rows) {
+        this.drawTocRow(env, row)
+      }
+      // 空态消息(窗口无行:过滤无结果/目录未加载完)。
+      if (layout.message) {
+        const msg = this.tocEmptyText()
+        text.drawText(env, msg, layout.message.x + layout.message.width / 2, layout.message.y + (TOC_ROW_H - FONT_ENTRY) / 2, FONT_ENTRY, css(tokens.ink3), {
+          align: 'center',
+          maxWidth: layout.message.width - 16,
+        })
+      }
+    }
+    // 加载更多(有更多行时贴面板底)。
+    if (layout.more) {
+      this.drawTocButton(env, 'toc-more', layout.more, tocMoreText(win.loadedEnd, this.tocTotal), false, false)
+    }
+  }
+
+  /** 空态文案:有查询词 = 过滤无结果;无查询词 = 目录未加载完(可导航为 0)。 */
+  private tocEmptyText(): string {
+    return this.tocQuery.trim().length > 0 ? TOC_EMPTY_FILTER : TOC_EMPTY_BOOK
+  }
+
+  /** 目录按钮绘制(主色/幽灵底 + 焦点环 accentSoft + 禁用 ink3;与词典按钮同口径)。 */
+  private drawTocButton(env: SceneEnv, id: string, rect: SemanticRect, label: string, primary: boolean, disabled: boolean): void {
+    const tokens = this.tokens
+    const d = env.draw
+    const focused = this.focusId === id && !disabled
+    const fill = primary ? tokens.accent : tokens.paper
+    if (focused) {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(tokens.accentSoft))
+      d.roundRect(rect.x + 2, rect.y + 2, rect.width - 4, rect.height - 4, 6, rgba(fill))
+    } else {
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(primary ? tokens.accent : tokens.line))
+      d.roundRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2, 7, rgba(fill))
+    }
+    const text = this.text
+    if (!text) return
+    const color = disabled ? css(tokens.ink3) : css(primary ? tokens.paper : tokens.ink)
+    text.drawText(env, label, rect.x + rect.width / 2, rect.y + (rect.height - FONT_ENTRY) / 2, FONT_ENTRY, color, {
+      align: 'center',
+      maxWidth: rect.width - 8,
+    })
+  }
+
+  /** 目录行绘制(选中 accent 底 paper 字;焦点环;卷行 ink3 不可点样式)。 */
+  private drawTocRow(env: SceneEnv, row: TocRowLayout): void {
+    const tokens = this.tokens
+    const d = env.draw
+    const text = this.text
+    const id = `toc-row-${row.chapterIndex}`
+    const focused = this.focusId === id && row.navigable && !row.isVolume
+    const loading = this.tocLoadingChapter !== null
+    if (focused) {
+      d.roundRect(row.rect.x, row.rect.y, row.rect.width, row.rect.height, 6, rgba(tokens.accentSoft))
+    }
+    if (row.selected) {
+      d.roundRect(row.rect.x + 2, row.rect.y + 2, row.rect.width - 4, row.rect.height - 4, 5, rgba(tokens.accent))
+    }
+    if (!text) return
+    const color = row.selected
+      ? css(tokens.paper)
+      : row.navigable
+        ? css(tokens.ink)
+        : css(tokens.ink3)
+    text.drawText(env, row.title, row.rect.x + 12, row.rect.y + (row.rect.height - FONT_ENTRY) / 2, FONT_ENTRY, color, {
+      align: 'left',
+      maxWidth: row.rect.width - 24,
+    })
+    void loading
+  }
+
+  /** 目录面板语义节点(可见才注册;输入框语义常驻但无宿主时 disabled)。 */
+  private tocSemNodes(): SemanticNode[] {
+    const layout = this.layoutToc
+    if (!layout) return []
+    const hasNative = this.tocBridge !== null && this.tocBridge.nativeHost !== undefined
+    const loading = this.tocLoadingChapter !== null
+    const nodes: SemanticNode[] = [
+      { id: 'toc-dialog', role: 'dialog', name: TOC_PANEL_TITLE, bounds: layout.panel, states: { modal: true } },
+      { id: 'toc-count', role: 'status', name: tocCountText(this.tocTotal), bounds: layout.heading, parent: 'toc-dialog' },
+      {
+        id: 'toc-close',
+        role: 'button',
+        name: TOC_CLOSE_LABEL,
+        bounds: layout.close,
+        states: { focused: this.focusId === 'toc-close' },
+        parent: 'toc-dialog',
+      },
+      {
+        id: 'toc-reverse',
+        role: 'button',
+        name: this.tocReversed ? TOC_REVERSED_LABEL : TOC_REVERSE_LABEL,
+        bounds: layout.reverse,
+        states: { focused: this.focusId === 'toc-reverse' },
+        parent: 'toc-dialog',
+      },
+      {
+        id: 'toc-current',
+        role: 'button',
+        name: TOC_CURRENT_LABEL,
+        bounds: layout.current,
+        states: { focused: this.focusId === 'toc-current' },
+        parent: 'toc-dialog',
+      },
+      {
+        id: TOC_QUERY_FOCUS,
+        role: TOC_ROLE_TEXTBOX,
+        name: TOC_QUERY_LABEL,
+        bounds: layout.queryInput,
+        states: { disabled: !hasNative, focused: this.focusId === TOC_QUERY_FOCUS },
+        parent: 'toc-dialog',
+      },
+      {
+        id: TOC_JUMP_FOCUS,
+        role: TOC_ROLE_TEXTBOX,
+        name: TOC_JUMP_INPUT_LABEL,
+        bounds: layout.jumpInput,
+        states: { disabled: !hasNative, focused: this.focusId === TOC_JUMP_FOCUS },
+        parent: 'toc-dialog',
+      },
+      {
+        id: 'toc-jump',
+        role: 'button',
+        name: TOC_JUMP_LABEL,
+        bounds: layout.jumpButton,
+        states: { focused: this.focusId === 'toc-jump' },
+        parent: 'toc-dialog',
+      },
+    ]
+    // 提示/空态文案(notice 优先;两者同屏时 notice 占语义,空态仍绘制)。
+    const emptyMsg = layout.rows.length === 0 ? this.tocEmptyText() : null
+    const statusText = this.tocNotice ?? emptyMsg
+    if (statusText !== null) {
+      nodes.push({
+        id: 'toc-notice',
+        role: 'status',
+        name: statusText,
+        bounds: this.tocNotice !== null && layout.notice !== null ? layout.notice : (layout.message ?? layout.list),
+        parent: 'toc-dialog',
+      })
+    }
+    for (const row of layout.rows) {
+      const id = `toc-row-${row.chapterIndex}`
+      if (!row.navigable) {
+        // 卷行:role=text,不可点/不可聚焦(卡 3.3)。
+        nodes.push({ id, role: TOC_ROLE_TEXT, name: row.title, bounds: row.rect, parent: 'toc-dialog' })
+        continue
+      }
+      nodes.push({
+        id,
+        role: 'button',
+        name: row.title,
+        bounds: row.rect,
+        states: {
+          selected: row.selected,
+          focused: this.focusId === id,
+          disabled: loading,
+        },
+        parent: 'toc-dialog',
+      })
+    }
+    if (layout.more) {
+      const win = tocWindowRows(this.tocRows, this.tocPage, this.tocLoadedPages)
+      nodes.push({
+        id: 'toc-more',
+        role: 'button',
+        name: tocMoreText(win.loadedEnd, this.tocTotal),
+        bounds: layout.more,
+        states: { focused: this.focusId === 'toc-more', disabled: loading },
+        parent: 'toc-dialog',
+      })
+    }
+    return nodes
+  }
+
   // ---------- #t202f 笔记面板(模态;仅 notesBridge 注入时可达) ----------
 
   /** 打开笔记面板(模态):关 more、复位滚动/焦点/press/drag;不主动重拉(ready 显示现有记录)。 */
@@ -6895,6 +7926,8 @@ export class ReaderShell implements RenderScene {
     // #t203d1 朗读条节点清理:条隐藏即整体移除 speech-*(各分支 batch 不必重复;
     // speech-* 节点只在默认/!visible 分支重建,条隐藏=无 speech-* 节点)。
     if (!this.speechBarVisible()) this.registry.removePrefix('speech-')
+    // #t204c1 目录面板节点清理:面板关闭即整体移除 toc-*(各分支 batch 不必重复)。
+    if (!this.tocPanelOpen) this.registry.removePrefix('toc-')
     const visible = this.chromeVisibleNow()
     const entries = this.moreEntries()
     const title = visible ? this.currentTitle() : ''
@@ -7116,6 +8149,67 @@ export class ReaderShell implements RenderScene {
         this.registry.removePrefix('note-')
         this.registry.removePrefix('search-')
         this.registry.removePrefix('dict-')
+        // #t204c1 目录节点兜底清理(防御路径:tocPanelOpen 但不可用时不残留)。
+        this.registry.removePrefix('toc-')
+        for (const node of nodes) this.registry.upsert(node)
+      })
+      return
+    }
+
+    // #t204c1 目录面板打开:语义注册表只保留 toc-* 节点
+    // (模态;壳层/设置/动作条/书签/笔记/搜索/词典/编辑器节点不残留)。
+    if (this.tocPanelOpen && this.tocAvailable()) {
+      const layout = this.layoutToc
+      const tocSig = JSON.stringify([
+        'toc-panel',
+        this.tocQuery,
+        this.tocJumpValue,
+        this.tocNotice,
+        this.tocPage,
+        this.tocLoadedPages,
+        this.tocReversed,
+        this.tocTotal,
+        this.tocChapters.length,
+        this.tocRows.length,
+        this.tocCurrentIndex(),
+        this.tocLoadingChapter,
+        this.focusId,
+        this.tocScrollTop,
+        this.envWidth(),
+        this.envHeight(),
+        layout
+          ? [
+              rectSig(layout.panel),
+              rectSig(layout.heading),
+              rectSig(layout.close),
+              rectSig(layout.reverse),
+              rectSig(layout.current),
+              rectSig(layout.queryInput),
+              rectSig(layout.jumpInput),
+              rectSig(layout.jumpButton),
+              rectSig(layout.notice),
+              rectSig(layout.list),
+              rectSig(layout.more),
+              rectSig(layout.message),
+              layout.rows.map((r) => [r.rowPos, r.chapterIndex, r.navigable, r.selected, rectSig(r.rect)]),
+            ]
+          : null,
+      ])
+      if (tocSig === this.semSig) return
+      this.semSig = tocSig
+      const nodes = this.tocSemNodes()
+      this.registry.batch(() => {
+        this.registry.removePrefix('shell-')
+        this.registry.removePrefix('settings-')
+        this.registry.removePrefix('selection-')
+        this.registry.removePrefix('note-editor-')
+        this.registry.removePrefix('bookmarks-')
+        this.registry.removePrefix('bookmark-')
+        this.registry.removePrefix('notes-')
+        this.registry.removePrefix('note-')
+        this.registry.removePrefix('search-')
+        this.registry.removePrefix('dict-')
+        this.registry.removePrefix('toc-')
         for (const node of nodes) this.registry.upsert(node)
       })
       return
@@ -7337,6 +8431,8 @@ export class ReaderShell implements RenderScene {
         this.registry.removePrefix('note-')
         // #t203c 词典节点兜底清理(防御路径:dictPanelOpen 但不可用时不残留)。
         this.registry.removePrefix('dict-')
+        // #t204c1 目录节点兜底清理(防御路径:tocPanelOpen 但不可用时不残留)。
+        this.registry.removePrefix('toc-')
         // #t203d1 朗读条节点仍按自身可见性重建(chrome 隐藏不残留)。
         this.registry.removePrefix('speech-')
         for (const node of [...speechNodes, ...selNodes]) this.registry.upsert(node)
@@ -7423,6 +8519,8 @@ export class ReaderShell implements RenderScene {
       this.registry.removePrefix('note-')
       // #t203c 词典节点兜底清理(防御路径:dictPanelOpen 但不可用时不残留)。
       this.registry.removePrefix('dict-')
+      // #t204c1 目录节点兜底清理(防御路径:tocPanelOpen 但不可用时不残留)。
+      this.registry.removePrefix('toc-')
       // #t203d1 朗读条节点全量重建(条隐藏即移除,不残留 focused/disabled)。
       this.registry.removePrefix('speech-')
       for (const node of [...speechNodes, ...selNodes, ...nodes]) this.registry.upsert(node)

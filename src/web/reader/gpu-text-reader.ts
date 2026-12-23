@@ -285,6 +285,18 @@ export async function mountGpuTextReader(
     // openUrl 缺省实现即 window.open(url,'_blank','noopener'),无需注入(卡 §4 条目8)。
     dictBridge: { call, nativeHost: root },
     speechBridge: { call, bookId: book.id },
+    // #t204c1 目录桥:shell-toc 打开 GPU 目录面板(打开面板时重读 chapters 快照;
+    // 原生输入叠层宿主 root;index 为目录数组下标,与 readableChapterOrder 同口径)。
+    tocBridge: {
+      chapters: () =>
+        chapters.map((c, i) => ({
+          index: i,
+          title: c.title ?? '',
+          isVolume: c.isVolume === true,
+          url: c.url,
+        })),
+      nativeHost: root,
+    },
   }
 
   // ---- 6) 渲染挂载:renderer → shell → semantic(容器与桥宿主均 root) ----

@@ -1019,6 +1019,171 @@ const CASES = [
     },
   },
   {
+    name: 'gpu-reader-toc-production-gpu',
+    async run(t) {
+      // #t204c1 生产目录集成用例(真实 App.vue + mountGpuTextReader 的 tocBridge,非冒烟页):
+      // GPU 壳自绘目录面板;App.vue 旧目录抽屉(v-if=tocOpen)在 GPU 模式全程不得渲染。
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+      const caseConsoleErrors = [];
+      t.page.on('console', (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); });
+      // 本地 helper(与 gpu-reader-production-gpu 同形):语义节点中心/坐标点击/旧抽屉计数。
+      const nodeCenter = async (id) => {
+        const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+        assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      };
+      const clickNode = async (id) => {
+        const pt = await nodeCenter(id);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(250);
+      };
+      const drawerCount = () => t.page.evaluate(() => document.querySelectorAll('[data-testid="reader-toc-drawer"]').length);
+      const webgl2 = await t.page.evaluate(() => {
+        try {
+          const c = document.createElement('canvas');
+          return !!c.getContext('webgl2');
+        } catch {
+          return false;
+        }
+      });
+
+            // #t204c1 与前序用例隔离:mock store 跨用例共享,前序用例(detail-toc / gpu-reader-production-gpu
+      // 等)的旧路径保存会把三体进度记录写成非种子态;详情页 currentBook 在打开瞬间缓存该记录,
+      // 快照「已读 X%」因此随上下文漂移(定向跑=种子态 0%,全量跑=被前序写脏 50%)。这里在打开书本前
+      // 重置为 mock-data.mjs seedBooks b1 的种子记录,使本用例快照在任何上下文一致。后续用例不读三体进度。
+      await t.page.evaluate(() => {
+        const s = window.__E2E__?.mock?.store;
+        if (!s || !Array.isArray(s.books)) return;
+        const b = s.books.find((x) => x.id === 'b1');
+        if (b) b.progress = { chapterIndex: 0, chapterUrl: 'https://e2e.source.test/book/1/c1', chapterTitle: '第一章 坠落', readMs: 3600000, position: 0 };
+      });
+
+await openBookFromShelf(t.page, '三体');
+      await openFirstChapter(t.page);
+
+      if (!webgl2) {
+        // firefox 等无 WebGL2 引擎:错误页照常,无 canvas,不回落旧 DOM 文字阅读,也不渲染旧目录抽屉,页面不崩。
+        await t.page.waitForSelector('[data-testid="gpu-reader-host"]', { timeout: 20000 });
+        await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+        const reason = await t.page.getAttribute('[data-testid="render-error-page"]', 'data-render-error');
+        assert(reason === 'webgl2-unavailable', `无 WebGL2 引擎应显示 webgl2-unavailable 错误页(实际 ${reason})`);
+        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases === 0, `无 WebGL2 引擎应无 canvas(实际 ${canvases})`);
+        const oldDom = await t.page.evaluate(() => ({
+          scroll: document.querySelectorAll('.mo-scroll-host, .mo-scroll-content').length,
+          text: document.body.innerText.includes('黑暗森林'),
+        }));
+        assert(oldDom.scroll === 0, '无 WebGL2 引擎不得保留旧 DOM 文字阅读(.mo-scroll-host/.mo-scroll-content 应为 0)');
+        assert(!oldDom.text, '无 WebGL2 引擎正文不得以 DOM 铺出(不应含「黑暗森林」)');
+        assert((await drawerCount()) === 0, '无 WebGL2 引擎不得渲染旧目录抽屉');
+        assert(pageErrors.length === 0, `用例全程应无 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('引擎无 WebGL2(环境事实):GPU 宿主 + 错误页原样断言,无 canvas、不回落旧 DOM、无旧目录抽屉');
+        return; // 不产截图
+      }
+
+      // chromium/webkit:等首帧 canvas;恰 1 张且为 WebGL2。
+      await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
+      const gl = await t.page.evaluate(() => {
+        const all = [...document.querySelectorAll('canvas')];
+        let webgl2 = 0;
+        for (const c of all) {
+          try { if (c.getContext('webgl2')) webgl2++; } catch {}
+        }
+        return { total: all.length, webgl2 };
+      });
+      assert(gl.total === 1, `GPU 文字阅读应恰好 1 张 canvas(实际 ${gl.total})`);
+      assert(gl.webgl2 === 1, `唯一 canvas 应为 WebGL2 上下文(实际 webgl2=${gl.webgl2})`);
+      // 旧 DOM 形态与旧目录抽屉全程不得出现。
+      const old = await t.page.evaluate(() => ({
+        scroll: document.querySelectorAll('.mo-scroll-host, .mo-scroll-content').length,
+        body: document.body.innerText,
+      }));
+      assert(old.scroll === 0, 'GPU 文字阅读不得渲染旧 DOM 滚动容器(.mo-scroll-host/.mo-scroll-content)');
+      assert(!old.body.includes('黑暗森林'), '正文不得以 DOM 铺出(body 不应含「黑暗森林」)');
+      assert((await drawerCount()) === 0, `GPU 文字阅读不得渲染旧目录抽屉(实际 ${await drawerCount()})`);
+
+      // saveProgress 观察:用例起点记录 calls 基线,只判本用例新增(store 与前序用例共享,旧调用不参与判定)。
+      const callsBase = await t.page.evaluate(() => window.__E2E__.mock.store.calls.length);
+      const waitSave = (ci, title, timeout = 15000) =>
+        t.page
+          .waitForFunction(
+            ([ci2, title2, base]) => {
+              const s = window.__E2E__.mock.store;
+              return s.calls
+                .slice(base)
+                .some((c) => {
+                  if (c.method !== 'saveProgress') return false;
+                  const a = Array.isArray(c.args) ? c.args[0] : c.args;
+                  return !!a && a.chapterIndex === ci2 && a.chapterTitle === title2;
+                });
+            },
+            [ci, title, callsBase],
+            { timeout },
+          )
+          .then(() => true)
+          .catch(() => false);
+
+      // ① 打开目录:点 shell-toc → GPU 面板(toc-dialog),非旧抽屉;三体 3 章结构。
+      await clickNode('shell-toc');
+      await t.page.waitForSelector('[data-semantic-id="toc-dialog"]', { timeout: 5000 });
+      assert((await drawerCount()) === 0, '打开 GPU 目录面板不得渲染旧目录抽屉');
+      const countLabel = await t.page.getAttribute('[data-semantic-id="toc-count"]', 'aria-label');
+      assert(countLabel === '共 3 章', `目录计数应为「共 3 章」(实际 ${JSON.stringify(countLabel)})`);
+      for (const [id, title] of [
+        ['toc-row-0', '第一章 坠落'],
+        ['toc-row-1', '第二章 红岸'],
+        ['toc-row-2', '第三章 三体问题'],
+      ]) {
+        const label = await t.page.getAttribute(`[data-semantic-id="${id}"]`, 'aria-label');
+        assert(label === title, `目录行 ${id} 标题应为「${title}」(实际 ${JSON.stringify(label)})`);
+      }
+      // 3 章一页装下:无「加载更多」。
+      assert((await t.page.locator('[data-semantic-id="toc-more"]').count()) === 0, '3 章单页装下,不应有「加载更多」');
+
+      // ② 点章节行切章:toc-row-1 → openChapter(1) → 面板关 + saveProgress(1, 第二章 红岸)。
+      await clickNode('toc-row-1');
+      await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="toc-dialog"]'), null, { timeout: 5000 });
+      assert(await waitSave(1, '第二章 红岸'), '点目录第 2 章后应 saveProgress(chapterIndex=1, 第二章 红岸)');
+      assert((await drawerCount()) === 0, '目录切章不得渲染旧目录抽屉');
+
+      // ③ 重开目录:当前章选中(toc-row-1 aria-selected=true);截图留证后 Escape 关闭。
+      await clickNode('shell-toc');
+      await t.page.waitForSelector('[data-semantic-id="toc-dialog"]', { timeout: 5000 });
+      const sel = await t.page.getAttribute('[data-semantic-id="toc-row-1"]', 'aria-selected');
+      assert(sel === 'true', `重开后当前章行应选中(实际 aria-selected=${sel})`);
+      await t.shot('gpu-reader-toc-production-gpu');
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="toc-dialog"]'), null, { timeout: 5000 });
+
+      // ④ more 菜单切章:下一章 → saveProgress(2, 第三章 三体问题);回上一章 → saveProgress(1, 第二章 红岸)。
+      await clickNode('shell-more');
+      await t.page.waitForSelector('[data-semantic-id="shell-more-next-chapter"]', { timeout: 5000 });
+      await clickNode('shell-more-next-chapter');
+      assert(await waitSave(2, '第三章 三体问题'), 'more 菜单下一章应切到第 3 章并落进度');
+      await clickNode('shell-more');
+      await t.page.waitForSelector('[data-semantic-id="shell-more-prev-chapter"]', { timeout: 5000 });
+      await clickNode('shell-more-prev-chapter');
+      assert(await waitSave(1, '第二章 红岸'), 'more 菜单回上一章应切回第 2 章并落进度');
+
+      // ⑤ 退出:留阅读在干净态(供后续用例/快照),store 保持最新进度。
+      await t.page.evaluate(() => {
+        window.scrollTo(0, 0);
+        const se = document.scrollingElement;
+        if (se) se.scrollTop = 0;
+        for (const el of document.querySelectorAll('*')) if (el.scrollTop > 0) el.scrollTop = 0;
+      });
+      await t.page.waitForTimeout(200);
+      await clickNode('shell-back');
+      await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 5000 });
+      await t.page.waitForTimeout(800); // 覆盖 view watcher(pre/post)与 destroy 落盘窗口
+
+      assert(pageErrors.length === 0, `用例全程应无 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      assert(caseConsoleErrors.length === 0, `用例全程应无 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+      t.log('#t204c1 生产目录集成:shell-toc 开 GPU 面板(旧抽屉全程 0)/共 3 章/行标题/单页无加载更多/点行切章+saveProgress/重开选中态/more 上下章切章/退出销毁/console 零错误');
+    },
+  },
+  {
     name: 'renderer-single-canvas',
     async run(t) {
       await openSmoke(t);
@@ -12126,6 +12291,479 @@ const CASES = [
       assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
       assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
       t.log('#t203a reader-search-gpu 全步骤通过(入口结构/输入首搜/分页继续停止/滚动裁剪/错误空态/键盘焦点关闭/320 窄屏/截图;仅本用例注入 searchBridge,旧 60 条零改)');
+    },
+  },
+  {
+    name: 'reader-toc-gpu',
+    async run(t) {
+      // ---------- 夹具与工具(与 reader-search-gpu 同形;t204c1 GPU 目录面板) ----------
+      const BOOK = 'e2e-reader-toc-gpu';
+      // 214 行目录表:卷分隔在 69/139/209(不可导航、不计入可导航章数 211);index 77 为幽灵章(桥/order 有、场景无 → 打开失败)。
+      const VOLUMES = new Set([69, 139, 209]);
+      const GHOST = 77;
+      const seed = Array.from({ length: 214 }, (_, i) =>
+        VOLUMES.has(i)
+          ? { index: i, title: `第${i + 1}卷 分隔`, isVolume: true }
+          : { index: i, title: `第${i + 1}章 测试`, url: `ch/${i}` },
+      );
+      const sceneChapters = seed
+        .filter((c) => c.index !== GHOST)
+        .map((c) => ({ index: c.index, title: c.title, text: `${c.title} 正文。` }));
+      const order = Array.from({ length: 214 }, (_, i) => i);
+      const openOpts = (withBridge) => ({
+        order,
+        startChapter: 0,
+        chapters: sceneChapters,
+        bookName: '墨读测试',
+        pointerCoarse: true,
+        initialChromeVisible: false,
+        maxChapters: 3,
+        ...(withBridge ? { tocBridge: { chapters: seed } } : {}),
+      });
+      const tocView = async () => (await shellState(t)).toc;
+      const tocNodes = async () => (await shellSemantic(t)).container.nodes;
+      const hasNode = async (id) => (await tocNodes()).some((n) => n.id === id);
+      const nodeById = async (id) => (await tocNodes()).find((n) => n.id === id) || null;
+      const waitS = (pred, timeout = 15000) => t.page.waitForFunction(pred, null, { timeout, polling: 50 });
+      const activeIsCanvas = () =>
+        t.page.evaluate(() => document.activeElement === document.querySelector('canvas'));
+      const readerAnchor = async () => (await shellState(t)).reader.anchor;
+      // 焦点观测:GPU 按钮聚焦 → 语义节点 focused='true';哨兵(toc-query/toc-jump-input)聚焦 → 真实原生输入框持 DOM 焦点。
+      const focusedGpuId = async () => {
+        const n = (await tocNodes()).find((x) => x.focused === 'true');
+        return n ? n.id : null;
+      };
+      const fieldFocused = (fieldId) =>
+        t.page.evaluate(
+          (fid) => {
+            const el = document.querySelector(`[data-native-field="${fid}"]`);
+            return !!el && document.activeElement === el;
+          },
+          fieldId,
+        );
+      const waitGpuFocus = async (id, timeout = 3000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+          if ((await focusedGpuId()) === id) return;
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 等语义快照稳定(状态变与 rAF draw 之间有竞态;直接读会 stale)。
+      const settleSem = async (timeout = 2500) => {
+        const t0 = Date.now();
+        let last = null;
+        let stableSince = Date.now();
+        while (Date.now() - t0 < timeout) {
+          const snap = JSON.stringify(await tocNodes());
+          if (snap === last) {
+            if (Date.now() - stableSince >= 120) return;
+          } else {
+            last = snap;
+            stableSince = Date.now();
+          }
+          await t.page.waitForTimeout(40);
+        }
+      };
+      // 真实键盘输入:聚焦原生输入框 → 全选清除 → 键入(与搜索 fillQuery 同法)。
+      const fillTocField = async (fieldId, text) => {
+        const ok = await t.page.evaluate(
+          (fid) => {
+            const el = document.querySelector(`[data-native-field="${fid}"]`);
+            if (!el) return false;
+            el.focus();
+            return document.activeElement === el;
+          },
+          fieldId,
+        );
+        assert(ok, `原生字段应存在且可聚焦([data-native-field="${fieldId}"])`);
+        await t.page.keyboard.press('Control+a');
+        await t.page.keyboard.press('Backspace');
+        if (text.length > 0) await t.page.keyboard.type(text);
+        await t.page.waitForTimeout(80);
+      };
+      const clearReversedKey = () =>
+        t.page.evaluate(() => localStorage.removeItem('mo-reader-toc-reversed'));
+      const reversedStored = () =>
+        t.page.evaluate(() => localStorage.getItem('mo-reader-toc-reversed'));
+      // 打开目录面板:显式 chrome 需要(隐藏时点画布先唤出),再点顶栏 toc 入口。
+      const openPanel = async () => {
+        const st0 = await shellState(t);
+        if (!st0.chromeVisible) {
+          await t.page.mouse.click(640, 400);
+          await waitS(() => window.__SHELL__.state().chromeVisible === true, 3000);
+        }
+        await shellWaitNode(t, 'shell-toc');
+        await shellClickNode(t, 'shell-toc');
+        await waitS(() => window.__SHELL__.state().toc.open === true, 3000);
+        await shellWaitNode(t, 'toc-dialog');
+      };
+      // pageerror 收集(用例级);卡面要求零 pageerror/console error。
+      const pageErrors = [];
+      t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
+      const caseConsoleErrors = [];
+      t.page.on('console', (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); });
+
+      // ============ 0) 无桥回归(先行,不污染存储) ============
+      await openShellSmoke(t);
+      await shellOpen(t, openOpts(false));
+      if (!(await shellState(t)).webgl2) {
+        await shellNoWebgl2Guard(t);
+        return;
+      }
+      let st = await shellState(t);
+      assert(st.toc == null, `无桥时 state.toc 应为 null(实际 ${JSON.stringify(st.toc)})`);
+      // 无桥:点顶栏 toc 走旧 onToc(事件日志 toc),面板不开,toc 仍为 null,无 toc-* 语义节点。
+      await t.page.mouse.click(640, 400);
+      await waitS(() => window.__SHELL__.state().chromeVisible === true, 3000);
+      await shellWaitNode(t, 'shell-toc');
+      await shellClickNode(t, 'shell-toc');
+      await waitS(() => window.__SHELL__.events().some((e) => e.type === 'toc'), 3000);
+      st = await shellState(t);
+      assert(st.toc == null, `无桥点 toc 不应暴露 GPU 目录面板(toc 仍应为 null,实际 ${JSON.stringify(st.toc)})`);
+      const noBridgeNodes = (await tocNodes()).filter((n) => n.id.startsWith('toc-'));
+      assert(noBridgeNodes.length === 0, `无桥时不应有 toc-* 语义节点(实际 ${noBridgeNodes.length} 个)`);
+      t.log('0) 无桥回归:toc===null/点 toc 走旧 onToc/面板不开/无 toc-* 语义节点');
+
+      // ============ 1) 注入桥 + 结构与计数 ============
+      await clearReversedKey();
+      await shellOpen(t, openOpts(true));
+      st = await shellState(t);
+      assert(st.toc && st.toc.open === false, '注入桥后打开前 toc.open=false');
+      // 桥表快照在 openTocPanel 时才重读(打开前 total/chapterCount=0 是设计行为);计数断言放打开后。
+      await openPanel();
+      await waitGpuFocus('toc-close');
+      await settleSem();
+      st = await shellState(t);
+      assert(st.toc.open === true && st.toc.page === 1 && st.toc.loadedPages === 1 && st.toc.reversed === false,
+        `打开后应第 1 页/正序(实际 open=${st.toc.open} page=${st.toc.page} loadedPages=${st.toc.loadedPages} reversed=${st.toc.reversed})`);
+      assert(st.toc.total === 211, `可导航章数应为 211(实际 ${st.toc.total})`);
+      assert(st.toc.chapterCount === 214, `桥表行数应为 214(实际 ${st.toc.chapterCount})`);
+      assert(st.toc.filteredCount === 214, `未过滤时显示行应为 214(实际 ${st.toc.filteredCount})`);
+      const dlg = await nodeById('toc-dialog');
+      assert(dlg && dlg.role === 'dialog' && dlg.modal === 'true',
+        `toc-dialog 应 role=dialog+aria-modal=true(实际 role=${dlg && dlg.role} modal=${dlg && dlg.modal})`);
+      assert(dlg && dlg.name === '目录', `toc-dialog 标题应为「目录」(实际 ${dlg && dlg.name})`);
+      assert((await t.page.evaluate(() => document.querySelectorAll('[data-testid="reader-toc-drawer"]').length)) === 0,
+        'toc-dialog 打开期间不得出现旧目录抽屉');
+      for (const need of ['toc-count', 'toc-close', 'toc-reverse', 'toc-current', 'toc-jump', 'toc-query', 'toc-jump-input', 'toc-more']) {
+        assert(await hasNode(need), `语义节点 ${need} 应存在`);
+      }
+      const cnt = await nodeById('toc-count');
+      assert(cnt && cnt.role === 'status' && cnt.name === '共 211 章',
+        `toc-count 应 role=status+「共 211 章」(实际 role=${cnt && cnt.role} name=${cnt && cnt.name})`);
+      assert((await focusedGpuId()) === 'toc-close', `初始焦点应在关闭按钮(实际 ${await focusedGpuId()})`);
+      // 状态窗口行:第 1 页 = 200 行(语义节点仅可见行,行数断言以状态为准)。
+      assert(st.toc.rows.length === 200, `窗口行应为 200(实际 ${st.toc.rows.length})`);
+      // 按钮高度 ≥44 且在视口内;原生字段高度 ≥44、可访问名/占位符合约。
+      for (const id of ['toc-close', 'toc-reverse', 'toc-current', 'toc-jump']) {
+        const n = await nodeById(id);
+        assert(n && n.height >= 44, `${id} 高度应 ≥44(实际 ${n && n.height})`);
+        assert(n && n.left >= 0 && n.top >= 0 && n.left + n.width <= 1280 && n.top + n.height <= 800,
+          `${id} 应在视口内(实际 ${JSON.stringify(n && { l: n.left, t: n.top, w: n.width, h: n.height })})`);
+      }
+      for (const [fid, label] of [['toc-query-field', '搜索章节'], ['toc-jump-field', '章节号']]) {
+        const geo = await t.page.evaluate(
+          (f) => {
+            const el = document.querySelector(`[data-native-field="${f}"]`);
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { h: r.height, ph: el.getAttribute('placeholder'), lbl: el.getAttribute('aria-label') };
+          },
+          fid,
+        );
+        assert(geo, `原生字段 ${fid} 应存在`);
+        assert(geo.h >= 44, `${fid} 高度应 ≥44(实际 ${geo.h})`);
+        assert(geo.lbl === label, `${fid} aria-label 应为「${label}」(实际 ${JSON.stringify(geo.lbl)})`);
+        assert(geo.ph === label, `${fid} placeholder 应为「${label}」(实际 ${JSON.stringify(geo.ph)})`);
+      }
+      // 行角色:可见可导航行 role=button;滚到卷行(69)验证卷分隔行非 button(滚出不产语义)。
+      // 卡 §3.3 允许「role='text' 或非 button」:语义层 ROLE_MAP 无 text 角色,回退 generic(非 button),满足契约。
+      const row0 = await nodeById('toc-row-0');
+      assert(row0 && row0.role === 'button', `可导航行应 role=button(实际 ${row0 && row0.role})`);
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 2972);
+      await settleSem();
+      const row69 = await nodeById('toc-row-69');
+      assert(row69 && row69.role !== 'button', `卷分隔行应非 button(实际 ${row69 && row69.role})`);
+      assert(row69 && row69.role === 'generic', `卷分隔行应为 text 经 ROLE_MAP 回退的 generic(实际 ${row69 && row69.role})`);
+      await t.page.mouse.wheel(0, -2972);
+      await settleSem();
+      t.log('1) 结构与计数:无桥回归/桥注入 214 行·211 可导航/dialog+modal/计数「共 211 章」/初始焦点关闭/按钮与原生字段 ≥44/卷行非 button 可导航行 button');
+
+      // ============ 2) 加载更多 ============
+      const moreBtn = await nodeById('toc-more');
+      assert(moreBtn && moreBtn.role === 'button' && /^加载更多（\d+\/211）$/.test(moreBtn.name),
+        `「加载更多」按钮文案应含（已加载/211）(实际 ${moreBtn && moreBtn.name})`);
+      await shellClickNode(t, 'toc-more');
+      await waitS(() => window.__SHELL__.state().toc.loadedPages === 2, 3000);
+      st = await shellState(t);
+      assert(st.toc.rows.length === 214, `加载更多后窗口行应为 214(实际 ${st.toc.rows.length})`);
+      assert(st.toc.page === 1 && st.toc.total === 211, `加载更多不应改 page/total(实际 page=${st.toc.page} total=${st.toc.total})`);
+      await settleSem();
+      assert(!(await hasNode('toc-more')), '全部加载后不应再有「加载更多」');
+      // 滚到底验证末行(语义仅可见行)。
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 9000);
+      await settleSem();
+      const row213 = await nodeById('toc-row-213');
+      assert(row213 && row213.name === '第214章 测试', `末行应为「第214章 测试」(实际 ${row213 && row213.name})`);
+      await t.page.mouse.wheel(0, -9000);
+      await settleSem();
+      t.log('2) 加载更多:200→214 行/按钮消失/末行「第214章 测试」可见');
+
+      // ============ 3) 正序跳转与非法输入 ============
+      await fillTocField('toc-jump-field', '205');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().toc.page === 2, 3000);
+      st = await shellState(t);
+      assert(st.toc.page === 2 && st.toc.loadedPages === 1, `跳 205 应定位第 2 页(实际 page=${st.toc.page} loadedPages=${st.toc.loadedPages})`);
+      assert(st.toc.rows.length === 14, `第 2 页窗口行应为 14(实际 ${st.toc.rows.length})`);
+      await settleSem();
+      // 章号 205 = 可导航序 204(两卷在前)→ 行 chapterIndex 206「第207章 测试」。
+      assert(await hasNode('toc-row-206'), '第 2 页应含 toc-row-206(章号 205 对应行)');
+      assert(!(await hasNode('toc-row-0')), '第 2 页不应含 toc-row-0');
+      await fillTocField('toc-jump-field', 'abc');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().toc.jumpNotice === '请输入整数章节号', 3000);
+      await fillTocField('toc-jump-field', '');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().toc.jumpNotice === '请输入章节号', 3000);
+      await fillTocField('toc-jump-field', '0');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().toc.jumpNotice === '章节号需在 1–211 之间', 3000);
+      await fillTocField('toc-jump-field', '212');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().toc.jumpNotice === '章节号需在 1–211 之间', 3000);
+      await settleSem();
+      const noticeNode = await nodeById('toc-notice');
+      assert(noticeNode && noticeNode.name === '章节号需在 1–211 之间',
+        `越界提示应落 toc-notice(实际 ${noticeNode && noticeNode.name})`);
+      t.log('3) 正序跳转:205→第 2 页·14 行·目标行可见/abc·空·0·212 四类非法提示逐字核验');
+
+      // ============ 4) 倒序 + 倒序跳转 + 持久化 ============
+      await shellClickNode(t, 'toc-reverse');
+      await waitS(() => window.__SHELL__.state().toc.reversed === true, 3000);
+      st = await shellState(t);
+      assert(st.toc.page === 1 && st.toc.loadedPages === 1 && st.toc.jumpNotice === null,
+        `切倒序应复位第 1 页并清提示(实际 page=${st.toc.page} loadedPages=${st.toc.loadedPages} notice=${st.toc.jumpNotice})`);
+      assert(st.toc.rows[0] && st.toc.rows[0].chapterIndex === 213, `倒序首行应为章 214(实际 ${st.toc.rows[0] && st.toc.rows[0].chapterIndex})`);
+      assert((await reversedStored()) === '1', '倒序态应写 localStorage(mo-reader-toc-reversed=1)');
+      await settleSem();
+      const revBtn = await nodeById('toc-reverse');
+      assert(revBtn && revBtn.name === '正序', `切倒序后按钮名应为「正序」(实际 ${revBtn && revBtn.name})`);
+      // 倒序跳章号 14:可导航序 13 → 显示位 197 → 行位 200 → 第 2 页首行。
+      await fillTocField('toc-jump-field', '14');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().toc.page === 2, 3000);
+      await settleSem();
+      assert(await hasNode('toc-row-13'), '倒序跳章号 14 应落在第 14 章行(可导航序 13)');
+      // 关→重开:倒序持久 + 初始页=当前章(章 0 倒序显示位 213→第 2 页)。
+      await shellClickNode(t, 'toc-close');
+      await waitS(() => window.__SHELL__.state().toc.open === false, 3000);
+      await openPanel();
+      await waitS(() => window.__SHELL__.state().toc.open === true, 3000);
+      st = await shellState(t);
+      assert(st.toc.reversed === true, '重开后倒序应持久');
+      assert(st.toc.page === 2, `重开后初始页应为当前章所在页(实际 ${st.toc.page})`);
+      // 切回正序:复位第 1 页 + 写 false。
+      await shellClickNode(t, 'toc-reverse');
+      await waitS(() => window.__SHELL__.state().toc.reversed === false, 3000);
+      assert((await reversedStored()) === '0', '切回正序应写 localStorage=0');
+      st = await shellState(t);
+      assert(st.toc.page === 1, '切回正序应复位第 1 页');
+      t.log('4) 倒序:首行章 214/按钮「正序」/倒序跳 14→第 2 页章 14 行/关重开持久+当前章定位/切回正序复位');
+
+      // ============ 5) 过滤与空态 ============
+      await fillTocField('toc-query-field', '5章');
+      await waitS(() => window.__SHELL__.state().toc.query === '5章', 3000);
+      st = await shellState(t);
+      assert(st.toc.filteredCount === 21 && st.toc.total === 21, `「5章」应过滤出 21 章(实际 filtered=${st.toc.filteredCount} total=${st.toc.total})`);
+      assert(st.toc.page === 1 && st.toc.loadedPages === 1, '过滤应复位第 1 页');
+      assert(st.toc.rows.length === 21, `过滤后窗口行应为 21(实际 ${st.toc.rows.length})`);
+      assert(st.toc.rows.every((r) => r.title.includes('5章')), '过滤行标题都应含「5章」');
+      await settleSem();
+      assert(!(await hasNode('toc-more')), '过滤单页不应有「加载更多」');
+      const cnt5 = await nodeById('toc-count');
+      assert(cnt5 && cnt5.name === '共 21 章', `过滤后计数应「共 21 章」(实际 ${cnt5 && cnt5.name})`);
+      // 空过滤结果。
+      await fillTocField('toc-query-field', 'zzz');
+      await waitS(() => window.__SHELL__.state().toc.filteredCount === 0, 3000);
+      await settleSem();
+      const emptyNotice = await nodeById('toc-notice');
+      assert(emptyNotice && emptyNotice.name === '没有匹配章节', `空过滤应提示「没有匹配章节」(实际 ${emptyNotice && emptyNotice.name})`);
+      const cnt0 = await nodeById('toc-count');
+      assert(cnt0 && cnt0.name === '共 0 章', `空过滤计数应「共 0 章」(实际 ${cnt0 && cnt0.name})`);
+      // 空目录跳转。
+      await fillTocField('toc-jump-field', '5');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().toc.jumpNotice === '目录还没有加载完成', 3000);
+      // 清过滤 → 全量 + 提示清空。
+      await fillTocField('toc-query-field', '');
+      await waitS(() => window.__SHELL__.state().toc.filteredCount === 214, 3000);
+      st = await shellState(t);
+      assert(st.toc.jumpNotice === null, '清过滤应清提示');
+      t.log('5) 过滤:「5章」21 章·计数同步·无加载更多/「zzz」空态「没有匹配章节」·空目录跳转提示/清空复原');
+
+      // ============ 6) 行点切章 + 当前章定位 ============
+      await fillTocField('toc-jump-field', '205');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().toc.page === 2, 3000);
+      await settleSem();
+      assert(await hasNode('toc-row-207'), '第 2 页应含 toc-row-207');
+      await shellClickNode(t, 'toc-row-207');
+      await waitS(() => window.__SHELL__.state().toc.open === false, 5000);
+      st = await shellState(t);
+      assert(st.reader.anchor && st.reader.anchor.chapterIndex === 207,
+        `点第 208 章行应切到章 207(实际 anchor=${JSON.stringify(st.reader.anchor)})`);
+      assert(await activeIsCanvas(), '点行切章成功后焦点应回画布');
+      // 重开:初始页=当前章所在页(207→第 2 页)+ 选中态。
+      await openPanel();
+      await waitS(() => window.__SHELL__.state().toc.open === true, 3000);
+      st = await shellState(t);
+      assert(st.toc.page === 2 && st.toc.currentIndex === 207, `重开后应定位当前章页(实际 page=${st.toc.page} cur=${st.toc.currentIndex})`);
+      await settleSem();
+      const row207 = await nodeById('toc-row-207');
+      assert(row207 && row207.selected === 'true', `当前章行应选中(实际 selected=${row207 && row207.selected})`);
+      // 当前章定位:已在第 2 页 → 保持第 2 页、无提示。
+      await shellClickNode(t, 'toc-current');
+      await settleSem();
+      st = await shellState(t);
+      assert(st.toc.page === 2 && st.toc.jumpNotice === null, '当前章按钮应定位当前章所在页且无提示');
+      // 当前章被过滤排除(过滤有结果但不含章 207)→「当前章不在搜索结果中」。
+      await fillTocField('toc-query-field', '5章');
+      await waitS(() => window.__SHELL__.state().toc.filteredCount === 21, 3000);
+      await shellClickNode(t, 'toc-current');
+      await waitS(() => window.__SHELL__.state().toc.jumpNotice === '当前章不在搜索结果中', 3000);
+      // 清过滤 → 再定位。
+      await fillTocField('toc-query-field', '');
+      await waitS(() => window.__SHELL__.state().toc.filteredCount === 214, 3000);
+      await shellClickNode(t, 'toc-current');
+      await settleSem();
+      st = await shellState(t);
+      assert(st.toc.page === 2 && st.toc.jumpNotice === null, '清过滤后当前章应恢复定位');
+      t.log('6) 行点切章:跳 205→点章 208 行→anchor 207·面板关/重开选中+定位/当前章按钮三类提示逐字核验');
+
+      // ============ 7) 幽灵章(桥/order 有、场景无)→ 打开章节失败 ============
+      await fillTocField('toc-jump-field', '1');
+      await t.page.keyboard.press('Enter');
+      await waitS(() => window.__SHELL__.state().toc.page === 1, 3000);
+      await t.page.mouse.move(640, 400);
+      await t.page.mouse.wheel(0, 3288);
+      await settleSem();
+      assert(await hasNode('toc-row-77'), '滚动后 toc-row-77 应可见');
+      await shellClickNode(t, 'toc-row-77');
+      await waitS(() => window.__SHELL__.state().toc.jumpNotice === '打开章节失败', 8000);
+      st = await shellState(t);
+      assert(st.toc.open === true, '打开失败应保留面板');
+      assert(st.reader.anchor && st.reader.anchor.chapterIndex === 207,
+        `打开失败不应改当前章(实际 anchor=${JSON.stringify(st.reader.anchor)})`);
+      t.log('7) 幽灵章:点章 78 行(场景无此章)→「打开章节失败」·面板保留·当前章不变');
+
+      // ============ 8) Tab 焦点循环 ============
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().toc.open === false, 3000);
+      await openPanel();
+      await waitS(() => window.__SHELL__.state().toc.open === true, 3000);
+      // 初始页=当前章(207→第 2 页);焦点在关闭按钮。
+      await waitGpuFocus('toc-close');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('toc-reverse');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('toc-current');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('toc-query');
+      assert(await fieldFocused('toc-query-field'), 'Tab 到搜索位应真实 DOM 聚焦搜索输入框');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('toc-jump-input');
+      assert(await fieldFocused('toc-jump-field'), 'Tab 到跳转头位应真实 DOM 聚焦章节号输入框');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('toc-jump');
+      assert(await activeIsCanvas(), 'Tab 过输入位应回画布(跳转按钮聚焦)');
+      await t.page.keyboard.press('Tab');
+      // 焦点推进到首个可见章节行:语义 focused 标志随下一 rAF 帧提交,轮询等行节点持焦(直接读会竞态 stale)。
+      let rowFocus = null;
+      {
+        const t0 = Date.now();
+        while (Date.now() - t0 < 3000) {
+          const n = (await tocNodes()).find((x) => x.focused === 'true');
+          if (n && n.id.startsWith('toc-row-')) { rowFocus = n.id; break; }
+          await t.page.waitForTimeout(40);
+        }
+      }
+      assert(typeof rowFocus === 'string' && rowFocus.startsWith('toc-row-'),
+        `Tab 过跳转按钮应进入可见章节行(实际 ${rowFocus})`);
+      await t.page.keyboard.press('Shift+Tab');
+      await waitGpuFocus('toc-jump');
+      t.log('8) Tab 循环:关闭→倒序→当前→搜索(真实聚焦)→跳转输入(真实聚焦)→跳转→章节行→Shift+Tab 回退');
+
+      // ============ 9) Escape 关闭(画布路径 + 输入框宿主路径) ============
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().toc.open === false, 3000);
+      await settleSem();
+      const leftNodes = (await tocNodes()).filter((n) => n.id.startsWith('toc-'));
+      assert(leftNodes.length === 0, `关闭后不应残留 toc-* 语义节点(实际 ${leftNodes.length} 个)`);
+      assert(!(await t.page.evaluate(() => !!document.querySelector('[data-native-field="toc-query-field"]'))),
+        '关闭后原生输入字段应移除');
+      assert(await activeIsCanvas(), '关闭后焦点应回画布');
+      // 重开 → Tab×3 到搜索输入框(真实焦点)→ Escape(宿主输入路径)。
+      await openPanel();
+      await waitS(() => window.__SHELL__.state().toc.open === true, 3000);
+      await waitGpuFocus('toc-close');
+      await t.page.keyboard.press('Tab');
+      await t.page.keyboard.press('Tab');
+      await t.page.keyboard.press('Tab');
+      await waitGpuFocus('toc-query');
+      assert(await fieldFocused('toc-query-field'), 'Tab×3 后搜索输入框应持焦点');
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().toc.open === false, 3000);
+      assert(await activeIsCanvas(), '输入框内 Escape 应关面板并回焦画布');
+      t.log('9) Escape:画布路径与输入框宿主路径均关面板/语义与原生字段清干净/焦点回画布');
+
+      // ============ 10) 320×640 窄视口 ============
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(320, 640));
+      await t.page.waitForTimeout(150);
+      await openPanel();
+      await waitS(() => window.__SHELL__.state().toc.open === true, 3000);
+      await settleSem();
+      const dlg320 = await nodeById('toc-dialog');
+      assert(dlg320 && dlg320.left >= 0 && dlg320.top >= 0 && dlg320.left + dlg320.width <= 320 && dlg320.top + dlg320.height <= 640,
+        `窄视口面板应在 320×640 内(实际 ${JSON.stringify(dlg320 && { l: dlg320.left, t: dlg320.top, w: dlg320.width, h: dlg320.height })})`);
+      for (const id of ['toc-close', 'toc-reverse', 'toc-current', 'toc-jump']) {
+        const n = await nodeById(id);
+        assert(n && n.height >= 44, `窄视口 ${id} 高度应 ≥44(实际 ${n && n.height})`);
+        assert(n && n.left >= 0 && n.top >= 0 && n.left + n.width <= 320 && n.top + n.height <= 640,
+          `窄视口 ${id} 应在视口内(实际 ${JSON.stringify(n && { l: n.left, t: n.top, w: n.width, h: n.height })})`);
+      }
+      for (const fid of ['toc-query-field', 'toc-jump-field']) {
+        const h = await t.page.evaluate(
+          (f) => {
+            const el = document.querySelector(`[data-native-field="${f}"]`);
+            return el ? el.getBoundingClientRect().height : -1;
+          },
+          fid,
+        );
+        assert(h >= 44, `窄视口原生字段 ${fid} 高度应 ≥44(实际 ${h})`);
+      }
+      await shellClickNode(t, 'toc-reverse');
+      await waitS(() => window.__SHELL__.state().toc.reversed === true, 3000);
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().toc.open === false, 3000);
+      await t.page.evaluate(() => window.__SHELL__.setHostSize(1280, 800));
+      await t.page.waitForTimeout(150);
+      t.log('10) 320×640:面板不越界/四按钮与两原生字段 ≥44 且视口内/倒序可切/Escape 关闭');
+
+      // ============ 收尾 ============
+      await openPanel();
+      await waitS(() => window.__SHELL__.state().toc.open === true, 3000);
+      await settleSem();
+      await t.shot('reader-toc-gpu');
+      await t.page.keyboard.press('Escape');
+      await waitS(() => window.__SHELL__.state().toc.open === false, 3000);
+      await clearReversedKey();
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+      assert((await t.page.evaluate(() => window.__SHELL__.openError)) === null, '不应有未捕获页面错误');
+      t.log('#t204c1 reader-toc-gpu 全步骤通过(无桥回归/214 行·211 可导航结构计数/加载更多/正序倒序跳转/倒序持久化/过滤空态/行点切章+当前章/幽灵章失败提示/Tab 循环/Escape/320 窄屏/截图;仅本用例注入 tocBridge,旧用例零改)');
     },
   },
   {

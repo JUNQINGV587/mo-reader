@@ -857,6 +857,18 @@ async function mountGpuText(): Promise<void> {
       onBack: () => {
         leaveReader()
       },
+      // #t204c1 more 面板只接上下章:GPU 路径不回写 App currentChapter,openAdjacent 的
+      // chapterIndex 在 GPU 切章后是陈旧的;当前章改取壳层实时 statePublic().chapterIndex,
+      // 其余沿用 openAdjacent 既有行为(openChapter 是既有切章路径;无相邻章 no-op)。
+      // 其余条目维持不响应。
+      onMoreAction: (action) => {
+        if (action !== 'prev-chapter' && action !== 'next-chapter') return
+        const delta = action === 'next-chapter' ? 1 : -1
+        const live = gpuTextHandle?.statePublic()?.chapterIndex
+        const base = live ?? chapterIndex.value
+        const next = chapters.value[base + delta]
+        if (next) openChapter(next)
+      },
       onReadingProgress: syncGpuReadingProgress,
     })
     if (token !== gpuMountToken) {
