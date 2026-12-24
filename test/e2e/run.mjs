@@ -736,10 +736,6 @@ const CASES = [
       assert(card5, '轮滚后应有书卡完整入视口');
       await page.mouse.click(card5.cx, card5.cy);
       await page.waitForTimeout(300);
-      console.log('T206F card click:', card5.id, await page.evaluate(() => {
-        const n = document.querySelector('[data-semantic-id="shelf-selected-count"]');
-        return n ? n.getAttribute('aria-label') : '(no count node)';
-      }));
       assert(await semExists('shelf-book-edit'), '选中 1 本应有书籍信息入口');
       // 滚回顶部再操作批处理条:列表滚出后批处理条首行(设分组)会落进顶栏固定区,
       // hitTest 固定区优先 → 点不中(查过:gpu-app-shell.ts hitTopArea 固定区恒优先)。
@@ -774,6 +770,147 @@ const CASES = [
       await semClick('shelf-batch-group');
       await page.waitForTimeout(400);
       assert(!(await semExists('shelf-exit-select')), '设分组后应退出选择态');
+
+      // 5b) #t206g 选择态四钮(置顶/取消置顶/更新目录/移出书架)——宿主消费断言。
+      // 断言口径:书库路由不渲染旧状态栏(.mo-status 在 view!=='shelf' 的头模板内),
+      // 状态文案不可达 → 以 window.__E2E__.mock.store.calls(mock RPC 流水,host-main 注入,
+      // 每个 call 记 {method, args})验证宿主真的消费了动作,而非只断言场景发出。
+      // mock 的 updateBook/removeBooks 为 no-op(不落 store),四钮序列不污染后续步骤。
+      // store 与前序用例共享:记基线,只判 5b 新增调用(同 L1340 口径)。
+      const base5b = await page.evaluate(() => window.__E2E__.mock.store.calls.length);
+      const hasRpc = (fn, arg, timeout = 8000) =>
+        page.waitForFunction(fn, arg, { timeout }).then(() => true, () => false);
+      // 重新进入管理并选中首张完整入视口的书卡(每动作后选择态结束,需重选)。
+      // #t206g 健壮性:前置动作(pin 等)的 refresh 回传可能重排标题区/卡片布局,
+      // 坐标点击存在瞬态竞态 → 状态驱动重试(进入选择态/选中 1 本分别重试)。
+      const selectedLabel = () =>
+        page.evaluate(() => {
+          const n = document.querySelector('[data-semantic-id="shelf-selected-count"]');
+          return (n && n.getAttribute('aria-label')) || '';
+        });
+      const selectOneBook = async () => {
+        for (let attempt = 0; attempt < 4; attempt++) {
+          if (await semExists('shelf-exit-select')) break;
+          const hasManage = await semExists('shelf-manage');
+          if (hasManage) {
+            // 标题区随内容滚动:manage 出视口(y<0)时先滚回顶部再点,否则坐标点击落空。
+            for (let t = 0; t < 3; t++) {
+              const box = await semLoc('shelf-manage').boundingBox();
+              if (box && box.y >= 0) break;
+              await page.mouse.move(640, 400);
+              await page.mouse.wheel(0, -600);
+              await page.waitForTimeout(300);
+            }
+            await semClick('shelf-manage');
+          }
+          await page
+            .waitForFunction(() => !!document.querySelector('[data-semantic-id="shelf-exit-select"]'), null, { timeout: 1500 })
+            .catch(() => {});
+        }
+        assert(await semExists('shelf-exit-select'), '四钮覆盖:重试后仍应进入选择态');
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const card = await visibleCard();
+          assert(card, '应有书卡可选(四钮覆盖)');
+          await page.mouse.click(card.cx, card.cy);
+          await page
+            .waitForFunction(
+              () => {
+                const n = document.querySelector('[data-semantic-id="shelf-selected-count"]');
+                return !!n && /已选 1 本/.test(n.getAttribute('aria-label') || '');
+              },
+              null,
+              { timeout: 1500 },
+            )
+            .catch(() => {});
+          if (/已选 1 本/.test(await selectedLabel())) {
+            assert(await semExists('shelf-book-edit'), '选中 1 本应有批处理条');
+            return card.id.replace(/^shelf-book-/, '');
+          }
+        }
+        assert(false, `选中 1 本失败(实际 ${await selectedLabel() || '(none)'});`);
+        return '';
+      };
+      const waitExitSelect = async () => {
+        await page
+          .waitForFunction(() => !document.querySelector('[data-semantic-id="shelf-exit-select"]'), null, { timeout: 5000 })
+          .catch(() => {});
+        assert(!(await semExists('shelf-exit-select')), '四钮动作后应退出选择态');
+      };
+      // 置顶:宿主对选中书发 updateBook {pinned:true}。
+      const idPin = await selectOneBook();
+      await semClick('shelf-batch-pin');
+      assert(
+        await hasRpc(([base, bid]) => window.__E2E__.mock.store.calls.slice(base).some((c) => {
+          if (c.method !== 'updateBook') return false;
+          const a = Array.isArray(c.args) ? c.args[0] : c.args;
+          return !!a && a.id === bid && a.patch && a.patch.pinned === true;
+        }), [base5b, idPin]),
+        `置顶未消费:应出现 updateBook pinned:true(id=${idPin})`,
+      );
+      await waitExitSelect();
+      // 取消置顶:宿主对选中书发 updateBook {pinned:false}。
+      const idUnpin = await selectOneBook();
+      await semClick('shelf-batch-unpin');
+      assert(
+        await hasRpc(([base, bid]) => window.__E2E__.mock.store.calls.slice(base).some((c) => {
+          if (c.method !== 'updateBook') return false;
+          const a = Array.isArray(c.args) ? c.args[0] : c.args;
+          return !!a && a.id === bid && a.patch && a.patch.pinned === false;
+        }), [base5b, idUnpin]),
+        `取消置顶未消费:应出现 updateBook pinned:false(id=${idUnpin})`,
+      );
+      await waitExitSelect();
+      // 更新目录:宿主对选中书发 getBookInfo + getToc + updateBook(totalChapterNum/latestChapterTitle/tocUrl)。
+      const idToc = await selectOneBook();
+      await semClick('shelf-batch-toc');
+      assert(
+        await hasRpc(([base, bid]) => window.__E2E__.mock.store.calls.slice(base).some((c) => {
+          if (c.method !== 'getBookInfo') return false;
+          const a = Array.isArray(c.args) ? c.args[0] : c.args;
+          return !!a && a.bookUrl !== undefined;
+        }), [base5b, idToc]),
+        '更新目录未消费:应出现 getBookInfo',
+      );
+      assert(
+        await hasRpc(([base, bid]) => window.__E2E__.mock.store.calls.slice(base).some((c) => {
+          if (c.method !== 'getToc') return false;
+          const a = Array.isArray(c.args) ? c.args[0] : c.args;
+          return !!a && a.tocUrl !== undefined;
+        }), [base5b, idToc]),
+        '更新目录未消费:应出现 getToc',
+      );
+      assert(
+        await hasRpc(([base, bid]) => window.__E2E__.mock.store.calls.slice(base).some((c) => {
+          if (c.method !== 'updateBook') return false;
+          const a = Array.isArray(c.args) ? c.args[0] : c.args;
+          return !!a && a.id === bid && a.patch && a.patch.totalChapterNum !== undefined
+            && 'latestChapterTitle' in a.patch && 'tocUrl' in a.patch;
+        }), [base5b, idToc]),
+        `更新目录未消费:应出现 updateBook 目录字段(id=${idToc})`,
+      );
+      await waitExitSelect();
+      // 移出书架:确认面板(旧 DOM confirm,仍在 App.vue 根级,书库路由可见)出现 →
+      // 确认 → 宿主发 removeBooks {ids:[选中书]};mock removeBooks 为 no-op(不真删),
+      // 故以 RPC + 面板流程 + 退出选择态断言消费(「书架少一本」需 mock 真删,白名单外不改)。
+      const idRemove = await selectOneBook();
+      await semClick('shelf-batch-remove');
+      await page.waitForSelector('[data-testid="confirm-mask"]', { timeout: 5000 });
+      const confirmMsg = await page.locator('[data-testid="confirm-message"]').first().innerText();
+      assert(confirmMsg.includes('移出书架吗'), `确认面板文案应为移出确认(实际 ${confirmMsg})`);
+      await page.locator('[data-testid="confirm-ok"]').first().click();
+      assert(
+        await hasRpc(([base, bid]) => window.__E2E__.mock.store.calls.slice(base).some((c) => {
+          if (c.method !== 'removeBooks') return false;
+          const a = Array.isArray(c.args) ? c.args[0] : c.args;
+          return !!a && Array.isArray(a.ids) && a.ids.includes(bid);
+        }), [base5b, idRemove]),
+        `移出书架未消费:应出现 removeBooks ids 含 ${idRemove}`,
+      );
+      await page
+        .waitForFunction(() => !document.querySelector('[data-testid="confirm-mask"]'), null, { timeout: 5000 })
+        .catch(() => {});
+      assert((await page.locator('[data-testid="confirm-mask"]').count()) === 0, '确认后确认面板应关闭');
+      await waitExitSelect();
 
       // 6) 书架工具折:TXT 规则面板 / 分组管理面板打开。
       await semClick('shelf-toolbox-toggle');

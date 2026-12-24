@@ -9461,6 +9461,20 @@ function runShelfAction(action: GpuShelfAction, payload?: string, bookId?: strin
       shelfGroupInput.value = String(payload ?? '').trim()
       void applyGroupToSelected()
       return
+    case 'batch-pin':
+      // #t206g:场景选择态四钮(BATCH_DEFS 置顶/取消置顶/更新目录/移出书架)。
+      // 旧接线随旧 DOM 删除丢失,这里接回既有 handler;行为/文案/busy 与旧一致。
+      void pinSelected(true)
+      return
+    case 'batch-unpin':
+      void pinSelected(false)
+      return
+    case 'batch-toc':
+      void refreshSelectedToc()
+      return
+    case 'batch-remove':
+      removeSelectedBooks()
+      return
     case 'batch-edit':
       // 场景保证恰好选中 1 本(bookId=该书);beginBookEdit 读选中集建草稿。
       beginBookEdit()
