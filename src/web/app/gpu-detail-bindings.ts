@@ -524,24 +524,41 @@ export function detailMediaUnit(kind: string | undefined | null): string {
   return kind === 'image' ? '章' : '个'
 }
 
-/** #t207b-fix 折叠头语义文本节点(旧 DOM status tag / summary hint 的 testid 口径)。
- *  id 与旧 data-testid 完全一致;出现条件=旧 v-if:status 仅 job 存在,
- *  summary 面板节存在即有(download/media),export 节无 summary 节点。
- *  文本与折叠头视觉绘制同源(detailDownloadStatusText/detailExportStatusText/
- *  已下/已离线 hint 同式)。 */
-export function detailPanelHeadTextNodes(
+/** #t207b-fix2 面板语义文本节点(旧 DOM testid 口径;App.vue@4f60b58)。
+ *  status=头部 tag(L10295/10402/10511),仅 job 存在;
+ *  summary=正文摘要段落(L10299-10305 / L10406-10412 <p class="mo-download-summary">),
+ *  文本与 shell summaryText 逐字同式(含 · 状态/失败/跳过 条件后缀;total 的
+ *  book 回落属宿主侧,此函数只取 summary.total);export 节无 summary 节点。
+ *  头部 hint(L10296/10403)本无 testid,不挂语义 id。 */
+export function detailPanelTextNodes(
   view: GpuDetailView | null | undefined,
 ): Array<{ id: string; role: 'status'; name: string }> {
   const out: Array<{ id: string; role: 'status'; name: string }> = []
+  const summarySuffix = (
+    job: GpuDetailJob | null | undefined,
+    failed: number | undefined,
+    skipped: number | undefined,
+  ): string =>
+    (job ? ` · ${detailDownloadStatusText(job)}` : '') +
+    (failed ? ` · 失败 ${failed}` : '') +
+    (skipped ? ` · 跳过 ${skipped}` : '')
   const dl = view?.download
   if (dl) {
     if (dl.job) out.push({ id: 'download-status', role: 'status', name: detailDownloadStatusText(dl.job) })
-    out.push({ id: 'download-summary', role: 'status', name: `已下 ${dl.summary?.downloaded ?? 0} 章 · ${detailFormatBytes(dl.summary?.bytes ?? 0)}` })
+    out.push({
+      id: 'download-summary', role: 'status',
+      name: `已下载 ${dl.summary?.downloaded ?? 0}/${dl.summary?.total || 0} 章 · 占用 ${detailFormatBytes(dl.summary?.bytes ?? 0)}` +
+        summarySuffix(dl.summary?.job, dl.summary?.failed, dl.summary?.skipped),
+    })
   }
   const md = view?.media
   if (md) {
     if (md.job) out.push({ id: 'media-download-status', role: 'status', name: detailDownloadStatusText(md.job) })
-    out.push({ id: 'media-download-summary', role: 'status', name: `已离线 ${md.summary?.downloaded ?? 0} ${detailMediaUnit(md.kind)} · ${detailFormatBytes(md.summary?.bytes ?? 0)}` })
+    out.push({
+      id: 'media-download-summary', role: 'status',
+      name: `已离线 ${md.summary?.downloaded ?? 0}/${md.summary?.total || 0} ${detailMediaUnit(md.kind)} · 占用 ${detailFormatBytes(md.summary?.bytes ?? 0)}` +
+        summarySuffix(md.summary?.job, md.summary?.failed, md.summary?.skipped),
+    })
   }
   const ex = view?.export
   if (ex && ex.job) out.push({ id: 'export-status', role: 'status', name: detailExportStatusText(ex.job) })

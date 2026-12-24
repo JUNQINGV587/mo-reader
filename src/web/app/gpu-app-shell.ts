@@ -4334,7 +4334,6 @@ class GpuAppShellScene implements RenderScene {
       statusText: string
       /** #t207b-fix 折叠头语义文本节点 id(旧 DOM testid;status=job tag,summary=hint)。 */
       statusId?: string
-      summaryId?: string
       hint: string
       open: boolean
       /** 体内容构建(卡片局部坐标:x∈[0,contentW],y=0 卡片顶);返回体内容底部 y。 */
@@ -4434,17 +4433,13 @@ class GpuAppShellScene implements RenderScene {
         ops.push({ kind: 'roundRect', x: tagX, y: headY + 13, width: tagW, height: 18, radius: 999, color: rgba(THEME.accentSoft) })
         ops.push({ kind: 'text', text: opts.statusText, x: tagX + tagW / 2, y: centerY(headY + 13, 18, 11), size: 11, color: C.accent, align: 'center' })
         // #t207b-fix status tag 语义节点(旧 data-testid;role=status 非交互,矩形与绘制同源)
-        if (opts.statusId) reg(opts.statusId, 'status', opts.statusText, false, { x: tagX, y: headY + 13, width: tagW, height: 18 }, null)
+        // #t207b-fix2 矩形 y 与文本顶同源(drawText y=左上角,ui-text.ts:57-63)
+        if (opts.statusId) reg(opts.statusId, 'status', opts.statusText, false, { x: tagX, y: centerY(headY + 13, 18, 11), width: tagW, height: 11 }, null)
         rightEdge = tagX + tagW - 8
       }
       if (opts.hint) {
         const hintMaxW = Math.max(0, rightEdge - (pad + 18 + titleW + 8))
         ops.push({ kind: 'text', text: opts.hint, x: rightEdge, y: headY + 15, size: 12, color: C.ink3, align: 'right', maxWidth: hintMaxW })
-        // #t207b-fix summary hint 语义节点(矩形=右对齐实际占宽,与绘制同源)
-        if (opts.summaryId) {
-          const hintW = Math.min(Math.ceil(measure(opts.hint, 12)), hintMaxW)
-          reg(opts.summaryId, 'status', opts.hint, false, { x: rightEdge - hintW, y: headY + 12, width: hintW, height: 18 }, null)
-        }
       }
       if (opts.open) {
         ops.push({ kind: 'line', x: pad + 1, y: headY + headH, width: contentW - 2, color: rgba(THEME.line) })
@@ -4510,7 +4505,6 @@ class GpuAppShellScene implements RenderScene {
         job: dl.job ?? null,
         statusText: detailDownloadStatusText(dl.job ?? null),
         statusId: 'download-status',
-        summaryId: 'download-summary',
         hint,
         open: this.detailPanelOpen.download,
         toggle: () => {
@@ -4521,8 +4515,11 @@ class GpuAppShellScene implements RenderScene {
         build: (ctx) => {
           const { btn: b, para: p, radio: r, field: f, fieldBox: fb, x: ix, w: iw } = ctx
           let by = ctx.y
-          p(summaryText, ix, iw, by)
-          by += 20 * Math.max(1, wrapText(summaryText, iw, 12, measure).length) + 10
+          const sumH = p(summaryText, ix, iw, by)
+          // #t207b-fix2 正文摘要段落语义节点(旧 <p class="mo-download-summary"> testid;
+          // 矩形与绘制同源;仅面板展开时 build 执行=折叠不画则无节点)
+          ctx.reg('download-summary', 'status', summaryText, false, { x: ix, y: by, width: iw, height: sumH }, null)
+          by += sumH + 10
           // 删除两步确认(旧 deleteConfirmOpen)
           if (!confirmOpen) {
             b({
@@ -4675,7 +4672,6 @@ class GpuAppShellScene implements RenderScene {
         job: md.job ?? null,
         statusText: detailDownloadStatusText(md.job ?? null),
         statusId: 'media-download-status',
-        summaryId: 'media-download-summary',
         hint,
         open: this.detailPanelOpen.media,
         toggle: () => {
@@ -4686,8 +4682,10 @@ class GpuAppShellScene implements RenderScene {
         build: (ctx) => {
           const { btn: b, para: p, radio: r, fieldBox: fb, x: ix, w: iw } = ctx
           let by = ctx.y
-          p(summaryText, ix, iw, by)
-          by += 20 * Math.max(1, wrapText(summaryText, iw, 12, measure).length) + 10
+          const sumH = p(summaryText, ix, iw, by)
+          // #t207b-fix2 正文摘要段落语义节点(旧 <p class="mo-download-summary"> testid)
+          ctx.reg('media-download-summary', 'status', summaryText, false, { x: ix, y: by, width: iw, height: sumH }, null)
+          by += sumH + 10
           if (md.quotaWarning) {
             ctx.reg('media-quota-warning', 'status', md.quotaWarning, false,
               { x: ix, y: by, width: iw, height: 20 * wrapText(md.quotaWarning, iw, 12, measure).length }, null)

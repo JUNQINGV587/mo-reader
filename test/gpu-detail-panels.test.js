@@ -190,43 +190,47 @@ test('detailActionBusy:回归(全局 busy/busyActions 点名)', () => {
   assert.equal(b.detailActionBusy({ busyActions: ['cache-book'] }, 'cache-book'), true)
   assert.equal(b.detailActionBusy({ busyActions: ['cache-book'] }, 'download-start'), false)
 })
-// ---- #t207b-fix 复核 blocking:5 个折叠头语义文本节点(旧 DOM testid 口径)----
-test('detailPanelHeadTextNodes:5 节点出现条件与文本(旧 DOM v-if 口径)', () => {
-  // download 节 + job → download-status(下载中文案)+ download-summary(面板可见即有)
-  let nodes = b.detailPanelHeadTextNodes({
-    download: { job: { status: 'running' }, summary: { downloaded: 8, bytes: 6_400_000 } },
+// ---- #t207b-fix2 复核 blocking:summary 语义节点挂正文摘要段落(旧 DOM <p class="mo-download-summary")----
+test('detailPanelTextNodes:status=头部 tag、summary=正文摘要段落文本与条件(旧 DOM v-if 口径)', () => {
+  // download 节:status 需 job;summary 文本与 shell summaryText 同式(含 · 失败/跳过 后缀)
+  let nodes = b.detailPanelTextNodes({
+    download: { job: { status: 'running' }, summary: { downloaded: 8, total: 25, bytes: 6_400_000, failed: 2, skipped: 1 } },
   })
   assert.deepEqual(nodes.map((n) => n.id), ['download-status', 'download-summary'])
   assert.equal(nodes[0].role, 'status')
   assert.equal(nodes[0].name, '下载中')
-  assert.equal(nodes[1].name, '已下 8 章 · 6.1 MB')
-  // 无 job → 仅 summary;空汇总文案
-  nodes = b.detailPanelHeadTextNodes({
-    download: { job: null, summary: { downloaded: 0, bytes: 0 } },
+  assert.equal(nodes[1].name, '已下载 8/25 章 · 占用 6.1 MB · 失败 2 · 跳过 1')
+  // summary.job 条件后缀(旧 DOM 同式)
+  nodes = b.detailPanelTextNodes({
+    download: { summary: { downloaded: 8, total: 25, bytes: 0, job: { status: 'paused' } } },
   })
   assert.deepEqual(nodes.map((n) => n.id), ['download-summary'])
-  assert.equal(nodes[0].name, '已下 0 章 · 0 B')
+  assert.equal(nodes[0].name, '已下载 8/25 章 · 占用 0 B · 已暂停')
+  // 无 job → 仅 summary;空汇总文案
+  nodes = b.detailPanelTextNodes({ download: { job: null, summary: { downloaded: 0, total: 0, bytes: 0 } } })
+  assert.deepEqual(nodes.map((n) => n.id), ['download-summary'])
+  assert.equal(nodes[0].name, '已下载 0/0 章 · 占用 0 B')
   // media 节:status 同下载文案口径;summary 单位随 kind(image=章/audio=个)
-  nodes = b.detailPanelHeadTextNodes({
-    media: { kind: 'image', job: { status: 'paused' }, summary: { downloaded: 2, bytes: 1_200_000 } },
+  nodes = b.detailPanelTextNodes({
+    media: { kind: 'image', job: { status: 'paused' }, summary: { downloaded: 2, total: 5, bytes: 1_200_000 } },
   })
   assert.deepEqual(nodes.map((n) => n.id), ['media-download-status', 'media-download-summary'])
   assert.equal(nodes[0].name, '已暂停')
-  assert.equal(nodes[1].name, '已离线 2 章 · 1.1 MB')
-  nodes = b.detailPanelHeadTextNodes({
-    media: { kind: 'audio', job: null, summary: { downloaded: 3, bytes: 1_200_000 } },
+  assert.equal(nodes[1].name, '已离线 2/5 章 · 占用 1.1 MB')
+  nodes = b.detailPanelTextNodes({
+    media: { kind: 'audio', job: null, summary: { downloaded: 3, total: 5, bytes: 1_200_000 } },
   })
   assert.deepEqual(nodes.map((n) => n.id), ['media-download-summary'])
-  assert.equal(nodes[0].name, '已离线 3 个 · 1.1 MB')
+  assert.equal(nodes[0].name, '已离线 3/5 个 · 占用 1.1 MB')
   // export 节:仅 status(running=导出中/done=已完成),无 summary 节点
-  nodes = b.detailPanelHeadTextNodes({ export: { job: { status: 'running' } } })
+  nodes = b.detailPanelTextNodes({ export: { job: { status: 'running' } } })
   assert.deepEqual(nodes.map((n) => n.id), ['export-status'])
   assert.equal(nodes[0].name, '导出中')
-  nodes = b.detailPanelHeadTextNodes({ export: { job: { status: 'done' } } })
+  nodes = b.detailPanelTextNodes({ export: { job: { status: 'done' } } })
   assert.equal(nodes[0].name, '已完成')
-  nodes = b.detailPanelHeadTextNodes({ export: { job: null } })
+  nodes = b.detailPanelTextNodes({ export: { job: null } })
   assert.deepEqual(nodes, [])
   // 节不存在/视图空 → 空
-  assert.deepEqual(b.detailPanelHeadTextNodes(null), [])
-  assert.deepEqual(b.detailPanelHeadTextNodes({}), [])
+  assert.deepEqual(b.detailPanelTextNodes(null), [])
+  assert.deepEqual(b.detailPanelTextNodes({}), [])
 })

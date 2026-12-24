@@ -18999,12 +18999,14 @@ await openBookFromShelf(t.page, '三体');
       // #t207b-fix 5 个折叠头语义文本节点(默认夹具:download running / media paused / export done)
       assert(sheetById['download-status'] && sheetById['download-status'].name === '下载中',
         `download-status 文案应为「下载中」(实际 ${sheetById['download-status'] && sheetById['download-status'].name})`);
-      assert(sheetById['download-summary'] && sheetById['download-summary'].name === '已下 8 章 · 6.1 MB',
-        `download-summary 文案(实际 ${sheetById['download-summary'] && sheetById['download-summary'].name})`);
+      assert(sheetById['download-summary'] && sheetById['download-summary'].name === '已下载 8/25 章 · 占用 6.1 MB · 失败 2 · 跳过 1',
+        `download-summary 正文摘要文案(实际 ${sheetById['download-summary'] && sheetById['download-summary'].name})`);
+      // #t207b-fix2 summary 挂正文段落:位置在头部之下;折叠(media 未展开)时不存在
+      assert(sheetById['download-summary'].top > sheetById['download-panel'].top,
+        'download-summary 应挂正文摘要段落(头部之下)');
       assert(sheetById['media-download-status'] && sheetById['media-download-status'].name === '已暂停',
         `media-download-status 文案(实际 ${sheetById['media-download-status'] && sheetById['media-download-status'].name})`);
-      assert(sheetById['media-download-summary'] && sheetById['media-download-summary'].name === '已离线 2 章 · 1.1 MB',
-        `media-download-summary 文案(实际 ${sheetById['media-download-summary'] && sheetById['media-download-summary'].name})`);
+      assert(!sheetById['media-download-summary'], 'media 折叠(正文未画)→ media-download-summary 应不存在');
       assert(sheetById['export-status'] && sheetById['export-status'].name === '已完成',
         `export-status 文案(实际 ${sheetById['export-status'] && sheetById['export-status'].name})`);
       st = await detailState();
@@ -19015,8 +19017,11 @@ await openBookFromShelf(t.page, '三体');
       // ---- 步骤14:三面板 toggle 开合(纯本地,无上抛)----
       await detailClickInSheet('download-panel');
       await waitExpanded('download-panel', false);
+      // #t207b-fix2 折叠 → 正文摘要语义节点不存在;展开 → 存在
+      await detailWaitNode('download-summary', false);
       await detailClickInSheet('download-panel');
       await waitExpanded('download-panel', true);
+      await detailWaitNode('download-summary');
       await detailClickInSheet('media-download-panel');
       await waitExpanded('media-download-panel', true);
       await detailClickInSheet('media-download-panel');
@@ -19058,7 +19063,7 @@ await openBookFromShelf(t.page, '三体');
       // #t207b-fix job=null → download-status 消失、download-summary 仍在
       await detailWaitNode('download-status', false);
       const sum15 = await detailNode('download-summary');
-      assert(sum15.name === '已下 8 章 · 6.1 MB', `download-summary 应仍在(实际 ${sum15.name})`);
+      assert(sum15.name === '已下载 8/25 章 · 占用 6.1 MB · 失败 2 · 跳过 1', `download-summary 应仍在(实际 ${sum15.name})`);
       await detailClickInSheet('download-start');
       await assertLastAction('download-start', '{"scope":"range","from":3,"to":10}');
       t.log('#t207b 步骤15:scope=range 上抛/起止章输入上抛(钳 1..25)/start 载荷 {scope,from,to} OK');
@@ -19147,7 +19152,7 @@ await openBookFromShelf(t.page, '三体');
       const mStat18 = await detailNode('media-download-status');
       assert(mStat18.name === '已暂停', `media-download-status 文案(实际 ${mStat18.name})`);
       const mSum18 = await detailNode('media-download-summary');
-      assert(mSum18.name === '已离线 2 章 · 1.1 MB', `media-download-summary 文案(实际 ${mSum18.name})`);
+      assert(mSum18.name === '已离线 2/5 章 · 占用 1.1 MB', `media-download-summary 正文摘要文案(实际 ${mSum18.name})`);
       await detailWaitNode('media-quota-warning');
       const quotaNode = await detailNode('media-quota-warning');
       assert(String(quotaNode.name).includes('存储空间不足'), 'media-quota-warning 文案');
