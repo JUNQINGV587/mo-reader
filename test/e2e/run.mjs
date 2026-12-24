@@ -243,17 +243,26 @@ async function openBookFromShelf(page, bookName) {
   await page.waitForTimeout(600); // 详情加载(getBookInfo/getToc/getProgress)
 }
 async function openFirstChapter(page) {
-  const chapter = page.locator('[data-testid="chapter"]').first();
-  if (await chapter.count()) { await chapter.click(); }
-  else {
-    const fallback = page.locator('.mo-toc li button').first();
-    if (await fallback.count()) { await fallback.click(); }
-    else {
-      const last = page.getByRole('button', { name: /第一章|第一话|第一集|全文|第一段/ }).first();
-      assert(await last.count(), '详情页找不到章节入口');
-      await last.click();
-    }
+  // #194 t207c: 旧详情 DOM([data-testid="chapter"]/.mo-toc li button)已删;详情目录=壳语义节点
+  // detail-chapter-*(role=button,aria-label=章节标题;可见行窗口=详情内容窗口,未滚入视口时无 rect)。
+  // 语义 rect 载体 pointer-events:none,点击走画布坐标;画布内容滚动由 wheel 驱动(DOM scroll 不生效),
+  // 故先滚轮把首个章节行滚入视口再点。保留「详情页找不到章节入口」断言(等价覆盖)。
+  await page.waitForFunction(
+    () => document.querySelector('[data-semantic-id^="detail-chapter-"]'),
+    null,
+    { timeout: 10000 },
+  );
+  const vp = page.viewportSize() || { width: 1280, height: 800 };
+  await page.mouse.move(vp.width / 2, Math.min(120, Math.max(60, Math.floor(vp.height / 2))));
+  for (let i = 0; i < 12; i++) {
+    const box = await page.locator('[data-semantic-id^="detail-chapter-"]').first().boundingBox();
+    if (box && box.y >= 0 && box.y + box.height <= vp.height) break;
+    await page.mouse.wheel(0, Math.max(60, Math.floor(vp.height / 3)));
+    await page.waitForTimeout(150);
   }
+  const box = await page.locator('[data-semantic-id^="detail-chapter-"]').first().boundingBox();
+  assert(box, '详情页找不到章节入口');
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForTimeout(800);
 }
 async function openSettingsSheet(page) {
@@ -926,9 +935,11 @@ const CASES = [
       const card7 = await visibleCard();
       assert(card7, '应有书卡可点(轮滚入视口)');
       await page.mouse.click(card7.cx, card7.cy);
-      await page.waitForSelector('.mo-detail-pane', { timeout: 10000 });
+      // #194 t207c: 旧 .mo-detail-pane 已删;详情挂载判据=顶栏 heading 语义节点 detail-title。
+      await page.waitForSelector('[data-semantic-id="detail-title"]', { timeout: 10000 });
       assert(!(await semExists('shelf-title')), '详情路由书库场景应已卸载');
-      await page.locator('[data-testid="nav-shelf"]').first().click({ timeout: 5000 });
+      // #194 t207c: 旧 DOM nav 已删;壳 nav 语义节点 nav-shelf(所有路由都绘制)返回书库。
+      await semClick('nav-shelf');
       await page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 15000 });
       await t.page.waitForFunction(
         () => [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')].length > 0,
@@ -983,9 +994,18 @@ const CASES = [
     name: 'detail-toc',
     async run(t) {
       await openBookFromShelf(t.page, '三体');
-      const snap = await t.snapshot();
-      assertIncludes(snap.body, '刘慈欣', '详情应显示作者');
-      assertIncludes(snap.body, '3 章', '详情状态栏应显示章节数');
+      // #194 t207c: 详情改由 GPU 壳渲染(旧详情 DOM 已删);画布文本不进 innerText,
+      // 旧 snap.body「刘慈欣」「3 章」断言不再成立——按卡改语义节点判据:书名 heading 节点
+      // detail-book-name(aria-label=书名)+ 目录渲染 3 个章节行(detail-chapter-*)。
+      // 作者/「N 章」为画布绘制、无对应语义节点,口径差异在此说明。
+      await t.page.waitForSelector('[data-semantic-id="detail-book-name"]', { timeout: 10000 });
+      const bookLabel = await t.page.getAttribute('[data-semantic-id="detail-book-name"]', 'aria-label');
+      assertIncludes(bookLabel || '', '三体', '详情应显示书名(语义节点 detail-book-name)');
+      await t.page.waitForFunction(
+        () => document.querySelectorAll('[data-semantic-id^="detail-chapter-"]').length >= 3,
+        null,
+        { timeout: 10000 },
+      );
       await t.shot('detail');
     },
   },
@@ -1238,18 +1258,26 @@ const CASES = [
       await clickNode('settings-close');
       await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="settings-dialog"]'), null, { timeout: 5000 });
 
-      // 退出:点 GPU 壳返回语义节点回详情页,宿主销毁,无 canvas/语义节点残留。
+      // 退出:点 GPU 壳返回语义节点回详情页,阅读宿主销毁。
       await clickNode('shell-back');
       await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 5000 });
       const afterExit = await t.page.evaluate(() => ({
+        readerHost: document.querySelectorAll('[data-testid="gpu-reader-host"]').length,
         canvas: document.querySelectorAll('canvas').length,
+        detailCanvas: document.querySelectorAll('[data-testid="gpu-detail-host"] canvas').length,
         semantic: document.querySelectorAll('[data-semantic-id]').length,
+        detailSemantic: document.querySelectorAll('[data-testid="gpu-detail-host"] [data-semantic-id]').length,
       }));
-      assert(afterExit.canvas === 0, `退出后不得残留 canvas(实际 ${afterExit.canvas})`);
-      assert(afterExit.semantic === 0, `退出后不得残留 GPU 语义节点(实际 ${afterExit.semantic})`);
+      assert(afterExit.readerHost === 0, `退出后阅读宿主应销毁(实际 ${afterExit.readerHost})`);
+      // #194 t207c: 详情路由由 GPU 壳渲染(本卡设计),退出阅读回详情后详情壳 canvas/语义节点合法存在;
+      // 旧「无 canvas/语义残留」断言按新设计等价覆盖——阅读宿主销毁 + 残留 canvas/语义节点全属详情壳(无阅读残留)。
+      assert(afterExit.canvas === afterExit.detailCanvas && afterExit.detailCanvas === 1,
+        `退出后 canvas 应全属详情壳且恰 1 张(canvas=${afterExit.canvas} 详情壳=${afterExit.detailCanvas})`);
+      assert(afterExit.semantic === afterExit.detailSemantic,
+        `退出后语义节点应全属详情壳(总=${afterExit.semantic} 详情壳=${afterExit.detailSemantic})`);
 
       // 重进阅读:正常挂载,不累积 canvas,夜读设置持久化(经服务持久化)。
-      await t.page.waitForSelector('[data-testid="chapter"], .mo-toc li button', { timeout: 5000 });
+      // #194 t207c: 旧 DOM chapter 等待已删;openFirstChapter 自带语义节点等待(10s)。
       await openFirstChapter(t.page);
       await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
       const re = await t.page.evaluate(() => {
@@ -1323,7 +1351,9 @@ const CASES = [
       await exitGpu();
       await t.page.setViewportSize({ width: 1280, height: 150 });
       await t.page.waitForTimeout(300);
-      await t.page.locator('[data-testid="chapter"]').first().click();
+      // #194 t207c: 旧 DOM [data-testid="chapter"] 已删;150 高视口下 openFirstChapter
+      // 先 wheel 把首个章节行滚入视口再点击(语义 rect 载体在 canvas 坐标系,DOM scroll 无效)。
+      await openFirstChapter(t.page);
       await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
       await t.page.waitForTimeout(1200); // 等挂载稳定(初始强制通知已落盘)
 
@@ -1356,8 +1386,32 @@ const CASES = [
         `退出后 store 进度应仍为最新锚点(期望 ${JSON.stringify(latest)},实际 ${JSON.stringify(exitStore)})`);
 
       // ③ 重进:详情页「继续阅读」应恢复最新位置(而非从 p0 开始)。
-      await t.page.waitForSelector('[data-testid="read-start"]', { timeout: 5000 });
-      await t.page.locator('[data-testid="read-start"]').first().click();
+      // #194 t207c: 旧 DOM [data-testid="read-start"] 已删;详情路由为 GPU 壳,「继续阅读」是 hero
+      // 语义节点 read-start(pointer-events:none,canvas 命中测试),须坐标点击;150 高视口下低于折叠线,
+      // 先 wheel 滚入视口(语义 rect 载体在 canvas 坐标系,DOM scroll 无效)。
+      await t.page.waitForSelector('[data-semantic-id="read-start"]', { timeout: 5000 });
+      const rsNode = t.page.locator('[data-semantic-id="read-start"]').first();
+      const vpR = t.page.viewportSize() || { width: 1280, height: 150 };
+      // 详情画布为虚拟滚动:read-start 可能在折叠线下方(top>h)或上方(详情已下滚,top<0)。
+      // 按当前偏移定向 wheel:上方→向上滚回(-60),下方→向下滚(+60),直至整颗按钮落入视口。
+      // #t207c:滚轮须避开 NativeInputLayer 真实输入框 detail-toc-smart(内容区 x≈354 起):滚轮取主区
+      // 左侧留白 x=260(主区内、恒在输入框左边;垂直滚动时输入框横向移动不会挡住滚轮)。
+      await t.page.mouse.move(260, Math.round(vpR.height / 2));
+      // #t207c-fix: read-start 必须整颗滚到 56px 顶栏之下(top>=60)才可点——顶栏是命中区,压在它下面的
+      // 按钮命中会被顶栏吃掉(实测 top=9 时点中心无派发)。方向:top<60(太高)→向上滚(-60,内容下移、按钮下降);
+      // 太低(bottom 超底)→向下滚(+60)。滚轮位置 x=260 主区左侧留白,避开 detail-toc-smart 输入框(x≈354+)。
+      for (let i = 0; i < 30; i++) {
+        const b = await rsNode.evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }).catch(() => null);
+        if (!b) break;
+        const rsSafeTop = 60, rsSafeBottom = vpR.height - 8;
+        if (b.top >= rsSafeTop && b.bottom <= rsSafeBottom) break;
+        await t.page.mouse.wheel(0, b.top < rsSafeTop ? -60 : 60);
+        await t.page.waitForTimeout(100);
+      }
+      const rsBox = await rsNode.boundingBox();
+      assert(rsBox, `详情页「继续阅读」语义节点 read-start 应有矩形`);
+      await t.page.mouse.click(Math.round(rsBox.x + rsBox.width / 2), Math.round(rsBox.y + rsBox.height / 2));
+      await t.page.waitForTimeout(1500);
       await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
       // 事件驱动等待:场景初始强制通知(WebGL 挂载 + 600ms 防抖)可能超过固定窗,
       // 轮询到「最后一条带 anchor 的 saveProgress」等于最新位置为止;页码模式写入(无 anchor)不参与判定。
@@ -19530,6 +19584,134 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    // #194 t207c: 生产路径详情接入用例(真实 App.vue + GPU 壳 detail 路由,非 smoke 夹具)。
+    // 全链:书库进详情→GPU 详情挂载(旧详情 DOM 零残留/恰 1 WebGL2 canvas)→目录跳章进阅读→
+    // 退出回详情→文件 sheet→下载开始/暂停(断言 mock RPC)→导出字体选择并触发导出(断言 RPC)→
+    // 换源弹窗候选→模拟弹窗保存(断言 updateBook RPC+弹窗关)→返回书库;桌面/移动双截图。
+    name: 'gpu-detail-production-gpu',
+    async run(t) {
+      const page = t.page;
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      page.on('pageerror', onPageError);
+      const clickNode = async (id) => {
+        const box = await page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+        assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await page.waitForTimeout(250);
+      };
+      const waitNode = async (id, timeout = 10000) => {
+        await page.waitForSelector(`[data-semantic-id="${id}"]`, { timeout });
+      };
+      // #194 t207c: callsBase 须在页面导航到应用、__E2E__ 注入后再采(场景开头页面未加载,
+      // 直接 evaluate 会 TypeError)。gotoShelf 内导航后先等 __E2E__.ready 再取基线。
+      let callsBase = 0;
+      const hasRpc = (method, timeout = 8000) =>
+        page.waitForFunction(
+          ([m, base]) => window.__E2E__.mock.store.calls.slice(base).some((c) => c.method === m),
+          [method, callsBase],
+          { timeout },
+        ).then(() => true, () => false);
+      try {
+        // 1) 书库进详情 → GPU 详情挂载。
+        // 前置场景(如 gpu-detail-gpu 冒烟)会把页面留在 smokeUrl;gotoShelf 不导航,
+        // 故先重载回应用首页保证 gotoShelf 前提成立(与 gpu-home-production-gpu 开头同口径)。
+        await page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await gotoShelf(page);
+        await page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+        callsBase = await page.evaluate(() => window.__E2E__.mock.store.calls.length);
+        await openBookFromShelf(page, '三体');
+        await waitNode('detail-title');
+        await waitNode('detail-book-name');
+        const oldDetail = await page.evaluate(() => ({
+          pane: document.querySelectorAll('.mo-detail-pane').length,
+          head: document.querySelectorAll('.mo-head').length,
+          files: document.querySelectorAll('[data-testid="detail-files"]').length,
+        }));
+        assert(oldDetail.pane === 0 && oldDetail.head === 0 && oldDetail.files === 0,
+          `详情不得渲染旧 DOM(.mo-detail-pane/.mo-head/[data-testid=detail-files] 应全 0,实际 ${JSON.stringify(oldDetail)})`);
+        const gl = await page.evaluate(() => {
+          const all = [...document.querySelectorAll('canvas')];
+          let webgl2 = 0;
+          for (const c of all) { try { if (c.getContext('webgl2')) webgl2++; } catch { /* ignore */ } }
+          return { total: all.length, webgl2 };
+        });
+        assert(gl.total === 1 && gl.webgl2 === 1, `详情路由应恰 1 个 WebGL2 canvas(实际 ${JSON.stringify(gl)})`);
+
+        // 2) 目录跳章进阅读 → 退出回详情。
+        await openFirstChapter(page);
+        await page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
+        await waitNode('shell-back');
+        await clickNode('shell-back');
+        await page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 5000 });
+        await waitNode('detail-title');
+
+        // 3) 文件 sheet → 下载开始/暂停(断言 mock RPC)。
+        await clickNode('detail-files');
+        await waitNode('files-sheet');
+        await clickNode('download-panel'); // 展开离线下载面板(初始收起)
+        await waitNode('download-start');
+        await clickNode('download-start');
+        assert(await hasRpc('startDownload'), '下载开始应上抛 startDownload RPC');
+        await waitNode('download-pause');
+        await clickNode('download-pause');
+        assert(await hasRpc('pauseJob'), '下载暂停应上抛 pauseJob RPC');
+
+        // 4) 导出字体选择并触发导出(断言 mock RPC)。
+        await clickNode('export-panel'); // 展开导出全书面板
+        await page.waitForSelector('[data-native-field="detail-export-font"]', { timeout: 5000 });
+        const fontOpts = await page.evaluate(() =>
+          [...(document.querySelector('[data-native-field="detail-export-font"]')?.options ?? [])].map((o) => o.value).filter(Boolean));
+        if (fontOpts.length) {
+          await page.selectOption('[data-native-field="detail-export-font"]', fontOpts[0]);
+        }
+        await waitNode('export-pdf');
+        await clickNode('export-pdf');
+        assert(await hasRpc('startExport'), '导出应上抛 startExport RPC');
+
+        // 5) 换源弹窗候选。
+        await clickNode('files-close');
+        await waitNode('switch-source');
+        await clickNode('switch-source'); // hero 换源(非 local 书)
+        await waitNode('switch-panel');
+        await page.waitForFunction(() => document.querySelector('[data-semantic-id^="switch-candidate-"]'), null, { timeout: 10000 });
+        await clickNode('switch-close');
+
+        // 6) 模拟弹窗保存(断言 updateBook RPC + 弹窗关)。
+        await clickNode('detail-more');
+        await waitNode('detail-simulate');
+        await clickNode('detail-simulate');
+        await waitNode('simulate-panel');
+        await clickNode('simulate-save');
+        assert(await hasRpc('updateBook'), '模拟保存应上抛 updateBook RPC');
+        await page.waitForFunction(() => !document.querySelector('[data-semantic-id="simulate-panel"]'), null, { timeout: 5000 });
+
+        // 7) 桌面截图(1280×800,滚 0;先清焦点去焦点环)。
+        await page.mouse.click(640, 27);
+        await page.waitForTimeout(150);
+        await t.shot('gpu-detail-production-desktop-gpu');
+
+        // 8) 移动截图(375×667,底栏导航)。
+        await page.setViewportSize({ width: 375, height: 667 });
+        await page.waitForTimeout(300);
+        await page.mouse.click(187, 27);
+        await page.waitForTimeout(200);
+        await t.shot('gpu-detail-production-mobile-gpu');
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await page.waitForTimeout(200);
+
+        // 9) 返回书库。
+        await clickNode('detail-back');
+        await waitNode('shelf-title');
+
+        assert(pageErrors.length === 0, `全程不得产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#194 t207c gpu-detail-production-gpu 全步骤通过(书库→详情→章节→阅读→详情→文件 sheet→下载→导出→换源→模拟→书库)');
+      } finally {
+        page.off('pageerror', onPageError);
+      }
+    },
+  },
+  {
     name: 'gpu-shelf-gpu',
     async run(t) {
       // #t206a (#194) GPU 书库场景核心:纯 TS 壳层书库路由(bento/工具栏/网格/列表/选择态/
@@ -21052,8 +21234,11 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForSelector('[data-testid="profile-pane"]', { timeout: 5000 });
         await brandHome('home-today→profile');
         await clickNode('home-book-0');
-        await t.page.waitForSelector('.mo-detail-pane', { timeout: 10000 });
-        await brandHome('home-book-0→detail');
+        // #194 t207c: 旧 .mo-detail-pane 已删;详情挂载判据=detail-title 语义节点。
+        await t.page.waitForSelector('[data-semantic-id="detail-title"]', { timeout: 10000 });
+        // #194 t207c: 详情路由无旧壳 mo-brand;回 home 用壳 nav-home 语义节点(同书库路由口径)。
+        await clickNode('nav-home');
+        await assertHomeAgain('home-book-0→detail');
         await clickNode('home-link-sources');
         await t.page.waitForSelector('.mo-sources-pane', { timeout: 5000 });
         await brandHome('home-link-sources→sources');
@@ -21064,8 +21249,9 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForSelector('[data-semantic-id="shell-back"]', { timeout: 20000 });
         await clickNode('shell-back');
         await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-reader-host"]'), null, { timeout: 5000 });
-        await t.page.waitForSelector('.mo-detail-pane', { timeout: 10000 });
-        await t.page.locator('[aria-label="回到首页"]').first().click({ timeout: 5000 });
+        // #194 t207c: 详情路由判据迁语义节点;回 home 用 nav-home 语义节点(无旧 brand)。
+        await t.page.waitForSelector('[data-semantic-id="detail-title"]', { timeout: 10000 });
+        await clickNode('nav-home');
         await assertHomeAgain('继续阅读往返');
 
         // 5) 返回位置保持:缩视口保证可滚 → 滚轮滚动 → 语义节点 y 变化 → 去书库 → 回 home → 同一节点 y 一致、数据仍就绪。

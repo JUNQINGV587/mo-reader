@@ -12,6 +12,9 @@ import { buildHomeView, homeShellStatus, homeVersionLabel, mapHomeAction } from 
 import type { HomeBindingsBook, HomeBindingsInput } from './gpu-home-bindings'
 import { buildShelfView, cycleShelfGroup, nextShelfSkin, nextShelfSort } from './gpu-shelf-bindings'
 import type { GpuShelfInput } from './gpu-shelf-bindings'
+import { buildDetailView, detailTocDisplayOrder } from './gpu-detail-host'
+import type { GpuDetailHostInput } from './gpu-detail-host'
+import type { GpuDetailAction } from './gpu-detail-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
@@ -9185,6 +9188,13 @@ let savedHomeScroll = 0
 // #t206e:壳内 setRoute 只自动保持 home↔shelf;书库离开到非壳路由仍会销毁壳,
 // 滚存需宿主自己记,重挂(initialRoute='shelf')时经 initialScrollOffset 还原。
 let savedShelfScroll = 0
+// #194 t207c:详情路由复用同一壳;详情离开到非壳路由销毁壳,滚存宿主自记,
+// 重挂(initialRoute='detail')时经 initialScrollOffset 还原。
+let savedDetailScroll = 0
+/** 壳路由判定(#194 t207c:home/shelf/detail 三路由共用同一壳)。 */
+function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' {
+  return v === 'home' || v === 'shelf' || v === 'detail'
+}
 // #t205b-fix2 B2：最近一次挂载/重挂载传给壳的版本标签（homeVersionLabel 口径）。
 // watch(version) 据此判断是否需要重挂：标签未变（如仅空白差异）不重挂，避免无谓销毁重建。
 let mountedHomeVersionLabel = ''
@@ -9519,7 +9529,7 @@ function runShelfAction(action: GpuShelfAction, payload?: string, bookId?: strin
 async function mountHomeShell(): Promise<void> {
   const token = ++homeMountToken
   await nextTick()
-  if (token !== homeMountToken || (view.value !== 'home' && view.value !== 'shelf')) return
+  if (token !== homeMountToken || !isShellRoute(view.value)) return
   const host = homeHost.value
   if (!host) return
   homeNoWebgl2.value = false
@@ -9529,13 +9539,17 @@ async function mountHomeShell(): Promise<void> {
   const mountedVersion = homeVersionLabel(version.value)
   let handle: GpuAppShellHandle
   try {
-    const startRoute = view.value === 'shelf' ? 'shelf' : 'home'
+    const startRoute: 'home' | 'shelf' | 'detail' =
+      view.value === 'shelf' ? 'shelf' : view.value === 'detail' ? 'detail' : 'home'
     handle = await mountGpuAppShell(host, {
       home: buildHomeView(homeBindingsInput()),
       // #t206e:传入 shelf 即启用书库路由;直挂书库时滚存还原。
       shelf: buildShelfView(shelfBindingsInput()),
+      // #194 t207c:传入 detail 即启用详情路由;直挂详情时滚存还原。
+      detail: buildDetailView(detailBindingsInput()),
+      onDetailAction: (action: GpuDetailAction, payload?: string) => runDetailAction(action, payload),
       initialRoute: startRoute,
-      initialScrollOffset: startRoute === 'shelf' ? savedShelfScroll : savedHomeScroll,
+      initialScrollOffset: startRoute === 'shelf' ? savedShelfScroll : startRoute === 'detail' ? savedDetailScroll : savedHomeScroll,
       version: mountedVersion,
       onNavigate: (next) => {
         // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
@@ -9550,7 +9564,7 @@ async function mountHomeShell(): Promise<void> {
   } catch {
     return
   }
-  if (token !== homeMountToken || (view.value !== 'home' && view.value !== 'shelf')) {
+  if (token !== homeMountToken || !isShellRoute(view.value)) {
     try { handle.destroy() } catch { /* 幂等 */ }
     return
   }
@@ -9562,6 +9576,7 @@ async function mountHomeShell(): Promise<void> {
   // 赋值句柄后立即按当前 bindings 重推一次视图，覆盖这个窗口。
   handle.updateHome(buildHomeView(homeBindingsInput()))
   handle.updateShelf(buildShelfView(shelfBindingsInput()))
+  handle.updateDetail(buildDetailView(detailBindingsInput()))
   const state = handle.statePublic()
   homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
@@ -9570,6 +9585,7 @@ async function mountHomeShell(): Promise<void> {
   // 先销毁再挂载不会残留双 canvas。版本稳定后标签一致，不再触发（无重挂循环）。
   if (homeVersionLabel(version.value) !== mountedVersion) {
     if (view.value === 'shelf') savedShelfScroll = handle.scrollOffset()
+    else if (view.value === 'detail') savedDetailScroll = handle.scrollOffset()
     else savedHomeScroll = handle.scrollOffset()
     destroyHomeShell()
     void mountHomeShell()
@@ -9616,6 +9632,258 @@ watch(shelfShellView, (nextView) => {
   if (!handle) return
   handle.updateShelf(nextView)
 })
+// #194 t207c:详情路由接入 GPU 应用壳(旧详情 DOM L10194–10692 已删,详情由壳渲染)。
+// 绑定收集 → buildDetailView 纯函数映射 → updateDetail 回声;动作分派 runDetailAction。
+function detailBindingsInput(): GpuDetailHostInput {
+  return {
+    currentBook: currentBook.value,
+    chapters: chapters.value,
+    progress: progress.value,
+    localPdfStatus: localPdfStatus.value,
+    introText: introText.value,
+    isPdfBook: isPdfBook.value,
+    isPdfReadable: isPdfReadable.value,
+    hasPdfProgress: hasPdfProgress.value,
+    bookStatusLabel: bookStatus(currentBook.value),
+    shelfPercent: shelfProgress(currentBook.value)?.percent ?? null,
+    // simulatedChapterCount 内部不防 null(book.totalChapterNum 直取);currentBook 为空时给 0。
+    simulatedChapters: currentBook.value ? simulatedChapterCount(currentBook.value) : 0,
+    lastReadLabel: progress.value?.updatedAt ? formatStatDate(progress.value.updatedAt) : '',
+    tocReversed: tocReversed.value,
+    tocLoadedPages: tocLoadedPages.value,
+    tocExpanded: tocExpanded.value,
+    tocCurrentIndex: tocCurrentIndex.value,
+    chapterError: chapterError.value,
+    tocError: tocError.value,
+    busy: busy.value,
+    cacheBusy: cacheBusy.value,
+    chapterRetrying: chapterRetrying.value,
+    filesOpen: filesOpen.value,
+    downloadScope: downloadScope.value,
+    downloadFrom: downloadFrom.value,
+    downloadTo: downloadTo.value,
+    downloadJob: downloadJob.value,
+    downloadSummary: downloadSummary.value,
+    downloadBusy: downloadBusy.value,
+    downloadDeleting: downloadDeleting.value,
+    deleteConfirmOpen: deleteConfirmOpen.value,
+    mediaScope: mediaScope.value,
+    mediaFrom: mediaFrom.value,
+    mediaTo: mediaTo.value,
+    mediaJob: mediaJob.value,
+    mediaQuotaWarning: mediaQuotaWarning.value,
+    mediaSummary: mediaSummary.value,
+    mediaBusy: mediaBusy.value,
+    mediaDeleting: mediaDeleting.value,
+    mediaDeleteConfirmOpen: mediaDeleteConfirmOpen.value,
+    exportJob: exportJob.value,
+    exportDownload: exportDownload.value,
+    exportFailedDownload: exportFailedDownload.value,
+    customFonts: customFonts.value,
+    exportFontId: exportFontId.value,
+    exportMessage: exportMessage.value,
+    exportWebdavMessage: exportWebdavMessage.value,
+    exportBusy: exportBusy.value,
+    switchOpen: switchOpen.value,
+    switchLoading: switchLoading.value,
+    switchBusy: switchBusy.value,
+    switchPreviewBusy: switchPreviewBusy.value,
+    switchCandidates: switchCandidates.value,
+    switchErrors: switchErrors.value,
+    switchPreview: switchPreview.value,
+    switchPreviewKey: switchPreviewKey.value,
+    switchError: switchError.value,
+    simulateOpen: simulateOpen.value,
+    simulateDraft: simulateDraft.value,
+  }
+}
+const detailShellView = computed(() => buildDetailView(detailBindingsInput()))
+watch(detailShellView, (nextView) => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateDetail(nextView)
+})
+/** 壳语义动作 → 宿主既有函数(旧详情 DOM @click 绑定的等价分派)。 */
+function runDetailAction(action: GpuDetailAction, payload?: string): void {
+  switch (action) {
+    // -- hero / 底栏 --
+    case 'read-start': continueReading(); return
+    case 'read-text': continueReadingText(); return
+    case 'add-shelf': void addToShelf(); return
+    case 'switch-source': void openSwitchPanel(); return
+    case 'simulate': openSimulate(); return
+    case 'cache-book': void cacheBookChapters(); return
+    case 'export-txt': void startExport('txt'); return
+    case 'export-epub': void startExport('epub'); return
+    // -- 文件 sheet --
+    case 'open-files': filesOpen.value = true; return
+    case 'close-files': filesOpen.value = false; return
+    // -- 目录 --
+    case 'open-chapter': {
+      // 壳上抛 index=显示序;反查原 chapters(sourceIndex)再走旧 openTocChapter。
+      let index = -1
+      try { index = JSON.parse(payload || '')?.index } catch { index = -1 }
+      const display = detailTocDisplayOrder(chapters.value, tocReversed.value)
+      const entry = typeof index === 'number' && index >= 0 ? display[index] : undefined
+      if (entry) void openTocChapter(entry.chapter)
+      return
+    }
+    case 'toc-more': tocLoadedPages.value += 1; return
+    case 'toc-expand': tocExpanded.value = true; return
+    case 'retry-chapters':
+      // 壳只有一张章节错误卡(chapter-error);旧 DOM 分两态:阅读章节失败→retryChapter,
+      // 目录加载失败→retryToc(只重跑 getToc)。
+      if (chapterError.value) void retryChapter()
+      else void retryToc()
+      return
+    case 'intro-toggle': return // 壳本地开合,宿主无需回声
+    // -- 导航 --
+    case 'back': navTo('shelf'); return
+    case 'nav-shelf': navTo('shelf'); return
+    case 'retry-detail': void refresh(); return
+    // -- 下载面板 --
+    case 'download-scope-change': {
+      const scope = payload === 'all' || payload === 'range' ? payload : 'rest'
+      downloadScope.value = scope as DownloadScope
+      if (scope === 'range') { downloadFrom.value = 1; downloadTo.value = chapters.value.length || 1 }
+      return
+    }
+    case 'download-range-change': {
+      try {
+        const p = JSON.parse(payload || '')
+        if (p.which === 'from') downloadFrom.value = clampDetailRange(p.value)
+        else if (p.which === 'to') downloadTo.value = clampDetailRange(p.value)
+      } catch { /* 忽略非法 payload */ }
+      return
+    }
+    case 'download-start': {
+      try {
+        const p = JSON.parse(payload || '{}')
+        if (p.scope === 'all' || p.scope === 'range' || p.scope === 'rest') downloadScope.value = p.scope
+        if (p.scope === 'range') {
+          downloadFrom.value = clampDetailRange(p.from)
+          downloadTo.value = clampDetailRange(p.to)
+        }
+      } catch { /* 忽略非法 payload */ }
+      void startDownload()
+      return
+    }
+    case 'download-pause': pauseDownload(); return
+    case 'download-resume': resumeDownload(); return
+    case 'download-cancel': cancelDownload(); return
+    case 'download-retry': retryDownload(); return
+    case 'delete-downloads-open': deleteConfirmOpen.value = true; return
+    case 'delete-downloads-cancel': deleteConfirmOpen.value = false; return
+    case 'delete-downloads-confirm': void deleteDownloaded(); return
+    // -- 媒体面板 --
+    case 'media-scope-change': {
+      const scope = payload === 'all' || payload === 'range' ? payload : 'current'
+      mediaScope.value = scope as MediaScope
+      if (scope === 'range') { mediaFrom.value = 1; mediaTo.value = chapters.value.length || 1 }
+      return
+    }
+    case 'media-range-change': {
+      try {
+        const p = JSON.parse(payload || '')
+        if (p.which === 'from') mediaFrom.value = clampDetailRange(p.value)
+        else if (p.which === 'to') mediaTo.value = clampDetailRange(p.value)
+      } catch { /* 忽略非法 payload */ }
+      return
+    }
+    case 'media-start': {
+      try {
+        const p = JSON.parse(payload || '{}')
+        if (p.scope === 'all' || p.scope === 'range' || p.scope === 'current') mediaScope.value = p.scope
+        if (p.scope === 'range') {
+          mediaFrom.value = clampDetailRange(p.from)
+          mediaTo.value = clampDetailRange(p.to)
+        }
+      } catch { /* 忽略非法 payload */ }
+      void startMediaDownload()
+      return
+    }
+    case 'media-pause': pauseMediaDownload(); return
+    case 'media-resume': resumeMediaDownload(); return
+    case 'media-cancel': cancelMediaDownload(); return
+    case 'media-retry': retryMediaDownload(); return
+    case 'media-delete-open': mediaDeleteConfirmOpen.value = true; return
+    case 'media-delete-cancel': mediaDeleteConfirmOpen.value = false; return
+    case 'media-delete-confirm': void deleteMediaDownloaded(); return
+    // -- 导出面板 --
+    case 'export-start': {
+      try {
+        const p = JSON.parse(payload || '{}')
+        const format = p.format === 'pdf' || p.format === 'epub' ? p.format : 'txt'
+        void startExport(format, typeof p.fontId === 'string' ? p.fontId : '')
+      } catch { /* 忽略非法 payload */ }
+      return
+    }
+    case 'export-font-change': exportFontId.value = typeof payload === 'string' ? payload : ''; return
+    case 'export-cancel': cancelExport(); return
+    case 'export-retry': {
+      // 旧 DOM「重新导出」:同 format 同 fontId 重跑(exportJob 提供口径)。
+      const format = exportJob.value?.format === 'pdf' || exportJob.value?.format === 'epub' ? exportJob.value.format : 'txt'
+      void startExport(format, exportJob.value?.fontId ?? '')
+      return
+    }
+    case 'export-webdav': void uploadExportToWebdav(); return
+    case 'export-download':
+    case 'export-failed-download': {
+      try {
+        const p = JSON.parse(payload || '{}')
+        if (typeof p.url === 'string' && p.url) downloadExportFile(p.url, typeof p.fileName === 'string' ? p.fileName : '')
+      } catch { /* 忽略非法 payload */ }
+      return
+    }
+    // -- 换源弹窗 --
+    case 'close-switch': switchOpen.value = false; return
+    case 'switch-candidate': {
+      try {
+        const p = JSON.parse(payload || '{}')
+        void previewCandidate({ sourceUrl: p.sourceUrl, bookUrl: p.bookUrl })
+      } catch { /* 忽略非法 payload */ }
+      return
+    }
+    case 'switch-confirm': void confirmSwitch(); return
+    // -- 模拟阅读弹窗 --
+    case 'close-simulate': simulateOpen.value = false; return
+    case 'simulate-toggle': simulateDraft.value.enabled = payload === 'on'; return
+    case 'simulate-field': {
+      // 写回宿主 draft(壳聚焦期不采纳外部值,回声不打断输入;失焦后镜像归一化)。
+      try {
+        const p = JSON.parse(payload || '{}')
+        if (p.field === 'startDate') simulateDraft.value.startDate = typeof p.value === 'string' ? p.value : ''
+        else if (p.field === 'startChapter') {
+          const n = Number(p.value)
+          if (Number.isFinite(n)) simulateDraft.value.startChapter = Math.max(0, Math.floor(n))
+        } else if (p.field === 'dailyChapters') {
+          const n = Number(p.value)
+          if (Number.isFinite(n)) simulateDraft.value.dailyChapters = Math.max(1, Math.floor(n))
+        }
+      } catch { /* 忽略非法 payload */ }
+      return
+    }
+    case 'simulate-save': void saveSimulate(); return // 成功自关 simulateOpen
+    default: return
+  }
+}
+/** 范围输入钳制(与壳 clampDetailRangeValue 口径一致:floor 钳 [1,max])。 */
+function clampDetailRange(v: unknown): number {
+  const n = Math.floor(Number(v))
+  if (!Number.isFinite(n)) return 1
+  const max = chapters.value.length || 1
+  return Math.min(Math.max(n, 1), max)
+}
+/** 导出产物下载(旧 <a :href download> 等价;blob/data/URL 均可)。 */
+function downloadExportFile(url: string, fileName: string): void {
+  const a = document.createElement('a')
+  a.href = url
+  if (fileName) a.download = fileName
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
 watch([status, statusAlert, busy], () => {
   const handle = homeShellHandle
   if (!handle) return
@@ -9623,44 +9891,38 @@ watch([status, statusAlert, busy], () => {
 })
 watch(view, (next, prev) => {
   if (prev === next) return
-  // #t206e:书库路由复用首页壳——home↔shelf 只切路由不重挂(壳内自动保持两路由滚存)。
-  if (prev === 'home' && next === 'shelf') {
-    // #t206e:无 WebGL2 时壳只有首页错误页兜底(renderer.destroy 会 clearErrorPage);
-    // 切书库路由即销毁壳,错误页随宿主移除(旧书库 DOM 已删,无 GPU 时书库无内容可渲染)。
+  // #t206e/#194 t207c:壳路由(home/shelf/detail)互切只 setRoute 不重挂(壳内自动保持各路由滚存)。
+  const prevShell = isShellRoute(prev)
+  const nextShell = isShellRoute(next)
+  if (prevShell && nextShell) {
+    // #t206e:无 WebGL2 时壳只有错误页兜底(renderer.destroy 会 clearErrorPage);
+    // 切壳路由即销毁壳,错误页随宿主移除(旧 DOM 已删,无 GPU 时由 home-error-shelf 按钮兜底)。
     if (homeNoWebgl2.value) {
       destroyHomeShell()
       return
     }
-    homeShellHandle?.setRoute('shelf')
+    homeShellHandle?.setRoute(next)
     return
   }
-  if (prev === 'shelf' && next === 'home') {
-    homeShellHandle?.setRoute('home')
-    return
-  }
-  // 离开书库去非壳路由:先存书库滚存再销毁壳。
-  if (prev === 'shelf' && next !== 'shelf' && homeShellHandle) {
-    savedShelfScroll = homeShellHandle.scrollOffset()
+  // 离开壳路由去非壳视图:先存对应滚存再销毁壳。
+  if (prevShell && !nextShell && homeShellHandle) {
+    if (prev === 'shelf') savedShelfScroll = homeShellHandle.scrollOffset()
+    else if (prev === 'detail') savedDetailScroll = homeShellHandle.scrollOffset()
+    else savedHomeScroll = homeShellHandle.scrollOffset()
     destroyHomeShell()
   }
-  if (next === 'shelf' && prev !== 'shelf') {
-    void mountHomeShell()
-    return
-  }
-  if (prev === 'home' && next !== 'home') {
-    if (homeShellHandle) savedHomeScroll = homeShellHandle.scrollOffset()
-    destroyHomeShell()
-  } else if (next === 'home' && prev !== 'home') {
+  if (!prevShell && nextShell) {
     void mountHomeShell()
   }
 })
 watch(version, () => {
-  // #t205b: 版本随 home 重挂载传入（顶栏版本号在壳层 options.version，无增量 API）；保持滚动位置。
+  // #t205b: 版本随壳重挂载传入（顶栏版本号在壳层 options.version，无增量 API）；保持滚动位置。
   // #t205b-fix2 B2：按 homeVersionLabel 口径判断——展示标签未变（如仅空白差异）不重挂；
   // 挂载窗口内的版本变化（句柄未赋值）由 mountHomeShell 赋值后的变化检测覆盖，这里只处理赋值后场景。
-  if ((view.value !== 'home' && view.value !== 'shelf') || !homeShellHandle) return
+  if (!isShellRoute(view.value) || !homeShellHandle) return
   if (homeVersionLabel(version.value) === mountedHomeVersionLabel) return
   if (view.value === 'shelf') savedShelfScroll = homeShellHandle.scrollOffset()
+  else if (view.value === 'detail') savedDetailScroll = homeShellHandle.scrollOffset()
   else savedHomeScroll = homeShellHandle.scrollOffset()
   destroyHomeShell()
   void mountHomeShell()
@@ -9758,14 +10020,14 @@ onMounted(async () => {
       <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
     </svg>
     <div
-      v-if="view === 'home' || view === 'shelf'"
+      v-if="view === 'home' || view === 'shelf' || view === 'detail'"
       ref="homeHost"
       class="mo-gpu-home-host"
-      data-testid="gpu-home-host"
+      :data-testid="view === 'detail' ? 'gpu-detail-host' : 'gpu-home-host'"
       :data-home-version="homeVersionLabel(version)"
     ></div>
     <button
-      v-if="view === 'home' && homeNoWebgl2"
+      v-if="(view === 'home' || view === 'detail') && homeNoWebgl2"
       class="mo-home-error-shelf"
       type="button"
       data-testid="home-error-shelf"
@@ -9800,8 +10062,8 @@ onMounted(async () => {
       />
       <input ref="bookEditCoverInput" type="file" accept="image/*" @change="onBookCoverPicked" />
     </div>
-    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf'">
-      <header class="mo-head" :class="{ 'mo-head-detail': view === 'detail' }">
+    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail'">
+      <header class="mo-head">
         <button class="mo-brand" type="button" aria-label="回到首页" @click="navTo('home')">
           <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
           <svg v-if="compactChrome" class="mo-i mo-brand-icon" aria-hidden="true"><use href="#mo-i-book" /></svg>
@@ -9825,22 +10087,11 @@ onMounted(async () => {
           <button class="mo-icon-btn" title="刷新" aria-label="刷新" data-testid="refresh" @click="refresh">
             <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
           </button>
-          <button
-            v-if="view === 'detail' && currentBook?.origin !== 'local'"
-            class="mo-icon-btn"
-            type="button"
-            title="文件"
-            aria-label="文件"
-            data-testid="detail-files"
-            @click="filesOpen = true"
-          >
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-more" /></svg>
-          </button>
         </div>
       </header>
     </template>
 
-    <div v-if="view !== 'home' && view !== 'shelf'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
+    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
       <nav v-if="view !== 'reader'" class="mo-nav" aria-label="主要页面">
         <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="navTo('shelf')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书库</span></button>
         <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-compass" /></svg><span class="mo-nav-label">发现</span></button>
@@ -10188,505 +10439,6 @@ onMounted(async () => {
             </button>
           </div>
           <p v-else-if="!exploreError && exploreBooks.length" class="muted mo-explore-note">没有更多了</p>
-        </div>
-      </section>
-
-      <section v-if="view === 'detail' && currentBook" class="mo-pane mo-detail-pane">
-        <div class="mo-hero">
-          <span class="mo-hero-cover" :style="coverStyle(currentBook)">
-            <img v-if="currentBook.coverUrl" :src="currentBook.coverUrl" alt="" />
-            <span v-else>{{ String(currentBook.name || '书').slice(0, 1) }}</span>
-          </span>
-          <div class="mo-hero-main">
-            <h2>{{ currentBook.name }}</h2>
-            <p class="muted">
-              {{ currentBook.author || '未知作者' }} · {{ currentBook.kind || '小说' }}
-              <span v-if="currentBook.rating" class="mo-score">{{ currentBook.rating }}</span>
-            </p>
-            <p class="muted">
-              {{ currentBook.originName || currentBook.origin }} · {{ chapters.length || currentBook.totalChapterNum || '…' }} 章
-              <span v-if="currentBook.wordCount"> · {{ currentBook.wordCount }}</span>
-              <span v-if="bookStatus(currentBook)" class="mo-tag soft">{{ bookStatus(currentBook) }}</span>
-              <span v-if="currentBook.id" class="mo-tag soft" data-testid="detail-in-shelf">已在书架</span>
-              <span v-if="isPdfBook" class="mo-tag soft" data-testid="pdf-tag">PDF · 原版</span>
-            </p>
-            <p v-if="progress?.readMs || progress?.updatedAt" class="mo-hero-record" data-testid="detail-readtime">
-              <span v-if="progress?.readMs">累计 {{ formatReadingDuration(progress.readMs) }}</span>
-              <span v-if="progress?.updatedAt">最后阅读 {{ formatStatDate(progress.updatedAt) }}</span>
-            </p>
-            <div class="mo-hero-actions">
-              <button class="mo-btn primary mo-btn-lg" data-testid="read-start" @click="continueReading">
-                {{ isPdfReadable ? (hasPdfProgress ? '继续原版' : '原版阅读') : progress ? '继续阅读' : '开始阅读' }}
-              </button>
-              <button v-if="isPdfReadable" class="mo-btn" data-testid="read-text" @click="continueReadingText">文本模式</button>
-              <button v-if="!currentBook.id" class="mo-btn" data-testid="add-shelf" @click="addToShelf">加入书架</button>
-              <button
-                v-if="currentBook.origin !== 'local'"
-                class="mo-btn"
-                data-testid="switch-source"
-                @click="openSwitchPanel"
-              >
-                换源
-              </button>
-              <details class="mo-more-actions">
-                <summary class="mo-btn ghost">
-                  更多
-                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-down" /></svg>
-                </summary>
-                <div class="mo-more-menu" role="menu">
-                  <button type="button" role="menuitem" data-testid="simulate" @click="openSimulate">
-                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-clock" /></svg>
-                    模拟阅读
-                  </button>
-                  <button type="button" role="menuitem" :disabled="cacheBusy" data-testid="cache-book" @click="cacheBookChapters">
-                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-download" /></svg>
-                    {{ cacheBusy ? '缓存中…' : '缓存 20 章' }}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    :disabled="exportBusy || isExportRunning(exportJob)"
-                    data-testid="export-start"
-                    @click="startExport('txt')"
-                  >
-                    {{ isExportRunning(exportJob) && exportJob?.format === 'txt' ? '导出中…' : '导出 TXT' }}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    :disabled="exportBusy || isExportRunning(exportJob)"
-                    data-testid="export-epub"
-                    @click="startExport('epub')"
-                  >
-                    {{ isExportRunning(exportJob) && exportJob?.format === 'epub' ? '导出中…' : '导出 EPUB' }}
-                  </button>
-                </div>
-              </details>
-              <span v-if="currentBook.simulateEnabled" class="mo-tag soft">模拟至 {{ simulatedChapterCount(currentBook) }} 章</span>
-            </div>
-          </div>
-          <div v-if="shelfProgress(currentBook)" class="mo-detail-progress" data-testid="detail-progress">
-            <span class="mo-detail-progress-bar"><i :style="{ width: `${shelfProgress(currentBook)?.percent ?? 0}%` }" /></span>
-            <span>已读 {{ shelfProgress(currentBook)?.percent ?? 0 }}%</span>
-            <span v-if="progress" class="muted mo-detail-progress-title">{{ progress.chapterTitle || `第 ${Number(progress.chapterIndex ?? 0) + 1} 章` }}</span>
-          </div>
-        </div>
-
-        <div v-if="filesOpen" class="mo-files-mask" data-testid="files-mask" @click.self="filesOpen = false">
-          <section class="mo-files-sheet" role="dialog" aria-modal="true" aria-label="文件">
-            <header class="mo-files-head">
-              <div><b>更多</b><span class="muted">书籍操作、下载与导出</span></div>
-              <button class="mo-icon-btn" type="button" aria-label="关闭" @click="filesOpen = false">✕</button>
-            </header>
-            <div class="mo-files-actions">
-              <button v-if="!currentBook.id" class="mo-btn" type="button" @click="filesOpen = false; addToShelf()">加入书架</button>
-              <button v-if="currentBook.origin !== 'local'" class="mo-btn" type="button" @click="filesOpen = false; openSwitchPanel()">换源</button>
-              <button class="mo-btn" type="button" @click="filesOpen = false; openSimulate()">模拟阅读</button>
-              <button class="mo-btn" type="button" :disabled="cacheBusy" @click="cacheBookChapters">{{ cacheBusy ? '缓存中…' : '缓存 20 章' }}</button>
-            </div>
-        <details
-          v-if="currentBook.origin !== 'local'"
-          class="mo-download mo-fold"
-          data-testid="download-panel"
-          :open="isDownloadRunning(downloadJob)"
-        >
-          <summary class="mo-fold-summary">
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-download" /></svg><span class="mo-fold-title">离线下载</span>
-            <span v-if="downloadJob" class="mo-tag" data-testid="download-status">{{ downloadStatusText(downloadJob) }}</span>
-            <span class="muted mo-fold-hint">已下 {{ downloadSummary?.downloaded ?? 0 }} 章 · {{ formatBytes(downloadSummary?.bytes ?? 0) }}</span>
-            <svg class="mo-i mo-fold-chevron" aria-hidden="true"><use href="#mo-i-down" /></svg>
-          </summary>
-          <p class="mo-download-summary" data-testid="download-summary">
-            已下载 {{ downloadSummary?.downloaded ?? 0 }}/{{ downloadSummary?.total || chapters.length }} 章 · 占用
-            {{ formatBytes(downloadSummary?.bytes ?? 0) }}
-            <template v-if="downloadSummary?.job"> · {{ downloadStatusText(downloadSummary.job) }}</template>
-            <template v-if="downloadSummary?.failed"> · 失败 {{ downloadSummary.failed }}</template>
-            <template v-if="downloadSummary?.skipped"> · 跳过 {{ downloadSummary.skipped }}</template>
-          </p>
-          <div v-if="!deleteConfirmOpen" class="mo-download-actions">
-            <button
-              class="mo-btn"
-              data-testid="delete-downloads"
-              :disabled="downloadDeleting || (!downloadSummary?.downloaded && !downloadSummary?.job)"
-              @click="deleteConfirmOpen = true"
-            >
-              删除已下载
-            </button>
-          </div>
-          <div v-else class="mo-download-actions">
-            <span class="muted">只清文字缓存，书与进度保留</span>
-            <button
-              class="mo-btn danger"
-              data-testid="delete-downloads-confirm"
-              :disabled="downloadDeleting"
-              @click="deleteDownloaded"
-            >
-              {{ downloadDeleting ? '删除中…' : '确认删除' }}
-            </button>
-            <button class="mo-btn" :disabled="downloadDeleting" @click="deleteConfirmOpen = false">取消</button>
-          </div>
-          <div class="mo-download-scope">
-            <label><input v-model="downloadScope" type="radio" value="rest" />从当前章到末尾</label>
-            <label><input v-model="downloadScope" type="radio" value="all" />整本</label>
-            <label><input v-model="downloadScope" type="radio" value="range" />指定起止</label>
-            <template v-if="downloadScope === 'range'">
-              <input v-model.number="downloadFrom" type="number" min="1" :max="chapters.length" aria-label="起始章" />
-              <span>至</span>
-              <input v-model.number="downloadTo" type="number" min="1" :max="chapters.length" aria-label="结束章" />
-            </template>
-            <button
-              class="mo-btn primary"
-              data-testid="download-start"
-              :disabled="downloadBusy || isDownloadRunning(downloadJob)"
-              @click="startDownload"
-            >
-              开始下载
-            </button>
-          </div>
-          <div v-if="downloadJob" class="mo-download-progress">
-            <span class="mo-download-bar"><span :style="{ width: `${downloadPercent(downloadJob)}%` }" /></span>
-            <span data-testid="download-done">已完成 {{ downloadJob.completed }} / {{ downloadJob.total }} 章</span>
-            <span>失败 {{ downloadJob.failed }}</span>
-            <span>跳过 {{ downloadJob.skipped }}</span>
-            <span>{{ formatBytes(downloadJob.bytes) }}</span>
-          </div>
-          <p v-if="downloadJob?.error && downloadJob.status !== 'paused'" class="muted">{{ downloadJob.error }}</p>
-          <div v-if="downloadJob" class="mo-download-actions">
-            <button
-              v-if="isDownloadRunning(downloadJob)"
-              class="mo-btn"
-              data-testid="download-pause"
-              :disabled="downloadBusy"
-              @click="pauseDownload"
-            >
-              暂停
-            </button>
-            <button
-              v-if="downloadJob.status === 'paused'"
-              class="mo-btn primary"
-              data-testid="download-resume"
-              :disabled="downloadBusy"
-              @click="resumeDownload"
-            >
-              继续
-            </button>
-            <button
-              v-if="['queued', 'running', 'paused'].includes(downloadJob.status)"
-              class="mo-btn danger"
-              data-testid="download-cancel"
-              :disabled="downloadBusy"
-              @click="cancelDownload"
-            >
-              取消
-            </button>
-            <button
-              v-if="downloadJob.failed > 0 && !isDownloadRunning(downloadJob)"
-              class="mo-btn"
-              data-testid="download-retry"
-              :disabled="downloadBusy"
-              @click="retryDownload"
-            >
-              重试失败章
-            </button>
-          </div>
-        </details>
-
-        <details
-          v-if="currentBook.origin !== 'local' && mediaSummary?.kind"
-          class="mo-download mo-fold"
-          data-testid="media-download-panel"
-          :open="isDownloadRunning(mediaJob)"
-        >
-          <summary class="mo-fold-summary">
-            <span class="mo-fold-title">离线媒体</span>
-            <span v-if="mediaJob" class="mo-tag" data-testid="media-download-status">{{ downloadStatusText(mediaJob) }}</span>
-            <span class="muted mo-fold-hint">已离线 {{ mediaSummary?.downloaded ?? 0 }} {{ mediaUnit() }} · {{ formatBytes(mediaSummary?.bytes ?? 0) }}</span>
-            <svg class="mo-i mo-fold-chevron" aria-hidden="true"><use href="#mo-i-down" /></svg>
-          </summary>
-          <p class="mo-download-summary" data-testid="media-download-summary">
-            已离线 {{ mediaSummary?.downloaded ?? 0 }}/{{ mediaSummary?.total || chapters.length }} {{ mediaUnit() }} · 占用
-            {{ formatBytes(mediaSummary?.bytes ?? 0) }}
-            <template v-if="mediaSummary?.job"> · {{ downloadStatusText(mediaSummary.job) }}</template>
-            <template v-if="mediaSummary?.failed"> · 失败 {{ mediaSummary.failed }}</template>
-            <template v-if="mediaSummary?.skipped"> · 跳过 {{ mediaSummary.skipped }}</template>
-          </p>
-          <p v-if="mediaQuotaWarning" class="muted" data-testid="media-quota-warning">{{ mediaQuotaWarning }}</p>
-          <div v-if="!mediaDeleteConfirmOpen" class="mo-download-actions">
-            <button
-              class="mo-btn"
-              data-testid="media-delete-downloads"
-              :disabled="mediaDeleting || (!mediaSummary?.downloaded && !mediaSummary?.job)"
-              @click="mediaDeleteConfirmOpen = true"
-            >
-              删除离线文件
-            </button>
-          </div>
-          <div v-else class="mo-download-actions">
-            <span class="muted">只清媒体文件与索引，书与进度保留</span>
-            <button
-              class="mo-btn danger"
-              data-testid="media-delete-downloads-confirm"
-              :disabled="mediaDeleting"
-              @click="deleteMediaDownloaded"
-            >
-              {{ mediaDeleting ? '删除中…' : '确认删除' }}
-            </button>
-            <button class="mo-btn" :disabled="mediaDeleting" @click="mediaDeleteConfirmOpen = false">取消</button>
-          </div>
-          <div class="mo-download-scope">
-            <label><input v-model="mediaScope" type="radio" value="current" data-testid="media-scope-current" />当前章</label>
-            <label><input v-model="mediaScope" type="radio" value="all" data-testid="media-scope-all" />整本</label>
-            <label><input v-model="mediaScope" type="radio" value="range" data-testid="media-scope-range" />指定起止</label>
-            <template v-if="mediaScope === 'range'">
-              <input v-model.number="mediaFrom" type="number" min="1" :max="chapters.length" aria-label="起始章" />
-              <span>至</span>
-              <input v-model.number="mediaTo" type="number" min="1" :max="chapters.length" aria-label="结束章" />
-            </template>
-            <button
-              class="mo-btn primary"
-              data-testid="media-download-start"
-              :disabled="mediaBusy || isDownloadRunning(mediaJob)"
-              @click="startMediaDownload"
-            >
-              开始离线下载
-            </button>
-          </div>
-          <p class="muted">漫画按章保存整章图片；音频与视频保存当个媒体文件。HLS 会按最高码率整章下载；受版权保护（DRM）的会提示无法离线。</p>
-          <div v-if="mediaJob" class="mo-download-progress">
-            <span class="mo-download-bar"><span :style="{ width: `${downloadPercent(mediaJob)}%` }" /></span>
-            <span data-testid="media-download-done">已完成 {{ mediaJob.completed }} / {{ mediaJob.total }} {{ mediaUnit() }}</span>
-            <span>失败 {{ mediaJob.failed }}</span>
-            <span>跳过 {{ mediaJob.skipped }}</span>
-            <span>{{ formatBytes(mediaJob.bytes) }}</span>
-          </div>
-          <p v-if="mediaJob?.error && mediaJob.status !== 'paused'" class="muted" data-testid="media-download-error">{{ mediaJob.error }}</p>
-          <div v-if="mediaJob" class="mo-download-actions">
-            <button
-              v-if="isDownloadRunning(mediaJob)"
-              class="mo-btn"
-              data-testid="media-download-pause"
-              :disabled="mediaBusy"
-              @click="pauseMediaDownload"
-            >
-              暂停
-            </button>
-            <button
-              v-if="mediaJob.status === 'paused'"
-              class="mo-btn primary"
-              data-testid="media-download-resume"
-              :disabled="mediaBusy"
-              @click="resumeMediaDownload"
-            >
-              继续
-            </button>
-            <button
-              v-if="['queued', 'running', 'paused'].includes(mediaJob.status)"
-              class="mo-btn danger"
-              data-testid="media-download-cancel"
-              :disabled="mediaBusy"
-              @click="cancelMediaDownload"
-            >
-              取消
-            </button>
-            <button
-              v-if="mediaJob.failed > 0 && !isDownloadRunning(mediaJob)"
-              class="mo-btn"
-              data-testid="media-download-retry"
-              :disabled="mediaBusy"
-              @click="retryMediaDownload"
-            >
-              重试失败章
-            </button>
-          </div>
-        </details>
-
-        <details
-          v-if="currentBook.origin !== 'local'"
-          class="mo-download mo-fold"
-          data-testid="export-panel"
-          :open="Boolean(exportJob)"
-        >
-          <summary class="mo-fold-summary">
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-upload" /></svg><span class="mo-fold-title">导出全本</span>
-            <span v-if="exportJob" class="mo-tag" data-testid="export-status">{{ exportStatusText(exportJob) }}</span>
-            <span class="muted mo-fold-hint">TXT · EPUB · PDF，文件保留 24 小时</span>
-            <svg class="mo-i mo-fold-chevron" aria-hidden="true"><use href="#mo-i-down" /></svg>
-          </summary>
-          <p class="mo-download-summary">导出 TXT、EPUB 或 PDF 全本，目录多少章都导完；生成的文件保留 24 小时。</p>
-          <div class="mo-download-actions">
-            <label class="mo-export-font">
-              <span>中文字体</span>
-              <select v-model="exportFontId" class="mo-select" data-testid="export-font">
-                <option value="">未选择</option>
-                <option v-for="font in customFonts" :key="font.id" :value="font.id">{{ font.name }}</option>
-              </select>
-            </label>
-            <button
-              class="mo-btn"
-              data-testid="export-pdf"
-              :disabled="exportBusy || isExportRunning(exportJob)"
-              @click="startExport('pdf')"
-            >
-              {{ isExportRunning(exportJob) && exportJob?.format === 'pdf' ? '导出中…' : '导出 PDF' }}
-            </button>
-          </div>
-          <p v-if="!customFonts.length" class="muted">PDF 需要使用中文字体，请先在阅读设置里上传。</p>
-          <p v-if="exportMessage" class="muted" data-testid="export-error">{{ exportMessage }}</p>
-          <div v-if="exportJob" class="mo-download-progress">
-            <span class="mo-download-bar"><span :style="{ width: `${exportPercent(exportJob)}%` }" /></span>
-            <span>已完成 {{ exportJob.completed }} / {{ exportJob.total }} 章</span>
-            <span>失败 {{ exportJob.failed }}</span>
-            <span>{{ formatBytes(exportJob.bytes) }}</span>
-          </div>
-          <p v-if="exportFailedChapters(exportJob)" class="muted" data-testid="export-failed-chapters">
-            未导出章节：{{ exportFailedChapters(exportJob) }}
-          </p>
-          <p v-if="exportJob?.error && exportJob.status !== 'paused'" class="muted">{{ exportJob.error }}</p>
-          <p v-if="exportWebdavMessage" class="muted" data-testid="export-webdav-message">{{ exportWebdavMessage }}</p>
-          <div v-if="exportJob" class="mo-download-actions">
-            <a
-              v-if="exportDownload?.url"
-              class="mo-btn primary"
-              data-testid="export-download"
-              :href="exportDownload.url"
-              :download="exportDownload.fileName"
-            >
-              下载文件
-            </a>
-            <button
-              v-if="exportDownload?.url"
-              class="mo-btn"
-              :disabled="exportBusy"
-              data-testid="export-webdav"
-              @click="uploadExportToWebdav"
-            >上传到 WebDAV</button>
-            <a
-              v-if="exportFailedDownload?.url"
-              class="mo-btn"
-              data-testid="export-failed-download"
-              :href="exportFailedDownload.url"
-              :download="exportFailedDownload.fileName"
-            >
-              下载失败清单
-            </a>
-            <button
-              v-if="['queued', 'running', 'paused'].includes(exportJob.status)"
-              class="mo-btn danger"
-              data-testid="export-cancel"
-              :disabled="exportBusy"
-              @click="cancelExport"
-            >
-              取消
-            </button>
-            <button
-              v-if="!isExportRunning(exportJob) && exportJob.status !== 'done'"
-              class="mo-btn"
-              :disabled="exportBusy"
-              @click="startExport(exportJob.format, exportJob.fontId)"
-            >
-              重新导出
-            </button>
-          </div>
-        </details>
-
-          </section>
-        </div>
-
-        <p
-          v-if="localPdfStatus?.isPdf && localPdfStatus?.needsReimport"
-          class="muted mo-local-pdf-hint"
-          data-testid="pdf-reimport-hint"
-        >
-          这是旧版本导入的 PDF，缺少原文件；重新导入同一文件即可补齐，文字与阅读进度不受影响
-        </p>
-
-        <details v-if="introText" class="mo-intro-box" :open="introOpen" @toggle="introOpen = ($event.target as HTMLDetailsElement).open">
-          <summary>
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-book" /></svg>
-            <span>作品简介</span>
-            <span class="muted">{{ introOpen ? '收起' : '展开' }}</span>
-          </summary>
-          <p class="mo-intro">{{ introText }}</p>
-        </details>
-
-        <div class="mo-toc-block" :data-current="tocCurrentIndex">
-          <div class="mo-toc-head">
-            <h3>目录</h3>
-            <span v-if="!tocError && tocTotal" class="mo-toc-meta">
-              共 {{ tocTotal }} 章<template v-if="tocExpanded && tocHasMore"> · 已显示 {{ tocLoadedEnd }}</template>
-            </span>
-          </div>
-          <div v-if="!tocError" class="mo-toc-smart">
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
-            <input
-              v-model="tocFilter"
-              class="mo-toc-filter mo-toc-smart-input"
-              data-testid="toc-smart-input"
-              placeholder="搜索章节，或输入章节号"
-              aria-label="搜索章节或输入章节号"
-              @keydown.enter.prevent="jumpSmart"
-            />
-            <button
-              class="mo-toc-smart-btn"
-              type="button"
-              :disabled="!tocTotal"
-              aria-label="跳到章节"
-              @click="jumpSmart"
-            >跳</button>
-          </div>
-          <p v-if="tocJumpNotice" class="mo-toc-jump-note" role="status">{{ tocJumpNotice }}</p>
-          <StatePanel
-            v-if="chapterError"
-            kind="error"
-            glyph="!"
-            title="本章暂不可读"
-            :message="chapterError"
-            data-testid="chapter-error"
-          >
-            <button
-              class="mo-btn"
-              type="button"
-              data-testid="chapter-error-retry"
-              :disabled="chapterRetrying"
-              @click="retryChapter"
-            >
-              {{ chapterRetrying ? '重试中…' : '重试' }}
-            </button>
-          </StatePanel>
-          <p v-if="busy && !chapters.length" class="mo-toc-loading" data-testid="toc-loading">目录加载中…</p>
-          <ol v-if="!tocError" class="mo-toc" data-testid="toc">
-            <li v-for="(chapter, tocIndex) in tocRows.list" :key="chapter.url || chapter.title" :data-toc-index="tocRows.start + tocIndex" :class="{ volume: chapter.isVolume, on: !chapter.isVolume && tocRows.start + tocIndex === tocCurrentIndex }">
-              <button v-if="!chapter.isVolume" data-testid="chapter" :aria-current="tocRows.start + tocIndex === tocCurrentIndex ? 'page' : undefined" @click="openTocChapter(chapter)">
-                <span>{{ chapter.title }}</span>
-                <em v-if="tocRows.start + tocIndex === tocCurrentIndex" class="mo-toc-current">当前</em>
-              </button>
-              <span v-else>{{ chapter.title }}</span>
-            </li>
-          </ol>
-          <button
-            v-if="!tocExpanded && !tocFilter.trim() && tocTotal > tocRows.list.length"
-            class="mo-toc-all"
-            type="button"
-            data-testid="toc-expand"
-            @click="tocExpanded = true"
-          >查看全部 {{ tocTotal }} 章</button>
-          <div v-if="!tocError && tocHasMore && tocExpanded" class="mo-toc-more-wrap">
-            <button class="mo-toc-more" data-testid="toc-more" @click="tocLoadedPages += 1">
-              加载更多
-              <span>还有 {{ tocTotal - tocLoadedEnd }} 章</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="mo-detail-dock" data-testid="detail-dock">
-          <div class="mo-detail-dock-meta">
-            <b>{{ currentBook.name }}</b>
-            <span v-if="progress" class="muted">第 {{ Number(progress.chapterIndex ?? 0) + 1 }} 章 · 已读 {{ shelfProgress(currentBook)?.percent ?? 0 }}%</span>
-            <span v-else class="muted">还没开始</span>
-          </div>
-          <button class="mo-btn primary mo-btn-lg" data-testid="detail-dock-read" @click="continueReading">
-            {{ isPdfReadable ? (hasPdfProgress ? '继续原版' : '原版阅读') : progress ? '继续阅读' : '开始阅读' }}
-          </button>
         </div>
       </section>
 
@@ -13511,95 +13263,6 @@ onMounted(async () => {
           </aside>
         </transition>
       </section>
-        <transition name="mo-fade">
-          <div v-if="simulateOpen" class="mo-sheet-mask" @click.self="simulateOpen = false">
-            <div class="mo-sheet mo-sheet-scroll">
-              <div class="mo-sheet-head">
-                <strong>模拟阅读</strong>
-                <button class="mo-icon-btn" @click="simulateOpen = false">✕</button>
-              </div>
-              <label class="mo-switch"><input v-model="simulateDraft.enabled" type="checkbox" />启用模拟阅读（按日期解锁章节）</label>
-              <div class="mo-form-row"><span>起始日期</span><input v-model="simulateDraft.startDate" type="date" /></div>
-              <div class="mo-form-row"><span>起始章节（0 起）</span><input v-model.number="simulateDraft.startChapter" type="number" min="0" /></div>
-              <div class="mo-form-row"><span>每日章节数</span><input v-model.number="simulateDraft.dailyChapters" type="number" min="1" /></div>
-              <button class="mo-btn primary" data-testid="simulate-save" @click="saveSimulate">保存</button>
-            </div>
-          </div>
-        </transition>
-
-        <transition name="mo-fade">
-          <div v-if="switchOpen" class="mo-sheet-mask" data-testid="switch-mask" @click.self="closeSwitchPanel">
-            <div class="mo-sheet mo-sheet-scroll" data-testid="switch-panel">
-              <div class="mo-sheet-head">
-                <strong>换源</strong>
-                <span class="muted">
-                  {{ switchLoading ? '搜索中…' : switchCandidates.length + ' 个候选' }}
-                </span>
-                <button class="mo-icon-btn" title="关闭" @click="closeSwitchPanel">✕</button>
-              </div>
-
-              <p v-if="switchLoading" class="muted">正在搜索其他书源…</p>
-              <div v-else class="mo-switch-body">
-                <div class="mo-switch-list">
-                  <p v-if="switchCandidates.length === 0" class="muted">没有找到候选</p>
-                  <button
-                    v-for="candidate in switchCandidates"
-                    :key="switchCandidateKey(candidate)"
-                    class="mo-switch-row"
-                    :class="{ on: switchCandidateKey(candidate) === switchPreviewKey }"
-                    data-testid="switch-candidate"
-                    @click="previewCandidate(candidate)"
-                  >
-                    <span class="mo-switch-title">{{ candidate.name }}</span>
-                    <span class="muted">{{ candidate.author || '未知作者' }} · {{ candidate.sourceName }}</span>
-                    <span v-if="candidate.latestChapter" class="muted">最新：{{ candidate.latestChapter }}</span>
-                    <span class="mo-switch-tags">
-                      <span v-if="candidate.sameAuthor" class="mo-tag soft">同作者</span>
-                      <span v-if="candidate.possiblyNotSameBook" class="mo-tag soft">可能不是同一本</span>
-                      <span v-if="candidate.chapterCount" class="mo-tag soft">{{ candidate.chapterCount }} 章</span>
-                    </span>
-                  </button>
-                </div>
-
-                <div class="mo-switch-preview">
-                  <p v-if="switchPreviewBusy" class="muted">加载预览…</p>
-                  <p v-else-if="!switchPreview" class="muted">点候选预览目标目录</p>
-                  <template v-if="switchPreview">
-                    <h3>{{ switchPreview.book.name }}</h3>
-                    <p class="muted">
-                      {{ switchPreview.book.author || '未知作者' }} · {{ switchPreview.book.sourceName }}
-                    </p>
-                    <p class="muted">
-                      {{ switchPreview.chapterCount }} 章 · 最新：{{ switchPreview.latestChapter || '未知' }}
-                    </p>
-                    <p v-if="switchPreview.book.intro" class="mo-switch-intro">{{ switchPreview.book.intro }}</p>
-                    <p class="muted">目录预览</p>
-                    <ol class="mo-switch-toc">
-                      <li v-for="chapter in switchPreview.chapters" :key="chapter.url || chapter.title">
-                        {{ chapter.title }}
-                      </li>
-                    </ol>
-                  </template>
-                </div>
-              </div>
-
-              <p v-if="switchError" class="muted" data-testid="switch-error">{{ switchError }}</p>
-              <p v-if="switchErrors.length" class="muted">部分书源失败：{{ switchErrorText }}</p>
-
-              <div class="mo-row">
-                <button class="mo-btn" @click="closeSwitchPanel">取消</button>
-                <button
-                  class="mo-btn primary"
-                  data-testid="switch-confirm"
-                  :disabled="switchBusy || !switchPreview"
-                  @click="confirmSwitch"
-                >
-                  {{ switchBusy ? '切换中…' : '确认换源' }}
-                </button>
-              </div>
-            </div>
-          </div>
-        </transition>
 
 
       <div v-if="allBookmarksOpen" class="mo-sheet-mask" @click.self="allBookmarksOpen = false">

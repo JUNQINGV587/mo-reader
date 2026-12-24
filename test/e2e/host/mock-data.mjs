@@ -238,7 +238,21 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
       ],
       hasMore: false,
     }),
-    findSourceCandidates: () => ({ candidates: [] }),
+    // #194 t207c: 给 1 个候选(生产路径 gpu-detail-production-gpu 断言 switch-candidate-0 出现);
+    // 既有 smoke 夹具走自有视图数据,不受影响。
+    findSourceCandidates: () => ({
+      candidates: [{
+        sourceUrl: 'https://src-a.example/book-1',
+        bookUrl: 'https://src-a.example/book-1',
+        name: '三体(源A)',
+        author: '刘慈欣',
+        sourceName: '源A',
+        latestChapter: '第 3 章',
+        sameAuthor: true,
+        possiblyNotSameBook: false,
+        chapterCount: 3,
+      }],
+    }),
     previewSourceCandidate: () => ({ preview: null }),
     switchBookSource: () => ({}),
     debugSource: () => ({}),
@@ -366,7 +380,11 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
     updateCachedChapter: () => ({}),
 
     cacheBook: () => ({}),
-    startDownload: () => ({ job: null }),
+    // #194 t207c: 返回 running job(生产路径断言 download-pause 出现 + pauseJob RPC);
+    // 原 {job:null} 会让 App downloadJob=null、暂停按钮不出现。
+    startDownload: () => ({
+      job: { id: 'e2e-download-job', status: 'running', completed: 0, total: 3, failed: 0, skipped: 0, bytes: 0, error: '', failedChapters: [] },
+    }),
     pauseJob: () => ({}),
     resumeJob: () => ({}),
     cancelJob: () => ({}),
