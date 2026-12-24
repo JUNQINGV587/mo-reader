@@ -18582,6 +18582,348 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    name: 'gpu-detail-gpu',
+    async run(t) {
+      // #t207a (#194 #207) GPU 详情页:纯 TS 壳层 detail 路由(hero/简介/目录/底栏/更多菜单/
+      // 智能搜索语义节点/四态)+ 动作上抛断言 + 桌面/移动两张授权截图。
+      // server.mjs 是固定路由表(本卡白名单外,不得修改),故本用例自带临时静态服务,
+      // 只服务冒烟页与 bundle;旧用例、旧 helper、旧基线条目与旧截图全部零改。
+      const { createServer } = await import('node:http');
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-detail-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-detail-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-detail-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-detail-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-detail-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      const onConsole = (msg) => { if (msg.type() === 'error') consoleErrs.push(msg.text().slice(0, 200)); };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const detailState = () => t.page.evaluate(() => window.__DETAIL__.state());
+      const detailEvents = () => t.page.evaluate(() => window.__DETAIL__.events());
+      const detailWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      /** 语义节点等待(存在/消失)。 */
+      const detailWaitNode = (id, present = true) =>
+        detailWait(
+          ({ id, present }) => {
+            const sd = window.__DETAIL__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            return present === nodes.some((n) => n.id === id);
+          },
+          { id, present },
+        );
+      const detailNodes = () =>
+        t.page.evaluate(() => {
+          const sd = window.__DETAIL__.semanticDom();
+          return sd && sd.container ? sd.container.nodes : [];
+        });
+      const detailNode = async (id) => {
+        const nodes = await detailNodes();
+        const n = nodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      const detailNodeCenter = async (id) => {
+        const n = await detailNode(id);
+        return { x: n.left + n.width / 2, y: n.top + n.height / 2 };
+      };
+      const detailClickNode = async (id) => {
+        const pt = await detailNodeCenter(id);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(120);
+      };
+      /** 焦点检查:语义 focused 标记 + state.focusId 双口径(轮询等帧)。 */
+      const detailFocus = async (expectedId) => {
+        let synced = false;
+        try {
+          await detailWait(({ id }) => {
+            const st = window.__DETAIL__.state();
+            if (st.focusId !== id) return false;
+            const sd = window.__DETAIL__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            const n = nodes.find((x) => x.id === id);
+            return !!n && n.focused === 'true';
+          }, { id: expectedId }, 5000);
+          synced = true;
+        } catch { /* 落到下方带明细的断言 */ }
+        const st = await detailState();
+        const n = await detailNode(expectedId).catch(() => null);
+        assert(synced && st.focusId === expectedId,
+          `focusId 应为 ${expectedId}(实际 ${st.focusId},帧同步=${synced})`);
+        assert(n && n.focused === 'true', `${expectedId} 应带 data-focused=true(实际 ${n ? n.focused : '节点缺失'})`);
+      };
+      /** 最后一条 detail-action 事件断言。 */
+      const assertLastAction = async (action, payload) => {
+        const evs = await detailEvents();
+        const last = [...evs].reverse().find((e) => e.type === 'detail-action');
+        assert(last, `应存在 detail-action 事件(实际 ${JSON.stringify(evs)})`);
+        assert(last.action === action, `最后动作应为 ${action}(实际 ${last.action})`);
+        if (payload !== undefined) {
+          assert(last.payload === payload, `payload 应为 ${payload}(实际 ${last.payload})`);
+        }
+      };
+
+      try {
+      await t.page.goto(smokeUrl);
+      await t.page.waitForFunction(() => window.__DETAIL__ && window.__DETAIL__.ready, undefined, { timeout: 15000 });
+
+      // ---- 步骤1:路由切换进详情(home → detail)----
+      await t.page.evaluate(() => window.__DETAIL__.open({ initialRoute: 'home' }));
+      let st = await detailState();
+      if (!st.webgl2) {
+        // firefox no-webgl2 guard(现有 GPU 用例同口径):open() 不挂起、错误页如实断言、不产图。
+        assert(st.rendererStatus === 'no-webgl2', `无 WebGL2 时 rendererStatus 应为 no-webgl2(实际 ${st.rendererStatus})`);
+        assert(st.error === 'webgl2-unavailable', `无 WebGL2 时 error 应为 webgl2-unavailable(实际 ${st.error})`);
+        assert(st.rootExists === true, '无 WebGL2 时挂载 root 应存在(错误页在 root 内)');
+        const errPage = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-testid="render-error-page"]');
+          return el ? { text: el.textContent ?? '' } : null;
+        });
+        assert(errPage !== null, '无 WebGL2 时 root 内应有 render-error-page');
+        assert(errPage.text.includes('渲染不可用'), `错误页应含『渲染不可用』(实际 ${errPage.text.slice(0, 80)})`);
+        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases === 0, `无 WebGL2 不应有 canvas(实际 ${canvases})`);
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t207a 引擎无 WebGL2(环境事实):open() 正常 resolve、错误页如实断言、无 canvas 残留;不产图');
+        return;
+      }
+      assert(st.route === 'home', `初始路由应为 home(实际 ${st.route})`);
+      await detailWaitNode('detail-title', false);
+      await t.page.evaluate(() => window.__DETAIL__.setRoute('detail'));
+      await detailWaitNode('detail-title');
+      st = await detailState();
+      assert(st.route === 'detail', `setRoute 后路由应为 detail(实际 ${st.route})`);
+      assert(st.detail && st.detail.book && st.detail.book.name === '三体', 'state.detail 应携带书籍信息');
+      t.log('#t207a 步骤1:路由切换 home→detail OK(state.route/detail.book 正确)');
+
+      // ---- 步骤2:语义节点存在与命名 ----
+      const nodes = await detailNodes();
+      const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
+      for (const [id, name] of [
+        ['detail-title', '详情'],
+        ['detail-book-name', '三体'],
+        ['detail-toc-heading', '目录'],
+        ['detail-back', '返回书库'],
+        ['detail-files', '文件'],
+        ['read-start', '继续原版'],
+        ['read-text', '文本模式'],
+        ['add-shelf', '加入书架'],
+        ['switch-source', '换源'],
+        ['detail-more', '更多'],
+        ['toc-smart-input', '搜索章节或输入章节号'],
+        ['detail-dock', '三体'],
+        ['detail-dock-read', '继续原版'],
+      ]) {
+        assert(byId[id], `语义节点 ${id} 应存在`);
+        assert(byId[id].name === name, `节点 ${id} 名称应为「${name}」(实际「${byId[id].name}」)`);
+      }
+      assert(byId['detail-title'].role === 'heading', 'detail-title 应为 heading');
+      assert(byId['detail-book-name'].role === 'heading', 'detail-book-name 应为 heading');
+      // 目录行:第 1 页 20 行(2 卷 + ch-1..ch-18);ch-19+ 不在第 1 页;卷行无章节控件
+      assert(byId['detail-chapter-ch-1'] && byId['detail-chapter-ch-3'] && byId['detail-chapter-ch-18'],
+        '第 1 页章节行 ch-1/ch-3/ch-18 应存在');
+      assert(!byId['detail-chapter-ch-19'], '第 1 页不应有 ch-19(分页未加载)');
+      assert(!byId['detail-chapter-vol-1'], '卷标记行不应有章节控件');
+      assert(byId['detail-chapter-ch-11'].selected === 'true', '当前章 ch-11 应 aria-selected=true');
+      assert(byId['detail-chapter-ch-3'].selected === null, '非当前章不应 aria-selected');
+      assert(byId['toc-expand'] && byId['toc-expand'].name === '查看全部 27 章', 'toc-expand 应存在且文案正确');
+      t.log(`#t207a 步骤2:语义节点 ${nodes.length} 个,hero/目录/底栏/搜索字段命名与分页口径正确`);
+
+      // ---- 步骤3:hero 四动作上抛 ----
+      await detailClickNode('read-start');
+      await assertLastAction('read-start', null);
+      await detailClickNode('read-text');
+      await assertLastAction('read-text', null);
+      await detailClickNode('add-shelf');
+      await assertLastAction('add-shelf', null);
+      await detailClickNode('switch-source');
+      await assertLastAction('switch-source', null);
+      t.log('#t207a 步骤3:read-start/read-text/add-shelf/switch-source 均上抛 window.__DETAIL__ 事件');
+
+      // ---- 步骤4:更多菜单开合(点击开/点菜单项关/点外关/Escape 关)----
+      await detailClickNode('detail-more');
+      await detailWaitNode('detail-menu');
+      const menuNodes = await detailNodes();
+      const menuById = Object.fromEntries(menuNodes.map((n) => [n.id, n]));
+      assert(menuById['detail-menu'].role === 'dialog', 'detail-menu 应为 dialog');
+      for (const [id, name] of [
+        ['detail-simulate', '模拟阅读'],
+        ['detail-cache', '缓存 20 章'],
+        ['detail-export-txt', '导出 TXT'],
+        ['detail-export-epub', '导出 EPUB'],
+      ]) {
+        assert(menuById[id], `菜单项 ${id} 应存在`);
+        assert(menuById[id].name === name, `菜单项 ${id} 名称应为「${name}」(实际「${menuById[id].name}」)`);
+      }
+      await detailClickNode('detail-simulate');
+      await assertLastAction('simulate', null);
+      await detailWaitNode('detail-menu', false);
+      // 点外关
+      await detailClickNode('detail-more');
+      await detailWaitNode('detail-menu');
+      await t.page.mouse.click(640, 27); // 顶栏空白(无控件)
+      await t.page.waitForTimeout(120);
+      await detailWaitNode('detail-menu', false);
+      // Escape 关
+      await detailClickNode('detail-more');
+      await detailWaitNode('detail-menu');
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForTimeout(120);
+      await detailWaitNode('detail-menu', false);
+      t.log('#t207a 步骤4:更多菜单 开/simulate 上抛并关/点外关/Escape 关 OK');
+
+      // ---- 步骤5:点章节上抛 open-chapter(带正确章)----
+      await detailClickNode('detail-chapter-ch-3');
+      await assertLastAction('open-chapter', '{"id":"ch-3","index":3}');
+      t.log('#t207a 步骤5:点 ch-3 上抛 open-chapter payload={"id":"ch-3","index":3}');
+
+      // ---- 步骤6:键盘焦点(Tab → nav-home 首个可聚焦;ArrowDown/Home 键盘滚动;
+      //      Shift+Tab 回绕 detail-dock-read 末个可聚焦,Enter 激活上抛 read-start)----
+      // 查过:rebuildGeometry 先推 NAV_ITEMS 再推详情控件,detail 路由移除 shell-*
+      // 顶栏控件,故 focusables[0]=nav-home、末个=detail-dock-read(壳内既有顺序,零回归)。
+      await t.page.mouse.click(640, 27); // 清焦点(顶栏空白)
+      await detailWait(() => window.__DETAIL__.state().focusId === null);
+      await t.page.keyboard.press('Tab');
+      await detailFocus('nav-home');
+      await t.page.keyboard.press('ArrowDown');
+      await detailWait(() => window.__DETAIL__.state().scrollOffset === 48);
+      await t.page.keyboard.press('Home');
+      await detailWait(() => window.__DETAIL__.state().scrollOffset === 0);
+      await t.page.keyboard.press('Shift+Tab');
+      await detailFocus('detail-dock-read');
+      await t.page.keyboard.press('Enter');
+      await detailWait(() => window.__DETAIL__.events().some((e) => e.type === 'detail-action' && e.action === 'read-start'));
+      t.log('#t207a 步骤6:Tab→nav-home/ArrowDown+Home 键盘滚动/Shift+Tab 回绕 detail-dock-read/Enter 上抛 read-start');
+
+      // ---- 步骤7:滚动后状态保持(scrollOffset/节点平移/updateDetail 不清零)----
+      await t.page.evaluate(() => window.__DETAIL__.scrollTo(0));
+      await t.page.waitForTimeout(120);
+      const top0 = (await detailNode('detail-book-name')).top;
+      await t.page.evaluate(() => window.__DETAIL__.scrollTo(150));
+      await t.page.waitForTimeout(150);
+      st = await detailState();
+      assert(st.scrollOffset === 150, `scrollTo(150) 后 scrollOffset 应为 150(实际 ${st.scrollOffset})`);
+      const top1 = (await detailNode('detail-book-name')).top;
+      assert(Math.abs(top0 - top1 - 150) <= 1.5, `滚动 150 后节点应平移 150px(实际 ${top0}→${top1})`);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail());
+      await t.page.waitForTimeout(150);
+      st = await detailState();
+      assert(st.scrollOffset === 150, `updateDetail 后 scrollOffset 应保持 150(实际 ${st.scrollOffset})`);
+      const top2 = (await detailNode('detail-book-name')).top;
+      assert(Math.abs(top1 - top2) <= 1.5, `updateDetail 后节点位置不应跳变(${top1}→${top2})`);
+      await t.page.evaluate(() => window.__DETAIL__.scrollTo(0));
+      t.log('#t207a 步骤7:滚动 150px 节点平移/updateDetail 状态保持 OK');
+
+      // ---- 步骤8:loading/error/empty/ready 四态 ----
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail({ phase: 'loading' }));
+      await detailWaitNode('detail-loading');
+      await detailWaitNode('detail-book-name', false);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail({ phase: 'error', error: '网络异常,请稍后重试' }));
+      await detailWaitNode('detail-error');
+      await detailWaitNode('detail-retry');
+      const errNode = await detailNode('detail-error');
+      assert(errNode.invalid === 'true', 'detail-error 应 aria-invalid=true');
+      await detailClickNode('detail-retry');
+      await assertLastAction('retry-detail', null);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail({ phase: 'empty' }));
+      await detailWaitNode('detail-empty');
+      await detailWaitNode('detail-error', false);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail());
+      await detailWaitNode('detail-book-name');
+      t.log('#t207a 步骤8:loading/error(重试上抛)/empty/ready 四态切换 OK');
+
+      // ---- 步骤9:busyActions 禁用回传(缓存中…)----
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail({ busyActions: ['cache-book'] }));
+      await t.page.waitForTimeout(120);
+      await detailClickNode('detail-more');
+      await detailWaitNode('detail-cache');
+      const cacheNode = await detailNode('detail-cache');
+      assert(cacheNode.disabled === 'true', 'busyActions 含 cache-book 时菜单项应 aria-disabled=true');
+      await t.page.keyboard.press('Escape');
+      await detailWaitNode('detail-menu', false);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail());
+      t.log('#t207a 步骤9:busyActions=[cache-book] → 菜单项禁用 OK');
+
+      // ---- 步骤10:目录分页链(查看全部 → 加载更多 → 全 27 行)----
+      // 查过(probe /tmp/proofs/t207a-probe-toc.log):toc-expand/toc-more 位于内容底部
+      // (contentHeight 1361 > 视口 main 高 745),scrollOffset=0 时节点中心在视口外,
+      // 点击不落控件;先 scrollTo 滚底(钳到 maxScroll=616)再点击即命中。
+      await t.page.evaluate(() => window.__DETAIL__.scrollTo(999999));
+      await t.page.waitForTimeout(120);
+      await detailClickNode('toc-expand');
+      await assertLastAction('toc-expand', null);
+      await detailWaitNode('toc-more');
+      const moreNode = await detailNode('toc-more');
+      assert(moreNode.name === '加载更多 还有 7 章', `加载更多文案应含剩余章数(实际「${moreNode.name}」)`);
+      await detailClickNode('toc-more');
+      await assertLastAction('toc-more', null);
+      await detailWaitNode('detail-chapter-ch-25');
+      await detailWaitNode('toc-more', false);
+      t.log('#t207a 步骤10:查看全部→上抛 toc-expand;加载更多→上抛 toc-more 并加载全 27 章');
+
+      // ---- 步骤11:桌面截图(1280×800,scroll 0,无焦点环)----
+      await t.page.mouse.click(640, 27); // 清焦点
+      await t.page.waitForTimeout(100);
+      await t.page.evaluate(() => window.__DETAIL__.scrollTo(0));
+      await t.page.waitForTimeout(200);
+      await t.shot('gpu-detail-desktop-gpu');
+      t.log('#t207a 步骤11:桌面截图 gpu-detail-desktop-gpu.png');
+
+      // ---- 步骤12:移动截图(375×667,bottom 导航单列)----
+      await t.page.setViewportSize({ width: 375, height: 667 });
+      await t.page.waitForTimeout(300);
+      st = await detailState();
+      assert(st.navMode === 'bottom', `移动视口 navMode 应为 bottom(实际 ${st.navMode})`);
+      await t.page.evaluate(() => window.__DETAIL__.scrollTo(0));
+      await t.page.mouse.click(187, 27); // 清焦点(顶栏空白)
+      await t.page.waitForTimeout(250);
+      await t.shot('gpu-detail-mobile-gpu');
+      await t.page.setViewportSize({ width: 1280, height: 800 });
+      await t.page.waitForTimeout(200);
+      t.log('#t207a 步骤12:移动截图 gpu-detail-mobile-gpu.png(navMode=bottom)');
+
+      // ---- 收尾 ----
+      assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+      assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+      await t.page.evaluate(() => window.__DETAIL__.destroy());
+      await t.page.waitForTimeout(100);
+      const stEnd = await detailState();
+      assert(stEnd.opened === false, `destroy 后 opened 应为 false(实际 ${stEnd.opened})`);
+      assert(stEnd.rootExists === true, 'host 为调用方节点,destroy 后应仍在 DOM');
+      const sdEnd = await t.page.evaluate(() => window.__DETAIL__.semanticDom());
+      assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');
+      assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页不应残留 canvas');
+      t.log('#t207a gpu-detail-gpu 全步骤通过(路由切换/语义节点/四动作上抛/菜单三关/章节 payload/键盘焦点/滚动保持/四态/busy 禁用/分页链/双截图/destroy 清场)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
+  {
     name: 'gpu-shelf-gpu',
     async run(t) {
       // #t206a (#194) GPU 书库场景核心:纯 TS 壳层书库路由(bento/工具栏/网格/列表/选择态/

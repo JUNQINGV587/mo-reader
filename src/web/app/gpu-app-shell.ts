@@ -52,6 +52,21 @@ import {
   type ShelfToolsFields,
 } from './gpu-shelf-tools'
 import {
+  DETAIL_TOC_SMART_FIELD,
+  detailActionBusy,
+  detailDockLabel,
+  detailMeta1Label,
+  detailMeta2Label,
+  detailPills,
+  detailProgressText,
+  detailReadStartLabel,
+  detailReadtimeLabel,
+  detailTocPage,
+  normalizeDetailView,
+  type GpuDetailAction,
+  type GpuDetailView,
+} from './gpu-detail-bindings'
+import {
   SHELF_GROUP_NEW_NAME_FIELD,
   SHELF_RULE_ACTIONS,
   SHELF_TXT_RULE_SAMPLE_FIELD,
@@ -207,7 +222,7 @@ export interface ShelfToolsGeom {
 // 契约类型(卡 §2)
 // ---------------------------------------------------------------------------
 
-export type GpuAppView = 'home' | 'shelf' | 'explore' | 'rss' | 'profile' | 'search' | 'sources'
+export type GpuAppView = 'home' | 'shelf' | 'detail' | 'explore' | 'rss' | 'profile' | 'search' | 'sources'
 export type GpuHomePhase = 'loading' | 'ready' | 'empty' | 'error'
 export type GpuHomeAction =
   | 'continue' | 'book' | 'stats' | 'all-books' | 'rss' | 'notes' | 'sources'
@@ -301,8 +316,12 @@ export interface GpuAppShellOptions {
   home: GpuHomeView
   /** 书库视图;传入即启用书库路由(initialRoute 缺省 'home')。 */
   shelf?: GpuShelfView
-  /** 初始路由;'shelf' 但未传 shelf 时回落 'home'。 */
-  initialRoute?: 'home' | 'shelf'
+  /** #t207a 详情视图;route='detail' 的数据源(亦可经 handle.updateDetail 更新)。 */
+  detail?: GpuDetailView
+  /** #t207a 详情动作回调;open-chapter payload=JSON {id,index}(见 gpu-detail-bindings)。 */
+  onDetailAction?(action: GpuDetailAction, payload?: string): void
+  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail' 不依赖 shelf 数据。 */
+  initialRoute?: 'home' | 'shelf' | 'detail'
   initialScrollOffset?: number
   onNavigate(view: GpuAppView): void
   onHomeAction(action: GpuHomeAction, bookId?: string): void
@@ -359,6 +378,11 @@ export interface GpuAppShellLayout {
   maxScrollFor(contentHeight: number): number
 }
 
+/** #t207a 详情几何视图(内容高度;滚动偏移由场景 scrollOffset 处理)。 */
+export interface GpuDetailGeomView {
+  contentHeight: number
+}
+
 export interface GpuAppShellStateView {
   route: GpuAppView
   home: GpuHomeView
@@ -368,6 +392,10 @@ export interface GpuAppShellStateView {
   shelfPhase: GpuShelfPhase | null
   /** 仅 route==='shelf' 且可布局时非 null(loading/empty/error 可为 null)。 */
   shelfGeom: GpuShelfGeomView | null
+  /** #t207a 详情视图(route==='detail' 时非 null;其余路由 null)。 */
+  detail: GpuDetailView | null
+  /** #t207a 详情几何内容高度;仅 route==='detail' 且可布局时非 null。 */
+  detailGeom: GpuDetailGeomView | null
   focusId: string | null
   focusRing: { id: string; x: number; y: number; width: number; height: number } | null
   scrollOffset: number
@@ -463,6 +491,76 @@ interface ShelfGeomData {
   tools: ShelfToolsGeom
 }
 
+/** #t207a hero 操作按钮几何条目(dispatch 映射在 rebuild 内按 id 决定)。 */
+interface DetailActionGeom {
+  id: string
+  label: string
+  primary: boolean
+  disabled: boolean
+  rect: SemanticRect
+}
+
+/** #t207a 目录行几何条目(卷行不可点,无章节控件)。 */
+interface DetailTocRowGeom {
+  key: string
+  title: string
+  isVolume: boolean
+  index: number
+  current: boolean
+  rect: SemanticRect
+}
+
+/** #t207a 章节错误卡几何(目录加载失败;与目录行互斥)。 */
+interface DetailTocErrorGeom {
+  card: SemanticRect
+  title: SemanticRect
+  retry: SemanticRect
+  retryLabel: string
+}
+
+/** #t207a 详情整页几何(内容坐标;y 轴随 scrollOffset 平移,rect 不减)。 */
+interface DetailGeomData {
+  contentHeight: number
+  /** loading/empty/error 状态卡(与 hero 互斥;错误卡 danger 描边 + 重试)。 */
+  state: {
+    kind: 'loading' | 'empty' | 'error'
+    card: SemanticRect
+    title: SemanticRect | null
+    body: SemanticRect | null
+    action: SemanticRect | null
+    skeleton: SemanticRect[]
+  } | null
+  hero: {
+    cover: SemanticRect
+    name: SemanticRect
+    nameFont: number
+    meta1: SemanticRect
+    meta2: SemanticRect
+    pills: Array<{ id: string; text: string; rect: SemanticRect }>
+    readtime: SemanticRect | null
+    actions: DetailActionGeom[]
+    simulate: SemanticRect | null
+    progress: { bar: SemanticRect; text: SemanticRect | null } | null
+  } | null
+  /** 「更多」菜单(detailMoreOpen 开;无 scrim,点外/Escape 关;菜单项语义=button)。 */
+  menu: { panel: SemanticRect; items: Array<{ id: string; label: string; rect: SemanticRect; disabled: boolean }> } | null
+  intro: { toggle: SemanticRect; open: boolean; textRect: SemanticRect | null } | null
+  toc: {
+    heading: SemanticRect
+    meta: SemanticRect | null
+    metaText: string | null
+    smart: SemanticRect
+    rows: DetailTocRowGeom[]
+    loading: SemanticRect | null
+    error: DetailTocErrorGeom | null
+    expand: SemanticRect | null
+    expandLabel: string | null
+    more: SemanticRect | null
+    moreLabel: string | null
+  } | null
+  dock: { container: SemanticRect; read: SemanticRect } | null
+}
+
 /**
  * #t206d 书籍信息弹窗几何(每帧重算,弹窗展开时非空)。
  * 面板居中遮罩;字段行 label 在上输入框在下;按钮行 选封面/保存/取消;notice 有文案才占位。
@@ -493,8 +591,10 @@ export interface GpuAppShellHandle {
   updateHome(view: GpuHomeView): void
   /** 更新书库视图;保留当前路由滚动(内容变短时 clamp)。 */
   updateShelf(view: GpuShelfView): void
+  /** #t207a 更新详情视图;保留当前路由滚动(内容变短时 clamp)。 */
+  updateDetail(view: GpuDetailView): void
   /** 宿主直接切换路由(不回调 onNavigate)。 */
-  setRoute(route: 'home' | 'shelf'): void
+  setRoute(route: 'home' | 'shelf' | 'detail'): void
   setStatus(text: string, alert?: boolean): void
   /** 底部居中提示,约 1600ms 自动消失。 */
   showToast(text: string): void
@@ -971,12 +1071,22 @@ class GpuAppShellScene implements RenderScene {
   private home: GpuHomeView
   /** #t206a 书库:视图/route/滚动/品牌标题/几何/封面相位(卡 §3.2)。 */
   private shelf: GpuShelfView | null
-  private route: 'home' | 'shelf'
+  private route: 'home' | 'shelf' | 'detail'
   private homeScroll = 0
   private shelfScroll = 0
+  /** #t207a 详情:视图/滚动/菜单与简介开合/目录分页镜像/几何/标题节点。 */
+  private detail: GpuDetailView | null
+  private detailScroll = 0
+  private detailMoreOpen = false
+  private detailIntroOpen = false
+  private detailTocPages = 1
+  private detailTocExpanded = false
+  private tocQueryMirror = ''
+  private detailGeomData: DetailGeomData | null = null
+  private detailHeadingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
-  private builtRoute: 'home' | 'shelf' | null = null
+  private builtRoute: 'home' | 'shelf' | 'detail' | null = null
   /** #t206b 工具菜单/工具折展开态镜像(焦点迁移用)+ 输入框本地镜像(原生输入用)。 */
   private prevShelfTools = { toolsOpen: false, toolboxOpen: false, rulesOpen: false, groupsOpen: false }
   private toolsInputs = { importUrl: '', remoteListUrl: '' }
@@ -1045,11 +1155,18 @@ class GpuAppShellScene implements RenderScene {
     this.options = options
     this.home = options.home
     // #t206a:initialRoute='shelf' 仅在传入 shelf 时生效,否则回落 'home'(旧行为)。
-    this.route = options.shelf && options.initialRoute === 'shelf' ? 'shelf' : 'home'
+    // #t207a:'detail' 不依赖 shelf 数据(view 经 options.detail / updateDetail 传入)。
+    this.route =
+      options.initialRoute === 'detail'
+        ? 'detail'
+        : options.shelf && options.initialRoute === 'shelf'
+          ? 'shelf'
+          : 'home'
     this.shelf = options.shelf ?? null
+    this.detail = options.detail ? normalizeDetailView(options.detail) : null
     // #t206c 初始视图若带规则/分组字段,构造期即采纳(与 setShelf 同守卫)。
     if (this.shelf) this.adoptRulesGroups(this.shelf)
-    this.brandTitle = this.route === 'shelf' ? '书库' : '墨读 首页'
+    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : '墨读 首页'
     this.version = options.version ?? ''
     this.scrollOffset = clamp(options.initialScrollOffset ?? 0, 0, Number.MAX_SAFE_INTEGER)
   }
@@ -1064,7 +1181,7 @@ class GpuAppShellScene implements RenderScene {
   // #t206a 书库路由与数据
   // -------------------------------------------------------------------------
 
-  getRoute(): 'home' | 'shelf' {
+  getRoute(): 'home' | 'shelf' | 'detail' {
     return this.route
   }
 
@@ -1212,13 +1329,15 @@ class GpuAppShellScene implements RenderScene {
   }
 
   /** 宿主直接切换路由(不回调 onNavigate);保留各路由滚动偏移。 */
-  setRoute(route: 'home' | 'shelf'): void {
+  setRoute(route: 'home' | 'shelf' | 'detail'): void {
     if (route === this.route) return
     if (this.route === 'home') this.homeScroll = this.scrollOffset
-    else this.shelfScroll = this.scrollOffset
+    else if (this.route === 'shelf') this.shelfScroll = this.scrollOffset
+    else this.detailScroll = this.scrollOffset
     this.route = route
-    this.brandTitle = route === 'shelf' ? '书库' : '墨读 首页'
-    this.scrollOffset = route === 'home' ? this.homeScroll : this.shelfScroll
+    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : '墨读 首页'
+    this.scrollOffset = route === 'home' ? this.homeScroll : route === 'shelf' ? this.shelfScroll : this.detailScroll
+    if (route !== 'detail') this.detailMoreOpen = false
     this.geomDirty = true
     this.requestFrame()
   }
@@ -1260,6 +1379,9 @@ class GpuAppShellScene implements RenderScene {
       else if (rec.fieldId === BOOK_EDIT_INTRO_FIELD) this.bookEditMirror.intro = v
       else this.bookEditMirror.cover = v
       return
+    } else if (rec.fieldId === DETAIL_TOC_SMART_FIELD) {
+      // #t207a 目录搜索输入:只落镜像,触发重建(过滤结果变化)。
+      this.tocQueryMirror = v
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -1292,7 +1414,29 @@ class GpuAppShellScene implements RenderScene {
    * #t206b 当前应挂载的原生输入字段(视口坐标)。工具折收起→空数组。
    * 值取本地镜像;mount 层在每次 draw 后 diff 同步到 NativeInputLayer。
    */
+  /** #t207a 目录搜索字段规格(仅 route==='detail' 且几何已建;值取本地镜像)。 */
+  private detailFieldSpecs(): NativeFieldSpec[] {
+    const gd = this.detailGeomData
+    if (!gd?.toc?.smart) return []
+    const s = gd.toc.smart
+    return [
+      {
+        id: DETAIL_TOC_SMART_FIELD,
+        name: '搜索章节或输入章节号',
+        kind: 'input',
+        x: s.x,
+        y: s.y - this.scrollOffset,
+        width: s.width,
+        height: s.height,
+        value: this.tocQueryMirror,
+        placeholder: '搜索章节,或输入章节号',
+      },
+    ]
+  }
+
   getShelfToolFields(): NativeFieldSpec[] {
+    // #t207a 详情路由:只挂目录搜索字段(原生输入叠层)。
+    if (this.route === 'detail') return this.detailFieldSpecs()
     if (this.route !== 'shelf') return []
     // #t206d 模态展开:只挂弹窗四字段——其余原生输入被遮罩盖住,卸下避免 DOM
     // 浮在遮罩之上(值在镜像里保留,关闭后重挂恢复;旧 DOM 遮罩同遮挡口径)。
@@ -1620,6 +1764,18 @@ class GpuAppShellScene implements RenderScene {
             break
           }
         }
+        // #t207a 详情「更多」菜单展开:菜单外点击关菜单(不吞点击,继续命中背景控件)。
+        if (this.route === 'detail' && this.detailMoreOpen) {
+          const idD = this.hitTest(ev.x, ev.y)?.id ?? null
+          const onMenu =
+            idD === 'detail-more' ||
+            idD === 'detail-menu' ||
+            !!this.detailGeomData?.menu?.items.some((it) => it.id === idD)
+          if (!onMenu) {
+            this.detailMoreOpen = false
+            this.geomDirty = true
+          }
+        }
         const hit = this.hitTest(ev.x, ev.y)
         this.pressedId = hit?.id ?? null
         this.pressStart = { x: ev.x, y: ev.y }
@@ -1698,6 +1854,14 @@ class GpuAppShellScene implements RenderScene {
       } else if (key === 'Escape') {
         this.shelfAction(SHELF_BATCH_ACTIONS.closeBookEdit)
       }
+      return
+    }
+    // #t207a 详情「更多」菜单展开:Escape 关菜单(其余键走正常处理)。
+    if (this.route === 'detail' && this.detailMoreOpen && key === 'Escape') {
+      this.detailMoreOpen = false
+      this.setFocus(null)
+      this.geomDirty = true
+      this.requestFrame()
       return
     }
     if (this.dialog) {
@@ -1845,7 +2009,8 @@ class GpuAppShellScene implements RenderScene {
     d.rect(0, 0, env.width, env.height, rgba(THEME.paper), 1)
     this.drawTopbar(env, layout)
     this.drawNav(env, layout)
-    if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
+    if (this.route === 'detail') this.drawDetail(env, layout)
+    else if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
     else this.drawHome(env, layout)
     this.drawToast(env, layout)
     this.drawDialog(env, layout)
@@ -1874,7 +2039,7 @@ class GpuAppShellScene implements RenderScene {
       width: layout.width,
       version: this.version,
       measure,
-      title: this.route === 'shelf' ? '书库' : undefined,
+      title: this.route === 'shelf' ? '书库' : this.route === 'detail' ? '详情' : undefined,
     })
     this.topbarGeom = topbar
     controls.push({
@@ -1927,6 +2092,17 @@ class GpuAppShellScene implements RenderScene {
           states: item.view === this.route ? { selected: true } : undefined,
         })
       })
+    }
+
+    // #t207a:详情路由——移除 home 专属顶栏控件(详情顶栏不画它们,避免不可见
+    // 控件进语义树/命中),再独立构建详情几何。
+    if (this.route === 'detail') {
+      for (const id of ['shell-brand', 'shell-refresh', 'shell-status', 'shell-search']) {
+        const i = controls.findIndex((c) => c.id === id)
+        if (i >= 0) controls.splice(i, 1)
+      }
+      this.rebuildDetailGeometry(layout, controls, measure)
+      return
     }
 
     // #t206a:书库路由——顶栏/导航控件已入 controls;书库几何独立构建,不建 home 几何。
@@ -3303,6 +3479,669 @@ class GpuAppShellScene implements RenderScene {
     this.builtRoute = this.route
   }
 
+  // -- #t207a 详情路由 ----------------------------------------------------------------
+
+  /** #t207a 宿主更新详情视图:目录分页/展开宿主回声优先,重建几何。 */
+  setDetail(view: GpuDetailView): void {
+    this.detail = normalizeDetailView(view)
+    const pages = this.detail.tocLoadedPages
+    if (typeof pages === 'number' && pages >= 1) this.detailTocPages = Math.max(1, Math.floor(pages))
+    if (typeof this.detail.tocExpanded === 'boolean') this.detailTocExpanded = this.detail.tocExpanded
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  getDetailView(): GpuDetailView | null {
+    return this.detail
+  }
+
+  getDetailGeom(): GpuDetailGeomView | null {
+    const dg = this.detailGeomData
+    return dg ? { contentHeight: dg.contentHeight } : null
+  }
+
+  /** #t207a 动作上抛(隔离:宿主回调异常不得打断壳层)。 */
+  private detailAction(action: GpuDetailAction, payload?: string): void {
+    try {
+      this.options.onDetailAction?.(action, payload)
+    } catch {
+      /* 隔离 */
+    }
+  }
+
+  private detailBusy(action: string): boolean {
+    return detailActionBusy(this.detail, action)
+  }
+
+  /**
+   * #t207a 详情几何构建(内容坐标)。
+   * 布局块顺序:hero → 简介 → 目录 → dock(旧 DOM 详情模板同序);窄屏单列、
+   * 宽屏 homeContent 居中限宽(与 home/shelf 同口径)。loading/empty/error 状态卡
+   * 与 hero 互斥;目录错误卡与目录行互斥(无行才画错误卡)。
+   */
+  private rebuildDetailGeometry(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+  ): void {
+    const view = this.detail
+    const cx = layout.homeContent.left
+    const cw = layout.homeContent.width
+    const compact = layout.compact
+    this.detailHeadingNodes = []
+
+    // -- 顶栏:返回 + 文件(固定区;详情顶栏不画品牌/刷新/状态/搜索) --
+    controls.push({
+      id: 'detail-back', role: 'button', name: '返回书库', focusable: true,
+      rect: { x: 8, y: (TOPBAR_HEIGHT - 44) / 2, width: 44, height: 44 },
+      region: 'topbar', action: () => this.detailAction('back'),
+    })
+    controls.push({
+      id: 'detail-files', role: 'button', name: '文件', focusable: true,
+      rect: { x: layout.width - 56, y: (TOPBAR_HEIGHT - 44) / 2, width: 44, height: 44 },
+      region: 'topbar', action: () => this.detailAction('open-files'),
+    })
+
+    let y = layout.main.y + (layout.navMode === 'side' ? 24 : 16)
+    const phase = view?.phase ?? 'loading'
+    const book = view && phase === 'ready' ? view.book ?? null : null
+
+    let state: DetailGeomData['state'] = null
+    let hero: DetailGeomData['hero'] = null
+    let menu: DetailGeomData['menu'] = null
+    let intro: DetailGeomData['intro'] = null
+    let toc: DetailGeomData['toc'] = null
+    let dock: DetailGeomData['dock'] = null
+
+    if (!book) {
+      // -- loading / empty / error 状态卡(与 shelf/home 同卡片口径) --
+      const kind: 'loading' | 'empty' | 'error' =
+        !view || phase === 'loading' ? 'loading' : phase === 'error' ? 'error' : 'empty'
+      const cardW = Math.min(420, cw)
+      const cardX = cx + (cw - cardW) / 2
+      const card: SemanticRect = { x: cardX, y, width: cardW, height: 150 }
+      const skeleton: SemanticRect[] = []
+      let title: SemanticRect | null = null
+      let body: SemanticRect | null = null
+      let action: SemanticRect | null = null
+      if (kind === 'loading') {
+        for (let i = 0; i < 3; i++) {
+          skeleton.push({ x: cardX + 24, y: y + 24 + i * 30, width: i === 2 ? cardW - 120 : cardW - 48, height: 14 })
+        }
+        controls.push({
+          id: 'detail-loading', role: 'status', name: '详情加载中…', focusable: false,
+          rect: card, region: 'home', action: null, states: { busy: true },
+        })
+      } else {
+        title = { x: cardX + 16, y: y + 24, width: cardW - 32, height: 24 }
+        body = { x: cardX + 16, y: y + 58, width: cardW - 32, height: 18 }
+        const retryW = 120
+        action = { x: cardX + (cardW - retryW) / 2, y: y + 150 - 40 - 16, width: retryW, height: 40 }
+        const busyRetry = this.detailBusy('retry-detail')
+        if (kind === 'error') {
+          controls.push({
+            id: 'detail-error', role: 'alert', name: view?.error?.trim() || '详情加载失败', focusable: false,
+            rect: title, region: 'home', action: null, states: { error: true },
+          })
+        } else {
+          controls.push({
+            id: 'detail-empty', role: 'status', name: '暂无详情', focusable: false,
+            rect: title, region: 'home', action: null,
+          })
+        }
+        controls.push({
+          id: 'detail-retry', role: 'button', name: '重试', focusable: !busyRetry,
+          rect: action, region: 'home',
+          action: busyRetry ? null : () => this.detailAction('retry-detail'),
+          states: { disabled: busyRetry, busy: busyRetry },
+        })
+      }
+      state = { kind, card, title, body, action, skeleton }
+      y += 150 + 24
+    } else {
+      // -- hero:封面 + 书名 + meta + 标签 + 阅读记录 + 操作 --
+      const coverW = compact ? 72 : 96
+      const coverH = Math.round(coverW * 1.4)
+      const heroTop = y
+      const textX = cx + coverW + 16
+      const textW = Math.max(0, cw - coverW - 16)
+      let ty = heroTop
+      const nameFont = compact ? 18 : 21
+      const nameH = Math.round(nameFont * 1.3)
+      const name: SemanticRect = { x: textX, y: ty, width: textW, height: nameH }
+      this.detailHeadingNodes.push({ id: 'detail-book-name', role: 'heading', name: book.name, rect: name })
+      ty += nameH + 4
+      const meta1: SemanticRect = { x: textX, y: ty, width: textW, height: 18 }
+      ty += 20
+      const meta2: SemanticRect = { x: textX, y: ty, width: textW, height: 17 }
+      ty += 19
+      // 标签行(状态/已在书架/PDF · 原版;超宽丢弃)
+      const pills: Array<{ id: string; text: string; rect: SemanticRect }> = []
+      let px = textX
+      for (const p of detailPills(book)) {
+        const w = Math.ceil(measure(p.text, 11)) + 16
+        if (px + w > textX + textW) break
+        pills.push({ id: p.id, text: p.text, rect: { x: px, y: ty, width: w, height: 20 } })
+        px += w + 6
+      }
+      if (pills.length) ty += 24
+      // 阅读记录(累计/最后阅读;两者皆无 → 不显示)
+      const readtimeText = detailReadtimeLabel(book)
+      let readtime: SemanticRect | null = null
+      if (readtimeText) {
+        readtime = { x: textX, y: ty, width: textW, height: 16 }
+        ty += 18
+      }
+      // 操作按钮(read-start 主按钮;read-text/add-shelf/switch-source 条件显示;
+      // 「更多」本地开菜单;busy 禁用由回传字段控制)
+      const actionDefs: DetailActionGeom[] = [
+        { id: 'read-start', label: detailReadStartLabel(book), primary: true, disabled: this.detailBusy('read-start'), rect: { x: 0, y: 0, width: 0, height: 0 } },
+        { id: 'read-text', label: '文本模式', primary: false, disabled: this.detailBusy('read-text'), rect: { x: 0, y: 0, width: 0, height: 0 } },
+        { id: 'add-shelf', label: '加入书架', primary: false, disabled: this.detailBusy('add-shelf'), rect: { x: 0, y: 0, width: 0, height: 0 } },
+        { id: 'switch-source', label: '换源', primary: false, disabled: this.detailBusy('switch-source'), rect: { x: 0, y: 0, width: 0, height: 0 } },
+        { id: 'detail-more', label: '更多', primary: false, disabled: false, rect: { x: 0, y: 0, width: 0, height: 0 } },
+      ].filter((a) => {
+        if (a.id === 'read-text') return !!book.isPdfReadable
+        if (a.id === 'add-shelf') return !book.inShelf
+        if (a.id === 'switch-source') return !book.isLocal
+        return true
+      })
+      const dispatchOf: Record<string, GpuDetailAction> = {
+        'read-start': 'read-start',
+        'read-text': 'read-text',
+        'add-shelf': 'add-shelf',
+        'switch-source': 'switch-source',
+      }
+      const btnH = 40
+      const gap = 10
+      let ax = textX
+      let ay = ty
+      for (const a of actionDefs) {
+        const w = Math.max(56, Math.ceil(measure(a.label, 13)) + 28)
+        if (ax !== textX && ax + w > textX + textW) {
+          ax = textX
+          ay += btnH + gap
+        }
+        a.rect = { x: ax, y: ay, width: w, height: btnH }
+        ax += w + gap
+      }
+      ty = ay + btnH
+      // 模拟标签(simulateEnabled 且已模拟章数 > 0)
+      let simulate: SemanticRect | null = null
+      if (book.simulateEnabled && (book.simulatedChapters ?? 0) > 0) {
+        const label = `模拟至 ${book.simulatedChapters} 章`
+        simulate = { x: textX, y: ty, width: Math.ceil(measure(label, 11)) + 16, height: 20 }
+        ty += 24
+      }
+      // 阅读进度(已读 % + 章节名)
+      let progress: NonNullable<DetailGeomData['hero']>['progress'] = null
+      if (detailProgressText(book)) {
+        const bar: SemanticRect = { x: textX, y: ty, width: textW, height: 5 }
+        const tr: SemanticRect = { x: textX, y: ty + 9, width: textW, height: 16 }
+        progress = { bar, text: tr }
+        ty += 27
+      }
+      const heroH = Math.max(coverH, ty - heroTop)
+      hero = {
+        cover: { x: cx, y: heroTop, width: coverW, height: coverH },
+        name,
+        nameFont,
+        meta1,
+        meta2,
+        pills,
+        readtime,
+        actions: actionDefs,
+        simulate,
+        progress,
+      }
+      y = heroTop + heroH + 16
+
+      // -- 「更多」菜单(detailMoreOpen 开;无 scrim;点外/Escape 关在 onInput 守卫;
+      //    菜单容器语义=dialog、菜单项=button,见 buildDesiredNodes) --
+      if (this.detailMoreOpen) {
+        const moreBtn = actionDefs.find((a) => a.id === 'detail-more')
+        if (moreBtn) {
+          const exportBusy = this.detailBusy('export-txt') || this.detailBusy('export-epub')
+          const cacheBusy = this.detailBusy('cache-book')
+          const simBusy = this.detailBusy('simulate')
+          const itemDefs: Array<{ id: string; label: string; dispatch: GpuDetailAction; disabled: boolean }> = [
+            { id: 'detail-simulate', label: '模拟阅读', dispatch: 'simulate', disabled: simBusy },
+            { id: 'detail-cache', label: cacheBusy ? '缓存中…' : '缓存 20 章', dispatch: 'cache-book', disabled: cacheBusy },
+            { id: 'detail-export-txt', label: exportBusy ? '导出中…' : '导出 TXT', dispatch: 'export-txt', disabled: exportBusy },
+            { id: 'detail-export-epub', label: exportBusy ? '导出中…' : '导出 EPUB', dispatch: 'export-epub', disabled: exportBusy },
+          ]
+          const itemH = 40
+          const panelW = 180
+          const panelH = itemDefs.length * itemH + 8
+          let panelX = moreBtn.rect.x
+          if (panelX + panelW > cx + cw) panelX = cx + cw - panelW
+          if (panelX < cx) panelX = cx
+          const panelY = moreBtn.rect.y + moreBtn.rect.height + 6
+          const items = itemDefs.map((it, i) => ({
+            id: it.id,
+            label: it.label,
+            disabled: it.disabled,
+            rect: { x: panelX + 4, y: panelY + 4 + i * itemH, width: panelW - 8, height: itemH },
+          }))
+          menu = { panel: { x: panelX, y: panelY, width: panelW, height: panelH }, items }
+          for (let i = 0; i < itemDefs.length; i++) {
+            const it = itemDefs[i]
+            controls.push({
+              id: it.id, role: 'button', name: it.label, focusable: !it.disabled,
+              rect: items[i].rect, region: 'home',
+              action: it.disabled
+                ? null
+                : () => {
+                    this.detailMoreOpen = false
+                    this.geomDirty = true
+                    this.detailAction(it.dispatch)
+                    this.requestFrame()
+                  },
+              states: { disabled: it.disabled },
+            })
+          }
+        }
+      }
+
+      // -- hero 操作控件注册(在菜单之后,保证菜单项命中层级在 hero 按钮之上无关:
+      //    hitTest 按 controls 顺序,菜单项后注册故先命中) --
+      for (const a of actionDefs) {
+        const isMore = a.id === 'detail-more'
+        const dispatch = dispatchOf[a.id]
+        controls.push({
+          id: a.id, role: 'button', name: a.label, focusable: !a.disabled,
+          rect: a.rect, region: 'home',
+          action: a.disabled
+            ? null
+            : isMore
+              ? () => {
+                  this.detailMoreOpen = !this.detailMoreOpen
+                  this.geomDirty = true
+                  this.requestFrame()
+                }
+              : () => this.detailAction(dispatch),
+          states: { disabled: a.disabled, expanded: isMore ? this.detailMoreOpen : false },
+        })
+      }
+
+      // -- 简介(可折叠;introText 非空显示;开合本地 + 上抛 intro-toggle) --
+      const introText = (book.intro ?? '').trim()
+      if (introText) {
+        const toggleW = Math.max(96, Math.ceil(measure('简介', 13)) + 44)
+        const toggle: SemanticRect = { x: cx, y, width: toggleW, height: 36 }
+        const lines = this.detailIntroOpen ? wrapText(introText, cw - 24, 13, measure) : []
+        const textRect: SemanticRect | null = this.detailIntroOpen
+          ? { x: cx + 12, y: y + 44, width: cw - 24, height: Math.max(20, lines.length * 20) }
+          : null
+        intro = { toggle, open: this.detailIntroOpen, textRect }
+        controls.push({
+          id: 'intro-toggle', role: 'button', name: '简介', focusable: true,
+          rect: toggle, region: 'home',
+          action: () => {
+            this.detailIntroOpen = !this.detailIntroOpen
+            this.geomDirty = true
+            this.detailAction('intro-toggle')
+            this.requestFrame()
+          },
+          states: { expanded: this.detailIntroOpen },
+        })
+        y += 36 + (this.detailIntroOpen ? 8 + Math.max(1, lines.length) * 20 : 0) + 22
+      }
+
+      // -- 目录块:标题 + 章节数 + 智能搜索 + 行 + 分页/错误 --
+      const tocHeading: SemanticRect = { x: cx, y, width: cw, height: 22 }
+      this.detailHeadingNodes.push({ id: 'detail-toc-heading', role: 'heading', name: '目录', rect: tocHeading })
+      y += 26
+      const page = detailTocPage({
+        chapters: view?.toc,
+        loadedPages: this.detailTocPages,
+        expanded: this.detailTocExpanded,
+        query: this.tocQueryMirror,
+        currentIndex: view?.tocCurrentIndex,
+      })
+      const metaText = `共 ${page.total} 章` + (this.detailTocExpanded && page.hasMore ? ` · 已显示 ${page.shown}` : '')
+      const metaW = Math.ceil(measure(metaText, 12))
+      const meta: SemanticRect | null = page.total > 0 ? { x: cx + cw - metaW, y: tocHeading.y + 3, width: metaW, height: 17 } : null
+      y += 2
+      // 智能搜索(原生输入叠层;字段值取 tocQueryMirror 镜像)
+      const smart: SemanticRect = { x: cx, y, width: cw, height: 40 }
+      // 语义节点必须在(卡面「toc-smart-input 语义节点必须在」):SemanticRole 无输入
+      // 角色,借用 status 承载字段名(ROLE_MAP status→aria role=status;真实输入面是
+      // NativeInputLayer 原生输入叠层 data-native-field=DETAIL_TOC_SMART_FIELD,
+      // aria-label 同名;借用依据同 gpu-shelf-tools.ts「菜单→dialog」头注释口径)。
+      // 不可聚焦不响应动作:点击/键盘输入由原生叠层接管,语义节点只供无障碍树与
+      // e2e 查询。节点 id 用卡面命名 toc-smart-input(旧 DOM testid 同名)。
+      controls.push({
+        id: 'toc-smart-input', role: 'status', name: '搜索章节或输入章节号', focusable: false,
+        rect: smart, region: 'home', action: null,
+      })
+      y += 44
+      const rows: DetailTocRowGeom[] = []
+      for (const r of page.rows) {
+        const h = r.isVolume ? 26 : 40
+        const rect: SemanticRect = { x: cx, y, width: cw, height: h }
+        rows.push({ key: r.key, title: r.title, isVolume: r.isVolume, index: r.index, current: r.current, rect })
+        if (!r.isVolume) {
+          controls.push({
+            id: `detail-chapter-${r.key}`, role: 'button', name: r.title, focusable: true,
+            rect, region: 'home',
+            action: () => this.detailAction('open-chapter', JSON.stringify({ id: r.key, index: r.index })),
+            states: { selected: r.current },
+          })
+        }
+        y += h + (r.isVolume ? 2 : 4)
+      }
+      // 目录加载占位(无行才显示)
+      let tocLoading: SemanticRect | null = null
+      if (view?.tocLoading && rows.length === 0) {
+        tocLoading = { x: cx, y, width: cw, height: 32 }
+        controls.push({
+          id: 'toc-loading', role: 'status', name: '目录加载中…', focusable: false,
+          rect: tocLoading, region: 'home', action: null, states: { busy: true },
+        })
+        y += 36
+      }
+      // 章节错误卡(无行才显示;重试上抛 retry-chapters)
+      let tocError: DetailTocErrorGeom | null = null
+      const errText = (view?.tocError ?? '').trim()
+      if (errText && rows.length === 0) {
+        const cardW = Math.min(420, cw)
+        const cardX = cx + (cw - cardW) / 2
+        const card: SemanticRect = { x: cardX, y, width: cardW, height: 150 }
+        const title: SemanticRect = { x: cardX + 16, y: y + 24, width: cardW - 32, height: 22 }
+        const retryW = 120
+        const retry: SemanticRect = { x: cardX + (cardW - retryW) / 2, y: y + 150 - 40 - 16, width: retryW, height: 40 }
+        const busyRetry = this.detailBusy('retry-chapters')
+        tocError = { card, title, retry, retryLabel: busyRetry ? '重试中…' : '重试' }
+        controls.push({
+          id: 'chapter-error', role: 'alert', name: '本章暂不可读', focusable: false,
+          rect: title, region: 'home', action: null, states: { error: true },
+        })
+        controls.push({
+          id: 'chapter-error-retry', role: 'button', name: tocError.retryLabel, focusable: !busyRetry,
+          rect: retry, region: 'home',
+          action: busyRetry ? null : () => this.detailAction('retry-chapters'),
+          states: { disabled: busyRetry, busy: busyRetry },
+        })
+        y += 150 + 16
+      }
+      // 展开全部 / 加载更多(查询态不显示分页按钮;场景内乐观推进 + 上抛)
+      let tocExpand: SemanticRect | null = null
+      let tocExpandLabel: string | null = null
+      let tocMore: SemanticRect | null = null
+      let tocMoreLabel: string | null = null
+      const q = this.tocQueryMirror.trim()
+      if (!this.detailTocExpanded && !q && page.hasMore) {
+        const w = Math.min(240, cw)
+        tocExpand = { x: cx + (cw - w) / 2, y, width: w, height: 40 }
+        tocExpandLabel = `查看全部 ${page.total} 章`
+        controls.push({
+          id: 'toc-expand', role: 'button', name: tocExpandLabel, focusable: true,
+          rect: tocExpand, region: 'home',
+          action: () => {
+            this.detailTocExpanded = true
+            this.geomDirty = true
+            this.detailAction('toc-expand')
+            this.requestFrame()
+          },
+        })
+        y += 48
+      } else if (this.detailTocExpanded && page.hasMore) {
+        const w = Math.min(280, cw)
+        tocMore = { x: cx + (cw - w) / 2, y, width: w, height: 40 }
+        tocMoreLabel = `加载更多 还有 ${page.total - page.shown} 章`
+        controls.push({
+          id: 'toc-more', role: 'button', name: tocMoreLabel, focusable: true,
+          rect: tocMore, region: 'home',
+          action: () => {
+            this.detailTocPages += 1
+            this.geomDirty = true
+            this.detailAction('toc-more')
+            this.requestFrame()
+          },
+        })
+        y += 48
+      }
+      // -- 底栏 dock(书名 + 进度副文案 + 继续阅读) --
+      const readLabel = detailReadStartLabel(book)
+      const dockContainer: SemanticRect = { x: cx, y, width: cw, height: 68 }
+      const readW = Math.max(96, Math.ceil(measure(readLabel, 14)) + 36)
+      const read: SemanticRect = { x: cx + cw - 12 - readW, y: y + 12, width: readW, height: 44 }
+      const busyRead = this.detailBusy('read-start')
+      dock = { container: dockContainer, read }
+      controls.push({
+        id: 'detail-dock', role: 'status', name: book.name, focusable: false,
+        rect: { x: cx, y, width: Math.max(0, cw - 24 - readW), height: 68 }, region: 'home', action: null,
+      })
+      controls.push({
+        id: 'detail-dock-read', role: 'button', name: readLabel, focusable: !busyRead,
+        rect: read, region: 'home',
+        action: busyRead ? null : () => this.detailAction('read-start'),
+        states: { disabled: busyRead, busy: busyRead },
+      })
+      y += 68 + 24
+      toc = {
+        heading: tocHeading,
+        meta,
+        metaText: metaText || null,
+        smart,
+        rows,
+        loading: tocLoading,
+        error: tocError,
+        expand: tocExpand,
+        expandLabel: tocExpandLabel,
+        more: tocMore,
+        moreLabel: tocMoreLabel,
+      }
+    }
+
+    const data: DetailGeomData = {
+      contentHeight: Math.max(0, y - layout.main.y),
+      state,
+      hero,
+      menu,
+      intro,
+      toc,
+      dock,
+    }
+    this.detailGeomData = data
+    this.maxScroll = layout.maxScrollFor(data.contentHeight)
+    this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
+    this.controls = controls
+    if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
+    this.builtRoute = this.route
+  }
+
+  /** #t207a 详情路由绘制(与 drawShelf 同口径:主区裁剪、文本批量、按压/焦点环)。 */
+  private drawDetail(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const data = this.detailGeomData
+    if (!data) return
+    const view = this.detail
+    const d = env.draw
+    const text = this.text!
+    const off = this.scrollOffset
+    // 与 drawShelf 同口径:主区文字严格被 layout.main 裁剪。
+    text.flushQuads(env)
+    d.pushClip(layout.main.x, layout.main.y, layout.main.width, layout.main.height)
+
+    const drawBtn = (
+      r: SemanticRect,
+      label: string,
+      opts: { stroke?: UiRgb; color?: string; fontSize?: number; disabled?: boolean } = {},
+    ): void => {
+      const fontSize = opts.fontSize ?? 13
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, opts.stroke ?? THEME.line, THEME.paper2)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, opts.color ?? C.ink2, { align: 'center' })
+    }
+    const drawPrimary = (r: SemanticRect, label: string, opts: { disabled?: boolean; fontSize?: number } = {}): void => {
+      const fontSize = opts.fontSize ?? 13
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.accent), 1)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.paper, { align: 'center' })
+    }
+    const drawFieldBg = (fr: SemanticRect): void => {
+      const fy = fr.y - off
+      d.roundRect(fr.x, fy, fr.width, fr.height, 8, rgba(THEME.paper), 1)
+      this.strokeRoundRect(env, fr.x, fy, fr.width, fr.height, 8, THEME.line, THEME.paper)
+    }
+
+    // -- 状态卡(loading 骨架 / empty / error) --
+    const st = data.state
+    if (st) {
+      const cy = st.card.y - off
+      d.rect(st.card.x + 1, cy + 3, st.card.width, st.card.height, rgba(THEME.ink, 26))
+      d.roundRect(st.card.x, cy, st.card.width, st.card.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, st.card.x, cy, st.card.width, st.card.height, 12, st.kind === 'error' ? THEME.danger : THEME.line, THEME.paper2)
+      if (st.kind === 'loading') {
+        for (const s of st.skeleton) {
+          d.roundRect(s.x, s.y - off, s.width, s.height, 7, rgba(THEME.line, 170), 1)
+        }
+        text.drawText(env, '详情加载中…', st.card.x + st.card.width / 2, cy + st.card.height - 30, 12.5, C.ink3, { align: 'center' })
+      } else {
+        if (st.title) {
+          const titleText = st.kind === 'error' ? view?.error?.trim() || '详情加载失败' : '暂无详情'
+          text.drawText(env, titleText, st.title.x + st.title.width / 2, st.title.y - off, st.kind === 'error' ? 15 : 18, st.kind === 'error' ? C.danger : C.ink, { align: 'center', maxWidth: st.title.width })
+        }
+        if (st.body && st.kind === 'empty') {
+          text.drawText(env, '该书籍暂无详情信息', st.body.x + st.body.width / 2, st.body.y - off, 12.5, C.ink2, { align: 'center', maxWidth: st.body.width })
+        }
+        if (st.action) {
+          drawPrimary(st.action, '重试', { disabled: this.detailBusy('retry-detail') })
+        }
+      }
+    }
+
+    // -- hero --
+    const hero = data.hero
+    const book = hero ? view?.book ?? null : null
+    if (hero && book) {
+      this.drawShelfCover(env, `detail:${book.id || book.name}`, book.name, book.coverUrl, { ...hero.cover, y: hero.cover.y - off }, Math.round(hero.cover.width * 0.26))
+      text.drawText(env, book.name, hero.name.x, hero.name.y - off, hero.nameFont, C.ink, { maxWidth: hero.name.width })
+      const m1 = detailMeta1Label(book)
+      text.drawText(env, m1, hero.meta1.x, hero.meta1.y - off, 12.5, C.ink2, { maxWidth: hero.meta1.width })
+      if (book.rating) {
+        const m1w = text.measure(m1, 12.5)
+        text.drawText(env, ` · ${book.rating}`, hero.meta1.x + m1w, hero.meta1.y - off, 12.5, C.accent, { maxWidth: Math.max(0, hero.meta1.width - m1w) })
+      }
+      text.drawText(env, detailMeta2Label(book), hero.meta2.x, hero.meta2.y - off, 12, C.ink3, { maxWidth: hero.meta2.width })
+      for (const p of hero.pills) {
+        d.roundRect(p.rect.x, p.rect.y - off, p.rect.width, p.rect.height, 999, rgba(THEME.accentSoft), 1)
+        text.drawText(env, p.text, p.rect.x + p.rect.width / 2, centerY(p.rect.y - off, p.rect.height, 11), 11, C.accent, { align: 'center', maxWidth: p.rect.width - 8 })
+      }
+      if (hero.readtime) {
+        const rt = detailReadtimeLabel(book)
+        if (rt) text.drawText(env, rt, hero.readtime.x, hero.readtime.y - off, 11.5, C.ink3, { maxWidth: hero.readtime.width })
+      }
+      for (const a of hero.actions) {
+        if (a.id === 'detail-more') drawBtn(a.rect, a.label, { color: C.ink })
+        else if (a.primary) drawPrimary(a.rect, a.label, { disabled: a.disabled })
+        else drawBtn(a.rect, a.label, { disabled: a.disabled })
+      }
+      if (hero.simulate) {
+        const label = `模拟至 ${book.simulatedChapters ?? 0} 章`
+        d.roundRect(hero.simulate.x, hero.simulate.y - off, hero.simulate.width, hero.simulate.height, 999, rgba(THEME.accentSoft), 1)
+        text.drawText(env, label, hero.simulate.x + hero.simulate.width / 2, centerY(hero.simulate.y - off, hero.simulate.height, 11), 11, C.accent, { align: 'center', maxWidth: hero.simulate.width - 8 })
+      }
+      if (hero.progress) {
+        const pct = typeof book.progress?.percent === 'number' ? clamp(book.progress.percent, 0, 100) : 0
+        const bar = hero.progress.bar
+        d.roundRect(bar.x, bar.y - off, bar.width, bar.height, 999, rgba(THEME.line, 170), 1)
+        if (pct > 0) d.roundRect(bar.x, bar.y - off, Math.max(5, (bar.width * pct) / 100), bar.height, 999, rgba(THEME.accent), 1)
+        const ptext = detailProgressText(book)
+        if (hero.progress.text && ptext) text.drawText(env, ptext, hero.progress.text.x, hero.progress.text.y - off, 11.5, C.ink2, { maxWidth: hero.progress.text.width })
+      }
+    }
+
+    // -- 简介 --
+    if (data.intro) {
+      const it = data.intro
+      drawBtn(it.toggle, `简介${it.open ? ' ▲' : ' ▼'}`, { color: C.ink })
+      if (it.open && it.textRect && book?.intro) {
+        const lines = wrapText(book.intro.trim(), it.textRect.width, 13, (t, s) => text.measure(t, s))
+        for (let i = 0; i < lines.length; i++) {
+          text.drawText(env, lines[i], it.textRect.x, it.textRect.y - off + i * 20, 13, C.ink2, { maxWidth: it.textRect.width })
+        }
+      }
+    }
+
+    // -- 目录块 --
+    const toc = data.toc
+    if (toc) {
+      text.drawText(env, '目录', toc.heading.x, toc.heading.y - off, 16, C.ink)
+      if (toc.meta && toc.metaText) {
+        text.drawText(env, toc.metaText, toc.meta.x + toc.meta.width, toc.meta.y - off, 12, C.ink3, { align: 'right' })
+      }
+      drawFieldBg(toc.smart)
+      for (const r of toc.rows) {
+        if (r.isVolume) {
+          text.drawText(env, r.title, r.rect.x + 4, r.rect.y - off + 4, 12, C.ink3, { maxWidth: r.rect.width - 8 })
+        } else if (r.current) {
+          d.roundRect(r.rect.x, r.rect.y - off, r.rect.width, r.rect.height, 8, rgba(THEME.accentSoft), 1)
+          const capW = 40
+          const capX = r.rect.x + r.rect.width - capW - 10
+          const capY = r.rect.y - off + (r.rect.height - 20) / 2
+          d.roundRect(capX, capY, capW, 20, 999, rgba(THEME.accent), 1)
+          text.drawText(env, '当前', capX + capW / 2, centerY(capY, 20, 11), 11, C.paper, { align: 'center' })
+          text.drawText(env, r.title, r.rect.x + 12, centerY(r.rect.y - off, r.rect.height, 13), 13, C.accent, { maxWidth: r.rect.width - capW - 34 })
+        } else {
+          text.drawText(env, r.title, r.rect.x + 12, centerY(r.rect.y - off, r.rect.height, 13), 13, C.ink2, { maxWidth: r.rect.width - 24 })
+        }
+      }
+      if (toc.loading) {
+        text.drawText(env, '目录加载中…', toc.loading.x + toc.loading.width / 2, centerY(toc.loading.y - off, toc.loading.height, 12.5), 12.5, C.ink3, { align: 'center' })
+      }
+      if (toc.error) {
+        const e = toc.error
+        const ey = e.card.y - off
+        d.rect(e.card.x + 1, ey + 3, e.card.width, e.card.height, rgba(THEME.ink, 26))
+        d.roundRect(e.card.x, ey, e.card.width, e.card.height, 12, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, e.card.x, ey, e.card.width, e.card.height, 12, THEME.danger, THEME.paper2)
+        text.drawText(env, '本章暂不可读', e.title.x + e.title.width / 2, e.title.y - off, 15, C.danger, { align: 'center', maxWidth: e.title.width })
+        drawBtn(e.retry, e.retryLabel, { disabled: this.detailBusy('retry-chapters') })
+      }
+      if (toc.expand && toc.expandLabel) drawBtn(toc.expand, toc.expandLabel)
+      if (toc.more && toc.moreLabel) drawBtn(toc.more, toc.moreLabel)
+    }
+
+    // -- 底栏 dock --
+    if (data.dock && book) {
+      const dc = data.dock
+      const dy = dc.container.y - off
+      d.roundRect(dc.container.x, dy, dc.container.width, dc.container.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, dc.container.x, dy, dc.container.width, dc.container.height, 12, THEME.line, THEME.paper2)
+      const maxTextW = Math.max(0, dc.container.width - 32 - dc.read.width - 12)
+      text.drawText(env, book.name, dc.container.x + 16, dy + 14, 14, C.ink, { maxWidth: maxTextW })
+      text.drawText(env, detailDockLabel(book), dc.container.x + 16, dy + 37, 11.5, C.ink2, { maxWidth: maxTextW })
+      drawPrimary(dc.read, detailReadStartLabel(book), { disabled: this.detailBusy('read-start'), fontSize: 14 })
+    }
+
+    // -- 「更多」菜单(最上层;scrim 无,点外关闭在 onInput 守卫) --
+    const menu = data.menu
+    if (menu) {
+      const mp = menu.panel
+      const mpy = mp.y - off
+      d.rect(mp.x + 1, mpy + 3, mp.width, mp.height, rgba(THEME.ink, 26))
+      d.roundRect(mp.x, mpy, mp.width, mp.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, mp.x, mpy, mp.width, mp.height, 10, THEME.line, THEME.paper2)
+      for (const it of menu.items) drawBtn(it.rect, it.label, { color: C.ink, disabled: it.disabled })
+    }
+    this.drawPressedAndRing(env, 'home')
+    text.flushQuads(env)
+    d.popClip()
+  }
+
   private headingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
 
   private drawTopbar(env: SceneEnv, layout: GpuAppShellLayout): void {
@@ -3310,6 +4149,30 @@ class GpuAppShellScene implements RenderScene {
     const text = this.text!
     d.rect(0, 0, layout.width, TOPBAR_HEIGHT, rgba(THEME.paper), 1)
     d.rect(0, TOPBAR_HEIGHT - 1, layout.width, 1, rgba(THEME.line), 1)
+    // #t207a 详情顶栏:返回(替墨标位置)+ 标题「详情」+ 文件;无刷新/状态/搜索/品牌。
+    if (this.route === 'detail') {
+      const back = this.controls.find((c) => c.id === 'detail-back')
+      const files = this.controls.find((c) => c.id === 'detail-files')
+      if (back) {
+        const r = back.rect
+        d.roundRect(r.x, r.y, r.width, r.height, 10, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 10, THEME.line, THEME.paper2)
+        const cxp = r.x + r.width / 2
+        const cyp = r.y + r.height / 2
+        d.line(cxp + 3, cyp - 7, cxp - 4, cyp, 2.5, rgba(THEME.ink), 1)
+        d.line(cxp - 4, cyp, cxp + 3, cyp + 7, 2.5, rgba(THEME.ink), 1)
+        d.line(cxp - 4, cyp, cxp + 9, cyp, 2.5, rgba(THEME.ink), 1)
+      }
+      this.drawSpaced(env, '详情', BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING)
+      if (files) {
+        const r = files.rect
+        d.roundRect(r.x, r.y, r.width, r.height, 10, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 10, THEME.line, THEME.paper2)
+        text.drawText(env, '文件', r.x + r.width / 2, centerY(r.y, r.height, 11), 11, C.ink2, { align: 'center' })
+      }
+      this.drawPressedAndRing(env, 'topbar')
+      return
+    }
     // 品牌:墨 mark + 标题(t205a-fix2:常量与 computeGpuTopbar 同源,rect 与视觉一致)
     d.roundRect(16, 10, 34, 34, 8, rgba(THEME.ink), 1)
     text.drawText(env, '墨', 33, centerY(10, 34, 17), 17, C.paper, { align: 'center' })
@@ -4422,6 +5285,25 @@ class GpuAppShellScene implements RenderScene {
         })
       }
     }
+    // #t207a:详情路由语义节点——顶栏标题(heading,固定区不减 off)+ 详情标题节点
+    // (书名/目录 heading,内容坐标减 off)+ 「更多」菜单容器(dialog,仅开时注册;
+    // 菜单项由 controls 循环带入,语义=button)。detailHeadingNodes 仅 route==='detail'
+    // 时并入(与 home headingNodes 同防泄漏口径)。
+    if (this.route === 'detail') {
+      add('detail-title', 'heading', '详情', { x: BRAND_TITLE_X, y: centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), width: BRAND_TITLE_FONT * 2, height: Math.round(BRAND_TITLE_FONT * 1.2) }, { focused: this.focusId === 'detail-title' })
+      for (const h of this.detailHeadingNodes) {
+        const rect = { ...h.rect }
+        rect.y -= off
+        add(h.id, h.role, h.name, rect, { focused: this.focusId === h.id })
+      }
+      if (this.detailMoreOpen && this.detailGeomData?.menu) {
+        const mp = this.detailGeomData.menu.panel
+        add('detail-menu', 'dialog', '更多操作', { x: mp.x, y: mp.y - off, width: mp.width, height: mp.height }, {
+          expanded: true,
+          focused: this.focusId === 'detail-menu',
+        })
+      }
+    }
     const toastRect = this.layout ? this.toastRect(this.layout) : null
     if (this.toast && toastRect) {
       add('shell-toast', 'status', this.toast.text, toastRect, {})
@@ -4582,6 +5464,9 @@ export async function mountGpuAppShell(
         shelf: route === 'shelf' ? scene?.getShelf() ?? null : null,
         shelfPhase: route === 'shelf' ? scene?.getShelfPhase() ?? null : null,
         shelfGeom: route === 'shelf' ? scene?.getShelfGeom() ?? null : null,
+        // #t207a:detail/detailGeom 仅 route==='detail' 且可布局时非 null。
+        detail: route === 'detail' ? scene?.getDetailView() ?? null : null,
+        detailGeom: route === 'detail' ? scene?.getDetailGeom() ?? null : null,
       }
     },
     updateHome(view: GpuHomeView): void {
@@ -4592,7 +5477,11 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setShelf(view)
     },
-    setRoute(route: 'home' | 'shelf'): void {
+    updateDetail(view: GpuDetailView): void {
+      if (destroyed) return
+      scene?.setDetail(view)
+    },
+    setRoute(route: 'home' | 'shelf' | 'detail'): void {
       if (destroyed) return
       scene?.setRoute(route)
     },

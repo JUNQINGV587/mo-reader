@@ -2042,6 +2042,35 @@
         "maxLongTaskMs": 260,
         "longTaskTotalMs": 1369
       }
+    },
+    {
+      "name": "gpu-detail-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 5199,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 5118,
+        "frameCount": 247,
+        "avgFrameMs": 20.71,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 33.40000000000009,
+        "longTaskCount": 7,
+        "maxLongTaskMs": 163,
+        "longTaskTotalMs": 569
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"
