@@ -13,7 +13,7 @@ import test from 'node:test'
  * - 状态文案逐字对齐旧口径(searchAllFailedMessage/searchEmptyMessage/
  *   searchFailureCountText/searchSkippedText/searchSkippedMessage/searchErrorItemText);
  * - searchCoverGlyph/searchBookMeta2/searchBookSourceLabel/searchBookAriaLabel;
- * - searchResultRows:行堆叠/计数/封面在行内/endY。
+ * - searchResultRows:行堆叠/计数/封面在行内/endY;x 原点平移(#t208a-fix)。
  *
  * 导入自 dist/test/gpu-search-bindings.js(build:search-bindings 产出,ESM)。
  */
@@ -220,4 +220,22 @@ test('searchResultRows:堆叠/计数/封面/endY', () => {
   }
   assert.equal(searchResultRows({ width: 700, startY: 0, count: 0 }).rows.length, 0)
   assert.equal(searchResultRows({ width: 700, startY: 0, count: 0 }).endY, 0)
+})
+
+test('searchResultRows:x 原点平移(#t208a-fix:结果行须按 homeContent.left 平移)', () => {
+  // desktop 1280×800:main.x(208) + (main.width-contentWidth)/2 = 354(computeGpuAppShellLayout 口径)。
+  const cx = 354
+  const r = searchResultRows({ width: 780, startY: 0, count: 4, x: cx })
+  assert.equal(r.rows.length, 4)
+  for (const row of r.rows) {
+    assert.equal(row.rect.x, cx) // 行左缘 = 内容列左缘
+    assert.equal(row.cover.x, cx + 12) // 封面在行内缩进 12
+    assert.equal(row.textX, cx + 80) // 文本区 = 封面右缘 + 12
+    assert.ok(row.textX + row.textWidth <= row.rect.x + row.rect.width, '文本区不得越出行(留 20 右箭头)')
+  }
+  // 缺省 x = 0:与旧相对坐标行为完全一致(回归守卫)。
+  const rel = searchResultRows({ width: 780, startY: 0, count: 2 })
+  assert.equal(rel.rows[0].rect.x, 0)
+  assert.equal(rel.rows[0].cover.x, 12)
+  assert.equal(rel.rows[0].textX, 80)
 })

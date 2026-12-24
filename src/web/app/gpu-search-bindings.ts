@@ -384,14 +384,20 @@ export interface SearchResultRow {
   textWidth: number
 }
 
-/** 结果行布局:count 行自上而下堆叠,返回行几何与内容结束 y。 */
+/** 结果行布局:count 行自上而下堆叠,返回行几何与内容结束 y。
+ *  x = 内容列左缘原点(canvas 绝对 x;缺省 0 = 相对坐标)。
+ *  #t208a-fix:调用方(壳)必须传内容列左缘(homeContent.left),否则行坐标停留在
+ *  相对 0,壳推给 canvas/语义后被 main clip 裁剪(结果行画到 x=0、文本不渲染)。 */
 export function searchResultRows(input: {
   width: number
   startY: number
   count: number
+  /** 内容列左缘原点(缺省 0)。rect/cover/textX 均按此平移。 */
+  x?: number
 }): { rows: SearchResultRow[]; endY: number } {
   const width = Math.max(0, input.width)
   const count = Math.max(0, Math.floor(input.count))
+  const originX = input.x ?? 0
   const rowH = SEARCH_RESULT_ROW_HEIGHT
   const gap = SEARCH_RESULT_ROW_GAP
   const coverW = SEARCH_RESULT_COVER_WIDTH
@@ -399,7 +405,7 @@ export function searchResultRows(input: {
   const rows: SearchResultRow[] = []
   let y = input.startY
   for (let i = 0; i < count; i++) {
-    const rect = { x: 0, y, width, height: rowH }
+    const rect = { x: originX, y, width, height: rowH }
     const cover = { x: 12, y: y + Math.round((rowH - coverH) / 2), width: coverW, height: coverH }
     rows.push({
       index: i,

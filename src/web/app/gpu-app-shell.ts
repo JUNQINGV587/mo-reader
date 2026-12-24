@@ -4862,7 +4862,11 @@ class GpuAppShellScene implements RenderScene {
         countRect: { x: cx + headW + 10, y: headY + 4, width: countW, height: 17 },
       }
       y += 24 + 8
-      const laid = searchResultRows({ width: cw, startY: y, count: books.length })
+      // #t208a-fix:searchResultRows 坐标以内容列左缘为原点,必须传 x=cx=homeContent.left
+      // (与标题/状态卡同口径)。否则行 rect/cover/textX 停留在相对 x=0,推给 canvas/语义后
+      // 被 main clip 裁剪(结果行画到 x=0、文本不渲染;复核 blocking)。传 x 后
+      // row.rect/cover/textX 已是绝对坐标,push 处直接使用。
+      const laid = searchResultRows({ width: cw, startY: y, count: books.length, x: cx })
       laid.rows.forEach((row, i) => {
         const book = books[i]
         const ariaLabel = searchBookAriaLabel(book)
@@ -6624,9 +6628,10 @@ class GpuAppShellScene implements RenderScene {
       text.drawText(env, searchBookMeta2(book), row.textX, textCY, 12.5, C.ink3, { maxWidth: row.textWidth })
       const srcLabel = searchBookSourceLabel(book)
       if (srcLabel) text.drawText(env, srcLabel, row.textX, textCY + 22, 12, C.ink3, { maxWidth: row.textWidth })
+      // #t208a-fix:右指箭头(旧 DOM ›;原先画成左指 ‹)。
       const ax = row.rect.x + row.rect.width - 22
-      d.line(ax + 4, textCY - 7, ax - 3, textCY, 2, rgba(THEME.ink3), 1)
-      d.line(ax - 3, textCY, ax + 4, textCY + 7, 2, rgba(THEME.ink3), 1)
+      d.line(ax - 4, textCY - 7, ax + 3, textCY, 2, rgba(THEME.ink3), 1)
+      d.line(ax + 3, textCY, ax - 4, textCY + 7, 2, rgba(THEME.ink3), 1)
     }
 
     // -- 状态面板(failure/allFailed/empty 互斥;动作钮走 drawBtn) --
@@ -7956,6 +7961,8 @@ export async function mountGpuAppShell(
         if (scene.submitGroupName() && target instanceof HTMLInputElement) target.value = ''
       } else if (fieldId === SEARCH_KEY_FIELD) {
         // #t208a:字段 Enter 提交搜索(镜像已由 onNativeFieldEvent 同步;空/纯空白壳内拒绝)。
+        // #t208a-fix:IME 组合期(e.isComposing)的 Enter 不提交,与原生输入层组合守卫一致。
+        if (e.isComposing) return
         scene.submitSearchKey()
       }
     }

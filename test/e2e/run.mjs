@@ -19778,10 +19778,21 @@ await openBookFromShelf(t.page, '三体');
         await searchWaitNode('search-clear');
         byId = await searchNodeMap();
         assert(byId['search'] && byId['search'].disabled !== 'true', '非空 key 提交钮应启用');
+        // #t208a-fix:IME 组合期(isComposing)的 Enter 应被守卫拦下不提交;组合结束后普通 Enter 正常提交
+        //(守卫在 mountGpuAppShell 的 onToolFieldKeydown:e.isComposing → return)。
+        await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="search-key"]');
+          if (!el) throw new Error('缺少原生搜索字段 search-key');
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+        });
+        await t.page.waitForTimeout(150);
+        const evsComposing = await searchEvents();
+        assert(!evsComposing.some((e) => e.type === 'search-action' && e.action === 'search-submit'),
+          `IME 组合期 Enter 不应提交搜索(实际事件 ${JSON.stringify(evsComposing)})`);
         await pressSearchEnter();
         await t.page.waitForTimeout(200);
         await assertLastAction('search-submit', { key: '三体' });
-        t.log('#t208a 步骤2:原生字段输入「三体」→ search-field/search-clear 出现/Enter → search-submit');
+        t.log('#t208a 步骤2:原生字段输入「三体」→ search-field/search-clear 出现/组合期 Enter 被守卫拦下/普通 Enter → search-submit');
 
         // ================= 步骤3:清空钮 =================
         await searchClearEvents();
@@ -19803,6 +19814,51 @@ await openBookFromShelf(t.page, '三体');
         for (let i = 0; i < 4; i += 1) assert(byId[`search-book-${i}`], `search-book-${i} 应存在`);
         assert(String(byId['search-book-0'].name).includes('三体') && String(byId['search-book-0'].name).includes('刘慈欣'),
           `search-book-0 aria 应含书名作者(实际 ${byId['search-book-0'].name})`);
+        // ---- #t208a-fix 回归断言:结果行在屏几何 + canvas 像素(防「坐标未加 cx」缺陷回归)----
+        // search-results-heading 在缺陷态/修复态都正确画在 cx,用它作内容列左缘锚点;
+        // 期望位置全部由 heading 节点推导,不硬编码 cx。缺陷态行画在 x=0(left=0≠354,
+        // 封面/标题画在 x<208 被 main clip 裁掉)→ 下面几何与像素断言都会失败;修复后通过。
+        const headingR = byId['search-results-heading'];
+        assert(headingR.left !== null && headingR.top !== null, 'search-results-heading 应有在屏几何');
+        const vw = (t.page.viewportSize() || { width: 1280 }).width;
+        for (let i = 0; i < 4; i += 1) {
+          const n = byId[`search-book-${i}`];
+          assert(Math.abs(n.left - headingR.left) <= 1,
+            `search-book-${i} 左缘应等于内容列左缘(实际 ${n.left},期望 ${headingR.left})`);
+          assert(n.width >= 200 && n.left + n.width <= vw + 1,
+            `search-book-${i} 行宽应为内容列宽且不越视口(left=${n.left},width=${n.width},vw=${vw})`);
+        }
+        // 像素证据(readPixels,y 翻转;同 gpu-app-shell-gpu samplePx 口径):
+        // ① 封面区 8×6 网格 [cx+12..cx+68]×[rowY+4..rowY+80]:coverTone 中暗底色
+        //    (与 paper/paper2 任一通道差>20);缺陷态该区是行背景 paper2(与 paper 差仅 7~9)→ 0 命中。
+        // ② 标题区 12×6 网格 [cx+80..cx+120]×[rowY+16..rowY+38]:「三体」15px ink(最大通道<120);
+        //    缺陷态标题画在 x=80..110 被裁 → 该区 paper2 → 0 命中。
+        const rowY = headingR.top + 32; // heading 高 24 + 间距 8 → 行0 顶缘
+        const sampleSearchPx = (pts) =>
+          t.page.evaluate((pts) => {
+            const c = document.querySelector('canvas');
+            const gl = c.getContext('webgl2');
+            if (!gl) return null;
+            const dpr = c.clientWidth > 0 ? c.width / c.clientWidth : 1;
+            const h = c.clientHeight;
+            return pts.map(([x, y]) => {
+              const buf = new Uint8Array(4);
+              gl.readPixels(Math.round(x * dpr), Math.round((h - y) * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+              return [buf[0], buf[1], buf[2]];
+            });
+          }, pts);
+        const coverPts = [];
+        for (let iy = 0; iy < 6; iy += 1) for (let ix = 0; ix < 8; ix += 1) coverPts.push([headingR.left + 12 + 56 * ((ix + 0.5) / 8), rowY + 4 + 76 * ((iy + 0.5) / 6)]);
+        const titlePts = [];
+        for (let iy = 0; iy < 6; iy += 1) for (let ix = 0; ix < 12; ix += 1) titlePts.push([headingR.left + 80 + 40 * ((ix + 0.5) / 12), rowY + 16 + 22 * ((iy + 0.5) / 6)]);
+        await t.page.waitForTimeout(200); // 等一帧:canvas 与语义节点同一 rebuild,确保含结果行的帧已提交
+        const coverPx = await sampleSearchPx(coverPts);
+        const titlePx = await sampleSearchPx(titlePts);
+        assert(Array.isArray(coverPx) && Array.isArray(titlePx), '画布应可 readPixels(preserveDrawingBuffer)');
+        const coverHits = coverPx.filter((p) => Math.abs(p[0] - 248) > 20 || Math.abs(p[1] - 245) > 20 || Math.abs(p[2] - 238) > 20).length;
+        assert(coverHits >= 30, `封面区应出现 coverTone 底色(命中 ${coverHits}/48,缺陷态为 0)`);
+        const titleHits = titlePx.filter((p) => Math.max(p[0], p[1], p[2]) < 120).length;
+        assert(titleHits >= 4, `标题区应有墨迹像素(命中 ${titleHits}/72,缺陷态为 0)`);
         await searchClearEvents();
         await searchClickNode('search-book-0');
         await assertLastAction('open-book', { index: 0, bookUrl: '/book/1', origin: 'https://src-a.example' });
