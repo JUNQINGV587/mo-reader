@@ -35,7 +35,62 @@ import {
   type SemanticStates,
 } from '../render/ui-semantic'
 import { coverCrop, imagePhase, type ImagePhase } from '../render/ui-image'
+import {
+  NativeInputLayer,
+  type NativeFieldEventRecord,
+  type NativeFieldSpec,
+} from '../render/index'
 import type { GpuShelfCard, GpuShelfPhase, GpuShelfView } from './gpu-shelf-bindings'
+import {
+  SHELF_TOOL_ACTIONS,
+  SHELF_TOOL_MENU_ITEMS,
+  SHELF_TOOL_REMOTE_URL_FIELD,
+  SHELF_TOOL_URL_FIELD,
+  canSubmitUrl,
+  isShelfToolButtonDisabled,
+  resolveShelfTools,
+  type ShelfToolsFields,
+} from './gpu-shelf-tools'
+
+// ---------------------------------------------------------------------------
+// #t206b 书库工具箱面板几何(绘制/语义/原生输入共用;纯逻辑在 gpu-shelf-tools.ts)
+// ---------------------------------------------------------------------------
+
+export interface ShelfToolboxButtonGeom {
+  id: string
+  label: string
+  rect: SemanticRect
+  action: GpuShelfAction | null
+  disabled: boolean
+}
+
+export interface ShelfToolboxMessageGeom {
+  id: string
+  role: 'status' | 'alert'
+  text: string
+  rect: SemanticRect
+  size: number
+}
+
+export interface ShelfToolboxGeom {
+  panel: SemanticRect
+  labels: Array<{ text: string; rect: SemanticRect; size: number }>
+  buttons: ShelfToolboxButtonGeom[]
+  fields: { url: SemanticRect | null; remote: SemanticRect | null }
+  messages: ShelfToolboxMessageGeom[]
+}
+
+export interface ShelfToolMenuGeom {
+  panel: SemanticRect
+  items: Array<{ id: string; label: string; rect: SemanticRect }>
+}
+
+export interface ShelfToolsGeom {
+  toggle: SemanticRect
+  menu: ShelfToolMenuGeom | null
+  toolboxToggle: SemanticRect
+  toolbox: ShelfToolboxGeom | null
+}
 
 // ---------------------------------------------------------------------------
 // 契约类型(卡 §2)
@@ -84,6 +139,11 @@ export type GpuShelfAction =
   | 'set-state' | 'cycle-sort' | 'cycle-group' | 'toggle-skin'
   | 'batch-pin' | 'batch-unpin' | 'batch-toc' | 'batch-remove'
   | 'reset-filters' | 'empty-sources' | 'retry'
+  // #t206b 工具菜单/书架工具折(宿主 handler 名见卡;add-url/import-remote-list
+  // 的 URL 值经 payload 传出)。
+  | 'import-local' | 'import-meta' | 'export-legado' | 'export-full'
+  | 'import-folder' | 'add-url' | 'import-remote-list'
+  | 'toggle-tools' | 'toggle-toolbox'
 
 /** 书库封面几何卡:整卡命中区 + 封面区 + 当前加载相位。 */
 export interface GpuShelfGeomCard {
@@ -129,6 +189,8 @@ export interface GpuAppShellOptions {
   onRefresh?(): void
   /** 顶栏版本胶囊文本(冒烟 fixture 用;缺省不画胶囊)。 */
   version?: string
+  /** #t206b 原生输入字段变更回调(mount 层接 NativeInputLayer.setFields)。 */
+  onToolFieldsChange?(specs: NativeFieldSpec[]): void
 }
 
 export interface GpuAppDialog {
@@ -273,6 +335,8 @@ interface ShelfGeomData {
     body: SemanticRect | null
     action: SemanticRect | null
   } | null
+  /** #t206b 工具菜单/书架工具折几何(开关恒有;菜单/面板随宿主状态可为 null)。 */
+  tools: ShelfToolsGeom
 }
 
 export interface GpuAppShellHandle {
@@ -740,6 +804,10 @@ class GpuAppShellScene implements RenderScene {
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
   private builtRoute: 'home' | 'shelf' | null = null
+  /** #t206b 工具菜单/工具折展开态镜像(焦点迁移用)+ 输入框本地镜像(原生输入用)。 */
+  private prevShelfTools = { toolsOpen: false, toolboxOpen: false }
+  private toolsInputs = { importUrl: '', remoteListUrl: '' }
+  private lastToolUrls = { importUrl: '', remoteListUrl: '' }
   private coverPending = new Set<string>()
   private version: string
   private layout: GpuAppShellLayout | null = null
@@ -823,6 +891,13 @@ class GpuAppShellScene implements RenderScene {
   /** 更新书库视图(保留当前路由滚动;内容变短时由 rebuild 后 clamp)。 */
   setShelf(view: GpuShelfView): void {
     this.shelf = view
+    // #t206b 宿主回传的 URL 字段变化时才重置本地输入镜像(防输入中被 stale view 覆盖)。
+    const nextUrl = view.importUrl ?? ''
+    const nextRemote = view.remoteListUrl ?? ''
+    if (nextUrl !== this.lastToolUrls.importUrl || nextRemote !== this.lastToolUrls.remoteListUrl) {
+      this.toolsInputs = { importUrl: nextUrl, remoteListUrl: nextRemote }
+      this.lastToolUrls = { importUrl: nextUrl, remoteListUrl: nextRemote }
+    }
     this.geomDirty = true
     this.requestFrame()
   }
@@ -837,6 +912,78 @@ class GpuAppShellScene implements RenderScene {
     this.scrollOffset = route === 'home' ? this.homeScroll : this.shelfScroll
     this.geomDirty = true
     this.requestFrame()
+  }
+
+  /**
+   * #t206b 原生输入事件回调(NativeInputLayer.onEvent):把输入框当前值写回本地镜像,
+   * 触发重绘与语义同步。值由 mount 层的 onEvent 转发。
+   */
+  onNativeFieldEvent(rec: NativeFieldEventRecord): void {
+    const v = rec.value ?? ''
+    if (rec.fieldId === SHELF_TOOL_URL_FIELD) this.toolsInputs.importUrl = v
+    else if (rec.fieldId === SHELF_TOOL_REMOTE_URL_FIELD) this.toolsInputs.remoteListUrl = v
+    else return
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /** #t206b 读某个工具输入框当前值(Enter 提交用;mount 层 keydown 转发)。 */
+  getToolFieldValue(fieldId: string): string {
+    if (fieldId === SHELF_TOOL_URL_FIELD) return this.toolsInputs.importUrl
+    if (fieldId === SHELF_TOOL_REMOTE_URL_FIELD) return this.toolsInputs.remoteListUrl
+    return ''
+  }
+
+  /**
+   * #t206b 当前应挂载的原生输入字段(视口坐标)。工具折收起→空数组。
+   * 值取本地镜像;mount 层在每次 draw 后 diff 同步到 NativeInputLayer。
+   */
+  getShelfToolFields(): NativeFieldSpec[] {
+    if (this.route !== 'shelf') return []
+    const sd = this.shelfGeomData
+    if (!sd?.tools.toolbox) return []
+    const tb = sd.tools.toolbox
+    const off = this.scrollOffset
+    const specs: NativeFieldSpec[] = []
+    if (tb.fields.url) {
+      specs.push({
+        id: SHELF_TOOL_URL_FIELD,
+        name: '书籍详情页网址',
+        kind: 'input',
+        x: tb.fields.url.x,
+        y: tb.fields.url.y - off,
+        width: tb.fields.url.width,
+        height: tb.fields.url.height,
+        value: this.toolsInputs.importUrl,
+        placeholder: '书籍详情页网址',
+      })
+    }
+    if (tb.fields.remote) {
+      specs.push({
+        id: SHELF_TOOL_REMOTE_URL_FIELD,
+        name: '远程 books.json 地址',
+        kind: 'input',
+        x: tb.fields.remote.x,
+        y: tb.fields.remote.y - off,
+        width: tb.fields.remote.width,
+        height: tb.fields.remote.height,
+        value: this.toolsInputs.remoteListUrl,
+        placeholder: '远程 books.json 地址',
+      })
+    }
+    return specs
+  }
+
+  /** #t206b 字段集合变化时才回调 mount(key=id|x|y|w|h|value);避免每帧 setFields。 */
+  private lastToolFieldsKey = ''
+  private syncToolFields(): void {
+    const cb = this.options.onToolFieldsChange
+    if (!cb) return
+    const specs = this.getShelfToolFields()
+    const key = specs.map((s) => `${s.id}|${s.x}|${s.y}|${s.width}|${s.height}|${s.value ?? ''}`).join(';')
+    if (key === this.lastToolFieldsKey) return
+    this.lastToolFieldsKey = key
+    cb(specs)
   }
 
   getStatus(): { text: string; alert: boolean } {
@@ -978,6 +1125,22 @@ class GpuAppShellScene implements RenderScene {
     if (this.destroyed) return
     switch (ev.type) {
       case 'pointerdown': {
+        // #t206b 工具菜单展开时:菜单外点击 = 关菜单(scrim 语义),吞掉本次点击。
+        if (this.shelf?.toolsOpen) {
+          const hit0 = this.hitTest(ev.x, ev.y)
+          const id0 = hit0?.id ?? null
+          const onMenu = id0 === 'shelf-tools-toggle' || SHELF_TOOL_MENU_ITEMS.some((it) => it.id === id0)
+          if (!onMenu) {
+            this.shelfAction('toggle-tools')
+            this.setFocus(null)
+            this.pressedId = null
+            this.pressStart = null
+            this.pressLast = null
+            this.pressMoved = false
+            this.pressScrollable = false
+            break
+          }
+        }
         const hit = this.hitTest(ev.x, ev.y)
         this.pressedId = hit?.id ?? null
         this.pressStart = { x: ev.x, y: ev.y }
@@ -1082,7 +1245,10 @@ class GpuAppShellScene implements RenderScene {
       this.scrollOffset = this.maxScroll
       this.requestFrame()
     } else if (key === 'Escape') {
-      if (this.toast) {
+      // #t206b 工具菜单展开时 Escape 先关菜单(外部点击/Escape 两路关闭)。
+      if (this.shelf?.toolsOpen) {
+        this.shelfAction('toggle-tools')
+      } else if (this.toast) {
         this.clearToast()
         this.requestFrame()
       }
@@ -1190,6 +1356,8 @@ class GpuAppShellScene implements RenderScene {
     this.drawToast(env, layout)
     this.drawDialog(env, layout)
     this.syncSemantic()
+    // #t206b 原生输入字段同步(工具折展开/几何变化 → mount 层 setFields;key 去抖)。
+    this.syncToolFields()
     this.text?.flushQuads(env)
   }
 
@@ -1586,7 +1754,9 @@ class GpuAppShellScene implements RenderScene {
     const exitW = Math.max(88, Math.ceil(measure('退出管理', 13)) + 32)
     const selectAllW = Math.max(76, Math.ceil(measure(selectAllLabel, 13)) + 32)
     const manageW = Math.max(76, Math.ceil(measure('管理', 13)) + 32)
-    const rightW = view.selecting ? exitW + 10 + selectAllW : manageW
+    // #t206b 「更多」入口:始终在标题区最右;管理态时左移给退出/全选让位
+    const moreW = Math.max(76, Math.ceil(measure('更多', 13)) + 32)
+    const rightW = view.selecting ? exitW + 10 + selectAllW + 10 + moreW : manageW + 10 + moreW
     const titleTextW = Math.max(80, cw - rightW - 12)
     let selectedCountRect: SemanticRect | null = null
     if (view.selecting) {
@@ -1598,11 +1768,168 @@ class GpuAppShellScene implements RenderScene {
     let manageRect: SemanticRect | null = null
     let exitRect: SemanticRect | null = null
     let selectAllRect: SemanticRect | null = null
+    const moreRect: SemanticRect = { x: left + cw - moreW, y: btnY, width: moreW, height: 44 }
     if (view.selecting) {
-      exitRect = { x: left + cw - exitW, y: btnY, width: exitW, height: 44 }
-      selectAllRect = { x: left + cw - exitW - 10 - selectAllW, y: btnY, width: selectAllW, height: 44 }
+      exitRect = { x: left + cw - moreW - 10 - exitW, y: btnY, width: exitW, height: 44 }
+      selectAllRect = { x: left + cw - moreW - 10 - exitW - 10 - selectAllW, y: btnY, width: selectAllW, height: 44 }
     } else {
-      manageRect = { x: left + cw - manageW, y: btnY, width: manageW, height: 44 }
+      manageRect = { x: left + cw - moreW - 10 - manageW, y: btnY, width: manageW, height: 44 }
+    }
+
+    // -- #t206b 工具菜单 / 书架工具折 -----------------------------------------
+    // 输入框实时值以场景本地镜像为准(原生输入先落镜像;宿主 view 只在提交/复位
+    // 时回传 URL 字段)。禁用判定/按钮可用性/菜单项一律读合并后的 tools。
+    const toolsBase = resolveShelfTools(view)
+    const tools = {
+      ...toolsBase,
+      importUrl: this.toolsInputs.importUrl,
+      remoteListUrl: this.toolsInputs.remoteListUrl,
+    }
+    const BTN_H0 = 44
+    const toolboxToggleRect: SemanticRect = {
+      x: left,
+      y: titleBottom + 12,
+      width: Math.max(112, Math.ceil(measure('书架工具', 13)) + 32),
+      height: BTN_H0,
+    }
+    // 工具折开关行之后 y 推进(标题区→工具折→批处理条/内容区)
+    y = toolboxToggleRect.y + BTN_H0 + 12
+
+    // 工具菜单:面板右对齐「更多」下方;菜单项注册在注册区最后(命中最上)
+    let menuGeom: ShelfToolMenuGeom | null = null
+    if (tools.toolsOpen) {
+      const ITEM_H = BTN_H0
+      let itemW = 148
+      for (const it of SHELF_TOOL_MENU_ITEMS) itemW = Math.max(itemW, Math.ceil(measure(it.label, 13)) + 48)
+      const panelW = Math.min(itemW, cw)
+      const panelH = SHELF_TOOL_MENU_ITEMS.length * ITEM_H + 12
+      const panelX = Math.max(left, moreRect.x + moreRect.width - panelW)
+      const panel: SemanticRect = { x: panelX, y: moreRect.y + moreRect.height + 6, width: panelW, height: panelH }
+      menuGeom = {
+        panel,
+        items: SHELF_TOOL_MENU_ITEMS.map((it, i) => ({
+          id: it.id,
+          label: it.label,
+          rect: { x: panel.x + 6, y: panel.y + 6 + i * ITEM_H, width: panelW - 12, height: ITEM_H },
+        })),
+      }
+    }
+
+    // 工具折面板:两节(书架迁移/更多导入)+ 网址行 + 远程行 + 消息行
+    let toolboxGeom: ShelfToolboxGeom | null = null
+    if (tools.toolboxOpen) {
+      const PAD = 12
+      const innerW = cw - PAD * 2
+      const labels: ShelfToolboxGeom['labels'] = []
+      const buttons: ShelfToolboxButtonGeom[] = []
+      const messages: ShelfToolboxMessageGeom[] = []
+      let py = y + PAD
+      const nextRow = (h: number): void => {
+        py += h + 8
+      }
+      const label = (t: string): void => {
+        labels.push({ text: t, rect: { x: left + PAD, y: py, width: innerW, height: 14 }, size: 11 })
+        nextRow(14)
+      }
+      const buttonRow = (defs: Array<{ id: string; label: string; action: GpuShelfAction }>): void => {
+        let cx = left + PAD
+        let rowH = BTN_H0
+        for (const d of defs) {
+          const w = Math.max(112, Math.ceil(measure(d.label, 13)) + 32)
+          if (cx > left + PAD && cx + w > left + cw - PAD) {
+            cx = left + PAD
+            py += rowH + 8
+            rowH = BTN_H0
+          }
+          buttons.push({
+            id: `shelf-tool-${d.id}`,
+            label: d.label,
+            rect: { x: cx, y: py, width: w, height: BTN_H0 },
+            action: d.action,
+            disabled: isShelfToolButtonDisabled(d.action, tools),
+          })
+          cx += w + 8
+        }
+        py += rowH
+      }
+      // 节一:书架迁移(导入书目/导出兼容版/导出全量版;id 见卡 §交付2)
+      label('书架迁移')
+      buttonRow([
+        { id: 'import-meta', label: '导入书目', action: SHELF_TOOL_ACTIONS.importMeta },
+        { id: 'export-legado', label: '导出兼容版', action: SHELF_TOOL_ACTIONS.exportLegado },
+        { id: 'export-full', label: '导出全量版', action: SHELF_TOOL_ACTIONS.exportFull },
+      ])
+      if (tools.transferStatus) {
+        messages.push({
+          id: 'shelf-tool-transfer-status',
+          role: 'status',
+          text: tools.transferStatus,
+          rect: { x: left + PAD, y: py, width: innerW, height: 14 },
+          size: 11,
+        })
+        nextRow(14)
+      }
+      // 节二:更多导入
+      label('更多导入')
+      buttonRow([{ id: 'import-folder', label: '导入文件夹', action: SHELF_TOOL_ACTIONS.importFolder }])
+      // 网址行:按钮 + 原生输入
+      const urlBtnW = Math.max(104, Math.ceil(measure('网址加书', 13)) + 32)
+      buttons.push({
+        id: 'shelf-tool-add-url',
+        label: '网址加书',
+        rect: { x: left + PAD, y: py, width: urlBtnW, height: BTN_H0 },
+        action: SHELF_TOOL_ACTIONS.addUrl,
+        disabled: isShelfToolButtonDisabled(SHELF_TOOL_ACTIONS.addUrl, tools),
+      })
+      const urlField: SemanticRect = {
+        x: left + PAD + urlBtnW + 10,
+        y: py,
+        width: Math.max(120, innerW - urlBtnW - 10),
+        height: BTN_H0,
+      }
+      nextRow(BTN_H0)
+      // 远程行:按钮 + 原生输入(按钮 id 按卡:shelf-tool-remote-list)
+      const remoteBtnW = Math.max(128, Math.ceil(measure('导入远程书单', 13)) + 32)
+      buttons.push({
+        id: 'shelf-tool-remote-list',
+        label: '导入远程书单',
+        rect: { x: left + PAD, y: py, width: remoteBtnW, height: BTN_H0 },
+        action: SHELF_TOOL_ACTIONS.importRemoteList,
+        disabled: isShelfToolButtonDisabled(SHELF_TOOL_ACTIONS.importRemoteList, tools),
+      })
+      const remoteField: SemanticRect = {
+        x: left + PAD + remoteBtnW + 10,
+        y: py,
+        width: Math.max(120, innerW - remoteBtnW - 10),
+        height: BTN_H0,
+      }
+      nextRow(BTN_H0)
+      // 消息区:远程信息/错误(≤4 行)、本地导入信息/错误(≤4 行)
+      const pushMessage = (id: string, role: 'status' | 'alert', text: string): void => {
+        if (!text.trim()) return
+        messages.push({ id, role, text, rect: { x: left + PAD, y: py, width: innerW, height: 14 }, size: 11 })
+        nextRow(14)
+      }
+      const pushErrorList = (id: string, list: readonly string[]): void => {
+        if (list.length === 0) return
+        const shown = list.slice(0, 4)
+        const extra = list.length - shown.length
+        pushMessage(id, 'alert', extra > 0 ? [...shown, `…另有 ${extra} 条`].join('；') : shown.join('；'))
+      }
+      pushMessage('shelf-tool-remote-message', 'status', tools.remoteMessage ?? '')
+      pushErrorList('shelf-tool-remote-errors', tools.remoteErrors ?? [])
+      pushMessage('shelf-tool-local-message', 'status', tools.localImportMessage ?? '')
+      pushErrorList('shelf-tool-local-errors', tools.localImportErrors ?? [])
+      const panelH = py + PAD - y
+      toolboxGeom = {
+        panel: { x: left, y, width: cw, height: panelH },
+        labels,
+        buttons,
+        fields: { url: urlField, remote: remoteField },
+        messages,
+      }
+      // 面板底部推进;内容区起点随之下移
+      y += panelH + 12
     }
 
     // -- 换行排布助手(工具栏/批处理条共用) ------------------------------------
@@ -1816,6 +2143,25 @@ class GpuAppShellScene implements RenderScene {
     if (manageRect) push('shelf-manage', 'button', '管理', manageRect, () => this.shelfAction('enter-select'))
     if (exitRect) push('shelf-exit-select', 'button', '退出管理', exitRect, () => this.shelfAction('exit-select'))
     if (selectAllRect) push('shelf-select-all', 'button', selectAllLabel, selectAllRect, () => this.shelfAction('select-all'))
+    // #t206b 「更多」入口 + 书架工具折开关(菜单项注册在状态区之后,命中最上)
+    push('shelf-tools-toggle', 'button', '更多', moreRect, () => this.shelfAction('toggle-tools'), tools.toolsOpen ? { expanded: true } : undefined)
+    push('shelf-toolbox-toggle', 'button', '书架工具', toolboxToggleRect, () => this.shelfAction('toggle-toolbox'), tools.toolboxOpen ? { expanded: true } : undefined)
+    if (toolboxGeom) {
+      for (const b of toolboxGeom.buttons) {
+        const action = b.action
+        push(
+          b.id,
+          'button',
+          b.label,
+          b.rect,
+          b.disabled || action === null ? null : () => this.shelfAction(action),
+          b.disabled ? { disabled: true } : undefined,
+        )
+      }
+      for (const m of toolboxGeom.messages) {
+        push(m.id, m.role, m.text, m.rect, null)
+      }
+    }
     if (toolbarRects) {
       view.tabs.forEach((t, i) => {
         const tr = toolbarRects!.tabs[i]
@@ -1884,6 +2230,39 @@ class GpuAppShellScene implements RenderScene {
       }
     }
 
+    // #t206b 工具菜单项:最后注册(home 区逆序命中 → 菜单盖在卡片/内容区之上)。
+    // 点击后由宿主关菜单(onShelfAction 上抛,宿主翻转 toolsOpen 后回传)。
+    // busy 时「导入本地」禁用(「管理」不受 busy 影响);禁用语义与工具折按钮一致。
+    if (menuGeom) {
+      for (const it of menuGeom.items) {
+        const disabled = it.id === 'shelf-tool-import-local' && tools.busy
+        const action = disabled
+          ? null
+          : it.id === 'shelf-tool-import-local'
+            ? () => this.shelfAction('import-local')
+            : it.id === 'shelf-tool-manage'
+              ? () => this.shelfAction('enter-select')
+              : null
+        push(it.id, 'button', it.label, it.rect, action, disabled ? { disabled: true } : undefined)
+      }
+    }
+
+    // #t206b 开关焦点迁移:菜单展开且焦点不在菜单内 → 移到第一项;
+    // 收起时焦点仍在菜单/工具折内 → 释放(避免焦点指向已移除节点)。
+    const prevTools = this.prevShelfTools
+    if (tools.toolsOpen !== prevTools.toolsOpen || tools.toolboxOpen !== prevTools.toolboxOpen) {
+      const toolboxFocusIds = new Set(toolboxGeom ? toolboxGeom.buttons.map((b) => b.id) : [])
+      const menuFocusIds = new Set(SHELF_TOOL_MENU_ITEMS.map((it) => it.id))
+      if (tools.toolsOpen && !menuFocusIds.has(this.focusId ?? '')) {
+        this.setFocus(SHELF_TOOL_MENU_ITEMS[0]!.id)
+      } else if (!tools.toolsOpen && menuFocusIds.has(this.focusId ?? '')) {
+        this.setFocus(null)
+      } else if (!tools.toolboxOpen && toolboxFocusIds.has(this.focusId ?? '')) {
+        this.setFocus(null)
+      }
+      this.prevShelfTools = { toolsOpen: tools.toolsOpen, toolboxOpen: tools.toolboxOpen }
+    }
+
     this.shelfGeomData = {
       contentHeight,
       cards: cardsGeom,
@@ -1904,6 +2283,7 @@ class GpuAppShellScene implements RenderScene {
       bento,
       toolbar: toolbarRects,
       state: stateInfo,
+      tools: { toggle: moreRect, menu: menuGeom, toolboxToggle: toolboxToggleRect, toolbox: toolboxGeom },
     }
     this.maxScroll = layout.maxScrollFor(contentHeight)
     this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
@@ -2178,6 +2558,33 @@ class GpuAppShellScene implements RenderScene {
     if (t.manage) drawBtn(t.manage, '管理', { color: C.ink })
     if (t.exitSelect) drawBtn(t.exitSelect, '退出管理')
     if (t.selectAll) drawBtn(t.selectAll, view.selectedCount === view.books.length && view.books.length > 0 ? '取消全选' : '全选')
+    // #t206b 「更多」入口(标题区最右)
+    drawBtn(data.tools.toggle, '更多', { color: C.ink })
+
+    // -- #t206b 书架工具折(开关行 + 面板) --------------------------------------
+    drawBtn(data.tools.toolboxToggle, '书架工具')
+    const tb = data.tools.toolbox
+    if (tb) {
+      const py = tb.panel.y - off
+      d.roundRect(tb.panel.x, py, tb.panel.width, tb.panel.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, tb.panel.x, py, tb.panel.width, tb.panel.height, 10, THEME.line, THEME.paper2)
+      for (const lb of tb.labels) {
+        text.drawText(env, lb.text, lb.rect.x, lb.rect.y - off, lb.size, C.ink3)
+      }
+      for (const b of tb.buttons) {
+        drawBtn(b.rect, b.label, { disabled: b.disabled })
+      }
+      // 输入框底色(原生 input 元素叠在其上;这里只画占位底)
+      for (const fr of [tb.fields.url, tb.fields.remote]) {
+        if (!fr) continue
+        const fy = fr.y - off
+        d.roundRect(fr.x, fy, fr.width, fr.height, 8, rgba(THEME.paper), 1)
+        this.strokeRoundRect(env, fr.x, fy, fr.width, fr.height, 8, THEME.line, THEME.paper)
+      }
+      for (const m of tb.messages) {
+        text.drawText(env, m.text, m.rect.x, m.rect.y - off, m.size, m.role === 'alert' ? C.danger : C.ink3, { maxWidth: m.rect.width })
+      }
+    }
 
     // -- 批处理条 ---------------------------------------------------------------
     if (data.batch) {
@@ -2328,6 +2735,18 @@ class GpuAppShellScene implements RenderScene {
           text.drawText(env, label, st.action.x + st.action.width / 2, centerY(st.action.y - off, st.action.height, 13), 13, C.paper, { align: 'center' })
         }
       }
+    }
+    // -- #t206b 工具菜单(scrim + 面板;最上层,盖在卡片/内容区之上) --------------
+    const menu = data.tools.menu
+    if (menu) {
+      // scrim:覆盖整个主区(视口坐标,不随滚动);点击关闭在 onInput pointerdown 守卫。
+      d.rect(layout.main.x, layout.main.y, layout.main.width, layout.main.height, rgba(THEME.ink, 46), 1)
+      const mp = menu.panel
+      const mpy = mp.y - off
+      d.rect(mp.x + 1, mpy + 3, mp.width, mp.height, rgba(THEME.ink, 26))
+      d.roundRect(mp.x, mpy, mp.width, mp.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, mp.x, mpy, mp.width, mp.height, 10, THEME.line, THEME.paper2)
+      for (const it of menu.items) drawBtn(it.rect, it.label, { color: C.ink })
     }
     this.drawPressedAndRing(env, 'home')
     text.flushQuads(env)
@@ -2736,6 +3155,25 @@ class GpuAppShellScene implements RenderScene {
         add(h.id, h.role, h.name, rect, { focused: this.focusId === h.id })
       }
     }
+    // #t206b 工具菜单/书架工具折容器节点(语义角色借用:菜单→dialog、工具折→
+    // scrollbox;映射依据见 gpu-shelf-tools.ts 头注释)。面板为内容坐标,y -= off。
+    if (this.route === 'shelf') {
+      const sd = this.shelfGeomData
+      if (sd?.tools.menu) {
+        const mp = sd.tools.menu.panel
+        add('shelf-tool-menu', 'dialog', '更多工具', { x: mp.x, y: mp.y - off, width: mp.width, height: mp.height }, {
+          expanded: true,
+          focused: this.focusId === 'shelf-tool-menu',
+        })
+      }
+      if (sd?.tools.toolbox) {
+        const tp = sd.tools.toolbox.panel
+        add('shelf-toolbox', 'scrollbox', '书架工具', { x: tp.x, y: tp.y - off, width: tp.width, height: tp.height }, {
+          expanded: true,
+          focused: this.focusId === 'shelf-toolbox',
+        })
+      }
+    }
     const toastRect = this.layout ? this.toastRect(this.layout) : null
     if (this.toast && toastRect) {
       add('shell-toast', 'status', this.toast.text, toastRect, {})
@@ -2814,8 +3252,36 @@ export async function mountGpuAppShell(
 
   let scene: GpuAppShellScene | null = null
   let semanticLayer: SemanticDomLayer | null = null
+  // #t206b 原生输入叠层(工具折 URL 字段):场景字段变更回调 setFields;
+  // Enter 在叠层 root 上监听(NativeInputLayer 不处理 keydown)。
+  let nativeLayer: NativeInputLayer | null = null
+  let onToolFieldKeydown: ((e: KeyboardEvent) => void) | null = null
   if (hasGL) {
-    scene = new GpuAppShellScene(options)
+    nativeLayer = new NativeInputLayer({
+      container: host,
+      onEvent: (rec) => scene?.onNativeFieldEvent(rec),
+    })
+    onToolFieldKeydown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Enter' || !scene) return
+      const target = e.target as HTMLElement | null
+      const fieldId = target?.getAttribute?.('data-native-field') ?? null
+      if (!fieldId) return
+      if (fieldId === SHELF_TOOL_URL_FIELD) {
+        const value = scene.getToolFieldValue(SHELF_TOOL_URL_FIELD)
+        if (canSubmitUrl(value)) options.onShelfAction?.('add-url', value)
+      } else if (fieldId === SHELF_TOOL_REMOTE_URL_FIELD) {
+        const value = scene.getToolFieldValue(SHELF_TOOL_REMOTE_URL_FIELD)
+        if (canSubmitUrl(value)) options.onShelfAction?.('import-remote-list', value)
+      }
+    }
+    nativeLayer.root.addEventListener('keydown', onToolFieldKeydown)
+    const sceneOptions: GpuAppShellOptions = {
+      ...options,
+      onToolFieldsChange: (specs) => {
+        nativeLayer?.setFields(specs)
+      },
+    }
+    scene = new GpuAppShellScene(sceneOptions)
     renderer.setScene(scene)
     const canvas = host.querySelector('canvas')
     semanticLayer = new SemanticDomLayer(scene.registry, {
@@ -2905,6 +3371,19 @@ export async function mountGpuAppShell(
     destroy(): void {
       if (destroyed) return
       destroyed = true
+      // #t206b 先摘键盘监听再销毁叠层(NativeInputLayer.destroy 会移除自身监听)。
+      if (nativeLayer && onToolFieldKeydown) {
+        try {
+          nativeLayer.root.removeEventListener('keydown', onToolFieldKeydown)
+        } catch {
+          /* 幂等 */
+        }
+      }
+      try {
+        nativeLayer?.destroy()
+      } catch {
+        /* 幂等 */
+      }
       try {
         semanticLayer?.destroy()
       } catch {

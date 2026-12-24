@@ -21,6 +21,7 @@ import {
   type GpuShelfInput,
   type GpuShelfStateFilter,
 } from './gpu-shelf-bindings'
+import type { ShelfToolsFields } from './gpu-shelf-tools'
 import { FOCUSED_ATTR, SEMANTIC_CONTAINER_ID, SEMANTIC_ID_ATTR } from '../render/index'
 
 const hostEl = document.getElementById('gpu-shelf-host')
@@ -140,6 +141,23 @@ let input: GpuShelfInput = {
 }
 let currentView = buildShelfView(input)
 
+/** #t206b 宿主侧工具菜单/工具折状态(默认全收起;开关动作翻转后随视图回传)。 */
+function defaultTools(): ShelfToolsFields {
+  return {
+    toolsOpen: false,
+    toolboxOpen: false,
+    busy: false,
+    importUrl: '',
+    remoteListUrl: '',
+    transferStatus: '',
+    remoteMessage: '',
+    remoteErrors: [],
+    localImportMessage: '',
+    localImportErrors: [],
+  }
+}
+let tools: ShelfToolsFields = defaultTools()
+
 /** 宿主侧动作分发(卡 §3.3:常规动作更新本地输入/视图,其余记录即可)。 */
 function onShelfAction(action: GpuShelfAction, payload?: string, bookId?: string): void {
   eventLog.push({ type: 'shelf-action', action, payload: payload ?? null, bookId: bookId ?? null })
@@ -157,7 +175,9 @@ function onShelfAction(action: GpuShelfAction, payload?: string, bookId?: string
       if (payload) input = { ...input, state: payload as GpuShelfStateFilter }
       break
     case 'enter-select':
+      // 标题区「管理」或菜单项「管理」都进选择态;菜单开着则顺带收起(宿主关菜单)。
       input = { ...input, selecting: true }
+      tools = { ...tools, toolsOpen: false }
       break
     case 'exit-select':
       input = { ...input, selecting: false, selectedIds: [] }
@@ -179,15 +199,28 @@ function onShelfAction(action: GpuShelfAction, payload?: string, bookId?: string
     case 'reset-filters':
       input = { ...input, state: 'all', group: '', query: '' }
       break
+    // #t206b 工具菜单/工具折开关:场景纯渲染,宿主翻转后回传。
+    case 'toggle-tools':
+      tools = { ...tools, toolsOpen: !tools.toolsOpen }
+      break
+    case 'toggle-toolbox':
+      tools = { ...tools, toolboxOpen: !tools.toolboxOpen }
+      break
+    case 'import-local':
+      // 菜单项「导入本地」:宿主处理完关菜单(与本卡 default 分支不同,需改 tools)。
+      tools = { ...tools, toolsOpen: false }
+      break
     default:
-      // continue/open-book/stats/batch-*/retry/empty-sources:记录即可。
+      // continue/open-book/stats/batch-*/retry/empty-sources/import-meta/export-*/
+      // import-folder/add-url/import-remote-list:记录即可。
       break
   }
   update()
 }
 
 function update(): void {
-  currentView = buildShelfView(input)
+  // #t206b tools 字段并入视图(宿主回传契约;缺省值由场景 resolveShelfTools 兜底)。
+  currentView = { ...buildShelfView(input), ...tools }
   handle?.updateShelf(currentView)
 }
 
@@ -208,6 +241,7 @@ async function open(
   close()
   eventLog = []
   openError = null
+  tools = defaultTools()
   input = { ...input, ...(overrides ?? {}) }
   currentView = buildShelfView(input)
   // 具体回调内联(契约:onNavigate/onHomeAction 必选)——Partial 展开会把必选回调
@@ -341,6 +375,22 @@ function setInput(patch: Partial<GpuShelfInput>): void {
   update()
 }
 
+/** #t206b 工具菜单/工具折状态 patch(E2E 用:busy/消息/错误列表注入)。 */
+function setTools(patch: ShelfToolsFields): void {
+  tools = { ...tools, ...patch }
+  update()
+}
+
+function getTools(): ShelfToolsFields {
+  return { ...tools }
+}
+
+/** 复位工具状态(E2E 新步骤结束后恢复,保证后续步骤/截图零漂移)。 */
+function resetTools(): void {
+  tools = defaultTools()
+  update()
+}
+
 /** 恢复初始夹具输入(E2E 四态测试后复位用)。 */
 function resetInput(): void {
   input = {
@@ -397,6 +447,9 @@ const api = {
   actions,
   clearEvents,
   setInput,
+  setTools,
+  getTools,
+  resetTools,
   resetInput,
   getInput,
   update,

@@ -18801,6 +18801,194 @@ await openBookFromShelf(t.page, '三体');
         await shelfWaitNode('shelf-no-match', false);
         t.log('#t206a 步骤7:四态 OK(error+重试/loading/empty+去导入/nomatch+清除筛选,复位回 ready 8 本)');
 
+        // ---- 7b) #t206b 工具菜单/书架工具折:开关/菜单项动作/Escape/外部点击/键盘/
+        //      工具按钮动作/原生输入+Enter/busy 与空 URL 禁用/语义节点;新截图 2 张 ----
+        await t.page.evaluate(() => { window.__SHELF__.resetTools(); window.__SHELF__.clearEvents(); });
+        await t.page.waitForTimeout(150);
+        // -- 工具菜单:展开/收起 --
+        await shelfClick('shelf-tools-toggle');
+        await shelfWaitNode('shelf-tool-menu');
+        assert((await shelfNode('shelf-tools-toggle')).expanded === 'true', '菜单展开时 shelf-tools-toggle 应 aria-expanded=true');
+        const mImport0 = await shelfNode('shelf-tool-import-local');
+        assert(mImport0.name === '导入本地' && mImport0.role === 'button', `菜单项「导入本地」语义(实际 ${mImport0.name}/${mImport0.role})`);
+        const mManage0 = await shelfNode('shelf-tool-manage');
+        assert(mManage0.name === '管理' && mManage0.role === 'button', `菜单项「管理」语义(实际 ${mManage0.name}/${mManage0.role})`);
+        const mMenu0 = await shelfNode('shelf-tool-menu');
+        assert(mMenu0.role === 'dialog', `工具菜单容器应借用 dialog 角色(SemanticRole 无 menu;实际 ${mMenu0.role})`);
+        // -- 菜单项「导入本地」→ import-local + 菜单收起 --
+        await shelfClick('shelf-tool-import-local');
+        let acts7b = await shelfActions();
+        assert(acts7b.some((a) => a.action === 'import-local'), '点「导入本地」应发 import-local');
+        await shelfWaitNode('shelf-tool-menu', false);
+        // -- 菜单项「管理」→ enter-select + selecting + 菜单收起 --
+        await shelfClick('shelf-tools-toggle');
+        await shelfWaitNode('shelf-tool-menu');
+        await shelfClick('shelf-tool-manage');
+        acts7b = await shelfActions();
+        assert(acts7b.some((a) => a.action === 'enter-select'), '点「管理」应发 enter-select');
+        await shelfWaitNode('shelf-tool-menu', false);
+        let st7b = await shelfState();
+        assert(st7b.shelf.selecting === true, '菜单「管理」后 selecting 应为 true');
+        await shelfClick('shelf-exit-select');
+        // -- Escape 关菜单 --
+        await shelfClick('shelf-tools-toggle');
+        await shelfWaitNode('shelf-tool-menu');
+        await t.page.keyboard.press('Escape');
+        await shelfWaitNode('shelf-tool-menu', false);
+        // -- 外部点击(scrim 语义)关菜单:点主区空白(书卡区域),菜单收起且不误触卡片 --
+        await shelfClick('shelf-tools-toggle');
+        await shelfWaitNode('shelf-tool-menu');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        const st7m = await shelfState();
+        await t.page.mouse.click(
+          Math.round(st7m.layout.main.x + st7m.layout.main.width / 2),
+          Math.round(st7m.layout.main.y + st7m.layout.main.height - 24),
+        );
+        await shelfWaitNode('shelf-tool-menu', false);
+        acts7b = await shelfActions();
+        assert(!acts7b.some((a) => a.action === 'open-book' || a.action === 'select-book'), 'scrim 点击不应穿透触发书卡动作');
+        // -- 键盘可达:展开→焦点自动到第一项;Tab 到第二项;Enter 激活 --
+        await shelfClick('shelf-tools-toggle');
+        await shelfWaitNode('shelf-tool-menu');
+        await shelfFocus('shelf-tool-import-local');
+        await t.page.keyboard.press('Tab');
+        await shelfFocus('shelf-tool-manage');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(150);
+        acts7b = await shelfActions();
+        assert(acts7b.some((a) => a.action === 'enter-select'), '菜单内 Enter「管理」应发 enter-select');
+        await shelfWaitNode('shelf-tool-menu', false);
+        await shelfClick('shelf-exit-select');
+        // -- 截图:桌面 1280×800,工具折展开 --
+        await t.page.evaluate(() => { window.__SHELF__.setTools({ toolboxOpen: true, transferStatus: '上次迁移:2 本' }); });
+        await t.page.waitForTimeout(200);
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.shot('gpu-shelf-tools-desktop-gpu');
+        // -- 书架工具折:容器/按钮语义 --
+        await shelfWaitNode('shelf-toolbox');
+        const tb0 = await shelfNode('shelf-toolbox');
+        // 语义角色 scrollbox 在 DOM 侧渲染为 ARIA group(semantic-dom.ts 角色映射表),
+        // 断言按渲染结果;容器规格仍是 scrollbox。
+        assert(tb0.role === 'group', `工具折容器(scrollbox 语义)应渲染为 ARIA group(实际 ${tb0.role})`);
+        assert((await shelfNode('shelf-toolbox-toggle')).expanded === 'true', '工具折展开时 shelf-toolbox-toggle 应 aria-expanded=true');
+        for (const [id, name] of [
+          ['shelf-tool-import-meta', '导入书目'],
+          ['shelf-tool-export-legado', '导出兼容版'],
+          ['shelf-tool-export-full', '导出全量版'],
+          ['shelf-tool-import-folder', '导入文件夹'],
+          ['shelf-tool-add-url', '网址加书'],
+          ['shelf-tool-remote-list', '导入远程书单'],
+        ]) {
+          const n = await shelfNode(id);
+          assert(n.name === name, `${id} 名称应为「${name}」(实际 ${n.name})`);
+        }
+        // 迁移状态消息节点(宿主回传,可为空)
+        const tm0 = await shelfNode('shelf-tool-transfer-status');
+        assert(tm0.name === '上次迁移:2 本' && tm0.role === 'status', `迁移状态消息语义(实际 ${tm0.name}/${tm0.role})`);
+        // -- 各按钮 → 对应 action --
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        for (const id of ['shelf-tool-import-meta', 'shelf-tool-export-legado', 'shelf-tool-export-full', 'shelf-tool-import-folder']) {
+          await shelfClickInView(id);
+        }
+        acts7b = await shelfActions();
+        for (const action of ['import-meta', 'export-legado', 'export-full', 'import-folder']) {
+          assert(acts7b.some((a) => a.action === action), `点击应发 ${action}(实际 ${JSON.stringify(acts7b.map((a) => a.action))})`);
+        }
+        // -- 空 URL:网址加书/导入远程书单按钮禁用,点击无动作 --
+        const addUrl0 = await shelfNode('shelf-tool-add-url');
+        const remoteBtn0 = await shelfNode('shelf-tool-remote-list');
+        assert(addUrl0.disabled === 'true', `空 URL 时 add-url 按钮应禁用(实际 ${addUrl0.disabled})`);
+        assert(remoteBtn0.disabled === 'true', `空远程地址时 remote-list 按钮应禁用(实际 ${remoteBtn0.disabled})`);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('shelf-tool-add-url');
+        acts7b = await shelfActions();
+        assert(!acts7b.some((a) => a.action === 'add-url'), '禁用按钮点击不应发 add-url');
+        // -- 原生输入:URL 字段输入 + Enter → add-url(payload=URL) --
+        const urlSel = '[data-native-field="shelf-tool-url-input"]';
+        await t.page.waitForSelector(urlSel, { timeout: 5000 });
+        await t.page.fill(urlSel, 'https://example.com/book/abc');
+        await t.page.waitForTimeout(120);
+        // 输入后按钮解除禁用(值非空)
+        await t.page.waitForFunction(() => {
+          const sd = window.__SHELF__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shelf-tool-add-url') : null;
+          return !!n && n.disabled !== 'true';
+        }, null, { timeout: 5000 });
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await t.page.focus(urlSel);
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(150);
+        acts7b = await shelfActions();
+        const urlAct = acts7b.find((a) => a.action === 'add-url');
+        assert(urlAct && urlAct.payload === 'https://example.com/book/abc', `Enter 应发 add-url 且 payload=URL(实际 ${JSON.stringify(urlAct ?? null)})`);
+        // -- 远程字段输入 + Enter → import-remote-list(payload=URL) --
+        const remoteSel = '[data-native-field="shelf-tool-remote-url-input"]';
+        await t.page.waitForSelector(remoteSel, { timeout: 5000 });
+        await t.page.fill(remoteSel, 'https://example.com/books.json');
+        await t.page.waitForTimeout(120);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await t.page.focus(remoteSel);
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(150);
+        acts7b = await shelfActions();
+        const remoteAct = acts7b.find((a) => a.action === 'import-remote-list');
+        assert(remoteAct && remoteAct.payload === 'https://example.com/books.json', `Enter 应发 import-remote-list 且 payload=URL(实际 ${JSON.stringify(remoteAct ?? null)})`);
+        // -- busy 态:全部工具按钮禁用(工具折按钮 + 菜单「导入本地」) --
+        await t.page.evaluate(() => window.__SHELF__.setTools({ busy: true }));
+        await t.page.waitForTimeout(200);
+        for (const id of ['shelf-tool-import-meta', 'shelf-tool-export-legado', 'shelf-tool-export-full', 'shelf-tool-import-folder', 'shelf-tool-add-url', 'shelf-tool-remote-list']) {
+          const n = await shelfNode(id);
+          assert(n.disabled === 'true', `busy 时 ${id} 应禁用(实际 ${n.disabled})`);
+        }
+        // busy 下开菜单:「导入本地」禁用、点击无动作;Escape 收起
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('shelf-tools-toggle');
+        await shelfWaitNode('shelf-tool-menu');
+        const mImpBusy = await shelfNode('shelf-tool-import-local');
+        assert(mImpBusy.disabled === 'true', `busy 时菜单「导入本地」应禁用(实际 ${mImpBusy.disabled})`);
+        await shelfClick('shelf-tool-import-local');
+        acts7b = await shelfActions();
+        assert(!acts7b.some((a) => a.action === 'import-local'), '禁用菜单项点击不应发 import-local');
+        await t.page.keyboard.press('Escape');
+        await shelfWaitNode('shelf-tool-menu', false);
+        await t.page.evaluate(() => { window.__SHELF__.setTools({ busy: false }); });
+        await t.page.waitForTimeout(150);
+        // -- 折叠工具折 + 复位(保证步骤8/旧截图零漂移) --
+        await shelfClick('shelf-toolbox-toggle');
+        await shelfWaitNode('shelf-toolbox', false);
+        await shelfWaitNode('shelf-tool-import-meta', false);
+        await t.page.evaluate(() => window.__SHELF__.resetTools());
+        await t.page.waitForTimeout(200);
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        // -- 截图:移动 375×667,工具折展开 --
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__SHELF__.setTools({ toolboxOpen: true }));
+        await t.page.waitForTimeout(250);
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.shot('gpu-shelf-tools-mobile-gpu');
+        // 移动视口下工具折节点水平不越界
+        const nodes7bM = await shelfNodes();
+        for (const n of nodes7bM) {
+          assert(n.left >= -0.5 && n.left + n.width <= 375.5, `375 工具折节点 ${n.id} 水平越界(${n.left}..${n.left + n.width})`);
+        }
+        // 复位:回桌面视口、工具全收起、滚回顶(步骤8 从干净态开始)
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => { window.__SHELF__.resetTools(); window.__SHELF__.clearEvents(); });
+        await t.page.waitForTimeout(200);
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        t.log('#t206b 步骤7b:工具菜单/书架工具折 OK(开关/菜单项 import-local+enter-select/Escape/scrim/键盘 Tab+Enter/工具按钮 4 动作/空 URL 与 busy 禁用/原生输入 Enter 双 payload/语义节点/桌面+移动截图/复位零漂移)');
+
         // ---- 8) 响应式:桌面截图(ready 网格)→ 375×667(底栏/两列/无溢出/截图)→ 320×640(按钮 ≥44/无溢出)----
         await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
         await t.page.waitForTimeout(150);

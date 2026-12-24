@@ -111,6 +111,30 @@ export interface GpuShelfView {
   /** 过滤+排序+pinned 稳定置顶后的结果。 */
   books: GpuShelfCard[]
   stats: GpuShelfStats | null
+  // -- #t206b 工具菜单/书架工具折(宿主回传字段,全部可选;默认值与语义见
+  //    gpu-shelf-tools.ts 的 resolveShelfTools / SHELF_TOOL_ACTIONS)。
+  //    开关动作(toggle-tools/toggle-toolbox)经 onShelfAction 上抛,由宿主翻转后回传;
+  //    add-url / import-remote-list 的 URL 值经动作 payload 上抛。
+  /** 工具菜单展开态(默认收起)。 */
+  toolsOpen?: boolean
+  /** 书架工具折展开态(默认收起)。 */
+  toolboxOpen?: boolean
+  /** 迁移/导入进行中:禁用全部工具按钮。 */
+  busy?: boolean
+  /** 网址加书输入框当前值。 */
+  importUrl?: string
+  /** 远程书单地址输入框当前值。 */
+  remoteListUrl?: string
+  /** 书架迁移状态消息(可空)。 */
+  transferStatus?: string
+  /** 远程书单消息(可空)。 */
+  remoteMessage?: string
+  /** 远程书单错误列表。 */
+  remoteErrors?: readonly string[]
+  /** 本地导入消息。 */
+  localImportMessage?: string
+  /** 本地导入错误列表。 */
+  localImportErrors?: readonly string[]
 }
 
 // ---------------------------------------------------------------------------
