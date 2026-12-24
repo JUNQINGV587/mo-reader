@@ -18744,6 +18744,76 @@ await openBookFromShelf(t.page, '三体');
         }
         return false;
       };
+      // ---- #t207d 换源/模拟阅读弹窗 helper(与文件 sheet 同构;头部 SHEET_HEADER_H=56 固定)----
+      /** 点弹窗内内容控件:不在面板可视区(头部 56px 以下)先滚弹窗再点;固定头 ✕ 不走这里(直接 detailClickNode)。 */
+      const detailClickInDialog = async (id, geomKey) => {
+        const scrollFn = geomKey === 'switch' ? 'scrollSwitchTo' : 'scrollSimulateTo';
+        for (let i = 0; i < 6; i++) {
+          const n = (await detailNodes()).find((x) => x.id === id);
+          if (!n) throw new Error(`语义节点 ${id} 不存在`);
+          const st = await detailState();
+          const g = st.detailGeom && st.detailGeom[geomKey];
+          if (!g) throw new Error(`detailGeom.${geomKey} 缺失(弹窗未开?)`);
+          const visTop = g.panel.y + 56;
+          const visBottom = g.panel.y + g.panel.height;
+          if (n.top >= visTop && n.top + n.height <= visBottom) {
+            await detailClickNode(id);
+            return;
+          }
+          const target = n.top < visTop ? g.scroll - (visTop - n.top) - 8 : g.scroll + (n.top + n.height - visBottom) + 8;
+          await t.page.evaluate((o) => window.__DETAIL__[o.fn](o.v), { fn: scrollFn, v: Math.max(0, Math.min(target, g.maxScroll)) });
+          await t.page.waitForTimeout(150);
+        }
+        throw new Error(`${id} 滚动 6 次仍不在面板可视区`);
+      };
+      /** 等模拟阅读原生字段滚到面板可视区且 DOM 已挂载(返回是否成功)。 */
+      const detailDialogFieldReady = async (fieldId) => {
+        for (let i = 0; i < 8; i++) {
+          const st = await detailState();
+          const g = st.detailGeom && st.detailGeom.simulate;
+          if (!g || !g.fields) return false;
+          const r = g.fields[fieldId];
+          if (!r) return false;
+          const visTop = g.panel.y + 56;
+          const visBottom = g.panel.y + g.panel.height;
+          if (r.y >= visTop && r.y + r.height <= visBottom) {
+            const mounted = await t.page.evaluate((id) => !!document.querySelector(`[data-native-field="${id}"]`), fieldId);
+            if (mounted) return true;
+          }
+          const target = r.y < visTop ? g.scroll - (visTop - r.y) - 8 : g.scroll + (r.y + r.height - visBottom) + 8;
+          await t.page.evaluate((o) => window.__DETAIL__.scrollSimulateTo(o.v), { v: Math.max(0, Math.min(target, g.maxScroll)) });
+          await t.page.waitForTimeout(150);
+        }
+        return false;
+      };
+      /** 等语义节点某状态字段达期望值(如 disabled/checked);到点 throw。截图/busy 禁用断言用。 */
+      const waitNodeState = (id, key, expected) =>
+        detailWait(
+          ({ id, key, expected }) => {
+            const sd = window.__DETAIL__.semanticDom();
+            const nodes = (sd && sd.container && sd.container.nodes) || [];
+            const n = nodes.find((x) => x.id === id);
+            return !!n && n[key] === expected;
+          },
+          { id, key, expected },
+          5000,
+        );
+      /** 截图前清焦点环:点弹窗头部中央(避开右侧 ✕)。panel 是 focusable:false 且 action:null,
+       *  命中 panel → 本场景(this.dialog=null)非焦点命中即 setFocus(null),清焦点且不触发关闭。 */
+      const clearDialogFocus = async (geomKey) => {
+        const st = await detailState();
+        const g = st.detailGeom && st.detailGeom[geomKey];
+        if (!g) throw new Error(`detailGeom.${geomKey} 缺失`);
+        await t.page.mouse.click(Math.round(g.panel.x + g.panel.width / 2), Math.round(g.panel.y + 28));
+        await detailWait(() => window.__DETAIL__.state().focusId === null, undefined, 5000);
+      };
+      /** 遮罩点击点:面板左侧遮罩区(坐标经面板几何算,不硬编码;与步骤20文件 sheet 同口径)。 */
+      const dialogMaskPoint = async (geomKey) => {
+        const st = await detailState();
+        const g = st.detailGeom && st.detailGeom[geomKey];
+        if (!g) throw new Error(`detailGeom.${geomKey} 缺失`);
+        return { x: Math.round(g.panel.x / 2), y: Math.round(g.panel.y + g.panel.height / 2) };
+      };
 
       try {
       await t.page.goto(smokeUrl);
@@ -19280,6 +19350,165 @@ await openBookFromShelf(t.page, '三体');
       await t.page.evaluate(() => window.__DETAIL__.updateDetail());
       await t.page.waitForTimeout(150);
       t.log('#t207b 步骤20:遮罩/Escape/关闭三关(close-files×3)/桌面+移动 sheet 截图/末态恢复 OK');
+
+      // ---- 步骤21:#t207d 换源弹窗(switch)语义节点/六变体/三关/候选/确认 + 桌面/移动截图 ----
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.switchFixture()));
+      await detailWaitNode('switch-panel');
+      await detailWaitNode('switch-candidate-0');
+      // 语义 id 与旧 testid 完全一致(卡 m00003 教训):mask/panel/close/candidate/preview/error/cancel/confirm。
+      let swNodes = await detailNodes();
+      const swHas = (id) => swNodes.some((n) => n.id === id);
+      const swNode = (id) => {
+        const n = swNodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      assert(swHas('switch-mask') && swHas('switch-panel') && swHas('switch-close'), 'switch-mask/panel/close 应注册');
+      assert(swNode('switch-panel').role === 'dialog' && swNode('switch-panel').modal === 'true', 'switch-panel 应为 modal dialog');
+      assert(swNode('switch-mask').role === 'button' && swNode('switch-mask').name === '关闭', 'switch-mask 应为 button 关闭');
+      // 三候选;候选0(previewKey 命中 src-a)选中 checked='true',其余 null。
+      assert(swHas('switch-candidate-0') && swHas('switch-candidate-1') && swHas('switch-candidate-2'), 'switch-candidate-0/1/2 应注册');
+      assert(swNode('switch-candidate-0').checked === 'true', '候选0(previewKey 命中)应 checked');
+      assert(swNode('switch-candidate-1').checked === null, '候选1 应未选中(checked=null)');
+      assert(swNode('switch-candidate-2').checked === null, '候选2 应未选中(checked=null)');
+      // 预览栏(heading 书名 + list 目录)+ 部分书源失败(fixture 默认 errors 数组)。
+      assert(swHas('switch-preview-title') && swNode('switch-preview-title').role === 'heading', 'switch-preview-title 应为 heading');
+      assert(swHas('switch-preview-toc') && swNode('switch-preview-toc').role === 'list', 'switch-preview-toc 应为 list');
+      assert(swHas('switch-partial-errors') && swNode('switch-partial-errors').name.includes('请求超时'), 'switch-partial-errors 应含「请求超时」');
+      assert(!swHas('switch-error'), '默认 errors 数组(非单数 error)不应有 switch-error');
+      // 按钮行:取消恒可点;确认 busy=false+preview 在 → 可点,文案「确认换源」。
+      assert(swNode('switch-cancel').name === '取消', 'switch-cancel 文案应为「取消」');
+      assert(swNode('switch-confirm').name === '确认换源', 'switch-confirm 文案应为「确认换源」(busy=false)');
+      assert(swNode('switch-confirm').disabled === null, 'switch-confirm 应可点(disabled=null)');
+      // 变体1 loading:候选列表隐藏 + switch-loading。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.switchFixture({ loading: true, candidates: [] })));
+      await detailWaitNode('switch-loading');
+      assert(!(await detailNodes()).some((n) => n.id === 'switch-candidate-0'), 'loading 时候选列表应隐藏');
+      // 变体2 空:候选空 → switch-empty。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.switchFixture({ candidates: [] })));
+      await detailWaitNode('switch-empty');
+      // 变体3 previewBusy:switch-preview-busy。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.switchFixture({ previewBusy: true })));
+      await detailWaitNode('switch-preview-busy');
+      // 变体4 无预览:确认禁用(confirmDisabled=busy||!preview)+ switch-preview-hint。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.switchFixture({ preview: null, previewKey: '' })));
+      await detailWaitNode('switch-preview-hint');
+      await waitNodeState('switch-confirm', 'disabled', 'true');
+      // 变体5 整板错误(switch-error 单数;errors 清空避免 partial 混淆)。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.switchFixture({ error: '书源加载失败', errors: [] })));
+      await detailWaitNode('switch-error');
+      swNodes = await detailNodes();
+      assert(!swNodes.some((n) => n.id === 'switch-partial-errors'), 'errors 空时 switch-partial-errors 应消失');
+      // 变体6 busy:确认禁用 + 文案「切换中…」。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.switchFixture({ busy: true })));
+      await waitNodeState('switch-confirm', 'disabled', 'true');
+      swNodes = await detailNodes();
+      assert(swNodes.find((n) => n.id === 'switch-confirm').name === '切换中…', 'busy 时 switch-confirm 文案应为「切换中…」');
+      t.log('#t207d 步骤21a:换源弹窗语义节点(mask/panel/close/候选/预览/错误/取消/确认)+六变体 OK');
+      // 恢复默认夹具,滚 0,截图(桌面 + 移动)。截图前清焦点环(点面板头部中央)。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.switchFixture()));
+      await detailWaitNode('switch-candidate-0');
+      await t.page.evaluate(() => window.__DETAIL__.scrollSwitchTo(0));
+      await clearDialogFocus('switch');
+      await t.page.waitForTimeout(300);
+      await t.shot('gpu-detail-switch-desktop-gpu');
+      await t.page.setViewportSize({ width: 375, height: 667 });
+      await t.page.waitForTimeout(300);
+      await t.page.evaluate(() => window.__DETAIL__.scrollSwitchTo(0));
+      await clearDialogFocus('switch');
+      await t.page.waitForTimeout(300);
+      await t.shot('gpu-detail-switch-mobile-gpu');
+      await t.page.setViewportSize({ width: 1280, height: 800 });
+      await t.page.waitForTimeout(200);
+      t.log('#t207d 步骤21b:换源弹窗桌面+移动截图 OK');
+      // 三关:遮罩/Escape/✕ 同路 close-switch(视图驱动,弹窗不本地关;只断动作上抛)。
+      await t.page.evaluate(() => window.__DETAIL__.clearEvents());
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.switchFixture()));
+      await detailWaitNode('switch-panel');
+      const swMaskPt = await dialogMaskPoint('switch');
+      await t.page.mouse.click(swMaskPt.x, swMaskPt.y);
+      await assertLastAction('close-switch', null);
+      await t.page.keyboard.press('Escape');
+      await assertLastAction('close-switch', null);
+      await detailClickNode('switch-close');
+      await assertLastAction('close-switch', null);
+      const swCloseEvs = (await detailEvents()).filter((e) => e.type === 'detail-action' && e.action === 'close-switch');
+      assert(swCloseEvs.length === 3, `close-switch 应上抛 3 次(遮罩/Escape/✕;实际 ${swCloseEvs.length})`);
+      // 候选点击:switch-candidate payload={sourceUrl,bookUrl}(候选1=源B)。
+      await detailClickInDialog('switch-candidate-1', 'switch');
+      await assertLastAction('switch-candidate', JSON.stringify({ sourceUrl: 'https://src-b.example/book/2', bookUrl: '/book/2' }));
+      // 确认点击:switch-confirm(无 payload)。
+      await detailClickInDialog('switch-confirm', 'switch');
+      await assertLastAction('switch-confirm');
+      t.log('#t207d 步骤21c:换源弹窗三关(close-switch×3)/候选 payload/确认 OK');
+
+      // ---- 步骤22:#t207d 模拟阅读弹窗(simulate)语义节点/勾选/字段改值/保存/busy/✕ + 桌面/移动截图 ----
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.simulateFixture()));
+      await detailWaitNode('simulate-panel');
+      await detailWaitNode('simulate-toggle');
+      let simNodes = await detailNodes();
+      const simHas = (id) => simNodes.some((n) => n.id === id);
+      const simNode = (id) => {
+        const n = simNodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      assert(simHas('simulate-mask') && simHas('simulate-panel') && simHas('simulate-close'), 'simulate-mask/panel/close 应注册');
+      assert(simNode('simulate-panel').role === 'dialog' && simNode('simulate-panel').modal === 'true', 'simulate-panel 应为 modal dialog');
+      // 勾选行:draft.enabled=true → checked='true'。
+      assert(simNode('simulate-toggle').checked === 'true', 'simulate-toggle 应 checked(draft.enabled=true)');
+      // 三个字段标签(非交互文本节点也注册语义节点,卡 m00003 教训)。
+      assert(simHas('detail-simulate-date-label') && simNode('detail-simulate-date-label').name === '起始日期', 'detail-simulate-date-label 应注册');
+      assert(simHas('detail-simulate-start-chapter-label') && simNode('detail-simulate-start-chapter-label').name === '起始章节（0 起）', 'detail-simulate-start-chapter-label 应注册');
+      assert(simHas('detail-simulate-daily-label') && simNode('detail-simulate-daily-label').name === '每日章节数', 'detail-simulate-daily-label 应注册');
+      // 保存:busy=false → 可点。
+      assert(simNode('simulate-save').name === '保存' && simNode('simulate-save').disabled === null, 'simulate-save 应可点');
+      // 勾选点击:simulate-toggle payload=off(当前 checked=true → !checked=false → off)。
+      await detailClickInDialog('simulate-toggle', 'simulate');
+      await assertLastAction('simulate-toggle', 'off');
+      // 字段改值:起始日期 input → simulate-field payload={field:'startDate',value}。
+      assert(await detailDialogFieldReady('detail-simulate-date'), 'detail-simulate-date 应可滚至可视并挂载');
+      await t.page.evaluate((o) => {
+        const el = document.querySelector(`[data-native-field="${o.id}"]`);
+        if (!el) throw new Error(`native field ${o.id} 未挂载`);
+        el.focus();
+        el.value = o.value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }, { id: 'detail-simulate-date', value: '2026-12-25' });
+      await assertLastAction('simulate-field', JSON.stringify({ field: 'startDate', value: '2026-12-25' }));
+      // 保存点击:simulate-save(无 payload)。
+      await detailClickInDialog('simulate-save', 'simulate');
+      await assertLastAction('simulate-save');
+      // busy 变体:保存禁用。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.simulateFixture({ busy: true })));
+      await waitNodeState('simulate-save', 'disabled', 'true');
+      // 关闭:✕ → close-simulate(视图驱动,只断动作)。恢复默认夹具后点 ✕。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.simulateFixture()));
+      await detailWaitNode('simulate-panel');
+      await detailClickNode('simulate-close');
+      await assertLastAction('close-simulate', null);
+      t.log('#t207d 步骤22a:模拟阅读弹窗语义节点/勾选/字段改值/保存/busy 禁用/✕关闭 OK');
+      // 恢复默认夹具,滚 0,截图(桌面 + 移动)。模拟弹窗有原生 input,截图前 blur 防光标。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.simulateFixture()));
+      await detailWaitNode('simulate-toggle');
+      await t.page.evaluate(() => window.__DETAIL__.scrollSimulateTo(0));
+      await t.page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); });
+      await clearDialogFocus('simulate');
+      await t.page.waitForTimeout(300);
+      await t.shot('gpu-detail-simulate-desktop-gpu');
+      await t.page.setViewportSize({ width: 375, height: 667 });
+      await t.page.waitForTimeout(300);
+      await t.page.evaluate(() => window.__DETAIL__.scrollSimulateTo(0));
+      await t.page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); });
+      await clearDialogFocus('simulate');
+      await t.page.waitForTimeout(300);
+      await t.shot('gpu-detail-simulate-mobile-gpu');
+      await t.page.setViewportSize({ width: 1280, height: 800 });
+      await t.page.waitForTimeout(200);
+      // 末态恢复:关弹窗、清夹具(与步骤20末态一致)。
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail());
+      await t.page.waitForTimeout(150);
+      t.log('#t207d 步骤22b:模拟阅读弹窗桌面+移动截图/末态恢复 OK');
 
       // ---- 收尾 ----
       assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);

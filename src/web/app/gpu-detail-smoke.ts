@@ -10,7 +10,7 @@ import {
   type GpuAppShellOptions,
   type GpuHomeView,
 } from './gpu-app-shell'
-import type { GpuDetailView } from './gpu-detail-bindings'
+import type { GpuDetailView, GpuDetailSwitchView, GpuDetailSimulateView } from './gpu-detail-bindings'
 import { FOCUSED_ATTR, SEMANTIC_CONTAINER_ID, SEMANTIC_ID_ATTR } from '../render/index'
 
 const hostEl = document.getElementById('gpu-detail-host')
@@ -99,6 +99,76 @@ function panelFixture(overrides?: Partial<GpuDetailView>): Partial<GpuDetailView
     },
   }
   return { ...view, ...(overrides ?? {}) }
+}
+
+/** #t207d 换源弹窗夹具(卡 §测试):默认 open+3 候选(选中第 1 个)+preview+1 条部分失败;
+ * 各态经 overrides 覆盖:loading:{loading:true,candidates:[]};空候选:{candidates:[]};
+ * previewBusy:{previewBusy:true};无 preview:{preview:null,previewKey:''};busy:{busy:true}。 */
+function switchFixture(overrides?: Partial<GpuDetailSwitchView>): Partial<GpuDetailView> {
+  const sw: GpuDetailSwitchView = {
+    open: true,
+    loading: false,
+    busy: false,
+    previewBusy: false,
+    candidates: [
+      {
+        sourceUrl: 'https://src-a.example/book/1',
+        bookUrl: '/book/1',
+        name: '三体（源 A）',
+        author: '刘慈欣',
+        sourceName: '站内源 A',
+        latestChapter: '第 25 章',
+        sameAuthor: true,
+        chapterCount: 25,
+      },
+      {
+        sourceUrl: 'https://src-b.example/book/2',
+        bookUrl: '/book/2',
+        name: '三体（源 B）',
+        sourceName: '站内源 B',
+        latestChapter: '第 30 章',
+        possiblyNotSameBook: true,
+        chapterCount: 30,
+      },
+      {
+        sourceUrl: 'https://src-c.example/book/3',
+        bookUrl: '/book/3',
+        name: '三体（源 C）',
+        author: '佚名',
+        sourceName: '站内源 C',
+        chapterCount: 12,
+      },
+    ],
+    errors: [{ sourceUrl: 'https://src-d.example', message: '请求超时' }],
+    preview: {
+      book: {
+        name: '三体（源 A）',
+        author: '刘慈欣',
+        sourceName: '站内源 A',
+        intro: '文化大革命期间，红卫兵学生叶文洁在林场遭遇父亲遭批斗的惨剧。',
+      },
+      chapterCount: 25,
+      latestChapter: '第 25 章',
+      chapters: [
+        { url: '/book/1/ch/1', title: '第 1 章' },
+        { url: '/book/1/ch/2', title: '第 2 章' },
+        { url: '/book/1/ch/3', title: '第 3 章' },
+      ],
+    },
+    previewKey: 'https://src-a.example/book/1|/book/1',
+  }
+  return { switch: { ...sw, ...(overrides ?? {}) } }
+}
+
+/** #t207d 模拟阅读弹窗夹具(卡 §测试):默认 open+enabled+draft;
+ * 各态经 overrides 覆盖:draft 变体、busy:{busy:true}、关闭:{open:false}。 */
+function simulateFixture(overrides?: Partial<GpuDetailSimulateView>): Partial<GpuDetailView> {
+  const sim: GpuDetailSimulateView = {
+    open: true,
+    busy: false,
+    draft: { enabled: true, startDate: '2026-12-20', startChapter: 3, dailyChapters: 3 },
+  }
+  return { simulate: { ...sim, ...(overrides ?? {}) } }
 }
 
 function fixtureDetail(overrides?: Partial<GpuDetailView>): GpuDetailView {
@@ -306,6 +376,16 @@ function scrollFilesTo(offset: number): void {
   handle?.scrollFilesTo(offset)
 }
 
+/** #t207d 换源弹窗滚动(宿主/E2E 入口)。 */
+function scrollSwitchTo(offset: number): void {
+  handle?.scrollSwitchTo(offset)
+}
+
+/** #t207d 模拟阅读弹窗滚动(宿主/E2E 入口)。 */
+function scrollSimulateTo(offset: number): void {
+  handle?.scrollSimulateTo(offset)
+}
+
 async function flush(): Promise<void> {
   if (handle) await handle.flush()
 }
@@ -324,7 +404,11 @@ const api = {
   setStatus,
   scrollTo,
   scrollFilesTo,
+  scrollSwitchTo,
+  scrollSimulateTo,
   panelFixture,
+  switchFixture,
+  simulateFixture,
   rendererState,
   flush,
   destroy: close,

@@ -58,6 +58,10 @@ import {
   DETAIL_MEDIA_FROM_FIELD,
   DETAIL_MEDIA_TO_FIELD,
   DETAIL_EXPORT_FONT_FIELD,
+  DETAIL_SIMULATE_DATE_FIELD,
+  DETAIL_SIMULATE_START_CHAPTER_FIELD,
+  DETAIL_SIMULATE_DAILY_FIELD,
+  DETAIL_SIMULATE_FIELD_MAP,
   SHEET_HEADER_H,
   clampDetailRangeValue,
   detailDownloadStatusText,
@@ -71,6 +75,16 @@ import {
   detailActionBusy,
   detailDockLabel,
   detailSheetLayout,
+  detailSwitchErrorText,
+  detailSwitchHeadText,
+  detailSwitchCandidateKey,
+  detailSwitchConfirmDisabled,
+  detailSwitchConfirmLabel,
+  detailSimulateFieldPayload,
+  detailSimulateTogglePayload,
+  detailSwitchVisible,
+  detailSimulateVisible,
+  normalizeSimulateDraft,
   detailMeta1Label,
   detailMeta2Label,
   detailPills,
@@ -85,6 +99,9 @@ import {
   type GpuDetailExportView,
   type GpuDetailJob,
   type GpuDetailMediaView,
+  type GpuDetailSimulateField,
+  type GpuDetailSimulateView,
+  type GpuDetailSwitchView,
   type GpuDetailSummary,
   type GpuDetailView,
 } from './gpu-detail-bindings'
@@ -411,6 +428,20 @@ export interface GpuDetailGeomView {
     /** 原生字段视口 rect(范围起止章/导出字体;仅 sheet 打开且字段已挂时非空)。 */
     fields: Record<string, { x: number; y: number; width: number; height: number }>
   } | null
+  /** #t207d 换源弹窗几何(弹窗未开 null):面板视口 rect、内容可滚高度、当前滚动。 */
+  switch?: {
+    panel: { x: number; y: number; width: number; height: number }
+    maxScroll: number
+    scroll: number
+  } | null
+  /** #t207d 模拟阅读弹窗几何(含三个表单字段视口 rect;弹窗未开 null)。 */
+  simulate?: {
+    panel: { x: number; y: number; width: number; height: number }
+    maxScroll: number
+    scroll: number
+    /** 原生字段视口 rect(起始日期/起始章节/每日章节数)。 */
+    fields: Record<string, { x: number; y: number; width: number; height: number }>
+  } | null
 }
 
 export interface GpuAppShellStateView {
@@ -627,6 +658,10 @@ export interface GpuAppShellHandle {
   updateDetail(view: GpuDetailView): void
   /** #t207b 滚动文件 sheet(钳 [0,maxScroll];sheet 未开/未建几何时忽略)。 */
   scrollFilesTo(offset: number): void
+  /** #t207d 滚动换源弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
+  scrollSwitchTo(offset: number): void
+  /** #t207d 滚动模拟阅读弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
+  scrollSimulateTo(offset: number): void
   /** 宿主直接切换路由(不回调 onNavigate)。 */
   setRoute(route: 'home' | 'shelf' | 'detail'): void
   setStatus(text: string, alert?: boolean): void
@@ -1155,6 +1190,25 @@ class GpuAppShellScene implements RenderScene {
   private detailHadExportJob = false
   private detailGeomData: DetailGeomData | null = null
   private detailHeadingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
+  /** #t207d 换源/模拟阅读弹窗:全视图驱动(无本地开合开关;关闭一律上抛
+   *  close-switch/close-simulate,宿主回声 view.switch/simulate.open=false 才关)。
+   *  布局/滚动/ops/字段 rect 与 files sheet 同构。 */
+  private detailSwitchScroll = 0
+  private detailSimulateScroll = 0
+  private detailSwitchLayout: { panel: SemanticRect; maxScroll: number } | null = null
+  private detailSimulateLayout: { panel: SemanticRect; maxScroll: number } | null = null
+  private detailSwitchOps: SheetOp[] = []
+  private detailSimulateOps: SheetOp[] = []
+  private detailSimulateFieldRects: Record<string, SemanticRect> = {}
+  /** 模拟阅读表单字段镜像(原生 DOM 显示值;开边沿从视图 draft 同步)。 */
+  private detailSimulateMirror: Record<GpuDetailSimulateField, string> = {
+    startDate: '',
+    startChapter: '0',
+    dailyChapters: '1',
+  }
+  /** 两弹窗开边沿检测(开边沿滚回顶)。 */
+  private detailSwitchWasOpen = false
+  private detailSimulateWasOpen = false
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
   private builtRoute: 'home' | 'shelf' | 'detail' | null = null
@@ -1481,6 +1535,12 @@ class GpuAppShellScene implements RenderScene {
           this.detailAction('download-range-change', JSON.stringify({ which, value: next }))
         }
       }
+    } else if (DETAIL_SIMULATE_FIELD_MAP[rec.fieldId]) {
+      // #t207d 模拟阅读字段(起始日期/起始章节/每日章节数):落镜像 + 上抛
+      // simulate-field(值钳制在宿主;场景只镜像视图回声)。
+      const field = DETAIL_SIMULATE_FIELD_MAP[rec.fieldId]
+      this.detailSimulateMirror[field] = v
+      this.detailAction('simulate-field', detailSimulateFieldPayload(field, v))
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -1519,7 +1579,8 @@ class GpuAppShellScene implements RenderScene {
     const gd = this.detailGeomData
     // #t207b 文件 sheet 打开时详情页整体被模罩遮罩:目录搜索原生字段不挂载
     // (NativeInputLayer 是 canvas 之上的 DOM 叠层,不隐藏会穿透 sheet 显示)。
-    if (gd?.toc?.smart && !this.detailFilesOpen) {
+    // #t207d 换源/模拟阅读弹窗打开:同样不挂(遮罩盖住,不穿透显示)。
+    if (gd?.toc?.smart && !this.detailFilesOpen && !this.detailSwitchLayout && !this.detailSimulateLayout) {
       const s = gd.toc.smart
       specs.push({
         id: DETAIL_TOC_SMART_FIELD,
@@ -1535,7 +1596,9 @@ class GpuAppShellScene implements RenderScene {
     }
     // #t207b 文件 sheet 字段:视口坐标(NativeInputLayer 不减 scrollOffset);仅 sheet
     // 打开时挂;范围字段只在 scope==='range' 时注册过几何,缺 rect 自然跳过。
-    if (this.detailFilesOpen && this.route === 'detail') {
+    // #t207d 换源/模拟阅读弹窗打开:弹窗遮罩盖住 sheet,字段不挂(防 DOM 穿透遮罩)。
+    if (this.detailFilesOpen && this.route === 'detail'
+      && !this.detailSwitchLayout && !this.detailSimulateLayout) {
       const fr = this.detailFilesFieldRects
       const fl = this.detailFilesLayout
       // #t207b rect 登记不过滤可视区(滚动定位用),DOM 挂载只挂面板可视区内字段。
@@ -1567,6 +1630,30 @@ class GpuAppShellScene implements RenderScene {
           options: [{ value: '', label: '未选择' }, ...fonts.map((f) => ({ value: f.id, label: f.name }))],
         })
       }
+    }
+    // #t207d 模拟阅读弹窗字段:三个文本字段(起始日期/起始章节/每日章节数);仅弹窗打开
+    // 时挂;值取本地镜像(detailSimulateMirror,原生字段事件更新;宿主回声再校正)。
+    if (this.detailSimulateLayout && this.route === 'detail') {
+      const fr = this.detailSimulateFieldRects
+      const fl = this.detailSimulateLayout
+      // rect 登记不过滤可视区(滚动定位用),DOM 挂载只挂面板可视区内字段。
+      const visTop = fl.panel.y + SHEET_HEADER_H
+      const visBottom = fl.panel.y + fl.panel.height
+      const visible = (rect: SemanticRect): boolean =>
+        !(rect.y + rect.height < visTop || rect.y > visBottom)
+      const textField = (id: string, value: string, name: string, placeholder?: string): void => {
+        const rect = fr[id]
+        if (!rect || !visible(rect)) return
+        specs.push({
+          id, name, kind: 'input',
+          x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+          value,
+          ...(placeholder ? { placeholder } : {}),
+        })
+      }
+      textField(DETAIL_SIMULATE_DATE_FIELD, this.detailSimulateMirror.startDate, '起始日期', 'YYYY-MM-DD')
+      textField(DETAIL_SIMULATE_START_CHAPTER_FIELD, this.detailSimulateMirror.startChapter, '起始章节（0 起）')
+      textField(DETAIL_SIMULATE_DAILY_FIELD, this.detailSimulateMirror.dailyChapters, '每日章节数')
     }
     return specs
   }
@@ -1922,7 +2009,7 @@ class GpuAppShellScene implements RenderScene {
         this.pressScrollable =
           !this.dialog &&
           !this.batchResolved.bookEditOpen &&
-          !(this.route === 'detail' && this.detailFilesOpen) &&
+          !(this.route === 'detail' && (this.detailFilesOpen || this.detailSwitchLayout || this.detailSimulateLayout)) &&
           !!m0 &&
           ev.x >= m0.x && ev.x <= m0.x + m0.width &&
           ev.y >= m0.y && ev.y <= m0.y + m0.height
@@ -1959,6 +2046,15 @@ class GpuAppShellScene implements RenderScene {
       }
       case 'wheel': {
         if (this.dialog || this.batchResolved.bookEditOpen) break
+        // #t207d 换源/模拟阅读弹窗打开:滚轮滚弹窗(不进 main 滚动)。
+        if (this.route === 'detail' && this.detailSwitchLayout) {
+          this.detailSwitchScrollBy(ev.deltaY)
+          break
+        }
+        if (this.route === 'detail' && this.detailSimulateLayout) {
+          this.detailSimulateScrollBy(ev.deltaY)
+          break
+        }
         // #t207b 文件 sheet 打开:遮罩盖全屏,滚轮滚 sheet(不进 main 滚动)。
         if (this.route === 'detail' && this.detailFilesOpen) {
           this.detailFilesScrollBy(ev.deltaY)
@@ -1997,6 +2093,46 @@ class GpuAppShellScene implements RenderScene {
       } else if (key === 'Escape') {
         this.shelfAction(SHELF_BATCH_ACTIONS.closeBookEdit)
       }
+      return
+    }
+    // #t207d 换源/模拟阅读弹窗展开(遮罩模态):Escape 关弹窗(遮罩/✕/取消同路);
+    // Tab 循环弹窗控件;Enter/空格激活;方向键/PageUp/PageDown/Home/End 滚弹窗;其余键不透传。
+    if (this.route === 'detail' && (this.detailSwitchLayout || this.detailSimulateLayout)) {
+      const swDlg = Boolean(this.detailSwitchLayout)
+      const dlgLayout = swDlg ? this.detailSwitchLayout : this.detailSimulateLayout
+      if (key === 'Escape') {
+        this.setFocus(null)
+        if (swDlg) this.detailCloseSwitch()
+        else this.detailCloseSimulate()
+        return
+      }
+      const order = this.controls.filter((c) => c.focusable && c.region === 'dialog').map((c) => c.id)
+      if (key === 'Tab') {
+        if (order.length) {
+          const dir = this.shiftHeld ? -1 : 1
+          const idx = this.focusId ? order.indexOf(this.focusId) : -1
+          let next: string
+          if (idx === -1) next = dir === 1 ? order[0] : order[order.length - 1]
+          else next = order[(idx + dir + order.length) % order.length]
+          this.setFocus(next)
+        }
+        return
+      }
+      if (key === 'Enter' || key === ' ') {
+        if (this.focusId) this.activate(this.focusId)
+        return
+      }
+      const scrollDlg = (delta: number): void => {
+        if (swDlg) this.detailSwitchScrollBy(delta)
+        else this.detailSimulateScrollBy(delta)
+      }
+      const pageStep = (dlgLayout?.panel.height ?? 320) * 0.8
+      if (key === 'ArrowDown') { scrollDlg(48); return }
+      if (key === 'ArrowUp') { scrollDlg(-48); return }
+      if (key === 'PageDown') { scrollDlg(pageStep); return }
+      if (key === 'PageUp') { scrollDlg(-pageStep); return }
+      if (key === 'Home') { scrollDlg(-1e9); return }
+      if (key === 'End') { scrollDlg(1e9); return }
       return
     }
     // #t207b 文件 sheet 展开(遮罩模态):Escape 关 sheet(遮罩/✕ 同路);Tab 循环
@@ -2190,6 +2326,9 @@ class GpuAppShellScene implements RenderScene {
     else this.drawHome(env, layout)
     // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
     if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
+    // #t207d 换源/模拟阅读弹窗覆盖层(文件 sheet 之后绘制;两者同开时盖住 sheet)。
+    if (this.route === 'detail' && this.detailSwitchLayout) this.drawSwitchSheet(env, layout)
+    if (this.route === 'detail' && this.detailSimulateLayout) this.drawSimulateSheet(env, layout)
     this.drawToast(env, layout)
     this.drawDialog(env, layout)
     this.drawBookEdit(env, layout)
@@ -3668,6 +3807,7 @@ class GpuAppShellScene implements RenderScene {
     // #t207b 范围章号钳制上界(旧 :max="chapters.length"):目录章数优先,书籍元数据兜底。
     this.detailChapterTotal = view.toc?.length || view.book?.chapterCount || 0
     this.syncDetailFiles(view)
+    this.syncDetailDialogs(view)
     this.geomDirty = true
     this.requestFrame()
   }
@@ -3679,6 +3819,44 @@ class GpuAppShellScene implements RenderScene {
     this.detailFilesScroll = clamp(offset, 0, fl.maxScroll)
     this.geomDirty = true
     this.requestFrame()
+  }
+
+  /** #t207d 换源弹窗滚动(宿主/E2E 入口;钳 [0,maxScroll],未开/未建几何忽略)。 */
+  setDetailSwitchScroll(offset: number): void {
+    const sl = this.detailSwitchLayout
+    if (!sl) return
+    this.detailSwitchScroll = clamp(offset, 0, sl.maxScroll)
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /** #t207d 模拟阅读弹窗滚动(宿主/E2E 入口;钳 [0,maxScroll],未开/未建几何忽略)。 */
+  setDetailSimulateScroll(offset: number): void {
+    const ml = this.detailSimulateLayout
+    if (!ml) return
+    this.detailSimulateScroll = clamp(offset, 0, ml.maxScroll)
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /**
+   * #t207d 换源/模拟阅读弹窗状态同步(setDetail 内)。
+   * - 开边沿(关→开)清滚动位置;
+   * - simulate.draft 归一化后镜像进输入框值(键入镜像不被重渲染覆盖,与 files 同口径)。
+   */
+  private syncDetailDialogs(view: GpuDetailView): void {
+    const swOpen = view.switch?.open === true
+    if (swOpen && !this.detailSwitchWasOpen) this.detailSwitchScroll = 0
+    this.detailSwitchWasOpen = swOpen
+    const simOpen = view.simulate?.open === true
+    if (simOpen && !this.detailSimulateWasOpen) this.detailSimulateScroll = 0
+    this.detailSimulateWasOpen = simOpen
+    const d = normalizeSimulateDraft(view.simulate?.draft)
+    this.detailSimulateMirror = {
+      startDate: d.startDate,
+      startChapter: String(d.startChapter),
+      dailyChapters: String(d.dailyChapters),
+    }
   }
 
   /** #t207b sheet/面板/范围/字体/确认态同步:
@@ -3735,10 +3913,18 @@ class GpuAppShellScene implements RenderScene {
     const dg = this.detailGeomData
     if (!dg) return null
     const fl = this.detailFilesLayout
+    const swl = this.detailSwitchLayout
+    const sml = this.detailSimulateLayout
     return {
       contentHeight: dg.contentHeight,
       files: fl
         ? { panel: fl.panel, maxScroll: fl.maxScroll, scroll: this.detailFilesScroll, fields: this.detailFilesFieldRects }
+        : null,
+      switch: swl
+        ? { panel: swl.panel, maxScroll: swl.maxScroll, scroll: this.detailSwitchScroll }
+        : null,
+      simulate: sml
+        ? { panel: sml.panel, maxScroll: sml.maxScroll, scroll: this.detailSimulateScroll, fields: this.detailSimulateFieldRects }
         : null,
     }
   }
@@ -4199,6 +4385,18 @@ class GpuAppShellScene implements RenderScene {
     if (book && this.detailFilesOpen) {
       this.rebuildFilesSheet(layout, controls, measure, view!, book)
     }
+
+    // #t207d 换源/模拟阅读弹窗(覆盖层,不占正文流):视图显式开且有书时构建。
+    // 绘制/命中顺序在 files sheet 之后注册 → 同开时弹窗盖 sheet(宿主异常态防御)。
+    this.detailSwitchOps = []
+    this.detailSimulateOps = []
+    this.detailSimulateFieldRects = {}
+    this.detailSwitchLayout = null
+    this.detailSimulateLayout = null
+    const swView = detailSwitchVisible(view, Boolean(book)) ? view!.switch : null
+    const simView = detailSimulateVisible(view, Boolean(book)) ? view!.simulate : null
+    if (book && swView) this.rebuildSwitchSheet(layout, controls, measure, swView)
+    if (book && simView) this.rebuildSimulateSheet(layout, controls, measure, simView)
 
     const data: DetailGeomData = {
       contentHeight: Math.max(0, y - layout.main.y),
@@ -5028,6 +5226,450 @@ class GpuAppShellScene implements RenderScene {
           break
       }
     }
+    d.popClip()
+  }
+
+  // ---------------------------------------------------------------------------
+  // #t207d 换源/模拟阅读弹窗(旧 DOM L13515–13602 口径;全视图驱动)
+  // ---------------------------------------------------------------------------
+
+  /** 关换源弹窗(遮罩/✕/取消/Escape 同路):只上抛 close-switch;弹窗全视图驱动,
+   *  无本地乐观关,宿主回声 view.switch.open=false 才消失。 */
+  private detailCloseSwitch(): void {
+    this.detailAction('close-switch')
+  }
+
+  /** 关模拟阅读弹窗(遮罩/✕/Escape 同路):只上抛 close-simulate(视图驱动)。 */
+  private detailCloseSimulate(): void {
+    this.detailAction('close-simulate')
+  }
+
+  /** 换源弹窗内滚动(滚轮/键盘);钳 [0,maxScroll]。 */
+  private detailSwitchScrollBy(delta: number): void {
+    const sl = this.detailSwitchLayout
+    if (!sl || sl.maxScroll <= 0) return
+    this.detailSwitchScroll = clamp(this.detailSwitchScroll + delta, 0, sl.maxScroll)
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /** 模拟阅读弹窗内滚动;钳 [0,maxScroll]。 */
+  private detailSimulateScrollBy(delta: number): void {
+    const sl = this.detailSimulateLayout
+    if (!sl || sl.maxScroll <= 0) return
+    this.detailSimulateScroll = clamp(this.detailSimulateScroll + delta, 0, sl.maxScroll)
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /**
+   * #t207d 换源弹窗几何构建(与 rebuildFilesSheet 同构:内容坐标 → detailSheetLayout
+   * 平移 → 可视区过滤注册)。旧 DOM L13531–13602 口径:loading 段 / 候选列表 + 预览栏
+   * (旧双栏 → 单滚动列)+ switch-error + 部分失败文案 + 取消/确认。
+   * 候选行 id=switch-candidate-${i}:旧 testid switch-candidate 随 v-for 重复,场景按行
+   * 注册唯一 id(与 detail-chapter-${key} 同模式),前缀与旧 testid 一致。
+   */
+  private rebuildSwitchSheet(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+    sw: GpuDetailSwitchView,
+  ): void {
+    const panelW = Math.min(560, Math.max(0, layout.width - 32))
+    const pad = 20
+    const contentW = panelW - pad * 2
+    const ops: SheetOp[] = []
+    const local: { c: Omit<Control, 'rect'>; rect: SemanticRect }[] = []
+    let y = 0
+
+    const reg = (
+      id: string, role: SemanticRole, name: string, focusable: boolean,
+      rect: SemanticRect, action: (() => void) | null, states?: SemanticStates,
+    ): void => {
+      local.push({ c: { id, role, name, focusable, region: 'dialog', action, states }, rect })
+    }
+
+    // -- 段落文字(自动换行;返回占用高度;默认 muted 色) --
+    const para = (text: string, x: number, w: number, by: number, opts: { size?: number; color?: string } = {}): number => {
+      const size = opts.size ?? 12
+      const lines = wrapText(text, w, size, measure)
+      for (let i = 0; i < lines.length; i++) {
+        ops.push({ kind: 'text', text: lines[i], x, y: by + i * 20, size, color: opts.color ?? C.ink3 })
+      }
+      return lines.length * 20
+    }
+
+    if (sw.loading) {
+      // 搜索中:单行 muted 文案(旧 L13541),候选列表隐藏。
+      const h = para('正在搜索其他书源…', 0, contentW, y)
+      reg('switch-loading', 'status', '正在搜索其他书源…', false, { x: 0, y, width: contentW, height: h }, null)
+      y += h + 12
+    } else {
+      const candidates = sw.candidates ?? []
+      if (candidates.length === 0) {
+        const h = para('没有找到候选', 0, contentW, y)
+        reg('switch-empty', 'status', '没有找到候选', false, { x: 0, y, width: contentW, height: h }, null)
+        y += h + 12
+      } else {
+        const previewKey = sw.previewKey ?? ''
+        for (let i = 0; i < candidates.length; i++) {
+          const cand = candidates[i]
+          const key = detailSwitchCandidateKey(cand)
+          const selected = key !== '' && key === previewKey
+          const rowH = 82
+          // 行背景:选中=accent 软填充 + accent 描边(旧 .on);未选=line 描边。
+          if (selected) {
+            ops.push({ kind: 'roundRect', x: 0, y, width: contentW, height: rowH, radius: 10, color: rgba(THEME.accentSoft) })
+            ops.push({ kind: 'stroke', x: 0, y, width: contentW, height: rowH, radius: 10, color: THEME.accent })
+          } else {
+            ops.push({ kind: 'stroke', x: 0, y, width: contentW, height: rowH, radius: 10, color: THEME.line })
+          }
+          ops.push({ kind: 'text', text: cand.name, x: 12, y: y + 6, size: 14, color: C.ink })
+          ops.push({ kind: 'text', text: `${cand.author || '未知作者'} · ${cand.sourceName ?? ''}`, x: 12, y: y + 28, size: 12, color: C.ink3 })
+          if (cand.latestChapter) {
+            ops.push({ kind: 'text', text: `最新：${cand.latestChapter}`, x: 12, y: y + 46, size: 12, color: C.ink3 })
+          }
+          // 标签(同作者/可能不是同一本/N 章;旧 mo-tag soft):chip 行内排。
+          const tags: string[] = []
+          if (cand.sameAuthor) tags.push('同作者')
+          if (cand.possiblyNotSameBook) tags.push('可能不是同一本')
+          if (cand.chapterCount) tags.push(`${cand.chapterCount} 章`)
+          if (tags.length > 0) {
+            const tagY = cand.latestChapter ? y + 62 : y + 46
+            let tagX = 12
+            for (const tag of tags) {
+              const tw = Math.ceil(measure(tag, 11)) + 16
+              ops.push({ kind: 'roundRect', x: tagX, y: tagY, width: tw, height: 18, radius: 999, color: rgba(THEME.accentSoft) })
+              ops.push({ kind: 'text', text: tag, x: tagX + tw / 2, y: tagY + 2, size: 11, color: C.ink2, align: 'center' })
+              tagX += tw + 6
+            }
+          }
+          reg(`switch-candidate-${i}`, 'button', cand.name, true, { x: 0, y, width: contentW, height: rowH },
+            () => {
+              this.detailAction('switch-candidate', JSON.stringify({ sourceUrl: cand.sourceUrl, bookUrl: cand.bookUrl }))
+              this.requestFrame()
+            },
+            selected ? { checked: true } : undefined)
+          y += rowH + 8
+        }
+      }
+
+      // 预览栏(旧双栏右栏 → 单列置于列表下方)
+      y += 8
+      if (sw.previewBusy) {
+        const h = para('加载预览…', 0, contentW, y)
+        reg('switch-preview-busy', 'status', '加载预览…', false, { x: 0, y, width: contentW, height: h }, null)
+        y += h + 12
+      } else if (!sw.preview) {
+        const h = para('点候选预览目标目录', 0, contentW, y)
+        reg('switch-preview-hint', 'status', '点候选预览目标目录', false, { x: 0, y, width: contentW, height: h }, null)
+        y += h + 12
+      } else {
+        const pv = sw.preview
+        // h3 书名(heading)
+        const titleH = para(pv.book.name, 0, contentW, y, { size: 15, color: C.ink })
+        reg('switch-preview-title', 'heading', pv.book.name, false, { x: 0, y, width: contentW, height: titleH }, null)
+        y += titleH + 4
+        y += para(`${pv.book.author || '未知作者'} · ${pv.book.sourceName ?? ''}`, 0, contentW, y) + 2
+        const cc = typeof pv.chapterCount === 'number' ? `${pv.chapterCount} 章` : ''
+        y += para(`${cc} · 最新：${pv.latestChapter || '未知'}`, 0, contentW, y) + 2
+        if (pv.book.intro) y += para(pv.book.intro, 0, contentW, y, { color: C.ink2 }) + 8
+        // 目录预览(heading + 章节行;截 20 行,超出「…还有 N 章」)
+        const tocTop = y
+        y += para('目录预览', 0, contentW, y) + 4
+        const chapters = pv.chapters ?? []
+        const shown = chapters.slice(0, 20)
+        for (let ci = 0; ci < shown.length; ci++) {
+          y += para(`${ci + 1}. ${shown[ci].title}`, 8, contentW - 8, y)
+        }
+        if (chapters.length > 20) {
+          y += para(`…还有 ${chapters.length - 20} 章`, 8, contentW - 8, y)
+        }
+        reg('switch-preview-toc', 'list', `目录预览（${chapters.length} 章）`, false,
+          { x: 0, y: tocTop, width: contentW, height: Math.max(0, y - tocTop) }, null)
+      }
+    }
+
+    // switch-error(旧 L13586 testid;整板错误文案)
+    if (sw.error) {
+      const h = para(sw.error, 0, contentW, y)
+      reg('switch-error', 'status', sw.error, false, { x: 0, y, width: contentW, height: h }, null)
+      y += h + 10
+    }
+    // 部分书源失败(旧 L13587)
+    const errText = detailSwitchErrorText(sw.errors)
+    if (errText) {
+      const full = `部分书源失败：${errText}`
+      const h = para(full, 0, contentW, y)
+      reg('switch-partial-errors', 'status', full, false, { x: 0, y, width: contentW, height: h }, null)
+      y += h + 10
+    }
+
+    // 按钮行(旧 mo-row:取消恒可点;确认 disabled=busy||!preview,文案随 busy)
+    const btnH = 36
+    const cancelW = Math.max(56, Math.ceil(measure('取消', 12)) + 24)
+    const confirmLabel = detailSwitchConfirmLabel(Boolean(sw.busy))
+    const confirmW = Math.max(72, Math.ceil(measure(confirmLabel, 12)) + 24)
+    const confirmDisabled = detailSwitchConfirmDisabled(sw)
+    ops.push({ kind: 'roundRect', x: 0, y, width: cancelW, height: btnH, radius: 8, color: rgba(THEME.paper2) })
+    ops.push({ kind: 'stroke', x: 0, y, width: cancelW, height: btnH, radius: 8, color: THEME.line })
+    ops.push({ kind: 'text', text: '取消', x: cancelW / 2, y: centerY(y, btnH, 12), size: 12, color: C.ink2, align: 'center' })
+    reg('switch-cancel', 'button', '取消', true, { x: 0, y, width: cancelW, height: btnH }, () => {
+      this.detailCloseSwitch()
+    })
+    const cx = contentW - confirmW
+    if (confirmDisabled) {
+      ops.push({ kind: 'roundRect', x: cx, y, width: confirmW, height: btnH, radius: 999, color: rgba(THEME.paper2, 110) })
+      ops.push({ kind: 'text', text: confirmLabel, x: cx + confirmW / 2, y: centerY(y, btnH, 12), size: 12, color: C.ink3, align: 'center' })
+    } else {
+      ops.push({ kind: 'roundRect', x: cx, y, width: confirmW, height: btnH, radius: 999, color: rgba(THEME.accent) })
+      ops.push({ kind: 'text', text: confirmLabel, x: cx + confirmW / 2, y: centerY(y, btnH, 12), size: 12, color: C.paper, align: 'center' })
+    }
+    reg('switch-confirm', 'button', confirmLabel, !confirmDisabled, { x: cx, y, width: confirmW, height: btnH },
+      confirmDisabled ? null : () => {
+        this.detailAction('switch-confirm')
+        this.requestFrame()
+      },
+      confirmDisabled ? { disabled: true } : undefined)
+    y += btnH + 10
+
+    // ============================ 收尾(平移/裁剪/注册) ============================
+    const contentH = y + 10
+    const lay = detailSheetLayout({ width: layout.width, height: layout.height, contentHeight: contentH })
+    this.detailSwitchLayout = { panel: lay.panel, maxScroll: lay.maxScroll }
+    this.detailSwitchScroll = clamp(this.detailSwitchScroll, 0, lay.maxScroll)
+    const dx = lay.panel.x
+    const dy = lay.panel.y + SHEET_HEADER_H - this.detailSwitchScroll
+    const visTop = lay.panel.y + SHEET_HEADER_H
+    const visBottom = lay.panel.y + lay.panel.height
+    for (const op of ops) this.detailSwitchOps.push({ ...op, x: dx + op.x, y: dy + op.y } as SheetOp)
+    // 遮罩/面板/关闭(固定坐标,先注册 → 命中优先级低;内容控件后注册 → 命中优先)
+    controls.push({
+      id: 'switch-mask', role: 'button', name: '关闭', focusable: false,
+      rect: { x: 0, y: 0, width: layout.width, height: layout.height }, region: 'dialog',
+      action: () => this.detailCloseSwitch(),
+    })
+    controls.push({
+      id: 'switch-panel', role: 'dialog', name: '换源', focusable: false,
+      rect: lay.panel, region: 'dialog', action: null, states: { modal: true },
+    })
+    const closeW = 40
+    controls.push({
+      id: 'switch-close', role: 'button', name: '关闭', focusable: true,
+      rect: { x: lay.panel.x + lay.panel.width - 16 - closeW, y: lay.panel.y + 10, width: closeW, height: closeW },
+      region: 'dialog', action: () => this.detailCloseSwitch(),
+    })
+    for (const { c, rect } of local) {
+      const vr: SemanticRect = { x: dx + rect.x, y: dy + rect.y, width: rect.width, height: rect.height }
+      if (vr.y + vr.height < visTop || vr.y > visBottom) continue
+      controls.push({ ...c, rect: vr })
+    }
+  }
+
+  /**
+   * #t207d 模拟阅读弹窗几何构建(旧 DOM L13515–13528 口径):复选框行 + 三个表单行
+   * (起始日期/起始章节（0 起）/每日章节数)+ 保存(simulate-save)。字段值由视图 draft
+   * 镜像驱动(detailSimulateMirror);原生 input 经 detailFieldSpecs 叠层挂载,字段 rect
+   * 存 detailSimulateFieldRects(不过滤可视区,供 E2E/宿主滚动定位)。
+   */
+  private rebuildSimulateSheet(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+    sim: GpuDetailSimulateView,
+  ): void {
+    const panelW = Math.min(560, Math.max(0, layout.width - 32))
+    const pad = 20
+    const contentW = panelW - pad * 2
+    const ops: SheetOp[] = []
+    const local: { c: Omit<Control, 'rect'>; rect: SemanticRect }[] = []
+    const fields: [string, SemanticRect][] = []
+    let y = 0
+
+    const reg = (
+      id: string, role: SemanticRole, name: string, focusable: boolean,
+      rect: SemanticRect, action: (() => void) | null, states?: SemanticStates,
+    ): void => {
+      local.push({ c: { id, role, name, focusable, region: 'dialog', action, states }, rect })
+    }
+
+    const draft = normalizeSimulateDraft(sim.draft)
+
+    // -- 复选框行(旧 label.mo-switch:checkbox + 文案;整行可点切换;
+    //    checked 态视图驱动:勾选状态以视图 draft.enabled 为准,点击只上抛) --
+    const cbSize = 18
+    const cbY = y + 2
+    const checked = draft.enabled
+    if (checked) {
+      ops.push({ kind: 'roundRect', x: 0, y: cbY, width: cbSize, height: cbSize, radius: 5, color: rgba(THEME.accent) })
+      ops.push({ kind: 'text', text: '✓', x: cbSize / 2, y: cbY + 2, size: 12, color: C.paper, align: 'center' })
+    } else {
+      ops.push({ kind: 'roundRect', x: 0, y: cbY, width: cbSize, height: cbSize, radius: 5, color: rgba(THEME.paper) })
+      ops.push({ kind: 'stroke', x: 0, y: cbY, width: cbSize, height: cbSize, radius: 5, color: THEME.line })
+    }
+    const toggleLabel = '启用模拟阅读（按日期解锁章节）'
+    const labelX = cbSize + 8
+    const lines = wrapText(toggleLabel, contentW - labelX, 13, measure)
+    for (let i = 0; i < lines.length; i++) {
+      ops.push({ kind: 'text', text: lines[i], x: labelX, y: y + i * 20, size: 13, color: C.ink2 })
+    }
+    const rowH = Math.max(cbSize + 4, lines.length * 20)
+    reg('simulate-toggle', 'button', toggleLabel, true, { x: 0, y, width: contentW, height: rowH },
+      () => {
+        this.detailAction('simulate-toggle', detailSimulateTogglePayload(!checked))
+        this.requestFrame()
+      },
+      checked ? { checked: true } : undefined)
+    y += rowH + 14
+
+    // -- 表单行(标签列 130px + 字段盒;字段盒绘底,原生 input 叠层盖值) --
+    const labelW = 130
+    const fieldX = labelW + 8
+    const fieldW = contentW - fieldX
+    const fieldH = 32
+    const fieldRow = (id: string, label: string, value: string): void => {
+      ops.push({ kind: 'text', text: label, x: 0, y: centerY(y, fieldH, 13), size: 13, color: C.ink2 })
+      reg(`${id}-label`, 'status', label, false, { x: 0, y, width: labelW, height: fieldH }, null)
+      ops.push({ kind: 'roundRect', x: fieldX, y, width: fieldW, height: fieldH, radius: 8, color: rgba(THEME.paper) })
+      ops.push({ kind: 'stroke', x: fieldX, y, width: fieldW, height: fieldH, radius: 8, color: THEME.line })
+      if (value) {
+        ops.push({ kind: 'text', text: value, x: fieldX + 10, y: centerY(y, fieldH, 12), size: 12, color: C.ink2, maxWidth: fieldW - 20 })
+      }
+      fields.push([id, { x: fieldX, y, width: fieldW, height: fieldH }])
+      y += fieldH + 10
+    }
+    fieldRow(DETAIL_SIMULATE_DATE_FIELD, '起始日期', this.detailSimulateMirror.startDate)
+    fieldRow(DETAIL_SIMULATE_START_CHAPTER_FIELD, '起始章节（0 起）', this.detailSimulateMirror.startChapter)
+    fieldRow(DETAIL_SIMULATE_DAILY_FIELD, '每日章节数', this.detailSimulateMirror.dailyChapters)
+
+    // 保存(旧 simulate-save;busy 禁用)
+    const busy = Boolean(sim.busy)
+    const btnH = 36
+    const saveW = Math.max(72, Math.ceil(measure('保存', 13)) + 24)
+    if (busy) {
+      ops.push({ kind: 'roundRect', x: 0, y, width: saveW, height: btnH, radius: 999, color: rgba(THEME.paper2, 110) })
+      ops.push({ kind: 'text', text: '保存', x: saveW / 2, y: centerY(y, btnH, 13), size: 13, color: C.ink3, align: 'center' })
+    } else {
+      ops.push({ kind: 'roundRect', x: 0, y, width: saveW, height: btnH, radius: 999, color: rgba(THEME.accent) })
+      ops.push({ kind: 'text', text: '保存', x: saveW / 2, y: centerY(y, btnH, 13), size: 13, color: C.paper, align: 'center' })
+    }
+    reg('simulate-save', 'button', '保存', !busy, { x: 0, y, width: saveW, height: btnH },
+      busy ? null : () => {
+        this.detailAction('simulate-save')
+        this.requestFrame()
+      },
+      busy ? { disabled: true } : undefined)
+    y += btnH + 10
+
+    // ============================ 收尾(平移/裁剪/注册) ============================
+    const contentH = y + 10
+    const lay = detailSheetLayout({ width: layout.width, height: layout.height, contentHeight: contentH })
+    this.detailSimulateLayout = { panel: lay.panel, maxScroll: lay.maxScroll }
+    this.detailSimulateScroll = clamp(this.detailSimulateScroll, 0, lay.maxScroll)
+    const dx = lay.panel.x
+    const dy = lay.panel.y + SHEET_HEADER_H - this.detailSimulateScroll
+    const visTop = lay.panel.y + SHEET_HEADER_H
+    const visBottom = lay.panel.y + lay.panel.height
+    for (const op of ops) this.detailSimulateOps.push({ ...op, x: dx + op.x, y: dy + op.y } as SheetOp)
+    controls.push({
+      id: 'simulate-mask', role: 'button', name: '关闭', focusable: false,
+      rect: { x: 0, y: 0, width: layout.width, height: layout.height }, region: 'dialog',
+      action: () => this.detailCloseSimulate(),
+    })
+    controls.push({
+      id: 'simulate-panel', role: 'dialog', name: '模拟阅读', focusable: false,
+      rect: lay.panel, region: 'dialog', action: null, states: { modal: true },
+    })
+    const closeW = 40
+    controls.push({
+      id: 'simulate-close', role: 'button', name: '关闭', focusable: true,
+      rect: { x: lay.panel.x + lay.panel.width - 16 - closeW, y: lay.panel.y + 10, width: closeW, height: closeW },
+      region: 'dialog', action: () => this.detailCloseSimulate(),
+    })
+    for (const { c, rect } of local) {
+      const vr: SemanticRect = { x: dx + rect.x, y: dy + rect.y, width: rect.width, height: rect.height }
+      if (vr.y + vr.height < visTop || vr.y > visBottom) continue
+      controls.push({ ...c, rect: vr })
+    }
+    for (const [id, fr] of fields) {
+      const vr: SemanticRect = { x: dx + fr.x, y: dy + fr.y, width: fr.width, height: fr.height }
+      // #t207d 字段 rect 不过滤可视区(E2E/宿主滚动定位用);DOM 挂载在 detailFieldSpecs
+      // 按面板可视区过滤。
+      this.detailSimulateFieldRects[id] = vr
+    }
+  }
+
+  /** #t207d 弹窗内容 ops 绘制(与 drawFilesSheet ops 循环同口径)。 */
+  private drawSheetOps(env: SceneEnv, ops: SheetOp[]): void {
+    const text = this.text!
+    const d = env.draw
+    for (const op of ops) {
+      switch (op.kind) {
+        case 'roundRect':
+          d.roundRect(op.x, op.y, op.width, op.height, op.radius, op.color, op.alpha ?? 1)
+          break
+        case 'rect':
+          d.rect(op.x, op.y, op.width, op.height, op.color, op.alpha ?? 1)
+          break
+        case 'stroke':
+          this.strokeRoundRect(env, op.x, op.y, op.width, op.height, op.radius, op.color, THEME.paper2)
+          break
+        case 'line':
+          d.line(op.x, op.y, op.x + op.width, op.y, 1, op.color, 1)
+          break
+        case 'text':
+          text.drawText(env, op.text, op.x, op.y, op.size, op.color, {
+            align: op.align ?? 'left',
+            ...(op.maxWidth != null ? { maxWidth: op.maxWidth } : {}),
+          })
+          break
+      }
+    }
+  }
+
+  /** #t207d 换源弹窗绘制:遮罩 + 投影 + 面板底 + 固定头部(标题 + 计数 + ✕ + 分隔线)
+   *  + 内容区裁剪绘制。 */
+  private drawSwitchSheet(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const sl = this.detailSwitchLayout
+    if (!sl) return
+    const text = this.text!
+    const d = env.draw
+    const p = sl.panel
+    d.rect(0, 0, layout.width, layout.height, rgba(THEME.ink, 82))
+    d.rect(p.x + 2, p.y + 6, p.width, p.height, rgba(THEME.ink, 46))
+    d.roundRect(p.x, p.y, p.width, p.height, 16, rgba(THEME.paper), 1)
+    text.drawText(env, '换源', p.x + 20, p.y + 12, 18, C.ink)
+    const sw = this.detail?.switch
+    const headText = detailSwitchHeadText(Boolean(sw?.loading), (sw?.candidates ?? []).length)
+    const titleW = text.measure('换源', 18)
+    text.drawText(env, headText, p.x + 20 + titleW + 12, p.y + 16, 12, C.ink3)
+    const closeRect: SemanticRect = { x: p.x + p.width - 16 - 40, y: p.y + 10, width: 40, height: 40 }
+    d.roundRect(closeRect.x, closeRect.y, closeRect.width, closeRect.height, 8, rgba(THEME.paper2), 1)
+    text.drawText(env, '✕', closeRect.x + closeRect.width / 2, closeRect.y + 9, 14, C.ink2, { align: 'center' })
+    d.line(p.x + 1, p.y + SHEET_HEADER_H, p.x + p.width - 1, p.y + SHEET_HEADER_H, 1, rgba(THEME.line), 1)
+    d.pushClip(p.x + 1, p.y + SHEET_HEADER_H + 1, p.width - 2, p.height - SHEET_HEADER_H - 2)
+    this.drawSheetOps(env, this.detailSwitchOps)
+    d.popClip()
+  }
+
+  /** #t207d 模拟阅读弹窗绘制:遮罩 + 投影 + 面板底 + 固定头部(标题 + ✕ + 分隔线)
+   *  + 内容区裁剪绘制。 */
+  private drawSimulateSheet(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const sl = this.detailSimulateLayout
+    if (!sl) return
+    const text = this.text!
+    const d = env.draw
+    const p = sl.panel
+    d.rect(0, 0, layout.width, layout.height, rgba(THEME.ink, 82))
+    d.rect(p.x + 2, p.y + 6, p.width, p.height, rgba(THEME.ink, 46))
+    d.roundRect(p.x, p.y, p.width, p.height, 16, rgba(THEME.paper), 1)
+    text.drawText(env, '模拟阅读', p.x + 20, p.y + 12, 18, C.ink)
+    const closeRect: SemanticRect = { x: p.x + p.width - 16 - 40, y: p.y + 10, width: 40, height: 40 }
+    d.roundRect(closeRect.x, closeRect.y, closeRect.width, closeRect.height, 8, rgba(THEME.paper2), 1)
+    text.drawText(env, '✕', closeRect.x + closeRect.width / 2, closeRect.y + 9, 14, C.ink2, { align: 'center' })
+    d.line(p.x + 1, p.y + SHEET_HEADER_H, p.x + p.width - 1, p.y + SHEET_HEADER_H, 1, rgba(THEME.line), 1)
+    d.pushClip(p.x + 1, p.y + SHEET_HEADER_H + 1, p.width - 2, p.height - SHEET_HEADER_H - 2)
+    this.drawSheetOps(env, this.detailSimulateOps)
     d.popClip()
   }
 
@@ -6574,6 +7216,16 @@ export async function mountGpuAppShell(
     scrollFilesTo(offset: number): void {
       if (destroyed) return
       scene?.setDetailFilesScroll(offset)
+    },
+    /** #t207d 换源弹窗滚动(钳 [0,maxScroll];未开忽略)。 */
+    scrollSwitchTo(offset: number): void {
+      if (destroyed) return
+      scene?.setDetailSwitchScroll(offset)
+    },
+    /** #t207d 模拟阅读弹窗滚动(钳 [0,maxScroll];未开忽略)。 */
+    scrollSimulateTo(offset: number): void {
+      if (destroyed) return
+      scene?.setDetailSimulateScroll(offset)
     },
     setRoute(route: 'home' | 'shelf' | 'detail'): void {
       if (destroyed) return

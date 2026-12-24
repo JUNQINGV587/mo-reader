@@ -196,6 +196,85 @@ export interface GpuDetailView {
   media?: GpuDetailMediaView | null
   /** 导出面板。 */
   export?: GpuDetailExportView | null
+  /** 换源弹窗(宿主回声驱动;缺省 null=不渲染,#t207d)。 */
+  switch?: GpuDetailSwitchView | null
+  /** 模拟阅读弹窗(宿主回声驱动;缺省 null=不渲染,#t207d)。 */
+  simulate?: GpuDetailSimulateView | null
+}
+
+/** 换源候选行(旧 switchCandidates 元素口径,App.vue@2101219 L13548–13562)。 */
+export interface GpuDetailSwitchCandidate {
+  sourceUrl: string
+  bookUrl: string
+  name: string
+  author?: string
+  sourceName?: string
+  latestChapter?: string
+  sameAuthor?: boolean
+  possiblyNotSameBook?: boolean
+  chapterCount?: number
+}
+
+/** 换源单源失败(旧 switchErrors 元素口径)。 */
+export interface GpuDetailSwitchError {
+  sourceUrl: string
+  message: string
+}
+
+/** 换源预览书目(旧 switchPreview.book 口径)。 */
+export interface GpuDetailSwitchPreviewBook {
+  name: string
+  author?: string
+  sourceName?: string
+  intro?: string
+}
+
+/** 换源预览章节行(旧 switchPreview.chapters 元素口径)。 */
+export interface GpuDetailSwitchPreviewChapter {
+  url?: string
+  title: string
+}
+
+/** 换源预览(旧 switchPreview 口径;previewKey 命中哪行候选)。 */
+export interface GpuDetailSwitchPreview {
+  book: GpuDetailSwitchPreviewBook
+  chapterCount?: number
+  latestChapter?: string
+  chapters?: GpuDetailSwitchPreviewChapter[]
+}
+
+/** 换源弹窗视图(全可选;open=false 或缺省=不渲染)。 */
+export interface GpuDetailSwitchView {
+  open: boolean
+  /** 搜索中(头部「搜索中…」+正文「正在搜索其他书源…」、候选隐藏)。 */
+  loading?: boolean
+  /** 确认换源中(确认键禁用+「切换中…」、取消禁用)。 */
+  busy?: boolean
+  /** 预览加载中(预览栏「加载预览…」、确认键禁用)。 */
+  previewBusy?: boolean
+  candidates?: GpuDetailSwitchCandidate[]
+  errors?: GpuDetailSwitchError[]
+  preview?: GpuDetailSwitchPreview | null
+  /** 选中候选 key(`${sourceUrl}|${bookUrl}`;命中行画选中态)。 */
+  previewKey?: string
+  /** 整板错误文案(switch-error;旧 switchError)。 */
+  error?: string
+}
+
+/** 模拟阅读草稿(旧 simulateDraft 口径;宿主回声优先)。 */
+export interface GpuDetailSimulateDraft {
+  enabled?: boolean
+  startDate?: string
+  startChapter?: number
+  dailyChapters?: number
+}
+
+/** 模拟阅读弹窗视图(open=false 或缺省=不渲染)。 */
+export interface GpuDetailSimulateView {
+  open: boolean
+  /** 保存中(保存键禁用;字段只读口径同卡)。 */
+  busy?: boolean
+  draft?: GpuDetailSimulateDraft
 }
 
 /**
@@ -224,6 +303,17 @@ export interface GpuDetailView {
  * - export-cancel / export-webdav:无 payload;
  * - export-retry:「重新导出」,payload=JSON.stringify({format,fontId})(取当前 job);
  * - export-download / export-failed-download:payload=JSON.stringify({url,fileName})。
+ *
+ * #t207d 新增(换源/模拟阅读弹窗;已有 switch-source/simulate 是「请求打开」,
+ * 下列是弹窗内的交互,弹窗开合以视图 switch.open/simulate.open 回声为准):
+ * - close-switch:遮罩/✕/取消/Escape 关换源弹窗(无 payload);
+ * - switch-candidate:候选行点击(预览),payload=JSON.stringify({sourceUrl,bookUrl});
+ * - switch-confirm:确认换源,无 payload(宿主取当前 previewKey 对应候选);
+ * - close-simulate:遮罩/✕/Escape 关模拟弹窗(无 payload);
+ * - simulate-toggle:复选框切换,payload='on'|'off' 字符串(勾选上抛 'on';
+ *   不用布尔字面量避免 JSON/事件通道口径歧义);
+ * - simulate-field:表单字段改值,payload=JSON.stringify({field:'startDate'|'startChapter'|'dailyChapters',value:string})(value 为输入框原始字符串,钳制在宿主 saveSimulate 口径);
+ * - simulate-save:保存,无 payload(宿主取当前 draft)。
  */
 export type GpuDetailAction =
   | 'read-start'
@@ -272,6 +362,13 @@ export type GpuDetailAction =
   | 'export-webdav'
   | 'export-download'
   | 'export-failed-download'
+  | 'close-switch'
+  | 'switch-candidate'
+  | 'switch-confirm'
+  | 'close-simulate'
+  | 'simulate-toggle'
+  | 'simulate-field'
+  | 'simulate-save'
 
 /** open-chapter 动作 payload 结构(序列化后上抛)。 */
 export interface GpuDetailChapterPayload {
@@ -288,6 +385,23 @@ export const DETAIL_DOWNLOAD_TO_FIELD = 'detail-download-to'
 export const DETAIL_MEDIA_FROM_FIELD = 'detail-media-from'
 export const DETAIL_MEDIA_TO_FIELD = 'detail-media-to'
 export const DETAIL_EXPORT_FONT_FIELD = 'detail-export-font'
+
+/** #t207d 模拟阅读表单原生字段 id(NativeFieldKind 只有 input/textarea/select;
+ *  日期字段用 kind:'input',值口径 'YYYY-MM-DD'(旧 input type=date 的 value 格式);
+ *  两个数字字段用 kind:'input',值口径十进制整数字符串(min=0 / min=1 钳制在宿主)。 */
+export const DETAIL_SIMULATE_DATE_FIELD = 'detail-simulate-date'
+export const DETAIL_SIMULATE_START_CHAPTER_FIELD = 'detail-simulate-start-chapter'
+export const DETAIL_SIMULATE_DAILY_FIELD = 'detail-simulate-daily'
+
+/** simulate-field 载荷 field 名(与旧 simulateDraft 键一致)。 */
+export type GpuDetailSimulateField = 'startDate' | 'startChapter' | 'dailyChapters'
+
+/** 字段 id → draft 字段名(simulate-field payload 用;未收录 id 不分派)。 */
+export const DETAIL_SIMULATE_FIELD_MAP: Readonly<Record<string, GpuDetailSimulateField>> = {
+  [DETAIL_SIMULATE_DATE_FIELD]: 'startDate',
+  [DETAIL_SIMULATE_START_CHAPTER_FIELD]: 'startChapter',
+  [DETAIL_SIMULATE_DAILY_FIELD]: 'dailyChapters',
+}
 
 /** 目录每页行数(旧 DOM 分页口径)。 */
 export const DETAIL_PAGE_SIZE = 20
@@ -320,6 +434,27 @@ export function normalizeDetailView(view: GpuDetailView | null | undefined): Gpu
     download: v.download ?? null,
     media: v.media ?? null,
     export: v.export ?? null,
+    // #t207d 换源/模拟弹窗:缺省 null=不渲染;有值补全布尔/数组/串缺省。
+    switch: v.switch
+      ? {
+          open: !!v.switch.open,
+          loading: !!v.switch.loading,
+          busy: !!v.switch.busy,
+          previewBusy: !!v.switch.previewBusy,
+          candidates: Array.isArray(v.switch.candidates) ? v.switch.candidates : [],
+          errors: Array.isArray(v.switch.errors) ? v.switch.errors : [],
+          preview: v.switch.preview ?? null,
+          previewKey: v.switch.previewKey ?? '',
+          error: v.switch.error ?? '',
+        }
+      : null,
+    simulate: v.simulate
+      ? {
+          open: !!v.simulate.open,
+          busy: !!v.simulate.busy,
+          draft: v.simulate.draft ?? {},
+        }
+      : null,
   }
 }
 
@@ -619,4 +754,77 @@ export function detailSheetLayout(input: { width: number; height: number; conten
     },
     maxScroll: Math.max(0, Math.max(0, input.contentHeight) - viewportH),
   }
+}
+
+// ---------------------------------------------------------------------------
+// #t207d 换源/模拟阅读弹窗纯函数(旧 DOM 口径对照见函数注释;全部缺省安全)
+// ---------------------------------------------------------------------------
+
+/** 部分失败文案(旧 switchErrorText L7188:`${sourceUrl}：${message}` join「；」)。 */
+export function detailSwitchErrorText(errors: readonly GpuDetailSwitchError[] | null | undefined): string {
+  if (!Array.isArray(errors) || errors.length === 0) return ''
+  return errors.map((item) => `${item?.sourceUrl ?? ''}：${item?.message ?? ''}`).join('；')
+}
+
+/** 头部计数文案(旧 L13536:switchLoading?'搜索中…':candidates.length+' 个候选')。 */
+export function detailSwitchHeadText(loading: boolean, candidateCount: number): string {
+  return loading ? '搜索中…' : `${candidateCount} 个候选`
+}
+
+/** 候选 key(旧 switchCandidateKey L7192:`${sourceUrl}|${bookUrl}`;缺省空串)。 */
+export function detailSwitchCandidateKey(
+  candidate: { sourceUrl?: string; bookUrl?: string } | null | undefined,
+): string {
+  return `${candidate?.sourceUrl ?? ''}|${candidate?.bookUrl ?? ''}`
+}
+
+/** 确认键禁用(旧 L13594:disabled="switchBusy || !switchPreview")。 */
+export function detailSwitchConfirmDisabled(sw: GpuDetailSwitchView | null | undefined): boolean {
+  return !!sw?.busy || !sw?.preview
+}
+
+/** 确认键文案(旧 L13597:switchBusy?'切换中…':'确认换源')。 */
+export function detailSwitchConfirmLabel(busy: boolean): string {
+  return busy ? '切换中…' : '确认换源'
+}
+
+/**
+ * 模拟草稿归一(旧 saveSimulate L2300 钳制口径):
+ * enabled 布尔化;startDate 仅收字符串(旧 openSimulate typeof 判定,缺省空串);
+ * startChapter=max(0, Number(x)||0);dailyChapters=max(1, Number(x)||1)。
+ * 注意:「今天 YYYY-MM-DD」缺省属宿主 openSimulate 职责,场景不造日期。
+ */
+export function normalizeSimulateDraft(draft: GpuDetailSimulateDraft | null | undefined): {
+  enabled: boolean
+  startDate: string
+  startChapter: number
+  dailyChapters: number
+} {
+  const d = draft ?? {}
+  return {
+    enabled: !!d.enabled,
+    startDate: typeof d.startDate === 'string' ? d.startDate : '',
+    startChapter: Math.max(0, Number(d.startChapter) || 0),
+    dailyChapters: Math.max(1, Number(d.dailyChapters) || 1),
+  }
+}
+
+/** simulate-field 载荷(字段原始字符串值;钳制在宿主)。 */
+export function detailSimulateFieldPayload(field: GpuDetailSimulateField, value: string): string {
+  return JSON.stringify({ field, value })
+}
+
+/** simulate-toggle 载荷:勾选 'on'、取消 'off'(字符串口径,避免布尔序列化歧义)。 */
+export function detailSimulateTogglePayload(checked: boolean): 'on' | 'off' {
+  return checked ? 'on' : 'off'
+}
+
+/** 换源弹窗出现条件:视图显式 open 且详情场景已有书(hero 才有换源入口)。 */
+export function detailSwitchVisible(view: GpuDetailView | null | undefined, hasBook: boolean): boolean {
+  return hasBook && !!view?.switch?.open
+}
+
+/** 模拟阅读弹窗出现条件(同 detailSwitchVisible 口径)。 */
+export function detailSimulateVisible(view: GpuDetailView | null | undefined, hasBook: boolean): boolean {
+  return hasBook && !!view?.simulate?.open
 }
