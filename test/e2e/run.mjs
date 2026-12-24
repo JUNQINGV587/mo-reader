@@ -684,9 +684,17 @@ const CASES = [
       assert(!(await semExists('shelf-exit-select')), '退出管理后管理控件应消失');
 
       // 5) 批处理:选中 1 本 → 书籍信息弹窗开合 → 复制信息 → 设分组。
-      // 选一张完整落在视口内的书卡(卡高 333px,首卡可能跨出底边,中心点击会落空)。
+      // 书卡 id 前缀 shelf-book- 与批处理条 shelf-book-edit/copy 同前缀,必须排除
+      // (查过:gpu-app-shell.ts BATCH_DEFS 与 cardsGeom 同前缀,前缀选择器会误中批处理按钮)。
+      const isBookCard = (el) => {
+        const id = el.getAttribute('data-semantic-id') || '';
+        return id.startsWith('shelf-book-') && id !== 'shelf-book-edit' && id !== 'shelf-book-copy';
+      };
       const firstCard = async () => page.evaluate(() => {
-        const nodes = [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')];
+        const nodes = [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')].filter((el) => {
+          const id = el.getAttribute('data-semantic-id') || '';
+          return id.startsWith('shelf-book-') && id !== 'shelf-book-edit' && id !== 'shelf-book-copy';
+        });
         const vh = window.innerHeight;
         const hit = nodes.find((el) => {
           const r = el.getBoundingClientRect();
@@ -694,11 +702,53 @@ const CASES = [
         }) ?? nodes[0];
         return hit ? hit.getAttribute('data-semantic-id') : null;
       });
+      // 卡高 333px、首卡跨底边(实测 y=693..1026 vh=800):先点管理(标题区未滚动可见),
+      // 再轮滚画布直到某卡完整入视口,坐标点击其中心(t206f:滚轮先于管理会把标题区滚出视口)。
+      const visibleCard = async () => {
+        const cb = await page.locator('canvas').first().boundingBox();
+        for (let i = 0; i < 8; i++) {
+          const hit = await page.evaluate(() => {
+            const vh = window.innerHeight;
+            const nodes = [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')].filter((n) => {
+              const id = n.getAttribute('data-semantic-id') || '';
+              return id.startsWith('shelf-book-') && id !== 'shelf-book-edit' && id !== 'shelf-book-copy';
+            });
+            const el = nodes.find((n) => {
+              const r = n.getBoundingClientRect();
+              return r.top >= 0 && r.bottom <= vh && r.height > 0;
+            });
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { id: el.getAttribute('data-semantic-id'), cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+          });
+          if (hit) return hit;
+          if (!cb) break;
+          await page.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2);
+          await page.mouse.wheel(0, 150);
+          await page.waitForTimeout(250);
+        }
+        return null;
+      };
       const bookId = await firstCard();
       assert(bookId, '应有书卡可选');
       await semClick('shelf-manage');
-      await semClick(bookId);
+      const card5 = await visibleCard();
+      assert(card5, '轮滚后应有书卡完整入视口');
+      await page.mouse.click(card5.cx, card5.cy);
+      await page.waitForTimeout(300);
+      console.log('T206F card click:', card5.id, await page.evaluate(() => {
+        const n = document.querySelector('[data-semantic-id="shelf-selected-count"]');
+        return n ? n.getAttribute('aria-label') : '(no count node)';
+      }));
       assert(await semExists('shelf-book-edit'), '选中 1 本应有书籍信息入口');
+      // 滚回顶部再操作批处理条:列表滚出后批处理条首行(设分组)会落进顶栏固定区,
+      // hitTest 固定区优先 → 点不中(查过:gpu-app-shell.ts hitTopArea 固定区恒优先)。
+      for (let i = 0; i < 4; i++) {
+        const cbU = await page.locator('canvas').first().boundingBox();
+        await page.mouse.move(cbU.x + cbU.width / 2, cbU.y + cbU.height / 2);
+        await page.mouse.wheel(0, -150);
+        await page.waitForTimeout(150);
+      }
       await semClick('shelf-book-edit');
       // 弹窗等 beginBookEdit→refresh 回传后渲染,轮询等而非即时断言。
       await page.waitForFunction(
@@ -735,9 +785,10 @@ const CASES = [
       assert(await semExists('shelf-group-manager'), '分组管理面板应打开');
 
       // 7) 点击书籍进详情 → 经旧壳 nav 返回书库,场景与书卡保持。
-      const card = await firstCard();
-      assert(card, '应有书卡可点');
-      await semClick(card);
+      await semClick('shelf-toolbox-toggle'); // 收起工具折,防面板遮挡书卡。
+      const card7 = await visibleCard();
+      assert(card7, '应有书卡可点(轮滚入视口)');
+      await page.mouse.click(card7.cx, card7.cy);
       await page.waitForSelector('.mo-detail-pane', { timeout: 10000 });
       assert(!(await semExists('shelf-title')), '详情路由书库场景应已卸载');
       await page.locator('[data-testid="nav-shelf"]').first().click({ timeout: 5000 });
