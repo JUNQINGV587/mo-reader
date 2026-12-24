@@ -77,6 +77,93 @@ export interface GpuDetailChapter {
   isVolume?: boolean
 }
 
+/** 下载/导出任务(#t207b;旧 DOM downloadJob/mediaJob/exportJob 同构)。 */
+export interface GpuDetailJob {
+  /** queued/running/paused/done/cancelled/failed 或宿主自定义文案。 */
+  status?: string
+  completed?: number
+  total?: number
+  failed?: number
+  skipped?: number
+  bytes?: number
+  /** 暂停/失败原因(paused 且 error==='宿主重启' 时文案特殊)。 */
+  error?: string
+  /** 导出失败章标题列表(超过 8 条截断展示)。 */
+  failedChapters?: string[]
+  /** 导出格式(export-retry/重新导出口径)。 */
+  format?: 'txt' | 'epub' | 'pdf'
+  /** 导出所选字体(重新导出口径)。 */
+  fontId?: string
+}
+
+/** 已下载汇总(旧 DOM downloadSummary/mediaSummary)。 */
+export interface GpuDetailSummary {
+  downloaded?: number
+  total?: number
+  bytes?: number
+  failed?: number
+  skipped?: number
+  job?: GpuDetailJob | null
+}
+
+/** 离线下载面板视图(download 面板)。 */
+export interface GpuDetailDownloadView {
+  /** rest=从当前章到末尾 / all=整本 / range=指定起止。 */
+  scope?: 'rest' | 'all' | 'range'
+  from?: number
+  to?: number
+  job?: GpuDetailJob | null
+  summary?: GpuDetailSummary | null
+  /** 面板内忙(开始/取消等动作进行中;旧 downloadBusy)。 */
+  busy?: boolean
+  /** 删除进行中(旧 downloadDeleting)。 */
+  deleting?: boolean
+  /** 删除确认态展开。 */
+  confirmOpen?: boolean
+}
+
+/** 离线媒体面板视图(media 面板)。 */
+export interface GpuDetailMediaView {
+  /** current=当前章 / all=整本 / range=指定起止。 */
+  scope?: 'current' | 'all' | 'range'
+  from?: number
+  to?: number
+  job?: GpuDetailJob | null
+  summary?: GpuDetailSummary | null
+  /** 配额警告文案(非空才显示)。 */
+  quotaWarning?: string
+  /** 媒体类型(单位口径:image→章,其余→个)。 */
+  kind?: 'image' | 'audio' | 'video'
+  busy?: boolean
+  deleting?: boolean
+  confirmOpen?: boolean
+}
+
+/** 导出面板字体选项(旧 customFonts)。 */
+export interface GpuDetailExportFont {
+  id: string
+  name: string
+}
+
+/** 导出产物链接(旧 exportDownload/exportFailedDownload)。 */
+export interface GpuDetailExportDownload {
+  url?: string
+  fileName?: string
+}
+
+/** 导出面板视图(export 面板)。 */
+export interface GpuDetailExportView {
+  job?: GpuDetailJob | null
+  download?: GpuDetailExportDownload | null
+  failedDownload?: GpuDetailExportDownload | null
+  fonts?: GpuDetailExportFont[]
+  /** 当前选中字体 id(空=未选择)。 */
+  fontId?: string
+  message?: string
+  webdavMessage?: string
+  busy?: boolean
+}
+
 export interface GpuDetailView {
   /** 缺省 'ready'。 */
   phase?: GpuDetailPhase
@@ -97,6 +184,18 @@ export interface GpuDetailView {
   busy?: boolean
   /** 按动作禁用(如 cache-book / retry-chapters / export-*)。 */
   busyActions?: string[]
+  /** 文件 sheet 开(宿主回声;场景点击时本地乐观开合并上抛 open-files/close-files)。 */
+  filesOpen?: boolean
+  /** 「缓存 20 章」忙(sheet 内按钮文案「缓存中…」并禁用;旧 cacheBusy)。 */
+  cacheBusy?: boolean
+  /** 旧版 PDF 缺原文件提示文案(非空才画;详情页正文)。 */
+  pdfReimportHint?: string
+  /** 离线下载面板。 */
+  download?: GpuDetailDownloadView | null
+  /** 离线媒体面板。 */
+  media?: GpuDetailMediaView | null
+  /** 导出面板。 */
+  export?: GpuDetailExportView | null
 }
 
 /**
@@ -110,6 +209,21 @@ export interface GpuDetailView {
  * - intro-toggle:简介开合(场景内本地开合,同时上抛);
  * - back:顶栏返回(宿主决定去向);nav-shelf:回书架(宿主侧导航);
  * - retry-detail:详情加载失败/空态重试。
+ *
+ * #t207b 新增(文件 sheet + 三面板;payload 约定见各项):
+ * - close-files:遮罩/✕/Escape 关 sheet(无 payload;宿主回声 filesOpen=false);
+ * - download-scope-change / media-scope-change:payload=scope 字符串('rest'|'all'|'range'|'current');
+ * - download-range-change / media-range-change:payload=JSON.stringify({which:'from'|'to',value})(已钳 1..chapterCount);
+ * - download-start / media-start:payload=JSON.stringify({scope,from,to})(from/to 非 range 时为 null);
+ * - download-pause / download-resume / download-cancel / download-retry:无 payload;
+ * - delete-downloads-open / delete-downloads-cancel / delete-downloads-confirm:无 payload;
+ * - media-pause / media-resume / media-cancel / media-retry:无 payload;
+ * - media-delete-open / media-delete-cancel / media-delete-confirm:无 payload;
+ * - export-start:payload=JSON.stringify({format:'txt'|'epub'|'pdf',fontId});
+ * - export-font-change:payload=fontId 字符串(原生 select 选择);
+ * - export-cancel / export-webdav:无 payload;
+ * - export-retry:「重新导出」,payload=JSON.stringify({format,fontId})(取当前 job);
+ * - export-download / export-failed-download:payload=JSON.stringify({url,fileName})。
  */
 export type GpuDetailAction =
   | 'read-start'
@@ -121,6 +235,7 @@ export type GpuDetailAction =
   | 'export-txt'
   | 'export-epub'
   | 'open-files'
+  | 'close-files'
   | 'open-chapter'
   | 'toc-more'
   | 'toc-expand'
@@ -130,6 +245,33 @@ export type GpuDetailAction =
   | 'back'
   | 'nav-shelf'
   | 'retry-detail'
+  | 'download-scope-change'
+  | 'download-range-change'
+  | 'download-start'
+  | 'download-pause'
+  | 'download-resume'
+  | 'download-cancel'
+  | 'download-retry'
+  | 'delete-downloads-open'
+  | 'delete-downloads-cancel'
+  | 'delete-downloads-confirm'
+  | 'media-scope-change'
+  | 'media-range-change'
+  | 'media-start'
+  | 'media-pause'
+  | 'media-resume'
+  | 'media-cancel'
+  | 'media-retry'
+  | 'media-delete-open'
+  | 'media-delete-cancel'
+  | 'media-delete-confirm'
+  | 'export-start'
+  | 'export-font-change'
+  | 'export-cancel'
+  | 'export-retry'
+  | 'export-webdav'
+  | 'export-download'
+  | 'export-failed-download'
 
 /** open-chapter 动作 payload 结构(序列化后上抛)。 */
 export interface GpuDetailChapterPayload {
@@ -140,8 +282,18 @@ export interface GpuDetailChapterPayload {
 /** 目录搜索原生输入字段 id(场景镜像 tocQueryMirror;mount 层接 NativeInputLayer)。 */
 export const DETAIL_TOC_SMART_FIELD = 'detail-toc-smart'
 
+/** #t207b 文件 sheet 原生字段 id(范围起止 ×2、导出字体 select)。 */
+export const DETAIL_DOWNLOAD_FROM_FIELD = 'detail-download-from'
+export const DETAIL_DOWNLOAD_TO_FIELD = 'detail-download-to'
+export const DETAIL_MEDIA_FROM_FIELD = 'detail-media-from'
+export const DETAIL_MEDIA_TO_FIELD = 'detail-media-to'
+export const DETAIL_EXPORT_FONT_FIELD = 'detail-export-font'
+
 /** 目录每页行数(旧 DOM 分页口径)。 */
 export const DETAIL_PAGE_SIZE = 20
+
+/** #t207b 文件 sheet 头部高度(标题行 + 关闭按钮;布局纯函数口径)。 */
+export const SHEET_HEADER_H = 56
 
 // ---------------------------------------------------------------------------
 // 纯函数
@@ -162,6 +314,12 @@ export function normalizeDetailView(view: GpuDetailView | null | undefined): Gpu
     tocError: v.tocError ?? '',
     busy: !!v.busy,
     busyActions: Array.isArray(v.busyActions) ? v.busyActions : [],
+    filesOpen: !!v.filesOpen,
+    cacheBusy: !!v.cacheBusy,
+    pdfReimportHint: v.pdfReimportHint ?? '',
+    download: v.download ?? null,
+    media: v.media ?? null,
+    export: v.export ?? null,
   }
 }
 
@@ -308,4 +466,116 @@ export function detailTocPage(input: {
     current: !c.isVolume && input.currentIndex !== undefined && i === input.currentIndex,
   }))
   return { rows, total, shown: visible, hasMore: visible < withIdx.length }
+}
+
+// ---------------------------------------------------------------------------
+// #t207b 文件 sheet / 三面板纯函数(旧 DOM 口径见各项注释)
+// ---------------------------------------------------------------------------
+
+/** 任务运行中(旧 isDownloadRunning/isExportRunning:queued|running)。 */
+export function detailJobRunning(job: GpuDetailJob | null | undefined): boolean {
+  return job?.status === 'running' || job?.status === 'queued'
+}
+
+/** 下载状态文案(旧 downloadStatusText L3807 口径)。 */
+export function detailDownloadStatusText(job: GpuDetailJob | null | undefined): string {
+  if (!job) return ''
+  if (job.status === 'paused') return job.error === '宿主重启' ? '已暂停（宿主重启）' : '已暂停'
+  if (job.status === 'queued') return '排队中'
+  if (job.status === 'running') return '下载中'
+  if (job.status === 'done') return '已完成'
+  if (job.status === 'cancelled') return '已取消'
+  return job.status === 'failed' ? '失败' : String(job.status)
+}
+
+/** 导出状态文案(旧 exportStatusText L2365 口径;running→「导出中」)。 */
+export function detailExportStatusText(job: GpuDetailJob | null | undefined): string {
+  if (!job) return ''
+  if (job.status === 'paused') return job.error === '宿主重启' ? '已暂停（宿主重启）' : '已暂停'
+  if (job.status === 'queued') return '排队中'
+  if (job.status === 'running') return '导出中'
+  if (job.status === 'done') return '已完成'
+  if (job.status === 'cancelled') return '已取消'
+  return job.status === 'failed' ? '失败' : String(job.status)
+}
+
+/** 进度百分比(旧 downloadPercent L3815 / exportPercent L2399 同式)。 */
+function jobPercent(job: GpuDetailJob | null | undefined): number {
+  const total = Number(job?.total) || 0
+  if (!total) return 0
+  const handled = (Number(job?.completed) || 0) + (Number(job?.failed) || 0) + (Number(job?.skipped) || 0)
+  return Math.max(0, Math.min(100, Math.round((handled / total) * 100)))
+}
+export const detailDownloadPercent = jobPercent
+export const detailExportPercent = jobPercent
+
+/** 字节格式化(旧 formatBytes L3435 口径)。 */
+export function detailFormatBytes(value: number | undefined | null): string {
+  const size = Number(value) || 0
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  if (size < 1024 ** 3) return `${(size / 1024 / 1024).toFixed(1)} MB`
+  if (size < 1024 ** 4) return `${(size / 1024 ** 3).toFixed(1)} GB`
+  return `${(size / 1024 ** 4).toFixed(2)} TB`
+}
+
+/** 媒体单位(旧 mediaUnit:kind==='image' ? '章' : '个')。 */
+export function detailMediaUnit(kind: string | undefined | null): string {
+  return kind === 'image' ? '章' : '个'
+}
+
+/** 导出失败章文案(旧 exportFailedChapters L2374 口径;总数以 failed 为准)。 */
+export function detailExportFailedChapters(job: GpuDetailJob | null | undefined): string {
+  const list = Array.isArray(job?.failedChapters) ? (job?.failedChapters as string[]) : []
+  const total = Number(job?.failed) || list.length
+  if (!total) return ''
+  if (!list.length) return `共 ${total} 章`
+  const shown = list.slice(0, 8).join('、')
+  return total > 8 ? `${shown} 等 ${total} 章` : shown
+}
+
+/** 范围载荷解析(download-range-change / media-range-change 回声;非法 → null)。 */
+export function parseDetailRangePayload(payload: unknown): { which: 'from' | 'to'; value: number } | null {
+  if (typeof payload !== 'string') return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(payload)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object') return null
+  const rec = parsed as { which?: unknown; value?: unknown }
+  if (rec.which !== 'from' && rec.which !== 'to') return null
+  const value = Number(rec.value)
+  if (!Number.isFinite(value)) return null
+  return { which: rec.which, value }
+}
+
+/** 范围值钳制:floor 后钳 [1, max](max<1 → 1;NaN → 1)。 */
+export function clampDetailRangeValue(value: number, max: number): number {
+  if (!Number.isFinite(value)) return 1
+  return Math.max(1, Math.min(Math.floor(value), Math.max(1, max)))
+}
+
+/**
+ * 文件 sheet 布局(纯函数;视口坐标):居中面板,高钳到 H-32;
+ * contentHeight 为头部以下可滚内容高度,maxScroll = 内容 - (面板高 - 头部)。
+ */
+export function detailSheetLayout(input: { width: number; height: number; contentHeight: number }): {
+  panel: { x: number; y: number; width: number; height: number }
+  maxScroll: number
+} {
+  const panelW = Math.min(560, Math.max(0, input.width - 32))
+  const maxH = Math.max(0, input.height - 32)
+  const panelH = Math.min(SHEET_HEADER_H + Math.max(0, input.contentHeight), maxH)
+  const viewportH = Math.max(0, panelH - SHEET_HEADER_H)
+  return {
+    panel: {
+      x: Math.round((input.width - panelW) / 2),
+      y: Math.round((input.height - panelH) / 2),
+      width: panelW,
+      height: panelH,
+    },
+    maxScroll: Math.max(0, Math.max(0, input.contentHeight) - viewportH),
+  }
 }

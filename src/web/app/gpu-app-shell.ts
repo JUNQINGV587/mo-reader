@@ -53,8 +53,24 @@ import {
 } from './gpu-shelf-tools'
 import {
   DETAIL_TOC_SMART_FIELD,
+  DETAIL_DOWNLOAD_FROM_FIELD,
+  DETAIL_DOWNLOAD_TO_FIELD,
+  DETAIL_MEDIA_FROM_FIELD,
+  DETAIL_MEDIA_TO_FIELD,
+  DETAIL_EXPORT_FONT_FIELD,
+  SHEET_HEADER_H,
+  clampDetailRangeValue,
+  detailDownloadStatusText,
+  detailDownloadPercent,
+  detailExportPercent,
+  detailExportFailedChapters,
+  detailExportStatusText,
+  detailFormatBytes,
+  detailJobRunning,
+  detailMediaUnit,
   detailActionBusy,
   detailDockLabel,
+  detailSheetLayout,
   detailMeta1Label,
   detailMeta2Label,
   detailPills,
@@ -64,6 +80,12 @@ import {
   detailTocPage,
   normalizeDetailView,
   type GpuDetailAction,
+  type GpuDetailBook,
+  type GpuDetailDownloadView,
+  type GpuDetailExportView,
+  type GpuDetailJob,
+  type GpuDetailMediaView,
+  type GpuDetailSummary,
   type GpuDetailView,
 } from './gpu-detail-bindings'
 import {
@@ -381,6 +403,14 @@ export interface GpuAppShellLayout {
 /** #t207a 详情几何视图(内容高度;滚动偏移由场景 scrollOffset 处理)。 */
 export interface GpuDetailGeomView {
   contentHeight: number
+  /** #t207b 文件 sheet 几何(sheet 未开 null):面板视口 rect、内容可滚高度、当前滚动。 */
+  files?: {
+    panel: { x: number; y: number; width: number; height: number }
+    maxScroll: number
+    scroll: number
+    /** 原生字段视口 rect(范围起止章/导出字体;仅 sheet 打开且字段已挂时非空)。 */
+    fields: Record<string, { x: number; y: number; width: number; height: number }>
+  } | null
 }
 
 export interface GpuAppShellStateView {
@@ -545,6 +575,8 @@ interface DetailGeomData {
   /** 「更多」菜单(detailMoreOpen 开;无 scrim,点外/Escape 关;菜单项语义=button)。 */
   menu: { panel: SemanticRect; items: Array<{ id: string; label: string; rect: SemanticRect; disabled: boolean }> } | null
   intro: { toggle: SemanticRect; open: boolean; textRect: SemanticRect | null } | null
+  /** #t207b 旧版 PDF 重导入提示(hero 之后、简介之前;控件同注册,文字在此绘制)。 */
+  pdfHint: { text: string; rect: SemanticRect } | null
   toc: {
     heading: SemanticRect
     meta: SemanticRect | null
@@ -593,6 +625,8 @@ export interface GpuAppShellHandle {
   updateShelf(view: GpuShelfView): void
   /** #t207a 更新详情视图;保留当前路由滚动(内容变短时 clamp)。 */
   updateDetail(view: GpuDetailView): void
+  /** #t207b 滚动文件 sheet(钳 [0,maxScroll];sheet 未开/未建几何时忽略)。 */
+  scrollFilesTo(offset: number): void
   /** 宿主直接切换路由(不回调 onNavigate)。 */
   setRoute(route: 'home' | 'shelf' | 'detail'): void
   setStatus(text: string, alert?: boolean): void
@@ -1025,6 +1059,15 @@ interface Control {
   states?: SemanticStates
 }
 
+/** #t207b 文件 sheet 内容绘制 op(内容坐标系:面板内容区左上=(0,0),y 向下;
+ *  绘制时整体平移 panel.y+SHEET_HEADER_H-detailFilesScroll,并裁剪到面板可视区)。 */
+type SheetOp =
+  | { kind: 'text'; text: string; x: number; y: number; size: number; color: string; align?: 'left' | 'center' | 'right'; maxWidth?: number }
+  | { kind: 'rect'; x: number; y: number; width: number; height: number; color: RGBA; alpha?: number }
+  | { kind: 'roundRect'; x: number; y: number; width: number; height: number; radius: number; color: RGBA; alpha?: number }
+  | { kind: 'stroke'; x: number; y: number; width: number; height: number; radius: number; color: UiRgb }
+  | { kind: 'line'; x: number; y: number; width: number; color: RGBA }
+
 interface DesiredNode {
   role: SemanticRole
   name: string
@@ -1082,6 +1125,34 @@ class GpuAppShellScene implements RenderScene {
   private detailTocPages = 1
   private detailTocExpanded = false
   private tocQueryMirror = ''
+  /** #t207b 文件 sheet 本地 UI 状态:开合/滚动/面板展开为本地态;
+   *  busy/deleting/confirmOpen/进度全部由视图字段驱动(无状态机)。 */
+  private detailFilesOpen = false
+  private detailFilesScroll = 0
+  private detailFilesLayout: { panel: SemanticRect; maxScroll: number } | null = null
+  private detailFilesOps: SheetOp[] = []
+  /** sheet 原生字段(范围起止章/导出字体)视口 rect;detailFieldSpecs 挂 NativeInputLayer 用。 */
+  private detailFilesFieldRects: Record<string, SemanticRect> = {}
+  private detailPanelOpen: Record<'download' | 'media' | 'export', boolean> = {
+    download: false,
+    media: false,
+    export: false,
+  }
+  private detailDownloadScope: 'rest' | 'all' | 'range' = 'rest'
+  private detailDownloadFrom = 1
+  private detailDownloadTo = 1
+  /** #t207b 范围章号钳制上界(目录章数 || book.chapterCount;0=未知,钳 1)。 */
+  private detailChapterTotal = 0
+  private detailMediaScope: 'current' | 'all' | 'range' = 'current'
+  private detailMediaFrom = 1
+  private detailMediaTo = 1
+  private detailExportFontId = ''
+  private detailDeleteConfirm = false
+  private detailMediaDeleteConfirm = false
+  /** 自动开合边沿(旧 :open 绑定语义:仅边沿变化强制开/合,其余听用户)。 */
+  private detailDownloadWasRunning = false
+  private detailMediaWasRunning = false
+  private detailHadExportJob = false
   private detailGeomData: DetailGeomData | null = null
   private detailHeadingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
   private brandTitle: string
@@ -1382,6 +1453,34 @@ class GpuAppShellScene implements RenderScene {
     } else if (rec.fieldId === DETAIL_TOC_SMART_FIELD) {
       // #t207a 目录搜索输入:只落镜像,触发重建(过滤结果变化)。
       this.tocQueryMirror = v
+    } else if (
+      rec.fieldId === DETAIL_DOWNLOAD_FROM_FIELD ||
+      rec.fieldId === DETAIL_DOWNLOAD_TO_FIELD ||
+      rec.fieldId === DETAIL_MEDIA_FROM_FIELD ||
+      rec.fieldId === DETAIL_MEDIA_TO_FIELD ||
+      rec.fieldId === DETAIL_EXPORT_FONT_FIELD
+    ) {
+      // #t207b 文件 sheet 字段:起止章 number(input)→钳制镜像 + 上抛范围变更;
+      // 导出字体 select→镜像 + 上抛字体变更(旧 v-model.number + @change 语义)。
+      if (rec.fieldId === DETAIL_EXPORT_FONT_FIELD) {
+        this.detailExportFontId = v
+        this.detailAction('export-font-change', v)
+      } else {
+        const isMedia = rec.fieldId.startsWith('detail-media-')
+        const which = rec.fieldId.endsWith('-to') ? 'to' : 'from'
+        const chapters = this.detailChapterTotal || 1
+        const parsed = Number.parseInt(v, 10)
+        const next = clampDetailRangeValue(Number.isFinite(parsed) ? parsed : 1, chapters)
+        if (isMedia) {
+          if (which === 'from') this.detailMediaFrom = next
+          else this.detailMediaTo = next
+          this.detailAction('media-range-change', JSON.stringify({ which, value: next }))
+        } else {
+          if (which === 'from') this.detailDownloadFrom = next
+          else this.detailDownloadTo = next
+          this.detailAction('download-range-change', JSON.stringify({ which, value: next }))
+        }
+      }
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -1416,11 +1515,13 @@ class GpuAppShellScene implements RenderScene {
    */
   /** #t207a 目录搜索字段规格(仅 route==='detail' 且几何已建;值取本地镜像)。 */
   private detailFieldSpecs(): NativeFieldSpec[] {
+    const specs: NativeFieldSpec[] = []
     const gd = this.detailGeomData
-    if (!gd?.toc?.smart) return []
-    const s = gd.toc.smart
-    return [
-      {
+    // #t207b 文件 sheet 打开时详情页整体被模罩遮罩:目录搜索原生字段不挂载
+    // (NativeInputLayer 是 canvas 之上的 DOM 叠层,不隐藏会穿透 sheet 显示)。
+    if (gd?.toc?.smart && !this.detailFilesOpen) {
+      const s = gd.toc.smart
+      specs.push({
         id: DETAIL_TOC_SMART_FIELD,
         name: '搜索章节或输入章节号',
         kind: 'input',
@@ -1430,8 +1531,44 @@ class GpuAppShellScene implements RenderScene {
         height: s.height,
         value: this.tocQueryMirror,
         placeholder: '搜索章节,或输入章节号',
-      },
-    ]
+      })
+    }
+    // #t207b 文件 sheet 字段:视口坐标(NativeInputLayer 不减 scrollOffset);仅 sheet
+    // 打开时挂;范围字段只在 scope==='range' 时注册过几何,缺 rect 自然跳过。
+    if (this.detailFilesOpen && this.route === 'detail') {
+      const fr = this.detailFilesFieldRects
+      const fl = this.detailFilesLayout
+      // #t207b rect 登记不过滤可视区(滚动定位用),DOM 挂载只挂面板可视区内字段。
+      const visTop = fl ? fl.panel.y + SHEET_HEADER_H : Number.NEGATIVE_INFINITY
+      const visBottom = fl ? fl.panel.y + fl.panel.height : Number.POSITIVE_INFINITY
+      const visible = (rect: SemanticRect): boolean =>
+        !(rect.y + rect.height < visTop || rect.y > visBottom)
+      const numField = (id: string, value: number, name: string): void => {
+        const rect = fr[id]
+        if (!rect || !visible(rect)) return
+        specs.push({ id, name, kind: 'input', x: rect.x, y: rect.y, width: rect.width, height: rect.height, value: String(value) })
+      }
+      numField(DETAIL_DOWNLOAD_FROM_FIELD, this.detailDownloadFrom, '起始章')
+      numField(DETAIL_DOWNLOAD_TO_FIELD, this.detailDownloadTo, '结束章')
+      numField(DETAIL_MEDIA_FROM_FIELD, this.detailMediaFrom, '起始章')
+      numField(DETAIL_MEDIA_TO_FIELD, this.detailMediaTo, '结束章')
+      const fontRect = fr[DETAIL_EXPORT_FONT_FIELD]
+      if (fontRect && visible(fontRect)) {
+        const fonts = this.detail?.export?.fonts ?? []
+        specs.push({
+          id: DETAIL_EXPORT_FONT_FIELD,
+          name: '中文字体',
+          kind: 'select',
+          x: fontRect.x,
+          y: fontRect.y,
+          width: fontRect.width,
+          height: fontRect.height,
+          value: this.detailExportFontId,
+          options: [{ value: '', label: '未选择' }, ...fonts.map((f) => ({ value: f.id, label: f.name }))],
+        })
+      }
+    }
+    return specs
   }
 
   getShelfToolFields(): NativeFieldSpec[] {
@@ -1785,6 +1922,7 @@ class GpuAppShellScene implements RenderScene {
         this.pressScrollable =
           !this.dialog &&
           !this.batchResolved.bookEditOpen &&
+          !(this.route === 'detail' && this.detailFilesOpen) &&
           !!m0 &&
           ev.x >= m0.x && ev.x <= m0.x + m0.width &&
           ev.y >= m0.y && ev.y <= m0.y + m0.height
@@ -1821,6 +1959,11 @@ class GpuAppShellScene implements RenderScene {
       }
       case 'wheel': {
         if (this.dialog || this.batchResolved.bookEditOpen) break
+        // #t207b 文件 sheet 打开:遮罩盖全屏,滚轮滚 sheet(不进 main 滚动)。
+        if (this.route === 'detail' && this.detailFilesOpen) {
+          this.detailFilesScrollBy(ev.deltaY)
+          break
+        }
         const main = this.layout?.main
         if (!main) break
         if (ev.x >= main.x && ev.x <= main.x + main.width && ev.y >= main.y && ev.y <= main.y + main.height) {
@@ -1854,6 +1997,39 @@ class GpuAppShellScene implements RenderScene {
       } else if (key === 'Escape') {
         this.shelfAction(SHELF_BATCH_ACTIONS.closeBookEdit)
       }
+      return
+    }
+    // #t207b 文件 sheet 展开(遮罩模态):Escape 关 sheet(遮罩/✕ 同路);Tab 循环
+    // sheet 控件;Enter/空格激活;方向键/PageUp/PageDown/Home/End 滚 sheet;其余键不透传。
+    if (this.route === 'detail' && this.detailFilesOpen) {
+      if (key === 'Escape') {
+        this.setFocus(null)
+        this.detailCloseFiles()
+        return
+      }
+      const order = this.controls.filter((c) => c.focusable && c.region === 'dialog').map((c) => c.id)
+      if (key === 'Tab') {
+        if (order.length) {
+          const dir = this.shiftHeld ? -1 : 1
+          const idx = this.focusId ? order.indexOf(this.focusId) : -1
+          let next: string
+          if (idx === -1) next = dir === 1 ? order[0] : order[order.length - 1]
+          else next = order[(idx + dir + order.length) % order.length]
+          this.setFocus(next)
+        }
+        return
+      }
+      if (key === 'Enter' || key === ' ') {
+        if (this.focusId) this.activate(this.focusId)
+        return
+      }
+      const pageStep = (this.detailFilesLayout?.panel.height ?? 320) * 0.8
+      if (key === 'ArrowDown') { this.detailFilesScrollBy(48); return }
+      if (key === 'ArrowUp') { this.detailFilesScrollBy(-48); return }
+      if (key === 'PageDown') { this.detailFilesScrollBy(pageStep); return }
+      if (key === 'PageUp') { this.detailFilesScrollBy(-pageStep); return }
+      if (key === 'Home') { this.detailFilesScrollBy(-1e9); return }
+      if (key === 'End') { this.detailFilesScrollBy(1e9); return }
       return
     }
     // #t207a 详情「更多」菜单展开:Escape 关菜单(其余键走正常处理)。
@@ -2012,6 +2188,8 @@ class GpuAppShellScene implements RenderScene {
     if (this.route === 'detail') this.drawDetail(env, layout)
     else if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
     else this.drawHome(env, layout)
+    // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
+    if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
     this.drawToast(env, layout)
     this.drawDialog(env, layout)
     this.drawBookEdit(env, layout)
@@ -3487,8 +3665,66 @@ class GpuAppShellScene implements RenderScene {
     const pages = this.detail.tocLoadedPages
     if (typeof pages === 'number' && pages >= 1) this.detailTocPages = Math.max(1, Math.floor(pages))
     if (typeof this.detail.tocExpanded === 'boolean') this.detailTocExpanded = this.detail.tocExpanded
+    // #t207b 范围章号钳制上界(旧 :max="chapters.length"):目录章数优先,书籍元数据兜底。
+    this.detailChapterTotal = view.toc?.length || view.book?.chapterCount || 0
+    this.syncDetailFiles(view)
     this.geomDirty = true
     this.requestFrame()
+  }
+
+  /** #t207b 文件 sheet 滚动(宿主/E2E 入口;钳 [0,maxScroll],未开/未建几何忽略)。 */
+  setDetailFilesScroll(offset: number): void {
+    const fl = this.detailFilesLayout
+    if (!fl) return
+    this.detailFilesScroll = clamp(offset, 0, fl.maxScroll)
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /** #t207b sheet/面板/范围/字体/确认态同步:
+   *  - filesOpen 以视图为准(旧 :open 语义;开边沿滚回顶);
+   *  - 三面板开合复刻旧 <details :open> 绑定:仅 job「开始运行/消失」边沿强制开/合,
+   *    运行中/存在期用户自由开合不被回声打断(wasRunning/hadJob 记边沿);
+   *  - scope/from/to/fontId/confirmOpen 仅视图显式提供才同步(缺省保本地乐观值)。 */
+  private syncDetailFiles(view: GpuDetailView): void {
+    const wasOpen = this.detailFilesOpen
+    this.detailFilesOpen = view.filesOpen === true
+    if (view.filesOpen && !wasOpen) {
+      this.detailFilesScroll = 0
+    }
+    const dl = view.download
+    if (dl) {
+      if (dl.scope === 'rest' || dl.scope === 'all' || dl.scope === 'range') this.detailDownloadScope = dl.scope
+      if (typeof dl.from === 'number' && Number.isFinite(dl.from)) this.detailDownloadFrom = dl.from
+      if (typeof dl.to === 'number' && Number.isFinite(dl.to)) this.detailDownloadTo = dl.to
+      if (typeof dl.confirmOpen === 'boolean') this.detailDeleteConfirm = dl.confirmOpen
+      const running = detailJobRunning(dl.job)
+      if (running !== this.detailDownloadWasRunning) {
+        this.detailPanelOpen.download = running
+        this.detailDownloadWasRunning = running
+      }
+    }
+    const md = view.media
+    if (md) {
+      if (md.scope === 'current' || md.scope === 'all' || md.scope === 'range') this.detailMediaScope = md.scope
+      if (typeof md.from === 'number' && Number.isFinite(md.from)) this.detailMediaFrom = md.from
+      if (typeof md.to === 'number' && Number.isFinite(md.to)) this.detailMediaTo = md.to
+      if (typeof md.confirmOpen === 'boolean') this.detailMediaDeleteConfirm = md.confirmOpen
+      const running = detailJobRunning(md.job)
+      if (running !== this.detailMediaWasRunning) {
+        this.detailPanelOpen.media = running
+        this.detailMediaWasRunning = running
+      }
+    }
+    const ex = view.export
+    if (ex) {
+      if (typeof ex.fontId === 'string') this.detailExportFontId = ex.fontId
+      const had = Boolean(ex.job)
+      if (had !== this.detailHadExportJob) {
+        this.detailPanelOpen.export = had
+        this.detailHadExportJob = had
+      }
+    }
   }
 
   getDetailView(): GpuDetailView | null {
@@ -3497,7 +3733,14 @@ class GpuAppShellScene implements RenderScene {
 
   getDetailGeom(): GpuDetailGeomView | null {
     const dg = this.detailGeomData
-    return dg ? { contentHeight: dg.contentHeight } : null
+    if (!dg) return null
+    const fl = this.detailFilesLayout
+    return {
+      contentHeight: dg.contentHeight,
+      files: fl
+        ? { panel: fl.panel, maxScroll: fl.maxScroll, scroll: this.detailFilesScroll, fields: this.detailFilesFieldRects }
+        : null,
+    }
   }
 
   /** #t207a 动作上抛(隔离:宿主回调异常不得打断壳层)。 */
@@ -3539,7 +3782,7 @@ class GpuAppShellScene implements RenderScene {
     controls.push({
       id: 'detail-files', role: 'button', name: '文件', focusable: true,
       rect: { x: layout.width - 56, y: (TOPBAR_HEIGHT - 44) / 2, width: 44, height: 44 },
-      region: 'topbar', action: () => this.detailAction('open-files'),
+      region: 'topbar', action: () => this.detailOpenFiles(),
     })
 
     let y = layout.main.y + (layout.navMode === 'side' ? 24 : 16)
@@ -3550,6 +3793,7 @@ class GpuAppShellScene implements RenderScene {
     let hero: DetailGeomData['hero'] = null
     let menu: DetailGeomData['menu'] = null
     let intro: DetailGeomData['intro'] = null
+    let pdfHint: DetailGeomData['pdfHint'] = null
     let toc: DetailGeomData['toc'] = null
     let dock: DetailGeomData['dock'] = null
 
@@ -3764,6 +4008,19 @@ class GpuAppShellScene implements RenderScene {
         })
       }
 
+      // -- #t207b 旧版 PDF 重导入提示(旧 DOM L10596 hero 之后、简介之前;文案由视图驱动) --
+      const hintText = view?.pdfReimportHint ?? ''
+      if (hintText) {
+        const hintH = 20 * wrapText(hintText, cw, 13, measure).length + 20
+        const hintRect: SemanticRect = { x: cx, y, width: cw, height: hintH }
+        y += hintH + 16
+        pdfHint = { text: hintText, rect: hintRect }
+        controls.push({
+          id: 'pdf-reimport-hint', role: 'status', name: hintText, focusable: false,
+          rect: hintRect, region: 'home', action: null,
+        })
+      }
+
       // -- 简介(可折叠;introText 非空显示;开合本地 + 上抛 intro-toggle) --
       const introText = (book.intro ?? '').trim()
       if (introText) {
@@ -3935,12 +4192,21 @@ class GpuAppShellScene implements RenderScene {
       }
     }
 
+    // #t207b 文件 sheet(覆盖层,不占正文流):打开且有书时构建内容 ops/控件/几何。
+    this.detailFilesOps = []
+    this.detailFilesFieldRects = {}
+    this.detailFilesLayout = null
+    if (book && this.detailFilesOpen) {
+      this.rebuildFilesSheet(layout, controls, measure, view!, book)
+    }
+
     const data: DetailGeomData = {
       contentHeight: Math.max(0, y - layout.main.y),
       state,
       hero,
       menu,
       intro,
+      pdfHint,
       toc,
       dock,
     }
@@ -3950,6 +4216,805 @@ class GpuAppShellScene implements RenderScene {
     this.controls = controls
     if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
     this.builtRoute = this.route
+  }
+
+  // ---------------------------------------------------------------------------
+  // #t207b 文件 sheet(旧 DOM L10275–10602 口径;无状态机,视图驱动)
+  // ---------------------------------------------------------------------------
+
+  /** 顶栏「文件」:本地乐观开(滚回顶、收「更多」菜单)+ 上抛 open-files(仅开边沿);
+   *  最终开合以宿主回声 filesOpen 为准(setDetail 同步)。 */
+  private detailOpenFiles(): void {
+    const wasOpen = this.detailFilesOpen
+    this.detailFilesOpen = true
+    this.detailFilesScroll = 0
+    if (this.detailMoreOpen) this.detailMoreOpen = false
+    this.geomDirty = true
+    if (!wasOpen) this.detailAction('open-files')
+    this.requestFrame()
+  }
+
+  /** 关 sheet(遮罩/✕/Escape 同一路径):本地乐观关 + 上抛 close-files(仅开边沿)。 */
+  private detailCloseFiles(): void {
+    if (!this.detailFilesOpen) return
+    this.detailFilesOpen = false
+    this.detailFilesScroll = 0
+    this.geomDirty = true
+    this.detailAction('close-files')
+    this.requestFrame()
+  }
+
+  /** sheet 内滚动(滚轮/键盘);钳 [0,maxScroll]。 */
+  private detailFilesScrollBy(delta: number): void {
+    const fl = this.detailFilesLayout
+    if (!fl || fl.maxScroll <= 0) return
+    this.detailFilesScroll = clamp(this.detailFilesScroll + delta, 0, fl.maxScroll)
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /**
+   * #t207b 文件 sheet 几何构建。内容按「面板内容坐标」构建(卡片左上=(0,0)),
+   * 最后经 detailSheetLayout 平移为视口坐标,并只注册与面板可视区相交的控件
+   * (滚动裁剪)。命中顺序(hitTestControls dialog 逆序):遮罩→面板→关闭→内容控件。
+   * 原生字段(范围起止章/导出字体)rect 存 detailFilesFieldRects,detailFieldSpecs 挂叠层。
+   */
+  private rebuildFilesSheet(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+    view: GpuDetailView,
+    book: GpuDetailBook,
+  ): void {
+    const panelW = Math.min(560, Math.max(0, layout.width - 32))
+    const pad = 20
+    const contentW = panelW - pad * 2
+    /** 内容坐标(面板内容区左上=(0,0))绘制 op 栈。 */
+    const ops: SheetOp[] = []
+    /** 内容坐标控件(最后平移+可视区过滤后入 controls)。 */
+    const local: { c: Omit<Control, 'rect'>; rect: SemanticRect }[] = []
+    /** 内容坐标原生字段 rect。 */
+    const fields: [string, SemanticRect][] = []
+    let y = 0
+
+    const reg = (
+      id: string, role: SemanticRole, name: string, focusable: boolean,
+      rect: SemanticRect, action: (() => void) | null, states?: SemanticStates,
+    ): void => {
+      local.push({ c: { id, role, name, focusable, region: 'dialog', action, states }, rect })
+    }
+
+    // -- 按钮绘制(内容坐标;h=36 旧 mo-btn min-height;disabled=paper2@110+ink3) --
+    const btn = (def: {
+      id: string; label: string; x: number; y: number; w?: number
+      disabled?: boolean; action: (() => void) | null
+      variant?: 'plain' | 'primary' | 'danger'
+      fontSize?: number; states?: SemanticStates; name?: string
+    }): SemanticRect => {
+      const fontSize = def.fontSize ?? 12
+      const w = def.w ?? Math.max(56, Math.ceil(measure(def.label, fontSize)) + 24)
+      const h = 36
+      const variant = def.variant ?? 'plain'
+      if (def.disabled) {
+        ops.push({ kind: 'roundRect', x: def.x, y: def.y, width: w, height: h, radius: variant === 'primary' ? 999 : 8, color: rgba(THEME.paper2, 110) })
+        ops.push({ kind: 'text', text: def.label, x: def.x + w / 2, y: centerY(def.y, h, fontSize), size: fontSize, color: C.ink3, align: 'center' })
+      } else if (variant === 'primary') {
+        ops.push({ kind: 'roundRect', x: def.x, y: def.y, width: w, height: h, radius: 999, color: rgba(THEME.accent) })
+        ops.push({ kind: 'text', text: def.label, x: def.x + w / 2, y: centerY(def.y, h, fontSize), size: fontSize, color: C.paper, align: 'center' })
+      } else if (variant === 'danger') {
+        ops.push({ kind: 'roundRect', x: def.x, y: def.y, width: w, height: h, radius: 8, color: rgba(THEME.paper2) })
+        ops.push({ kind: 'stroke', x: def.x, y: def.y, width: w, height: h, radius: 8, color: THEME.danger })
+        ops.push({ kind: 'text', text: def.label, x: def.x + w / 2, y: centerY(def.y, h, fontSize), size: fontSize, color: C.danger, align: 'center' })
+      } else {
+        ops.push({ kind: 'roundRect', x: def.x, y: def.y, width: w, height: h, radius: 8, color: rgba(THEME.paper2) })
+        ops.push({ kind: 'stroke', x: def.x, y: def.y, width: w, height: h, radius: 8, color: THEME.line })
+        ops.push({ kind: 'text', text: def.label, x: def.x + w / 2, y: centerY(def.y, h, fontSize), size: fontSize, color: C.ink2, align: 'center' })
+      }
+      const r: SemanticRect = { x: def.x, y: def.y, width: w, height: h }
+      reg(def.id, 'button', def.name ?? def.label, !def.disabled, r, def.disabled ? null : def.action,
+        def.states ?? (def.disabled ? { disabled: true } : undefined))
+      return r
+    }
+
+    // -- 段落文字(自动换行;返回占用高度) --
+    const para = (text: string, x: number, w: number, by: number, opts: { size?: number; color?: string } = {}): number => {
+      const size = opts.size ?? 12
+      const lines = wrapText(text, w, size, measure)
+      for (let i = 0; i < lines.length; i++) {
+        ops.push({ kind: 'text', text: lines[i], x, y: by + i * 20, size, color: opts.color ?? C.ink2 })
+      }
+      return lines.length * 20
+    }
+
+    // -- 折叠面板(download/media/export 同构;旧 mo-fold 口径) --
+    const panel = (opts: {
+      id: string
+      title: string
+      job: GpuDetailJob | null
+      statusText: string
+      hint: string
+      open: boolean
+      /** 体内容构建(卡片局部坐标:x∈[0,contentW],y=0 卡片顶);返回体内容底部 y。 */
+      build: (ctx: {
+        ops: SheetOp[]
+        reg: typeof reg
+        field: (id: string, r: SemanticRect) => void
+        btn: typeof btn
+        para: (text: string, x: number, w: number, by: number, opts?: { size?: number; color?: string }) => number
+        radio: (id: string, label: string, checked: boolean, x: number, by: number, action: (() => void) | null) => number
+        fieldBox: (id: string, x: number, by: number, w: number, h?: number) => void
+        x: number
+        w: number
+        y: number
+      }) => number
+      toggle: () => void
+    }): void => {
+      const headH = 44
+      const headY = y
+      const bops: SheetOp[] = []
+      const blocal: { c: Omit<Control, 'rect'>; rect: SemanticRect }[] = []
+      const bfields: [string, SemanticRect][] = []
+      const bodyH = opts.open
+        ? opts.build({
+            ops: bops,
+            reg: (id, role, name, focusable, rect, action, states) => {
+              blocal.push({ c: { id, role, name, focusable, region: 'dialog', action, states }, rect })
+            },
+            field: (id, r) => bfields.push([id, r]),
+            btn: (def) => {
+              const fontSize = def.fontSize ?? 12
+              const w = def.w ?? Math.max(56, Math.ceil(measure(def.label, fontSize)) + 24)
+              const h = 36
+              const variant = def.variant ?? 'plain'
+              if (def.disabled) {
+                bops.push({ kind: 'roundRect', x: def.x, y: def.y, width: w, height: h, radius: variant === 'primary' ? 999 : 8, color: rgba(THEME.paper2, 110) })
+                bops.push({ kind: 'text', text: def.label, x: def.x + w / 2, y: centerY(def.y, h, fontSize), size: fontSize, color: C.ink3, align: 'center' })
+              } else if (variant === 'primary') {
+                bops.push({ kind: 'roundRect', x: def.x, y: def.y, width: w, height: h, radius: 999, color: rgba(THEME.accent) })
+                bops.push({ kind: 'text', text: def.label, x: def.x + w / 2, y: centerY(def.y, h, fontSize), size: fontSize, color: C.paper, align: 'center' })
+              } else if (variant === 'danger') {
+                bops.push({ kind: 'roundRect', x: def.x, y: def.y, width: w, height: h, radius: 8, color: rgba(THEME.paper2) })
+                bops.push({ kind: 'stroke', x: def.x, y: def.y, width: w, height: h, radius: 8, color: THEME.danger })
+                bops.push({ kind: 'text', text: def.label, x: def.x + w / 2, y: centerY(def.y, h, fontSize), size: fontSize, color: C.danger, align: 'center' })
+              } else {
+                bops.push({ kind: 'roundRect', x: def.x, y: def.y, width: w, height: h, radius: 8, color: rgba(THEME.paper2) })
+                bops.push({ kind: 'stroke', x: def.x, y: def.y, width: w, height: h, radius: 8, color: THEME.line })
+                bops.push({ kind: 'text', text: def.label, x: def.x + w / 2, y: centerY(def.y, h, fontSize), size: fontSize, color: C.ink2, align: 'center' })
+              }
+              const r: SemanticRect = { x: def.x, y: def.y, width: w, height: h }
+              blocal.push({ c: { id: def.id, role: 'button', name: def.name ?? def.label, focusable: !def.disabled, region: 'dialog', action: def.disabled ? null : def.action, states: def.states ?? (def.disabled ? { disabled: true } : undefined) }, rect: r })
+              return r
+            },
+            para: (text, x, w, by, popts = {}) => {
+              const size = popts.size ?? 12
+              const lines = wrapText(text, w, size, measure)
+              for (let i = 0; i < lines.length; i++) {
+                bops.push({ kind: 'text', text: lines[i], x, y: by + i * 20, size, color: popts.color ?? C.ink2 })
+              }
+              return lines.length * 20
+            },
+            radio: (id, label, checked, x, by, action) => {
+              if (checked) {
+                bops.push({ kind: 'roundRect', x, y: by, width: 16, height: 16, radius: 8, color: rgba(THEME.paper) })
+                bops.push({ kind: 'stroke', x, y: by, width: 16, height: 16, radius: 8, color: THEME.accent })
+                bops.push({ kind: 'roundRect', x: x + 4, y: by + 4, width: 8, height: 8, radius: 4, color: rgba(THEME.accent) })
+              } else {
+                bops.push({ kind: 'roundRect', x, y: by, width: 16, height: 16, radius: 8, color: rgba(THEME.paper) })
+                bops.push({ kind: 'stroke', x, y: by, width: 16, height: 16, radius: 8, color: THEME.line })
+              }
+              const lw = Math.ceil(measure(label, 13))
+              bops.push({ kind: 'text', text: label, x: x + 22, y: centerY(by, 16, 13), size: 13, color: C.ink })
+              blocal.push({ c: { id, role: 'button', name: label, focusable: true, region: 'dialog', action, states: { checked } }, rect: { x, y: by, width: 22 + lw, height: 20 } })
+              return 22 + lw
+            },
+            fieldBox: (id, x, by, w, h = 32) => {
+              bops.push({ kind: 'roundRect', x, y: by, width: w, height: h, radius: 8, color: rgba(THEME.paper) })
+              bops.push({ kind: 'stroke', x, y: by, width: w, height: h, radius: 8, color: THEME.line })
+              bfields.push([id, { x, y: by, width: w, height: h }])
+            },
+            x: 18,
+            w: contentW - 36,
+            y: headH + 12,
+          })
+        : 0
+      const cardH = headH + bodyH + (opts.open ? 14 : 0)
+      // -- 卡片底 + 边框(旧 mo-fold:paper2 底 + line 边 + radius) --
+      ops.push({ kind: 'roundRect', x: pad, y: headY, width: contentW, height: cardH, radius: 10, color: rgba(THEME.paper2) })
+      ops.push({ kind: 'stroke', x: pad, y: headY, width: contentW, height: cardH, radius: 10, color: THEME.line })
+      // -- 头部(标题 15 + tag + hint 右对齐;开则分隔线) --
+      const titleW = Math.ceil(measure(opts.title, 15))
+      ops.push({ kind: 'text', text: opts.title, x: pad + 18, y: headY + 13, size: 15, color: C.ink })
+      let rightEdge = pad + contentW - 18
+      if (opts.job) {
+        const tagW = Math.ceil(measure(opts.statusText, 11)) + 16
+        const tagX = pad + 18 + titleW + 8
+        ops.push({ kind: 'roundRect', x: tagX, y: headY + 13, width: tagW, height: 18, radius: 999, color: rgba(THEME.accentSoft) })
+        ops.push({ kind: 'text', text: opts.statusText, x: tagX + tagW / 2, y: centerY(headY + 13, 18, 11), size: 11, color: C.accent, align: 'center' })
+        rightEdge = tagX + tagW - 8
+      }
+      if (opts.hint) {
+        ops.push({ kind: 'text', text: opts.hint, x: rightEdge, y: headY + 15, size: 12, color: C.ink3, align: 'right', maxWidth: Math.max(0, rightEdge - (pad + 18 + titleW + 8)) })
+      }
+      if (opts.open) {
+        ops.push({ kind: 'line', x: pad + 1, y: headY + headH, width: contentW - 2, color: rgba(THEME.line) })
+        for (const op of bops) ops.push({ ...op, x: op.x + pad, y: op.y + headY } as SheetOp)
+      }
+      // -- 折叠头 toggle(整头部;旧 <summary> 点击开合,纯本地) --
+      reg(opts.id, 'button', opts.title, true, { x: pad, y: headY, width: contentW, height: headH }, opts.toggle, { expanded: opts.open })
+      for (const { c, rect } of blocal) local.push({ c, rect: { x: rect.x + pad, y: rect.y + headY, width: rect.width, height: rect.height } })
+      for (const [id, r] of bfields) fields.push([id, { x: r.x + pad, y: r.y + headY, width: r.width, height: r.height }])
+      y += cardH + 12
+    }
+
+    // ============================ 内容构建 ============================
+    // -- 操作按钮区(旧 L10278–10283;加书架/换源条件,模拟阅读/缓存恒显) --
+    const closeThen = (action: GpuDetailAction): (() => void) => () => {
+      this.detailFilesOpen = false
+      this.detailFilesScroll = 0
+      this.geomDirty = true
+      this.detailAction(action)
+      this.requestFrame()
+    }
+    let bx = pad
+    const actionBtns: { id: string; label: string; disabled?: boolean; action: (() => void) | null }[] = []
+    if (!book.inShelf) actionBtns.push({ id: 'files-add-shelf', label: '加入书架', action: closeThen('add-shelf') })
+    if (!book.isLocal) actionBtns.push({ id: 'files-switch-source', label: '换源', action: closeThen('switch-source') })
+    actionBtns.push({ id: 'files-simulate', label: '模拟阅读', action: closeThen('simulate') })
+    actionBtns.push({
+      id: 'files-cache', label: view.cacheBusy ? '缓存中…' : '缓存 20 章', disabled: view.cacheBusy,
+      action: view.cacheBusy ? null : () => this.detailAction('cache-book'),
+    })
+    for (const def of actionBtns) {
+      const w = Math.max(56, Math.ceil(measure(def.label, 12)) + 24)
+      if (bx !== pad && bx + w > pad + contentW) {
+        bx = pad
+        y += 44
+      }
+      btn({ ...def, x: bx, y, w })
+      bx += w + 8
+    }
+    y += 36 + 14
+
+    // -- 离线下载面板(视图 download 存在即渲染;旧 origin!=='local' 由宿主决定) --
+    const dl = view.download ?? null
+    if (dl) {
+      const chapterTotal = dl.summary?.total || book.chapterCount || 0
+      const summaryText =
+        `已下载 ${dl.summary?.downloaded ?? 0}/${chapterTotal} 章 · 占用 ${detailFormatBytes(dl.summary?.bytes ?? 0)}` +
+        (dl.summary?.job ? ` · ${detailDownloadStatusText(dl.summary.job)}` : '') +
+        (dl.summary?.failed ? ` · 失败 ${dl.summary.failed}` : '') +
+        (dl.summary?.skipped ? ` · 跳过 ${dl.summary.skipped}` : '')
+      const hint = `已下 ${dl.summary?.downloaded ?? 0} 章 · ${detailFormatBytes(dl.summary?.bytes ?? 0)}`
+      // #t207b UI 态读本地镜像(旧 DOM 单 ref 语义):视图回声仅在 syncDetailFiles
+      // 显式提供时更新镜像;构建读镜像,避免宿主陈旧视图字段压掉本地乐观值。
+      const confirmOpen = this.detailDeleteConfirm
+      const scope = this.detailDownloadScope
+      const fromV = this.detailDownloadFrom
+      const toV = this.detailDownloadTo
+      const running = detailJobRunning(dl.job)
+      const jobStatus = dl.job?.status ?? ''
+      panel({
+        id: 'download-panel',
+        title: '离线下载',
+        job: dl.job ?? null,
+        statusText: detailDownloadStatusText(dl.job ?? null),
+        hint,
+        open: this.detailPanelOpen.download,
+        toggle: () => {
+          this.detailPanelOpen.download = !this.detailPanelOpen.download
+          this.geomDirty = true
+          this.requestFrame()
+        },
+        build: (ctx) => {
+          const { btn: b, para: p, radio: r, field: f, fieldBox: fb, x: ix, w: iw } = ctx
+          let by = ctx.y
+          p(summaryText, ix, iw, by)
+          by += 20 * Math.max(1, wrapText(summaryText, iw, 12, measure).length) + 10
+          // 删除两步确认(旧 deleteConfirmOpen)
+          if (!confirmOpen) {
+            b({
+              id: 'delete-downloads', label: '删除已下载', x: ix, y: by,
+              disabled: Boolean(dl.deleting) || (!dl.summary?.downloaded && !dl.summary?.job),
+              action: () => {
+                this.detailDeleteConfirm = true
+                this.geomDirty = true
+                this.detailAction('delete-downloads-open')
+                this.requestFrame()
+              },
+            })
+            by += 36 + 10
+          } else {
+            p('只清文字缓存，书与进度保留', ix, iw, by, { color: C.ink3 })
+            by += 20 + 6
+            b({
+              id: 'delete-downloads-confirm', label: dl.deleting ? '删除中…' : '确认删除', x: ix, y: by,
+              variant: 'danger', disabled: Boolean(dl.deleting),
+              action: () => {
+                this.detailAction('delete-downloads-confirm')
+                this.requestFrame()
+              },
+            })
+            b({
+              id: 'delete-downloads-cancel', label: '取消', x: ix + 96, y: by, disabled: Boolean(dl.deleting),
+              action: () => {
+                this.detailDeleteConfirm = false
+                this.geomDirty = true
+                this.detailAction('delete-downloads-cancel')
+                this.requestFrame()
+              },
+            })
+            by += 36 + 10
+          }
+          // 范围 radio(旧无 testid,id 自定 download-scope-*)
+          const scopeDefs: { id: string; label: string; value: 'rest' | 'all' | 'range' }[] = [
+            { id: 'download-scope-rest', label: '从当前章到末尾', value: 'rest' },
+            { id: 'download-scope-all', label: '整本', value: 'all' },
+            { id: 'download-scope-range', label: '指定起止', value: 'range' },
+          ]
+          let rx = ix
+          for (const s of scopeDefs) {
+            const w = r(s.id, s.label, scope === s.value, rx, by, () => {
+              this.detailDownloadScope = s.value
+              this.geomDirty = true
+              this.detailAction('download-scope-change', s.value)
+              this.requestFrame()
+            })
+            if (rx !== ix && rx + w > ix + iw) {
+              rx = ix
+              by += 28
+              r(s.id, s.label, scope === s.value, rx, by, () => {
+                this.detailDownloadScope = s.value
+                this.geomDirty = true
+                this.detailAction('download-scope-change', s.value)
+                this.requestFrame()
+              })
+              rx += w + 16
+            } else {
+              rx += w + 16
+            }
+          }
+          by += 28
+          // 指定起止:两个原生 number 字段(旧 aria-label 起始章/结束章)
+          if (scope === 'range') {
+            const fw = 72
+            fb(DETAIL_DOWNLOAD_FROM_FIELD, ix, by, fw)
+            ctx.ops.push({ kind: 'text', text: '至', x: ix + fw + 10, y: centerY(by, 32, 12), size: 12, color: C.ink2 })
+            fb(DETAIL_DOWNLOAD_TO_FIELD, ix + fw + 28, by, fw)
+            by += 32 + 10
+          }
+          // 开始下载
+          b({
+            id: 'download-start', label: '开始下载', x: ix, y: by, variant: 'primary',
+            disabled: Boolean(dl.busy) || running,
+            action: () => {
+              const payload = JSON.stringify({
+                scope,
+                from: scope === 'range' ? fromV : null,
+                to: scope === 'range' ? toV : null,
+              })
+              this.detailAction('download-start', payload)
+              this.requestFrame()
+            },
+          })
+          by += 36 + 10
+          // 进度(job 存在)
+          if (dl.job) {
+            const pct = detailDownloadPercent(dl.job)
+            ctx.ops.push({ kind: 'roundRect', x: ix, y: by + 4, width: iw, height: 6, radius: 3, color: rgba(THEME.line) })
+            if (pct > 0) ctx.ops.push({ kind: 'roundRect', x: ix, y: by + 4, width: Math.max(6, Math.round(iw * pct / 100)), height: 6, radius: 3, color: rgba(THEME.accent) })
+            by += 18
+            const doneText = `已完成 ${dl.job.completed ?? 0} / ${dl.job.total ?? 0} 章`
+            ctx.reg('download-done', 'status', doneText, false, { x: ix, y: by, width: Math.ceil(measure(doneText, 12)), height: 20 }, null)
+            ctx.ops.push({ kind: 'text', text: doneText, x: ix, y: by, size: 12, color: C.ink2 })
+            let tx = ix + Math.ceil(measure(doneText, 12)) + 12
+            const rest = [`失败 ${dl.job.failed ?? 0}`, `跳过 ${dl.job.skipped ?? 0}`, detailFormatBytes(dl.job.bytes ?? 0)]
+            for (const seg of rest) {
+              const sw = Math.ceil(measure(seg, 12))
+              if (tx + sw > ix + iw) {
+                tx = ix
+                by += 20
+              }
+              ctx.ops.push({ kind: 'text', text: seg, x: tx, y: by, size: 12, color: C.ink2 })
+              tx += sw + 12
+            }
+            by += 20 + 6
+            if (dl.job.error && dl.job.status !== 'paused') {
+              by += p(dl.job.error, ix, iw, by, { color: C.ink3 }) + 10
+            }
+            // 控制按钮(旧 paused/queued/running/failed 条件)
+            let jx = ix
+            const jobBtn = (id: string, label: string, action: () => void): void => {
+              b({ id, label, x: jx, y: by, disabled: Boolean(dl.busy), action })
+              jx += Math.max(56, Math.ceil(measure(label, 12)) + 24) + 8
+            }
+            if (running) jobBtn('download-pause', '暂停', () => { this.detailAction('download-pause'); this.requestFrame() })
+            if (jobStatus === 'paused') jobBtn('download-resume', '继续', () => { this.detailAction('download-resume'); this.requestFrame() })
+            if (['queued', 'running', 'paused'].includes(jobStatus)) jobBtn('download-cancel', '取消', () => { this.detailAction('download-cancel'); this.requestFrame() })
+            if ((dl.job.failed ?? 0) > 0 && !running) jobBtn('download-retry', '重试失败章', () => { this.detailAction('download-retry'); this.requestFrame() })
+            if (jx > ix) by += 36 + 10
+          }
+          return by
+        },
+      })
+    }
+
+    // -- 离线媒体面板(视图 media.kind 存在即渲染;旧 origin!=='local' && mediaSummary?.kind) --
+    const md = view.media?.kind ? view.media : null
+    if (md) {
+      const unit = detailMediaUnit(md.kind)
+      const chapterTotal = md.summary?.total || book.chapterCount || 0
+      const summaryText =
+        `已离线 ${md.summary?.downloaded ?? 0}/${chapterTotal} ${unit} · 占用 ${detailFormatBytes(md.summary?.bytes ?? 0)}` +
+        (md.summary?.job ? ` · ${detailDownloadStatusText(md.summary.job)}` : '') +
+        (md.summary?.failed ? ` · 失败 ${md.summary.failed}` : '') +
+        (md.summary?.skipped ? ` · 跳过 ${md.summary.skipped}` : '')
+      const hint = `已离线 ${md.summary?.downloaded ?? 0} ${unit} · ${detailFormatBytes(md.summary?.bytes ?? 0)}`
+      // #t207b 同 download:UI 态读本地镜像(视图回声经 syncDetailFiles 落镜像)。
+      const confirmOpen = this.detailMediaDeleteConfirm
+      const scope = this.detailMediaScope
+      const fromV = this.detailMediaFrom
+      const toV = this.detailMediaTo
+      const running = detailJobRunning(md.job)
+      const jobStatus = md.job?.status ?? ''
+      panel({
+        id: 'media-download-panel',
+        title: '离线媒体',
+        job: md.job ?? null,
+        statusText: detailDownloadStatusText(md.job ?? null),
+        hint,
+        open: this.detailPanelOpen.media,
+        toggle: () => {
+          this.detailPanelOpen.media = !this.detailPanelOpen.media
+          this.geomDirty = true
+          this.requestFrame()
+        },
+        build: (ctx) => {
+          const { btn: b, para: p, radio: r, fieldBox: fb, x: ix, w: iw } = ctx
+          let by = ctx.y
+          p(summaryText, ix, iw, by)
+          by += 20 * Math.max(1, wrapText(summaryText, iw, 12, measure).length) + 10
+          if (md.quotaWarning) {
+            ctx.reg('media-quota-warning', 'status', md.quotaWarning, false,
+              { x: ix, y: by, width: iw, height: 20 * wrapText(md.quotaWarning, iw, 12, measure).length }, null)
+            by += p(md.quotaWarning, ix, iw, by, { color: C.ink3 }) + 10
+          }
+          // 删除两步确认(旧 mediaDeleteConfirmOpen)
+          if (!confirmOpen) {
+            b({
+              id: 'media-delete-downloads', label: '删除离线文件', x: ix, y: by,
+              disabled: Boolean(md.deleting) || (!md.summary?.downloaded && !md.summary?.job),
+              action: () => {
+                this.detailMediaDeleteConfirm = true
+                this.geomDirty = true
+                this.detailAction('media-delete-open')
+                this.requestFrame()
+              },
+            })
+            by += 36 + 10
+          } else {
+            p('只清媒体文件与索引，书与进度保留', ix, iw, by, { color: C.ink3 })
+            by += 20 + 6
+            b({
+              id: 'media-delete-downloads-confirm', label: md.deleting ? '删除中…' : '确认删除', x: ix, y: by,
+              variant: 'danger', disabled: Boolean(md.deleting),
+              action: () => {
+                this.detailAction('media-delete-confirm')
+                this.requestFrame()
+              },
+            })
+            b({
+              id: 'media-delete-cancel', label: '取消', x: ix + 96, y: by, disabled: Boolean(md.deleting),
+              action: () => {
+                this.detailMediaDeleteConfirm = false
+                this.geomDirty = true
+                this.detailAction('media-delete-cancel')
+                this.requestFrame()
+              },
+            })
+            by += 36 + 10
+          }
+          // 范围 radio(旧 testid media-scope-*)
+          const scopeDefs: { id: string; label: string; value: 'current' | 'all' | 'range' }[] = [
+            { id: 'media-scope-current', label: '当前章', value: 'current' },
+            { id: 'media-scope-all', label: '整本', value: 'all' },
+            { id: 'media-scope-range', label: '指定起止', value: 'range' },
+          ]
+          let rx = ix
+          for (const s of scopeDefs) {
+            const act = () => {
+              this.detailMediaScope = s.value
+              this.geomDirty = true
+              this.detailAction('media-scope-change', s.value)
+              this.requestFrame()
+            }
+            const w = r(s.id, s.label, scope === s.value, rx, by, act)
+            if (rx !== ix && rx + w > ix + iw) {
+              rx = ix
+              by += 28
+              r(s.id, s.label, scope === s.value, rx, by, act)
+              rx += w + 16
+            } else {
+              rx += w + 16
+            }
+          }
+          by += 28
+          if (scope === 'range') {
+            const fw = 72
+            fb(DETAIL_MEDIA_FROM_FIELD, ix, by, fw)
+            ctx.ops.push({ kind: 'text', text: '至', x: ix + fw + 10, y: centerY(by, 32, 12), size: 12, color: C.ink2 })
+            fb(DETAIL_MEDIA_TO_FIELD, ix + fw + 28, by, fw)
+            by += 32 + 10
+          }
+          b({
+            id: 'media-download-start', label: '开始离线下载', x: ix, y: by, variant: 'primary',
+            disabled: Boolean(md.busy) || running,
+            action: () => {
+              const payload = JSON.stringify({
+                scope,
+                from: scope === 'range' ? fromV : null,
+                to: scope === 'range' ? toV : null,
+              })
+              this.detailAction('media-start', payload)
+              this.requestFrame()
+            },
+          })
+          by += 36 + 10
+          p('漫画按章保存整章图片；音频与视频保存当个媒体文件。HLS 会按最高码率整章下载；受版权保护（DRM）的会提示无法离线。', ix, iw, by, { color: C.ink3 })
+          by += 20 * Math.max(1, wrapText('漫画按章保存整章图片；音频与视频保存当个媒体文件。HLS 会按最高码率整章下载；受版权保护（DRM）的会提示无法离线。', iw, 12, measure).length) + 10
+          // 进度(job 存在)
+          if (md.job) {
+            const pct = detailDownloadPercent(md.job)
+            ctx.ops.push({ kind: 'roundRect', x: ix, y: by + 4, width: iw, height: 6, radius: 3, color: rgba(THEME.line) })
+            if (pct > 0) ctx.ops.push({ kind: 'roundRect', x: ix, y: by + 4, width: Math.max(6, Math.round(iw * pct / 100)), height: 6, radius: 3, color: rgba(THEME.accent) })
+            by += 18
+            const doneText = `已完成 ${md.job.completed ?? 0} / ${md.job.total ?? 0} ${unit}`
+            ctx.reg('media-download-done', 'status', doneText, false, { x: ix, y: by, width: Math.ceil(measure(doneText, 12)), height: 20 }, null)
+            ctx.ops.push({ kind: 'text', text: doneText, x: ix, y: by, size: 12, color: C.ink2 })
+            let tx = ix + Math.ceil(measure(doneText, 12)) + 12
+            const rest = [`失败 ${md.job.failed ?? 0}`, `跳过 ${md.job.skipped ?? 0}`, detailFormatBytes(md.job.bytes ?? 0)]
+            for (const seg of rest) {
+              const sw = Math.ceil(measure(seg, 12))
+              if (tx + sw > ix + iw) {
+                tx = ix
+                by += 20
+              }
+              ctx.ops.push({ kind: 'text', text: seg, x: tx, y: by, size: 12, color: C.ink2 })
+              tx += sw + 12
+            }
+            by += 20 + 6
+            if (md.job.error && md.job.status !== 'paused') {
+              ctx.reg('media-download-error', 'status', md.job.error, false,
+                { x: ix, y: by, width: iw, height: 20 * wrapText(md.job.error, iw, 12, measure).length }, null)
+              by += p(md.job.error, ix, iw, by, { color: C.ink3 }) + 10
+            }
+            let jx = ix
+            const jobBtn = (id: string, label: string, action: () => void): void => {
+              b({ id, label, x: jx, y: by, disabled: Boolean(md.busy), action })
+              jx += Math.max(56, Math.ceil(measure(label, 12)) + 24) + 8
+            }
+            if (running) jobBtn('media-download-pause', '暂停', () => { this.detailAction('media-pause'); this.requestFrame() })
+            if (jobStatus === 'paused') jobBtn('media-download-resume', '继续', () => { this.detailAction('media-resume'); this.requestFrame() })
+            if (['queued', 'running', 'paused'].includes(jobStatus)) jobBtn('media-download-cancel', '取消', () => { this.detailAction('media-cancel'); this.requestFrame() })
+            if ((md.job.failed ?? 0) > 0 && !running) jobBtn('media-download-retry', '重试失败章', () => { this.detailAction('media-retry'); this.requestFrame() })
+            if (jx > ix) by += 36 + 10
+          }
+          return by
+        },
+      })
+    }
+
+    // -- 导出面板(视图 export 存在即渲染;旧 origin!=='local') --
+    const ex = view.export ?? null
+    if (ex) {
+      const fonts = ex.fonts ?? []
+      // #t207b 字体选择读本地镜像(原生 select 变更即落镜像;视图回声经 syncDetailFiles)。
+      const fontId = this.detailExportFontId
+      const running = detailJobRunning(ex.job)
+      const jobStatus = ex.job?.status ?? ''
+      const failedText = ex.job ? detailExportFailedChapters(ex.job) : ''
+      panel({
+        id: 'export-panel',
+        title: '导出全本',
+        job: ex.job ?? null,
+        statusText: detailExportStatusText(ex.job ?? null),
+        hint: 'TXT · EPUB · PDF，文件保留 24 小时',
+        open: this.detailPanelOpen.export,
+        toggle: () => {
+          this.detailPanelOpen.export = !this.detailPanelOpen.export
+          this.geomDirty = true
+          this.requestFrame()
+        },
+        build: (ctx) => {
+          const { btn: b, para: p, fieldBox: fb, x: ix, w: iw } = ctx
+          let by = ctx.y
+          p('导出 TXT、EPUB 或 PDF 全本，目录多少章都导完；生成的文件保留 24 小时。', ix, iw, by)
+          by += 20 * Math.max(1, wrapText('导出 TXT、EPUB 或 PDF 全本，目录多少章都导完；生成的文件保留 24 小时。', iw, 12, measure).length) + 10
+          // 字体行(旧「中文字体」+ select;select 走 NativeInputLayer)
+          const labelW = Math.ceil(measure('中文字体', 12))
+          ctx.ops.push({ kind: 'text', text: '中文字体', x: ix, y: centerY(by, 36, 12), size: 12, color: C.ink2 })
+          const selW = Math.min(160, iw - labelW - 8)
+          fb(DETAIL_EXPORT_FONT_FIELD, ix + labelW + 8, by, selW, 36)
+          by += 36 + 10
+          b({
+            id: 'export-pdf', label: running && ex.job?.format === 'pdf' ? '导出中…' : '导出 PDF', x: ix, y: by,
+            disabled: Boolean(ex.busy) || running,
+            action: () => {
+              const payload = JSON.stringify({ format: 'pdf', fontId })
+              this.detailAction('export-start', payload)
+              this.requestFrame()
+            },
+          })
+          by += 36 + 10
+          if (!fonts.length) {
+            by += p('PDF 需要使用中文字体，请先在阅读设置里上传。', ix, iw, by, { color: C.ink3 }) + 10
+          }
+          if (ex.message) {
+            ctx.reg('export-error', 'status', ex.message, false,
+              { x: ix, y: by, width: iw, height: 20 * wrapText(ex.message, iw, 12, measure).length }, null)
+            by += p(ex.message, ix, iw, by, { color: C.ink3 }) + 10
+          }
+          // 进度(job 存在;旧 export 进度无 skipped)
+          if (ex.job) {
+            const pct = detailExportPercent(ex.job)
+            ctx.ops.push({ kind: 'roundRect', x: ix, y: by + 4, width: iw, height: 6, radius: 3, color: rgba(THEME.line) })
+            if (pct > 0) ctx.ops.push({ kind: 'roundRect', x: ix, y: by + 4, width: Math.max(6, Math.round(iw * pct / 100)), height: 6, radius: 3, color: rgba(THEME.accent) })
+            by += 18
+            const doneText = `已完成 ${ex.job.completed ?? 0} / ${ex.job.total ?? 0} 章`
+            ctx.reg('export-done', 'status', doneText, false, { x: ix, y: by, width: Math.ceil(measure(doneText, 12)), height: 20 }, null)
+            ctx.ops.push({ kind: 'text', text: doneText, x: ix, y: by, size: 12, color: C.ink2 })
+            let tx = ix + Math.ceil(measure(doneText, 12)) + 12
+            const rest = [`失败 ${ex.job.failed ?? 0}`, detailFormatBytes(ex.job.bytes ?? 0)]
+            for (const seg of rest) {
+              const sw = Math.ceil(measure(seg, 12))
+              if (tx + sw > ix + iw) {
+                tx = ix
+                by += 20
+              }
+              ctx.ops.push({ kind: 'text', text: seg, x: tx, y: by, size: 12, color: C.ink2 })
+              tx += sw + 12
+            }
+            by += 20 + 6
+            if (failedText) {
+              const ft = `未导出章节：${failedText}`
+              ctx.reg('export-failed-chapters', 'status', ft, false,
+                { x: ix, y: by, width: iw, height: 20 * wrapText(ft, iw, 12, measure).length }, null)
+              by += p(ft, ix, iw, by, { color: C.ink3 }) + 10
+            }
+            if (ex.job.error && ex.job.status !== 'paused') {
+              by += p(ex.job.error, ix, iw, by, { color: C.ink3 }) + 10
+            }
+          }
+          if (ex.webdavMessage) {
+            ctx.reg('export-webdav-message', 'status', ex.webdavMessage, false,
+              { x: ix, y: by, width: iw, height: 20 * wrapText(ex.webdavMessage, iw, 12, measure).length }, null)
+            by += p(ex.webdavMessage, ix, iw, by, { color: C.ink3 }) + 10
+          }
+          // 操作按钮(旧 exportDownload/exportFailedDownload/status 条件)
+          let jx = ix
+          const jobBtn = (id: string, label: string, action: (() => void) | null, disabled = false): void => {
+            b({ id, label, x: jx, y: by, disabled, action })
+            jx += Math.max(56, Math.ceil(measure(label, 12)) + 24) + 8
+          }
+          if (ex.download?.url) {
+            jobBtn('export-download', '下载文件', () => {
+              const payload = JSON.stringify({ url: ex.download?.url ?? '', fileName: ex.download?.fileName ?? '' })
+              this.detailAction('export-download', payload)
+              this.requestFrame()
+            })
+            jobBtn('export-webdav', '上传到 WebDAV', () => {
+              this.detailAction('export-webdav')
+              this.requestFrame()
+            }, Boolean(ex.busy))
+          }
+          if (ex.failedDownload?.url) {
+            jobBtn('export-failed-download', '下载失败清单', () => {
+              const payload = JSON.stringify({ url: ex.failedDownload?.url ?? '', fileName: ex.failedDownload?.fileName ?? '' })
+              this.detailAction('export-failed-download', payload)
+              this.requestFrame()
+            })
+          }
+          if (ex.job) {
+            if (['queued', 'running', 'paused'].includes(jobStatus)) {
+              jobBtn('export-cancel', '取消', () => {
+                this.detailAction('export-cancel')
+                this.requestFrame()
+              }, Boolean(ex.busy))
+            }
+            if (!running && jobStatus !== 'done') {
+              jobBtn('export-retry', '重新导出', () => {
+                const payload = JSON.stringify({ format: ex.job?.format, fontId: ex.job?.fontId ?? '' })
+                this.detailAction('export-retry', payload)
+                this.requestFrame()
+              }, Boolean(ex.busy))
+            }
+          }
+          if (jx > ix) by += 36 + 10
+          return by
+        },
+      })
+    }
+
+    // ============================ 收尾(平移/裁剪/注册) ============================
+    const contentH = y + 10
+    const lay = detailSheetLayout({ width: layout.width, height: layout.height, contentHeight: contentH })
+    this.detailFilesLayout = { panel: lay.panel, maxScroll: lay.maxScroll }
+    this.detailFilesScroll = clamp(this.detailFilesScroll, 0, lay.maxScroll)
+    const dx = lay.panel.x
+    const dy = lay.panel.y + SHEET_HEADER_H - this.detailFilesScroll
+    const visTop = lay.panel.y + SHEET_HEADER_H
+    const visBottom = lay.panel.y + lay.panel.height
+    for (const op of ops) this.detailFilesOps.push({ ...op, x: dx + op.x, y: dy + op.y } as SheetOp)
+    // 遮罩/面板/关闭(固定坐标,先注册 → 命中优先级低)
+    controls.push({
+      id: 'files-mask', role: 'button', name: '关闭', focusable: false,
+      rect: { x: 0, y: 0, width: layout.width, height: layout.height }, region: 'dialog',
+      action: () => this.detailCloseFiles(),
+    })
+    controls.push({
+      id: 'files-sheet', role: 'dialog', name: '文件', focusable: false,
+      rect: lay.panel, region: 'dialog', action: null, states: { modal: true },
+    })
+    const closeW = 40
+    controls.push({
+      id: 'files-close', role: 'button', name: '关闭', focusable: true,
+      rect: { x: lay.panel.x + lay.panel.width - 16 - closeW, y: lay.panel.y + 10, width: closeW, height: closeW },
+      region: 'dialog', action: () => this.detailCloseFiles(),
+    })
+    // 内容控件(后注册 → 命中优先);可视区外跳过
+    for (const { c, rect } of local) {
+      const vr: SemanticRect = { x: dx + rect.x, y: dy + rect.y, width: rect.width, height: rect.height }
+      if (vr.y + vr.height < visTop || vr.y > visBottom) continue
+      controls.push({ ...c, rect: vr })
+    }
+    for (const [id, fr] of fields) {
+      const vr: SemanticRect = { x: dx + fr.x, y: dy + fr.y, width: fr.width, height: fr.height }
+      // #t207b 字段 rect 不过滤可视区(视口外也登记,E2E/宿主滚动定位用);
+      // DOM 挂载在 detailFieldSpecs 按面板可视区过滤。
+      this.detailFilesFieldRects[id] = vr
+    }
+  }
+
+  /** #t207b 文件 sheet 绘制:遮罩 + 投影 + 面板底 + 固定头部(标题/副文案/✕/分隔线)
+   *  + 内容区裁剪绘制(ops 已在 rebuildFilesSheet 平移为视口坐标,滚动经重建重译)。 */
+  private drawFilesSheet(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const fl = this.detailFilesLayout
+    if (!fl) return
+    const text = this.text!
+    const d = env.draw
+    const p = fl.panel
+    d.rect(0, 0, layout.width, layout.height, rgba(THEME.ink, 82))
+    d.rect(p.x + 2, p.y + 6, p.width, p.height, rgba(THEME.ink, 46))
+    d.roundRect(p.x, p.y, p.width, p.height, 16, rgba(THEME.paper), 1)
+    text.drawText(env, '更多', p.x + 20, p.y + 12, 18, C.ink)
+    text.drawText(env, '书籍操作、下载与导出', p.x + 20, p.y + 38, 12, C.ink3)
+    const closeRect: SemanticRect = { x: p.x + p.width - 16 - 40, y: p.y + 10, width: 40, height: 40 }
+    d.roundRect(closeRect.x, closeRect.y, closeRect.width, closeRect.height, 8, rgba(THEME.paper2), 1)
+    text.drawText(env, '✕', closeRect.x + closeRect.width / 2, closeRect.y + 9, 14, C.ink2, { align: 'center' })
+    d.line(p.x + 1, p.y + SHEET_HEADER_H, p.x + p.width - 1, p.y + SHEET_HEADER_H, 1, rgba(THEME.line), 1)
+    d.pushClip(p.x + 1, p.y + SHEET_HEADER_H + 1, p.width - 2, p.height - SHEET_HEADER_H - 2)
+    for (const op of this.detailFilesOps) {
+      switch (op.kind) {
+        case 'roundRect':
+          d.roundRect(op.x, op.y, op.width, op.height, op.radius, op.color, op.alpha ?? 1)
+          break
+        case 'rect':
+          d.rect(op.x, op.y, op.width, op.height, op.color, op.alpha ?? 1)
+          break
+        case 'stroke':
+          this.strokeRoundRect(env, op.x, op.y, op.width, op.height, op.radius, op.color, THEME.paper2)
+          break
+        case 'line':
+          d.line(op.x, op.y, op.x + op.width, op.y, 1, op.color, 1)
+          break
+        case 'text':
+          text.drawText(env, op.text, op.x, op.y, op.size, op.color, {
+            align: op.align ?? 'left',
+            ...(op.maxWidth != null ? { maxWidth: op.maxWidth } : {}),
+          })
+          break
+      }
+    }
+    d.popClip()
   }
 
   /** #t207a 详情路由绘制(与 drawShelf 同口径:主区裁剪、文本批量、按压/焦点环)。 */
@@ -4068,6 +5133,13 @@ class GpuAppShellScene implements RenderScene {
     }
 
     // -- 简介 --
+    // -- 旧版 PDF 重导入提示(hero 之后、简介之前) --
+    if (data.pdfHint) {
+      const lines = wrapText(data.pdfHint.text, data.pdfHint.rect.width, 13, (t, s) => text.measure(t, s))
+      for (let i = 0; i < lines.length; i++) {
+        text.drawText(env, lines[i], data.pdfHint.rect.x, data.pdfHint.rect.y - off + i * 20, 13, C.ink3, { maxWidth: data.pdfHint.rect.width })
+      }
+    }
     if (data.intro) {
       const it = data.intro
       drawBtn(it.toggle, `简介${it.open ? ' ▲' : ' ▼'}`, { color: C.ink })
@@ -5483,6 +6555,11 @@ export async function mountGpuAppShell(
     updateDetail(view: GpuDetailView): void {
       if (destroyed) return
       scene?.setDetail(view)
+    },
+    /** #t207b 文件 sheet 滚动(钳 [0,maxScroll];未开忽略)。 */
+    scrollFilesTo(offset: number): void {
+      if (destroyed) return
+      scene?.setDetailFilesScroll(offset)
     },
     setRoute(route: 'home' | 'shelf' | 'detail'): void {
       if (destroyed) return

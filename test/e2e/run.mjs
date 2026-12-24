@@ -18632,7 +18632,9 @@ await openBookFromShelf(t.page, '三体');
             return present === nodes.some((n) => n.id === id);
           },
           { id, present },
-        );
+        ).catch((e) => {
+          throw new Error(`detailWaitNode(${id}, present=${present}) 超时:${(e && e.message) || e}`);
+        });
       const detailNodes = () =>
         t.page.evaluate(() => {
           const sd = window.__DETAIL__.semanticDom();
@@ -18682,6 +18684,65 @@ await openBookFromShelf(t.page, '三体');
         if (payload !== undefined) {
           assert(last.payload === payload, `payload 应为 ${payload}(实际 ${last.payload})`);
         }
+      };
+      // ---- #t207b 文件 sheet helper(SHEET_HEADER_H=56 见 gpu-detail-bindings.ts)----
+      /** 等待面板 toggle 的 expanded 状态(轮询语义节点)。 */
+      const waitExpanded = (id, expanded) =>
+        detailWait(({ id, expanded }) => {
+          const sd = window.__DETAIL__.semanticDom();
+          const nodes = sd && sd.container ? sd.container.nodes : [];
+          const n = nodes.find((x) => x.id === id);
+          if (!n) return false;
+          // 查过(semantic-dom.ts L175-179):states 仅 ===true 才落 aria-expanded='true',
+          // false 时属性移除(getAttribute=null)——「关」断言 null。
+          return expanded ? n.expanded === 'true' : n.expanded === null;
+        }, { id, expanded }, 5000);
+      /** 点 sheet 内控件:不在面板可视区(头部 56px 以下)先滚 sheet 再点;不硬编码坐标。 */
+      const detailClickInSheet = async (id) => {
+        for (let i = 0; i < 6; i++) {
+          const n = (await detailNodes()).find((x) => x.id === id);
+          if (!n) throw new Error(`语义节点 ${id} 不存在`);
+          const st = await detailState();
+          const fl = st.detailGeom && st.detailGeom.files;
+          if (!fl) throw new Error('detailGeom.files 缺失(sheet 未开?)');
+          const visTop = fl.panel.y + 56;
+          const visBottom = fl.panel.y + fl.panel.height;
+          if (n.top >= visTop && n.top + n.height <= visBottom) {
+            await detailClickNode(id);
+            return;
+          }
+          const target = n.top < visTop ? fl.scroll - (visTop - n.top) - 8 : fl.scroll + (n.top + n.height - visBottom) + 8;
+          await t.page.evaluate((o) => window.__DETAIL__.scrollFilesTo(o), Math.max(0, Math.min(target, fl.maxScroll)));
+          await t.page.waitForTimeout(150);
+        }
+        throw new Error(`${id} 滚动 6 次仍不在面板可视区`);
+      };
+      /** 等 sheet 内原生字段注册进 detailGeom.files.fields。 */
+      const waitFieldRect = (fieldId) =>
+        detailWait((id) => {
+          const st = window.__DETAIL__.state();
+          const fl = st.detailGeom && st.detailGeom.files;
+          return !!(fl && fl.fields && fl.fields[id]);
+        }, fieldId, 5000);
+      /** 滚 sheet 直到原生字段 rect 在可视区且 DOM 已挂载(返回是否成功)。 */
+      const detailFieldReady = async (fieldId) => {
+        for (let i = 0; i < 8; i++) {
+          const st = await detailState();
+          const fl = st.detailGeom && st.detailGeom.files;
+          if (!fl || !fl.fields) return false;
+          const r = fl.fields[fieldId];
+          if (!r) return false;
+          const visTop = fl.panel.y + 56;
+          const visBottom = fl.panel.y + fl.panel.height;
+          if (r.y >= visTop && r.y + r.height <= visBottom) {
+            const mounted = await t.page.evaluate((id) => !!document.querySelector(`[data-native-field="${id}"]`), fieldId);
+            if (mounted) return true;
+          }
+          const target = r.y < visTop ? fl.scroll - (visTop - r.y) - 8 : fl.scroll + (r.y + r.height - visBottom) + 8;
+          await t.page.evaluate((o) => window.__DETAIL__.scrollFilesTo(o), Math.max(0, Math.min(target, fl.maxScroll)));
+          await t.page.waitForTimeout(150);
+        }
+        return false;
       };
 
       try {
@@ -18903,6 +18964,284 @@ await openBookFromShelf(t.page, '三体');
       await t.page.setViewportSize({ width: 1280, height: 800 });
       await t.page.waitForTimeout(200);
       t.log('#t207a 步骤12:移动截图 gpu-detail-mobile-gpu.png(navMode=bottom)');
+
+      // ================= #t207b 文件 sheet / 三面板(步骤13–20) =================
+      // ---- 步骤13:顶栏「文件」开 sheet + 三面板夹具 + 自动开合边沿 ----
+      await detailClickNode('detail-files');
+      await assertLastAction('open-files', null);
+      await detailWaitNode('files-sheet');
+      let sheetById = Object.fromEntries((await detailNodes()).map((n) => [n.id, n]));
+      assert(sheetById['files-sheet'] && sheetById['files-sheet'].role === 'dialog' && sheetById['files-sheet'].name === '文件',
+        'files-sheet 应为 dialog「文件」');
+      assert(sheetById['files-mask'] && sheetById['files-close'] && sheetById['files-close'].name === '关闭',
+        'files-mask/files-close 应存在');
+      for (const [id, name] of [
+        ['files-add-shelf', '加入书架'],
+        ['files-switch-source', '换源'],
+        ['files-simulate', '模拟阅读'],
+        ['files-cache', '缓存 20 章'],
+      ]) {
+        assert(sheetById[id], `sheet 按钮 ${id} 应存在`);
+        assert(sheetById[id].name === name, `${id} 文案应为「${name}」(实际「${sheetById[id].name}」)`);
+      }
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture()));
+      await detailWaitNode('download-start');
+      await t.page.waitForTimeout(200);
+      sheetById = Object.fromEntries((await detailNodes()).map((n) => [n.id, n]));
+      assert(sheetById['pdf-reimport-hint'] && String(sheetById['pdf-reimport-hint'].name).includes('旧版本导入的 PDF'),
+        'pdf-reimport-hint 文案应存在');
+      assert(sheetById['download-panel'] && sheetById['download-panel'].expanded === 'true',
+        'download 面板应自动开(running 边沿)');
+      assert(sheetById['export-panel'] && sheetById['export-panel'].expanded === 'true',
+        'export 面板应自动开(job 存在边沿)');
+      assert(sheetById['media-download-panel'] && sheetById['media-download-panel'].expanded !== 'true',
+        'media 面板应保持关(paused 非 running)');
+      st = await detailState();
+      const fl0 = st.detailGeom && st.detailGeom.files;
+      assert(fl0 && fl0.maxScroll > 0, `sheet 应有滚动(maxScroll=${fl0 && fl0.maxScroll})`);
+      t.log('#t207b 步骤13:detail-files 开 sheet(open-files 上抛)/夹具四按钮/三面板自动开合边沿/滚动几何 OK');
+
+      // ---- 步骤14:三面板 toggle 开合(纯本地,无上抛)----
+      await detailClickInSheet('download-panel');
+      await waitExpanded('download-panel', false);
+      await detailClickInSheet('download-panel');
+      await waitExpanded('download-panel', true);
+      await detailClickInSheet('media-download-panel');
+      await waitExpanded('media-download-panel', true);
+      await detailClickInSheet('media-download-panel');
+      await waitExpanded('media-download-panel', false);
+      await t.page.evaluate(() => window.__DETAIL__.scrollFilesTo(999999));
+      await t.page.waitForTimeout(200);
+      await detailClickInSheet('export-panel');
+      await waitExpanded('export-panel', false);
+      await detailClickInSheet('export-panel');
+      await waitExpanded('export-panel', true);
+      await t.page.evaluate(() => window.__DETAIL__.scrollFilesTo(0));
+      await t.page.waitForTimeout(150);
+      t.log('#t207b 步骤14:download/media/export 三面板 关→开/开→关 toggle OK');
+
+      // ---- 步骤15:download 范围 radio + 起止章原生输入 + start 载荷 ----
+      await detailClickInSheet('download-scope-range');
+      await assertLastAction('download-scope-change', 'range');
+      await waitFieldRect('detail-download-from');
+      assert(await detailFieldReady('detail-download-from'), 'detail-download-from 应可滚至可视并挂载');
+      await t.page.evaluate(() => {
+        const set = (id, v) => {
+          const el = document.querySelector(`[data-native-field="${id}"]`);
+          if (!el) throw new Error(`字段 ${id} 未挂载`);
+          el.focus();
+          el.value = v;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        set('detail-download-from', '3');
+        set('detail-download-to', '10');
+      });
+      await assertLastAction('download-range-change', '{"which":"to","value":10}');
+      // running job 时 start 禁用 → job 置 null(running→无 边沿→面板关)→ 重开 → 可点
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        download: { scope: 'range', from: 3, to: 10, job: null, summary: { downloaded: 8, total: 25, bytes: 6400000, failed: 2, skipped: 1 }, busy: false, deleting: false, confirmOpen: false },
+      })));
+      await detailWaitNode('download-start', false);
+      await detailClickInSheet('download-panel');
+      await detailWaitNode('download-start');
+      await detailClickInSheet('download-start');
+      await assertLastAction('download-start', '{"scope":"range","from":3,"to":10}');
+      t.log('#t207b 步骤15:scope=range 上抛/起止章输入上抛(钳 1..25)/start 载荷 {scope,from,to} OK');
+
+      // ---- 步骤16:download pause/resume/cancel/retry 各上抛一次 ----
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture()));
+      await detailWaitNode('download-pause');
+      await detailClickInSheet('download-pause');
+      await assertLastAction('download-pause', null);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        download: { scope: 'rest', from: 1, to: 25, job: { status: 'paused', completed: 3, total: 10, failed: 1, skipped: 0, bytes: 2500000, error: '用户暂停' }, summary: { downloaded: 8, total: 25, bytes: 6400000, failed: 2, skipped: 1 }, busy: false, deleting: false, confirmOpen: false },
+      })));
+      await detailWaitNode('download-resume', false);
+      await detailClickInSheet('download-panel');
+      await detailWaitNode('download-resume');
+      await detailClickInSheet('download-resume');
+      await assertLastAction('download-resume', null);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        download: { scope: 'rest', from: 1, to: 25, job: { status: 'queued', completed: 0, total: 10, failed: 0, skipped: 0, bytes: 0 }, summary: { downloaded: 8, total: 25, bytes: 6400000 }, busy: false, deleting: false, confirmOpen: false },
+      })));
+      await detailWaitNode('download-cancel');
+      await detailClickInSheet('download-cancel');
+      await assertLastAction('download-cancel', null);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        download: { scope: 'rest', from: 1, to: 25, job: { status: 'failed', completed: 3, total: 10, failed: 2, skipped: 0, bytes: 2500000, error: '网络异常' }, summary: { downloaded: 8, total: 25, bytes: 6400000, failed: 2 }, busy: false, deleting: false, confirmOpen: false },
+      })));
+      // queued(查过:queued/running 都算 running)→failed 边沿:面板关 → 点头部重开
+      await detailClickInSheet('download-panel');
+      await detailWaitNode('download-retry');
+      await detailClickInSheet('download-retry');
+      await assertLastAction('download-retry', null);
+      t.log('#t207b 步骤16:download pause/resume/cancel/retry 各上抛一次(paused 边沿关→重开)OK');
+
+      // ---- 步骤17:download 删除两步确认 + deleting/空汇总禁用 ----
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        download: { scope: 'rest', from: 1, to: 25, job: null, summary: { downloaded: 8, total: 25, bytes: 6400000, failed: 2, skipped: 1 }, busy: false, deleting: false, confirmOpen: false },
+      })));
+      // failed(running 口径 false)→null:无 running 边沿,面板保持开,直接等删除按钮
+      await detailWaitNode('delete-downloads');
+      await detailClickInSheet('delete-downloads');
+      await assertLastAction('delete-downloads-open', null);
+      await detailWaitNode('delete-downloads-confirm');
+      let delNode = await detailNode('delete-downloads-confirm');
+      assert(delNode.name === '确认删除', `确认按钮文案应为「确认删除」(实际「${delNode.name}」)`);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        download: { scope: 'rest', from: 1, to: 25, job: null, summary: { downloaded: 8, total: 25, bytes: 6400000 }, busy: false, deleting: true, confirmOpen: true },
+      })));
+      await detailWait(() => {
+        const sd = window.__DETAIL__.semanticDom();
+        const nodes = sd && sd.container ? sd.container.nodes : [];
+        const n = nodes.find((x) => x.id === 'delete-downloads-confirm');
+        return !!n && n.name === '删除中…' && n.disabled === 'true';
+      }, undefined, 5000);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        download: { scope: 'rest', from: 1, to: 25, job: null, summary: { downloaded: 8, total: 25, bytes: 6400000 }, busy: false, deleting: false, confirmOpen: true },
+      })));
+      await detailWaitNode('delete-downloads-confirm');
+      await detailClickInSheet('delete-downloads-confirm');
+      await assertLastAction('delete-downloads-confirm', null);
+      await detailClickInSheet('delete-downloads-cancel');
+      await assertLastAction('delete-downloads-cancel', null);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        download: { scope: 'rest', from: 1, to: 25, job: null, summary: { downloaded: 0, total: 25, bytes: 0 }, busy: false, deleting: false, confirmOpen: false },
+      })));
+      // 节点可能沿用旧 fixture 的注册(即时存在)→ 等属性翻转而非仅等存在
+      await detailWait(() => {
+        const sd = window.__DETAIL__.semanticDom();
+        const nodes = sd && sd.container ? sd.container.nodes : [];
+        const n = nodes.find((x) => x.id === 'delete-downloads');
+        return !!n && n.disabled === 'true';
+      }, undefined, 5000);
+      delNode = await detailNode('delete-downloads');
+      assert(delNode.disabled === 'true', 'downloaded=0 且无 job 时 delete-downloads 应禁用');
+      t.log('#t207b 步骤17:删除两步确认(open/confirm/cancel)/删除中…禁用/空汇总禁用 OK');
+
+      // ---- 步骤18:media 配额警告/scope/输入/start/删除两步 ----
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture()));
+      // 面板只在打开时注册内容节点(旧 details 语义):先开 media 面板再断言配额警告
+      const mPanel = (await detailNodes()).find((x) => x.id === 'media-download-panel');
+      // 关时 aria-expanded 属性移除(getAttribute=null),不是 'false'——用 !== 'true' 判未开
+      if (mPanel && mPanel.expanded !== 'true') await detailClickInSheet('media-download-panel');
+      await waitExpanded('media-download-panel', true);
+      await detailWaitNode('media-quota-warning');
+      const quotaNode = await detailNode('media-quota-warning');
+      assert(String(quotaNode.name).includes('存储空间不足'), 'media-quota-warning 文案');
+      await detailClickInSheet('media-scope-range');
+      await assertLastAction('media-scope-change', 'range');
+      await waitFieldRect('detail-media-from');
+      assert(await detailFieldReady('detail-media-from'), 'detail-media-from 应可滚至可视并挂载');
+      await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="detail-media-from"]');
+        if (!el) throw new Error('detail-media-from 未挂载');
+        el.focus();
+        el.value = '2';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await assertLastAction('media-range-change', '{"which":"from","value":2}');
+      await detailClickInSheet('media-download-start');
+      await assertLastAction('media-start', '{"scope":"range","from":2,"to":25}');
+      await detailClickInSheet('media-delete-downloads');
+      await assertLastAction('media-delete-open', null);
+      await detailWaitNode('media-delete-downloads-confirm');
+      await detailClickInSheet('media-delete-downloads-confirm');
+      await assertLastAction('media-delete-confirm', null);
+      await detailClickInSheet('media-delete-cancel');
+      await assertLastAction('media-delete-cancel', null);
+      t.log('#t207b 步骤18:media 配额警告/scope=range/起始章输入/media-start 载荷/删除两步 OK');
+
+      // ---- 步骤19:export 字体 select/失败章/链接三键/start/取消/重试/错误文案 ----
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture()));
+      await t.page.evaluate(() => window.__DETAIL__.scrollFilesTo(999999));
+      await t.page.waitForTimeout(250);
+      assert(await detailFieldReady('detail-export-font'), 'detail-export-font 应可滚至可视并挂载');
+      await t.page.evaluate(() => {
+        const el = document.querySelector('[data-native-field="detail-export-font"]');
+        if (!el) throw new Error('字体 select 未挂载');
+        el.value = 'font-2';
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await assertLastAction('export-font-change', 'font-2');
+      const failedNode = await detailNode('export-failed-chapters');
+      assert(String(failedNode.name).startsWith('未导出章节：'), `export-failed-chapters 文案(实际「${failedNode.name}」)`);
+      assert(String(failedNode.name).includes('等 10 章'), '失败章应含「等 10 章」总数口径');
+      await detailClickInSheet('export-download');
+      await assertLastAction('export-download', '{"url":"/exports/book.pdf","fileName":"三体.pdf"}');
+      await detailClickInSheet('export-webdav');
+      await assertLastAction('export-webdav', null);
+      await detailClickInSheet('export-failed-download');
+      await assertLastAction('export-failed-download', '{"url":"/exports/failed.txt","fileName":"failed.txt"}');
+      await detailClickInSheet('export-pdf');
+      await assertLastAction('export-start', '{"format":"pdf","fontId":"font-2"}');
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        export: { job: { status: 'running', completed: 5, total: 25, failed: 0, bytes: 1200000, format: 'pdf', fontId: 'font-2' }, download: { url: '/exports/book.pdf', fileName: '三体.pdf' }, failedDownload: null, fonts: [{ id: 'font-1', name: '思源黑体' }, { id: 'font-2', name: '霞鹜文楷' }], fontId: 'font-2', message: '', webdavMessage: '', busy: false },
+      })));
+      await detailWaitNode('export-cancel');
+      let exNode = await detailNode('export-pdf');
+      assert(exNode.name === '导出中…' && exNode.disabled === 'true', 'running pdf → 「导出中…」+ 禁用');
+      await detailClickInSheet('export-cancel');
+      await assertLastAction('export-cancel', null);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        export: { job: { status: 'failed', completed: 5, total: 25, failed: 2, bytes: 1200000, format: 'pdf', fontId: 'font-2', failedChapters: ['第 9 章'] }, download: null, failedDownload: { url: '/exports/failed.txt', fileName: 'failed.txt' }, fonts: [{ id: 'font-1', name: '思源黑体' }, { id: 'font-2', name: '霞鹜文楷' }], fontId: 'font-2', message: '导出失败：字体缺失', webdavMessage: 'WebDAV 连接超时', busy: false },
+      })));
+      await detailWaitNode('export-retry');
+      const wdNode = await detailNode('export-webdav-message');
+      assert(wdNode.name === 'WebDAV 连接超时', `export-webdav-message 文案(实际「${wdNode.name}」)`);
+      const emNode = await detailNode('export-error');
+      assert(emNode.name === '导出失败：字体缺失', `export-error 文案(实际「${emNode.name}」)`);
+      await detailClickInSheet('export-retry');
+      await assertLastAction('export-retry', '{"format":"pdf","fontId":"font-2"}');
+      t.log('#t207b 步骤19:export 字体 select/失败章截断/链接三键/start{format,fontId}/running 禁用+取消/retry/错误文案 OK');
+
+      // ---- 步骤20:遮罩/Escape/关闭三关 + 桌面/移动 sheet 截图 + 末态恢复 ----
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture()));
+      await detailWaitNode('files-close');
+      let stS = await detailState();
+      let flS = stS.detailGeom.files;
+      // 遮罩关:点面板左侧遮罩区(坐标经面板几何算,不硬编码)
+      await t.page.mouse.click(Math.round(flS.panel.x / 2), Math.round(flS.panel.y + flS.panel.height / 2));
+      await assertLastAction('close-files', null);
+      await detailWaitNode('files-sheet', false);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail({ filesOpen: true }));
+      await detailWaitNode('files-close');
+      await t.page.keyboard.press('Escape');
+      await detailWaitNode('files-sheet', false);
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail({ filesOpen: true }));
+      await detailWaitNode('files-close');
+      // ✕ 在固定头部(panel.y+10,高于 visTop=panel.y+56)——detailClickInSheet 的可视区检查
+      // 对固定头永远判「不可见」且滚动移不动它;固定头恒在视口内,直接点。
+      await detailClickNode('files-close');
+      await detailWaitNode('files-sheet', false);
+      const closeEvs = (await detailEvents()).filter((e) => e.type === 'detail-action' && e.action === 'close-files');
+      assert(closeEvs.length === 3, `close-files 应上抛 3 次(遮罩/Escape/关闭;实际 ${closeEvs.length})`);
+      // 桌面截图(sheet 开、滚 0;点面板左缘非焦点区清焦点环)
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture()));
+      await detailWaitNode('files-close');
+      await t.page.evaluate(() => window.__DETAIL__.scrollFilesTo(0));
+      stS = await detailState();
+      flS = stS.detailGeom.files;
+      await t.page.mouse.click(Math.round(flS.panel.x + 8), Math.round(flS.panel.y + 64));
+      await detailWait(() => window.__DETAIL__.state().focusId === null, undefined, 5000);
+      await t.page.waitForTimeout(300);
+      await t.shot('gpu-detail-files-desktop-gpu');
+      // 移动截图(375×667)
+      await t.page.setViewportSize({ width: 375, height: 667 });
+      await t.page.waitForTimeout(300);
+      await t.page.evaluate(() => window.__DETAIL__.scrollFilesTo(0));
+      stS = await detailState();
+      flS = stS.detailGeom.files;
+      await t.page.mouse.click(Math.round(flS.panel.x + 8), Math.round(flS.panel.y + 64));
+      await detailWait(() => window.__DETAIL__.state().focusId === null, undefined, 5000);
+      await t.page.waitForTimeout(300);
+      await t.shot('gpu-detail-files-mobile-gpu');
+      await t.page.setViewportSize({ width: 1280, height: 800 });
+      await t.page.waitForTimeout(200);
+      // 末态恢复(关 sheet、清面板夹具),与 t207a 末态一致
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail());
+      await t.page.waitForTimeout(150);
+      t.log('#t207b 步骤20:遮罩/Escape/关闭三关(close-files×3)/桌面+移动 sheet 截图/末态恢复 OK');
 
       // ---- 收尾 ----
       assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);

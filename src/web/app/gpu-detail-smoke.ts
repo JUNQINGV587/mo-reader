@@ -42,6 +42,65 @@ function fixtureToc(): Array<{ id: string; title: string; isVolume?: boolean }> 
   return rows
 }
 
+/** #t207b 三面板夹具(卡 §测试):download running job + summary;media paused job +
+ *  quotaWarning(image→「章」);export done job(failedChapters 10 条→截 8)+ 双链接 +
+ *  双字体;fontId=font-1;pdfReimportHint 非空。局部覆盖经 overrides 替换整段。 */
+function panelFixture(overrides?: Partial<GpuDetailView>): Partial<GpuDetailView> {
+  const view: Partial<GpuDetailView> = {
+    filesOpen: true,
+    cacheBusy: false,
+    pdfReimportHint: '这是旧版本导入的 PDF，缺少原文件；重新导入同一文件即可补齐，文字与阅读进度不受影响',
+    download: {
+      scope: 'rest',
+      from: 1,
+      to: 25,
+      job: { status: 'running', completed: 3, total: 10, failed: 1, skipped: 0, bytes: 2_500_000 },
+      summary: { downloaded: 8, total: 25, bytes: 6_400_000, failed: 2, skipped: 1 },
+      busy: false,
+      deleting: false,
+      confirmOpen: false,
+    },
+    media: {
+      kind: 'image',
+      scope: 'all',
+      from: 1,
+      to: 25,
+      job: { status: 'paused', completed: 2, total: 5, failed: 0, skipped: 0, bytes: 1_200_000 },
+      summary: { downloaded: 2, total: 5, bytes: 1_200_000 },
+      quotaWarning: '存储空间不足，建议先清理缓存',
+      busy: false,
+      deleting: false,
+      confirmOpen: false,
+    },
+    export: {
+      job: {
+        status: 'done',
+        completed: 25,
+        total: 25,
+        failed: 10,
+        bytes: 8_800_000,
+        format: 'pdf',
+        fontId: 'font-1',
+        failedChapters: [
+          '第 3 章', '第 7 章', '第 12 章', '第 15 章', '第 19 章',
+          '第 21 章', '第 24 章', '第 25 章', '第 26 章', '第 27 章',
+        ],
+      },
+      download: { url: '/exports/book.pdf', fileName: '三体.pdf' },
+      failedDownload: { url: '/exports/failed.txt', fileName: 'failed.txt' },
+      fonts: [
+        { id: 'font-1', name: '思源黑体' },
+        { id: 'font-2', name: '霞鹜文楷' },
+      ],
+      fontId: 'font-1',
+      message: '',
+      webdavMessage: '',
+      busy: false,
+    },
+  }
+  return { ...view, ...(overrides ?? {}) }
+}
+
 function fixtureDetail(overrides?: Partial<GpuDetailView>): GpuDetailView {
   const base: GpuDetailView = {
     phase: 'ready',
@@ -242,6 +301,11 @@ function scrollTo(offset: number): void {
   handle?.scrollTo(offset)
 }
 
+/** #t207b 文件 sheet 滚动(宿主/E2E 入口)。 */
+function scrollFilesTo(offset: number): void {
+  handle?.scrollFilesTo(offset)
+}
+
 async function flush(): Promise<void> {
   if (handle) await handle.flush()
 }
@@ -259,6 +323,8 @@ const api = {
   setRoute,
   setStatus,
   scrollTo,
+  scrollFilesTo,
+  panelFixture,
   rendererState,
   flush,
   destroy: close,
