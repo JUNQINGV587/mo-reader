@@ -19846,11 +19846,14 @@ await openBookFromShelf(t.page, '三体');
           const btn = t.page.locator('[data-testid="home-error-shelf"]');
           assert(await btn.count(), '无 WebGL2 首页应有「进入书库」入口按钮');
           await btn.click();
-          await t.page.waitForSelector('[data-testid="nav-shelf"]', { timeout: 5000 });
+          // #t206e:书库路由复用 GPU 壳——无 WebGL2 环境切书库路由即销毁壳(App.vue watch(view):
+          // 错误页随宿主移除;旧书库 DOM 已删,无 GPU 书库无内容可渲染 → 空白宿主)。
+          // 断言错误页消失、首页入口按钮移除、零错误,如实记录环境事实。
+          await t.page.waitForFunction(() => !document.querySelector('[data-testid="render-error-page"]'), null, { timeout: 5000 });
           assert((await t.page.locator('[data-testid="home-error-shelf"]').count()) === 0, '进入书库后首页入口按钮应移除');
           assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
           assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
-          t.log('无 WebGL2 引擎(环境事实):GPU 首页错误页 + DOM 书库入口断言 OK,不回落旧首页,不产截图');
+          t.log('无 WebGL2 引擎(环境事实):GPU 首页错误页+「进入书库」入口断言 OK;书库路由无 GPU 为空白(旧 DOM 书库已删),不回落旧壳,不产截图');
           return;
         }
 
@@ -19950,8 +19953,16 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForSelector('[data-testid="profile-pane"]', { timeout: 5000 });
         await brandHome('nav-profile→profile');
         await clickNode('nav-shelf');
-        await t.page.waitForSelector('[data-testid="shelf-book"]', { timeout: 5000 });
-        await brandHome('nav-shelf→shelf');
+        // #t206e:书库路由挂 GPU 场景(旧 [data-testid="shelf-book"] 已删)——等场景语义节点(标题+书卡 aria-label),覆盖不削弱。
+        await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 5000 });
+        await t.page.waitForFunction(
+          () => [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')]
+            .some((el) => (el.getAttribute('aria-label') || '').length > 0),
+          null, { timeout: 5000 },
+        );
+        // GPU 书库场景无旧壳 mo-brand(回到首页);经壳底栏 nav-home 语义节点回 home。
+        await clickNode('nav-home');
+        await assertHomeAgain('nav-shelf→shelf');
         await clickNode('home-today');
         await t.page.waitForSelector('[data-testid="profile-pane"]', { timeout: 5000 });
         await brandHome('home-today→profile');
@@ -19998,8 +20009,9 @@ await openBookFromShelf(t.page, '三体');
         const y1 = await waitStableY('home-link-sources');
         assert(y1 < y0 - 20, `首页应可滚动(节点 y ${y0} → ${y1})`);
         await clickNode('nav-shelf');
-        await t.page.waitForSelector('[data-testid="shelf-book"]', { timeout: 5000 });
-        await t.page.locator('[aria-label="回到首页"]').first().click({ timeout: 5000 });
+        // #t206e:同上——书库场景语义节点 + nav-home 回 home(旧壳 mo-brand 在书库路由不存在)。
+        await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 5000 });
+        await clickNode('nav-home');
         await t.page.waitForSelector('[data-semantic-id="home-link-sources"]', { timeout: 10000 });
         const y2 = await waitStableY('home-link-sources');
         assert(Math.abs(y2 - y1) <= 2, `回 home 后滚动位置应保持(离开 ${y1},现在 ${y2})`);
