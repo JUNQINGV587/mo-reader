@@ -4038,7 +4038,9 @@ class GpuAppShellScene implements RenderScene {
       text.drawText(env, detailMeta2Label(book), hero.meta2.x, hero.meta2.y - off, 12, C.ink3, { maxWidth: hero.meta2.width })
       for (const p of hero.pills) {
         d.roundRect(p.rect.x, p.rect.y - off, p.rect.width, p.rect.height, 999, rgba(THEME.accentSoft), 1)
-        text.drawText(env, p.text, p.rect.x + p.rect.width / 2, centerY(p.rect.y - off, p.rect.height, 11), 11, C.accent, { align: 'center', maxWidth: p.rect.width - 8 })
+        // 盒宽已按文本 sizing(ceil(measure)+16);maxWidth 取整盒宽——留 8 会小于省略号宽(≈11),
+        // 末字必被裁并补「…」(t207a 复核 blocking)。
+        text.drawText(env, p.text, p.rect.x + p.rect.width / 2, centerY(p.rect.y - off, p.rect.height, 11), 11, C.accent, { align: 'center', maxWidth: p.rect.width })
       }
       if (hero.readtime) {
         const rt = detailReadtimeLabel(book)
@@ -4052,7 +4054,8 @@ class GpuAppShellScene implements RenderScene {
       if (hero.simulate) {
         const label = `模拟至 ${book.simulatedChapters ?? 0} 章`
         d.roundRect(hero.simulate.x, hero.simulate.y - off, hero.simulate.width, hero.simulate.height, 999, rgba(THEME.accentSoft), 1)
-        text.drawText(env, label, hero.simulate.x + hero.simulate.width / 2, centerY(hero.simulate.y - off, hero.simulate.height, 11), 11, C.accent, { align: 'center', maxWidth: hero.simulate.width - 8 })
+        // 同 pill:盒宽按文本 sizing,maxWidth 取整盒宽,避免省略号判据裁掉末字。
+        text.drawText(env, label, hero.simulate.x + hero.simulate.width / 2, centerY(hero.simulate.y - off, hero.simulate.height, 11), 11, C.accent, { align: 'center', maxWidth: hero.simulate.width })
       }
       if (hero.progress) {
         const pct = typeof book.progress?.percent === 'number' ? clamp(book.progress.percent, 0, 100) : 0

@@ -2903,7 +2903,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 5203,
+      "ms": 5288,
       "consoleErrors": [],
       "snapshot": {
         "body": "",
@@ -2917,9 +2917,9 @@
         "panes": []
       },
       "perf": {
-        "elapsedMs": 5073,
-        "frameCount": 286,
-        "avgFrameMs": 17.73,
+        "elapsedMs": 5159,
+        "frameCount": 285,
+        "avgFrameMs": 18.09,
         "p50FrameMs": 16,
         "p95FrameMs": 24,
         "longTaskCount": 0,
