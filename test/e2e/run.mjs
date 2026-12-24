@@ -18996,6 +18996,17 @@ await openBookFromShelf(t.page, '三体');
         'export 面板应自动开(job 存在边沿)');
       assert(sheetById['media-download-panel'] && sheetById['media-download-panel'].expanded !== 'true',
         'media 面板应保持关(paused 非 running)');
+      // #t207b-fix 5 个折叠头语义文本节点(默认夹具:download running / media paused / export done)
+      assert(sheetById['download-status'] && sheetById['download-status'].name === '下载中',
+        `download-status 文案应为「下载中」(实际 ${sheetById['download-status'] && sheetById['download-status'].name})`);
+      assert(sheetById['download-summary'] && sheetById['download-summary'].name === '已下 8 章 · 6.1 MB',
+        `download-summary 文案(实际 ${sheetById['download-summary'] && sheetById['download-summary'].name})`);
+      assert(sheetById['media-download-status'] && sheetById['media-download-status'].name === '已暂停',
+        `media-download-status 文案(实际 ${sheetById['media-download-status'] && sheetById['media-download-status'].name})`);
+      assert(sheetById['media-download-summary'] && sheetById['media-download-summary'].name === '已离线 2 章 · 1.1 MB',
+        `media-download-summary 文案(实际 ${sheetById['media-download-summary'] && sheetById['media-download-summary'].name})`);
+      assert(sheetById['export-status'] && sheetById['export-status'].name === '已完成',
+        `export-status 文案(实际 ${sheetById['export-status'] && sheetById['export-status'].name})`);
       st = await detailState();
       const fl0 = st.detailGeom && st.detailGeom.files;
       assert(fl0 && fl0.maxScroll > 0, `sheet 应有滚动(maxScroll=${fl0 && fl0.maxScroll})`);
@@ -19044,6 +19055,10 @@ await openBookFromShelf(t.page, '三体');
       await detailWaitNode('download-start', false);
       await detailClickInSheet('download-panel');
       await detailWaitNode('download-start');
+      // #t207b-fix job=null → download-status 消失、download-summary 仍在
+      await detailWaitNode('download-status', false);
+      const sum15 = await detailNode('download-summary');
+      assert(sum15.name === '已下 8 章 · 6.1 MB', `download-summary 应仍在(实际 ${sum15.name})`);
       await detailClickInSheet('download-start');
       await assertLastAction('download-start', '{"scope":"range","from":3,"to":10}');
       t.log('#t207b 步骤15:scope=range 上抛/起止章输入上抛(钳 1..25)/start 载荷 {scope,from,to} OK');
@@ -19126,6 +19141,13 @@ await openBookFromShelf(t.page, '三体');
       // 关时 aria-expanded 属性移除(getAttribute=null),不是 'false'——用 !== 'true' 判未开
       if (mPanel && mPanel.expanded !== 'true') await detailClickInSheet('media-download-panel');
       await waitExpanded('media-download-panel', true);
+      // #t207b-fix media 折叠头语义节点(默认夹具 paused job)
+      await detailWaitNode('media-download-status');
+      await detailWaitNode('media-download-summary');
+      const mStat18 = await detailNode('media-download-status');
+      assert(mStat18.name === '已暂停', `media-download-status 文案(实际 ${mStat18.name})`);
+      const mSum18 = await detailNode('media-download-summary');
+      assert(mSum18.name === '已离线 2 章 · 1.1 MB', `media-download-summary 文案(实际 ${mSum18.name})`);
       await detailWaitNode('media-quota-warning');
       const quotaNode = await detailNode('media-quota-warning');
       assert(String(quotaNode.name).includes('存储空间不足'), 'media-quota-warning 文案');
@@ -19179,6 +19201,9 @@ await openBookFromShelf(t.page, '三体');
         export: { job: { status: 'running', completed: 5, total: 25, failed: 0, bytes: 1200000, format: 'pdf', fontId: 'font-2' }, download: { url: '/exports/book.pdf', fileName: '三体.pdf' }, failedDownload: null, fonts: [{ id: 'font-1', name: '思源黑体' }, { id: 'font-2', name: '霞鹜文楷' }], fontId: 'font-2', message: '', webdavMessage: '', busy: false },
       })));
       await detailWaitNode('export-cancel');
+      // #t207b-fix export-status:running=导出中
+      const exStat19 = await detailNode('export-status');
+      assert(exStat19.name === '导出中', `export-status running 文案(实际 ${exStat19.name})`);
       let exNode = await detailNode('export-pdf');
       assert(exNode.name === '导出中…' && exNode.disabled === 'true', 'running pdf → 「导出中…」+ 禁用');
       await detailClickInSheet('export-cancel');
@@ -19187,13 +19212,21 @@ await openBookFromShelf(t.page, '三体');
         export: { job: { status: 'failed', completed: 5, total: 25, failed: 2, bytes: 1200000, format: 'pdf', fontId: 'font-2', failedChapters: ['第 9 章'] }, download: null, failedDownload: { url: '/exports/failed.txt', fileName: 'failed.txt' }, fonts: [{ id: 'font-1', name: '思源黑体' }, { id: 'font-2', name: '霞鹜文楷' }], fontId: 'font-2', message: '导出失败：字体缺失', webdavMessage: 'WebDAV 连接超时', busy: false },
       })));
       await detailWaitNode('export-retry');
+      // #t207b-fix export-status:failed=失败
+      const exStat19b = await detailNode('export-status');
+      assert(exStat19b.name === '失败', `export-status failed 文案(实际 ${exStat19b.name})`);
       const wdNode = await detailNode('export-webdav-message');
       assert(wdNode.name === 'WebDAV 连接超时', `export-webdav-message 文案(实际「${wdNode.name}」)`);
       const emNode = await detailNode('export-error');
       assert(emNode.name === '导出失败：字体缺失', `export-error 文案(实际「${emNode.name}」)`);
       await detailClickInSheet('export-retry');
       await assertLastAction('export-retry', '{"format":"pdf","fontId":"font-2"}');
-      t.log('#t207b 步骤19:export 字体 select/失败章截断/链接三键/start{format,fontId}/running 禁用+取消/retry/错误文案 OK');
+      // #t207b-fix job=null → export-status 消失(export 节仍在,错误文案不受影响)
+      await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture({
+        export: { job: null, download: null, failedDownload: null, fonts: [{ id: 'font-1', name: '思源黑体' }, { id: 'font-2', name: '霞鹜文楷' }], fontId: '', message: '', webdavMessage: '', busy: false },
+      })));
+      await detailWaitNode('export-status', false);
+      t.log('#t207b 步骤19:export 字体 select/失败章截断/链接三键/start{format,fontId}/running 禁用+取消/retry/错误文案/语义节点 OK');
 
       // ---- 步骤20:遮罩/Escape/关闭三关 + 桌面/移动 sheet 截图 + 末态恢复 ----
       await t.page.evaluate(() => window.__DETAIL__.updateDetail(window.__DETAIL__.panelFixture()));

@@ -190,3 +190,43 @@ test('detailActionBusy:回归(全局 busy/busyActions 点名)', () => {
   assert.equal(b.detailActionBusy({ busyActions: ['cache-book'] }, 'cache-book'), true)
   assert.equal(b.detailActionBusy({ busyActions: ['cache-book'] }, 'download-start'), false)
 })
+// ---- #t207b-fix 复核 blocking:5 个折叠头语义文本节点(旧 DOM testid 口径)----
+test('detailPanelHeadTextNodes:5 节点出现条件与文本(旧 DOM v-if 口径)', () => {
+  // download 节 + job → download-status(下载中文案)+ download-summary(面板可见即有)
+  let nodes = b.detailPanelHeadTextNodes({
+    download: { job: { status: 'running' }, summary: { downloaded: 8, bytes: 6_400_000 } },
+  })
+  assert.deepEqual(nodes.map((n) => n.id), ['download-status', 'download-summary'])
+  assert.equal(nodes[0].role, 'status')
+  assert.equal(nodes[0].name, '下载中')
+  assert.equal(nodes[1].name, '已下 8 章 · 6.1 MB')
+  // 无 job → 仅 summary;空汇总文案
+  nodes = b.detailPanelHeadTextNodes({
+    download: { job: null, summary: { downloaded: 0, bytes: 0 } },
+  })
+  assert.deepEqual(nodes.map((n) => n.id), ['download-summary'])
+  assert.equal(nodes[0].name, '已下 0 章 · 0 B')
+  // media 节:status 同下载文案口径;summary 单位随 kind(image=章/audio=个)
+  nodes = b.detailPanelHeadTextNodes({
+    media: { kind: 'image', job: { status: 'paused' }, summary: { downloaded: 2, bytes: 1_200_000 } },
+  })
+  assert.deepEqual(nodes.map((n) => n.id), ['media-download-status', 'media-download-summary'])
+  assert.equal(nodes[0].name, '已暂停')
+  assert.equal(nodes[1].name, '已离线 2 章 · 1.1 MB')
+  nodes = b.detailPanelHeadTextNodes({
+    media: { kind: 'audio', job: null, summary: { downloaded: 3, bytes: 1_200_000 } },
+  })
+  assert.deepEqual(nodes.map((n) => n.id), ['media-download-summary'])
+  assert.equal(nodes[0].name, '已离线 3 个 · 1.1 MB')
+  // export 节:仅 status(running=导出中/done=已完成),无 summary 节点
+  nodes = b.detailPanelHeadTextNodes({ export: { job: { status: 'running' } } })
+  assert.deepEqual(nodes.map((n) => n.id), ['export-status'])
+  assert.equal(nodes[0].name, '导出中')
+  nodes = b.detailPanelHeadTextNodes({ export: { job: { status: 'done' } } })
+  assert.equal(nodes[0].name, '已完成')
+  nodes = b.detailPanelHeadTextNodes({ export: { job: null } })
+  assert.deepEqual(nodes, [])
+  // 节不存在/视图空 → 空
+  assert.deepEqual(b.detailPanelHeadTextNodes(null), [])
+  assert.deepEqual(b.detailPanelHeadTextNodes({}), [])
+})

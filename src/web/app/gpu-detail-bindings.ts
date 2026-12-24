@@ -524,6 +524,30 @@ export function detailMediaUnit(kind: string | undefined | null): string {
   return kind === 'image' ? '章' : '个'
 }
 
+/** #t207b-fix 折叠头语义文本节点(旧 DOM status tag / summary hint 的 testid 口径)。
+ *  id 与旧 data-testid 完全一致;出现条件=旧 v-if:status 仅 job 存在,
+ *  summary 面板节存在即有(download/media),export 节无 summary 节点。
+ *  文本与折叠头视觉绘制同源(detailDownloadStatusText/detailExportStatusText/
+ *  已下/已离线 hint 同式)。 */
+export function detailPanelHeadTextNodes(
+  view: GpuDetailView | null | undefined,
+): Array<{ id: string; role: 'status'; name: string }> {
+  const out: Array<{ id: string; role: 'status'; name: string }> = []
+  const dl = view?.download
+  if (dl) {
+    if (dl.job) out.push({ id: 'download-status', role: 'status', name: detailDownloadStatusText(dl.job) })
+    out.push({ id: 'download-summary', role: 'status', name: `已下 ${dl.summary?.downloaded ?? 0} 章 · ${detailFormatBytes(dl.summary?.bytes ?? 0)}` })
+  }
+  const md = view?.media
+  if (md) {
+    if (md.job) out.push({ id: 'media-download-status', role: 'status', name: detailDownloadStatusText(md.job) })
+    out.push({ id: 'media-download-summary', role: 'status', name: `已离线 ${md.summary?.downloaded ?? 0} ${detailMediaUnit(md.kind)} · ${detailFormatBytes(md.summary?.bytes ?? 0)}` })
+  }
+  const ex = view?.export
+  if (ex && ex.job) out.push({ id: 'export-status', role: 'status', name: detailExportStatusText(ex.job) })
+  return out
+}
+
 /** 导出失败章文案(旧 exportFailedChapters L2374 口径;总数以 failed 为准)。 */
 export function detailExportFailedChapters(job: GpuDetailJob | null | undefined): string {
   const list = Array.isArray(job?.failedChapters) ? (job?.failedChapters as string[]) : []

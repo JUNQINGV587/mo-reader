@@ -4332,6 +4332,9 @@ class GpuAppShellScene implements RenderScene {
       title: string
       job: GpuDetailJob | null
       statusText: string
+      /** #t207b-fix 折叠头语义文本节点 id(旧 DOM testid;status=job tag,summary=hint)。 */
+      statusId?: string
+      summaryId?: string
       hint: string
       open: boolean
       /** 体内容构建(卡片局部坐标:x∈[0,contentW],y=0 卡片顶);返回体内容底部 y。 */
@@ -4430,10 +4433,18 @@ class GpuAppShellScene implements RenderScene {
         const tagX = pad + 18 + titleW + 8
         ops.push({ kind: 'roundRect', x: tagX, y: headY + 13, width: tagW, height: 18, radius: 999, color: rgba(THEME.accentSoft) })
         ops.push({ kind: 'text', text: opts.statusText, x: tagX + tagW / 2, y: centerY(headY + 13, 18, 11), size: 11, color: C.accent, align: 'center' })
+        // #t207b-fix status tag 语义节点(旧 data-testid;role=status 非交互,矩形与绘制同源)
+        if (opts.statusId) reg(opts.statusId, 'status', opts.statusText, false, { x: tagX, y: headY + 13, width: tagW, height: 18 }, null)
         rightEdge = tagX + tagW - 8
       }
       if (opts.hint) {
-        ops.push({ kind: 'text', text: opts.hint, x: rightEdge, y: headY + 15, size: 12, color: C.ink3, align: 'right', maxWidth: Math.max(0, rightEdge - (pad + 18 + titleW + 8)) })
+        const hintMaxW = Math.max(0, rightEdge - (pad + 18 + titleW + 8))
+        ops.push({ kind: 'text', text: opts.hint, x: rightEdge, y: headY + 15, size: 12, color: C.ink3, align: 'right', maxWidth: hintMaxW })
+        // #t207b-fix summary hint 语义节点(矩形=右对齐实际占宽,与绘制同源)
+        if (opts.summaryId) {
+          const hintW = Math.min(Math.ceil(measure(opts.hint, 12)), hintMaxW)
+          reg(opts.summaryId, 'status', opts.hint, false, { x: rightEdge - hintW, y: headY + 12, width: hintW, height: 18 }, null)
+        }
       }
       if (opts.open) {
         ops.push({ kind: 'line', x: pad + 1, y: headY + headH, width: contentW - 2, color: rgba(THEME.line) })
@@ -4498,6 +4509,8 @@ class GpuAppShellScene implements RenderScene {
         title: '离线下载',
         job: dl.job ?? null,
         statusText: detailDownloadStatusText(dl.job ?? null),
+        statusId: 'download-status',
+        summaryId: 'download-summary',
         hint,
         open: this.detailPanelOpen.download,
         toggle: () => {
@@ -4661,6 +4674,8 @@ class GpuAppShellScene implements RenderScene {
         title: '离线媒体',
         job: md.job ?? null,
         statusText: detailDownloadStatusText(md.job ?? null),
+        statusId: 'media-download-status',
+        summaryId: 'media-download-summary',
         hint,
         open: this.detailPanelOpen.media,
         toggle: () => {
@@ -4817,6 +4832,7 @@ class GpuAppShellScene implements RenderScene {
         title: '导出全本',
         job: ex.job ?? null,
         statusText: detailExportStatusText(ex.job ?? null),
+        statusId: 'export-status',
         hint: 'TXT · EPUB · PDF，文件保留 24 小时',
         open: this.detailPanelOpen.export,
         toggle: () => {
