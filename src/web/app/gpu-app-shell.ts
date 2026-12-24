@@ -34,7 +34,8 @@ import {
   type SemanticRole,
   type SemanticStates,
 } from '../render/ui-semantic'
-import { coverCrop } from '../render/ui-image'
+import { coverCrop, imagePhase, type ImagePhase } from '../render/ui-image'
+import type { GpuShelfCard, GpuShelfPhase, GpuShelfView } from './gpu-shelf-bindings'
 
 // ---------------------------------------------------------------------------
 // 契约类型(卡 §2)
@@ -73,6 +74,34 @@ export interface GpuHomeLinks {
   sourcesCount: number
 }
 
+// ---------------------------------------------------------------------------
+// 书库契约(卡 t206a §3.2;视图/卡片类型来自 gpu-shelf-bindings.ts)
+// ---------------------------------------------------------------------------
+
+export type GpuShelfAction =
+  | 'continue' | 'open-book' | 'stats' | 'all-books'
+  | 'enter-select' | 'exit-select' | 'select-book' | 'select-all'
+  | 'set-state' | 'cycle-sort' | 'cycle-group' | 'toggle-skin'
+  | 'batch-pin' | 'batch-unpin' | 'batch-toc' | 'batch-remove'
+  | 'reset-filters' | 'empty-sources' | 'retry'
+
+/** 书库封面几何卡:整卡命中区 + 封面区 + 当前加载相位。 */
+export interface GpuShelfGeomCard {
+  id: string
+  rect: SemanticRect
+  cover: SemanticRect
+  coverPhase: ImagePhase
+}
+
+/** 视口坐标书库几何(scrollOffset 已减);仅 route==='shelf' 且可布局时非 null。 */
+export interface GpuShelfGeomView {
+  cards: GpuShelfGeomCard[]
+  continueCover: SemanticRect | null
+  minis: Array<{ id: string; rect: SemanticRect }>
+  /** 至少含 state tabs/sort/group/skin/manage/stats 等可交互控件。 */
+  controls: Array<{ id: string; rect: SemanticRect }>
+}
+
 export interface GpuHomeView {
   phase: GpuHomePhase
   error?: string
@@ -88,9 +117,15 @@ export interface GpuHomeView {
 
 export interface GpuAppShellOptions {
   home: GpuHomeView
+  /** 书库视图;传入即启用书库路由(initialRoute 缺省 'home')。 */
+  shelf?: GpuShelfView
+  /** 初始路由;'shelf' 但未传 shelf 时回落 'home'。 */
+  initialRoute?: 'home' | 'shelf'
   initialScrollOffset?: number
   onNavigate(view: GpuAppView): void
   onHomeAction(action: GpuHomeAction, bookId?: string): void
+  /** 书库动作回调;payload 如 set-state 的状态值,bookId 如 open-book/select-book 的书 id。 */
+  onShelfAction?(action: GpuShelfAction, payload?: string, bookId?: string): void
   onRefresh?(): void
   /** 顶栏版本胶囊文本(冒烟 fixture 用;缺省不画胶囊)。 */
   version?: string
@@ -144,6 +179,11 @@ export interface GpuAppShellStateView {
   route: GpuAppView
   home: GpuHomeView
   phase: GpuHomePhase
+  /** 书库视图(未传 shelf 时 null)。 */
+  shelf: GpuShelfView | null
+  shelfPhase: GpuShelfPhase | null
+  /** 仅 route==='shelf' 且可布局时非 null(loading/empty/error 可为 null)。 */
+  shelfGeom: GpuShelfGeomView | null
   focusId: string | null
   focusRing: { id: string; x: number; y: number; width: number; height: number } | null
   scrollOffset: number
@@ -159,6 +199,7 @@ export interface GpuAppShellStateView {
   rootExists: boolean
   version: string
   navMode: 'side' | 'bottom'
+  /** 视口坐标首页几何;route==='shelf' 时为 null(不返回残留 home 几何)。 */
   homeGeom: GpuHomeGeomView | null
 }
 
@@ -184,11 +225,65 @@ export interface GpuHomeGeomView {
   continueCover: SemanticRect | null
 }
 
+/** #t206a 书库卡片几何(内容坐标,scrollOffset 未减;phase 由 coverPhaseOf 实时算)。 */
+interface ShelfCardGeom {
+  id: string
+  url: string
+  rect: SemanticRect
+  cover: SemanticRect
+}
+
+/** #t206a 书库整页几何(内容坐标;y 轴随 scrollOffset 平移,rect 不减)。 */
+interface ShelfGeomData {
+  contentHeight: number
+  cards: ShelfCardGeom[]
+  continueCover: SemanticRect | null
+  minis: Array<{ id: string; rect: SemanticRect; cover: SemanticRect | null }>
+  geomControls: Array<{ id: string; rect: SemanticRect }>
+  titleTextW: number
+  title: {
+    kicker: SemanticRect
+    heading: SemanticRect
+    count: SemanticRect
+    manage: SemanticRect | null
+    exitSelect: SemanticRect | null
+    selectAll: SemanticRect | null
+    selectedCount: SemanticRect | null
+  }
+  batch: Array<{ id: string; label: string; rect: SemanticRect; danger: boolean }> | null
+  bento: {
+    continueCard: SemanticRect | null
+    continueEmpty: SemanticRect | null
+    continueCover: SemanticRect | null
+    continueBtn: SemanticRect | null
+    minis: Array<{ id: string; rect: SemanticRect; cover: SemanticRect | null }>
+    allBooks: SemanticRect | null
+    stats: SemanticRect | null
+  } | null
+  toolbar: {
+    tabs: Array<{ id: string; rect: SemanticRect }>
+    sort: SemanticRect
+    group: SemanticRect
+    skin: SemanticRect
+  } | null
+  state: {
+    kind: 'loading' | 'error' | 'empty' | 'nomatch'
+    card: SemanticRect | null
+    title: SemanticRect | null
+    body: SemanticRect | null
+    action: SemanticRect | null
+  } | null
+}
+
 export interface GpuAppShellHandle {
   readonly root: HTMLElement
   statePublic(): GpuAppShellStateView
   /** 数据/阶段变化后重绘;保留滚动位置(内容变短时 clamp)。 */
   updateHome(view: GpuHomeView): void
+  /** 更新书库视图;保留当前路由滚动(内容变短时 clamp)。 */
+  updateShelf(view: GpuShelfView): void
+  /** 宿主直接切换路由(不回调 onNavigate)。 */
+  setRoute(route: 'home' | 'shelf'): void
   setStatus(text: string, alert?: boolean): void
   /** 底部居中提示,约 1600ms 自动消失。 */
   showToast(text: string): void
@@ -462,11 +557,14 @@ export function computeGpuTopbar(opts: {
   width: number
   version: string | null
   measure: (t: string, s: number) => number
+  /** 品牌标题文本;缺省 '首页'(旧调用方不变,t206a 书库路由用 '书库')。 */
+  title?: string
 }): GpuTopbarLayout {
   const refresh: SemanticRect = { x: opts.width - 16 - 44, y: (TOPBAR_HEIGHT - 44) / 2, width: 44, height: 44 }
   // 品牌标题终点按 drawSpaced 逐字符推进口径算(与绘制一致),+12 内边距 = 安全区右缘。
+  const brandTitle = (opts.title ?? '').trim() || BRAND_TITLE_TEXT
   let brandEndX = BRAND_TITLE_X
-  for (const ch of Array.from(BRAND_TITLE_TEXT)) {
+  for (const ch of Array.from(brandTitle)) {
     brandEndX += opts.measure(ch, BRAND_TITLE_FONT) + BRAND_TITLE_SPACING
   }
   const brandEnd = brandEndX + 12
@@ -634,6 +732,15 @@ class GpuAppShellScene implements RenderScene {
   readonly registry = new SemanticRegistry()
   private options: GpuAppShellOptions
   private home: GpuHomeView
+  /** #t206a 书库:视图/route/滚动/品牌标题/几何/封面相位(卡 §3.2)。 */
+  private shelf: GpuShelfView | null
+  private route: 'home' | 'shelf'
+  private homeScroll = 0
+  private shelfScroll = 0
+  private brandTitle: string
+  private shelfGeomData: ShelfGeomData | null = null
+  private builtRoute: 'home' | 'shelf' | null = null
+  private coverPending = new Set<string>()
   private version: string
   private layout: GpuAppShellLayout | null = null
   private geom: HomeGeom | null = null
@@ -663,6 +770,10 @@ class GpuAppShellScene implements RenderScene {
   constructor(options: GpuAppShellOptions) {
     this.options = options
     this.home = options.home
+    // #t206a:initialRoute='shelf' 仅在传入 shelf 时生效,否则回落 'home'(旧行为)。
+    this.route = options.shelf && options.initialRoute === 'shelf' ? 'shelf' : 'home'
+    this.shelf = options.shelf ?? null
+    this.brandTitle = this.route === 'shelf' ? '书库' : '墨读 首页'
     this.version = options.version ?? ''
     this.scrollOffset = clamp(options.initialScrollOffset ?? 0, 0, Number.MAX_SAFE_INTEGER)
   }
@@ -671,6 +782,61 @@ class GpuAppShellScene implements RenderScene {
 
   getHome(): GpuHomeView {
     return this.home
+  }
+
+  // -------------------------------------------------------------------------
+  // #t206a 书库路由与数据
+  // -------------------------------------------------------------------------
+
+  getRoute(): 'home' | 'shelf' {
+    return this.route
+  }
+
+  getShelf(): GpuShelfView | null {
+    return this.shelf
+  }
+
+  getShelfPhase(): GpuShelfPhase | null {
+    return this.shelf?.phase ?? null
+  }
+
+  /** 视口坐标书库几何;仅 route==='shelf' 且已布局时非 null(scrollOffset 已减)。 */
+  getShelfGeom(): GpuShelfGeomView | null {
+    const data = this.shelfGeomData
+    if (this.route !== 'shelf' || !data) return null
+    const off = this.scrollOffset
+    return {
+      cards: data.cards.map((c) => ({
+        id: c.id,
+        rect: { ...c.rect, y: c.rect.y - off },
+        cover: { ...c.cover, y: c.cover.y - off },
+        coverPhase: this.coverPhaseOf(c.id, c.url),
+      })),
+      continueCover: data.bento?.continueCover
+        ? { ...data.bento.continueCover, y: data.bento.continueCover.y - off }
+        : null,
+      minis: (data.bento?.minis ?? []).map((m) => ({ id: m.id, rect: { ...m.rect, y: m.rect.y - off } })),
+      controls: data.geomControls.map((c) => ({ id: c.id, rect: { ...c.rect, y: c.rect.y - off } })),
+    }
+  }
+
+  /** 更新书库视图(保留当前路由滚动;内容变短时由 rebuild 后 clamp)。 */
+  setShelf(view: GpuShelfView): void {
+    this.shelf = view
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /** 宿主直接切换路由(不回调 onNavigate);保留各路由滚动偏移。 */
+  setRoute(route: 'home' | 'shelf'): void {
+    if (route === this.route) return
+    if (this.route === 'home') this.homeScroll = this.scrollOffset
+    else this.shelfScroll = this.scrollOffset
+    this.route = route
+    this.brandTitle = route === 'shelf' ? '书库' : '墨读 首页'
+    this.scrollOffset = route === 'home' ? this.homeScroll : this.shelfScroll
+    this.geomDirty = true
+    this.requestFrame()
   }
 
   getStatus(): { text: string; alert: boolean } {
@@ -980,6 +1146,10 @@ class GpuAppShellScene implements RenderScene {
 
   private navigate(view: GpuAppView): void {
     try {
+      // #t206a:传入 shelf 时支持壳内路由切换(先切本地 route;无 shelf 旧行为仅回调)。
+      if (this.options.shelf && (view === 'home' || view === 'shelf')) {
+        this.setRoute(view)
+      }
       this.options.onNavigate(view)
     } catch {
       /* 隔离 */
@@ -1003,7 +1173,10 @@ class GpuAppShellScene implements RenderScene {
     const layout = computeGpuAppShellLayout(env.width, env.height)
     const layoutChanged = !sameLayout(layout, this.layout)
     this.layout = layout
-    if (this.geomDirty || layoutChanged || !this.geom) {
+    // #t206a:shelf 路由 this.geom 恒 null(不建 home 几何),用 builtRoute 判定避免每帧重建。
+    const needRebuild =
+      this.geomDirty || layoutChanged || this.builtRoute !== this.route || (this.route === 'home' && !this.geom)
+    if (needRebuild) {
       this.rebuildGeometry(layout)
       this.geomDirty = false
     }
@@ -1012,7 +1185,8 @@ class GpuAppShellScene implements RenderScene {
     d.rect(0, 0, env.width, env.height, rgba(THEME.paper), 1)
     this.drawTopbar(env, layout)
     this.drawNav(env, layout)
-    this.drawHome(env, layout)
+    if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
+    else this.drawHome(env, layout)
     this.drawToast(env, layout)
     this.drawDialog(env, layout)
     this.syncSemantic()
@@ -1033,10 +1207,15 @@ class GpuAppShellScene implements RenderScene {
     const measure = text ? (t: string, s: number) => text.measure(t, s) : (_t: string, s: number) => s
 
     // -- 顶栏控件(t205a-fix2:computeGpuTopbar 纯函数 seam,drawTopbar 共用同一套 rect)----
-    const topbar = computeGpuTopbar({ width: layout.width, version: this.version, measure })
+    const topbar = computeGpuTopbar({
+      width: layout.width,
+      version: this.version,
+      measure,
+      title: this.route === 'shelf' ? '书库' : undefined,
+    })
     this.topbarGeom = topbar
     controls.push({
-      id: 'shell-brand', role: 'button', name: '墨读 首页', focusable: true,
+      id: 'shell-brand', role: 'button', name: this.brandTitle, focusable: true,
       rect: topbar.brand, region: 'topbar',
       action: () => this.navigate('home'),
     })
@@ -1071,7 +1250,7 @@ class GpuAppShellScene implements RenderScene {
           rect: { x: layout.nav.x + 12, y: layout.nav.y + 16 + i * 48, width: layout.nav.width - 24, height: 44 },
           region: 'nav',
           action: () => this.navigate(item.view),
-          states: item.view === 'home' ? { selected: true } : undefined,
+          states: item.view === this.route ? { selected: true } : undefined,
         })
       })
     } else {
@@ -1082,9 +1261,15 @@ class GpuAppShellScene implements RenderScene {
           rect: { x: layout.nav.x + i * colW, y: layout.nav.y, width: colW, height: layout.nav.height },
           region: 'nav',
           action: () => this.navigate(item.view),
-          states: item.view === 'home' ? { selected: true } : undefined,
+          states: item.view === this.route ? { selected: true } : undefined,
         })
       })
+    }
+
+    // #t206a:书库路由——顶栏/导航控件已入 controls;书库几何独立构建,不建 home 几何。
+    if (this.route === 'shelf' && this.shelf) {
+      this.rebuildShelfGeometry(layout, controls, measure)
+      return
     }
 
     const addHome = (c: Omit<Control, 'region'>): void => {
@@ -1335,6 +1520,395 @@ class GpuAppShellScene implements RenderScene {
     this.maxScroll = layout.maxScrollFor(g.contentHeight)
     this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
     this.controls = controls
+    this.builtRoute = this.route
+  }
+
+  // -------------------------------------------------------------------------
+  // #t206a 书库:几何构建与绘制
+  // -------------------------------------------------------------------------
+
+  /** 封面阶段(实时):无 URL→error(立即回退);否则查缓存 imagePhase。 */
+  private coverPhaseOf(id: string, url: string): ImagePhase {
+    if (!url) return 'error'
+    return imagePhase(this.env?.cache.get(`appshelf-cover:${id}:${url}`) ?? null)
+  }
+
+  private shelfAction(action: GpuShelfAction, payload?: string, bookId?: string): void {
+    try {
+      this.options.onShelfAction?.(action, payload, bookId)
+    } catch {
+      /* 隔离宿主回调异常 */
+    }
+  }
+
+  /**
+   * 书库几何:内容坐标(y 不减 scrollOffset)。视觉顺序:标题区→批处理条(选择态)
+   * →bento(ready 且有内容)→工具栏(ready 且 total>0)→内容区;控件注册顺序=焦点顺序。
+   */
+  private rebuildShelfGeometry(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+  ): void {
+    const view = this.shelf
+    if (!view) return
+    const pad = layout.navMode === 'side' ? 28 : layout.compact ? 14 : 18
+    const cw = Math.min(1040, Math.max(0, layout.main.width - pad * 2))
+    const left = layout.main.x + Math.max(0, (layout.main.width - cw) / 2)
+    const compact = layout.compact
+    const single = layout.navMode !== 'side'
+    const ready = view.phase === 'ready'
+    const geomControls: Array<{ id: string; rect: SemanticRect }> = []
+    const push = (
+      id: string,
+      role: SemanticRole,
+      name: string,
+      rect: SemanticRect,
+      action: (() => void) | null,
+      states?: SemanticStates,
+    ): void => {
+      controls.push({ id, role, name, focusable: role === 'button', rect, region: 'home', action, states })
+      geomControls.push({ id, rect })
+    }
+
+    // -- 标题区 ---------------------------------------------------------------
+    const headingFont = compact ? 26 : 32
+    const headingH = Math.round(headingFont * 1.2)
+    let y = layout.main.y + 24
+    const titleTop = y
+    const kickerRect: SemanticRect = { x: left, y, width: cw, height: 16 }
+    y += 20
+    const headingRect: SemanticRect = { x: left, y, width: cw, height: headingH }
+    y += headingH + 4
+    const countRect: SemanticRect = { x: left, y, width: cw, height: 18 }
+    y += 24
+    const selectAllLabel = view.selectedCount === view.books.length && view.books.length > 0 ? '取消全选' : '全选'
+    const exitW = Math.max(88, Math.ceil(measure('退出管理', 13)) + 32)
+    const selectAllW = Math.max(76, Math.ceil(measure(selectAllLabel, 13)) + 32)
+    const manageW = Math.max(76, Math.ceil(measure('管理', 13)) + 32)
+    const rightW = view.selecting ? exitW + 10 + selectAllW : manageW
+    const titleTextW = Math.max(80, cw - rightW - 12)
+    let selectedCountRect: SemanticRect | null = null
+    if (view.selecting) {
+      selectedCountRect = { x: left, y, width: cw, height: 16 }
+      y += 24
+    }
+    const titleBottom = Math.max(y, titleTop + 44)
+    const btnY = titleTop + Math.max(0, (titleBottom - titleTop - 44) / 2)
+    let manageRect: SemanticRect | null = null
+    let exitRect: SemanticRect | null = null
+    let selectAllRect: SemanticRect | null = null
+    if (view.selecting) {
+      exitRect = { x: left + cw - exitW, y: btnY, width: exitW, height: 44 }
+      selectAllRect = { x: left + cw - exitW - 10 - selectAllW, y: btnY, width: selectAllW, height: 44 }
+    } else {
+      manageRect = { x: left + cw - manageW, y: btnY, width: manageW, height: 44 }
+    }
+
+    // -- 换行排布助手(工具栏/批处理条共用) ------------------------------------
+    const BTN_H = 44
+    const wrap = (startY: number, widths: number[]): Array<{ x: number; y: number; w: number }> => {
+      const out: Array<{ x: number; y: number; w: number }> = []
+      let cx = left
+      let cy = startY
+      for (const w of widths) {
+        if (cx > left && cx + w > left + cw) {
+          cx = left
+          cy += BTN_H + 10
+        }
+        out.push({ x: cx, y: cy, w })
+        cx += w + 10
+      }
+      return out
+    }
+
+    // -- 批处理条(选择态;标题区与内容区之间) ---------------------------------
+    const BATCH_DEFS: Array<{ id: string; label: string; act: GpuShelfAction; danger: boolean }> = [
+      { id: 'shelf-batch-pin', label: '置顶', act: 'batch-pin', danger: false },
+      { id: 'shelf-batch-unpin', label: '取消置顶', act: 'batch-unpin', danger: false },
+      { id: 'shelf-batch-toc', label: '更新目录', act: 'batch-toc', danger: false },
+      { id: 'shelf-batch-remove', label: '移出书架', act: 'batch-remove', danger: true },
+    ]
+    let batch: ShelfGeomData['batch'] = null
+    if (view.selecting) {
+      const placed = wrap(y, BATCH_DEFS.map((b) => Math.max(88, Math.ceil(measure(b.label, 13)) + 32)))
+      batch = placed.map((p, i) => {
+        const def = BATCH_DEFS[i]!
+        return { id: def.id, label: def.label, rect: { x: p.x, y: p.y, width: p.w, height: BTN_H }, danger: def.danger }
+      })
+      const last = placed[placed.length - 1]!
+      y = last.y + BTN_H + 16
+    }
+
+    // -- bento(ready 且 books 非空或存在 continueBook) -------------------------
+    let bento: ShelfGeomData['bento'] = null
+    const showBento = ready && (view.books.length > 0 || !!view.continueBook)
+    if (showBento) {
+      const coverW = compact ? 60 : 80
+      const coverH = compact ? 84 : 112
+      const contH = single ? 132 : 160
+      const cb = view.continueBook
+      const contCard: SemanticRect = { x: left, y, width: single ? cw : Math.max(200, cw - Math.min(300, Math.max(200, Math.round(cw * 0.3))) - 20), height: contH }
+      const statsW = Math.min(300, Math.max(200, Math.round(cw * 0.3)))
+      const statsRect: SemanticRect = single
+        ? { x: left, y: y + contH + 12, width: cw, height: 64 }
+        : { x: left + cw - statsW, y, width: statsW, height: contH }
+      const covX = contCard.x + (single ? 14 : 16)
+      const continueCoverRect: SemanticRect | null = cb
+        ? { x: covX, y: contCard.y + (contH - coverH) / 2, width: coverW, height: coverH }
+        : null
+      const continueBtnRect: SemanticRect | null = cb
+        ? { x: contCard.x + contCard.width - 16 - 64, y: contCard.y + (contH - 36) / 2, width: 64, height: 36 }
+        : null
+      if (single) y += contH + 12 + 64 + 12
+      else y += contH + 12
+      // 在读 minis(至多 4)+ 全部书籍
+      const MINI_W = 76
+      const MINI_H = 72
+      const minisData = view.inProgress.slice(0, 4)
+      const rowAvail = single ? cw : contCard.width
+      const allBooksW = Math.max(88, Math.ceil(measure('全部书籍', 12)) + 32)
+      let allBooksRect: SemanticRect | null = null
+      const minis: Array<{ id: string; rect: SemanticRect; cover: SemanticRect | null }> = []
+      if (minisData.length === 0) {
+        allBooksRect = { x: left + rowAvail - allBooksW, y, width: allBooksW, height: 44 }
+        y += 44 + 16
+      } else {
+        const minisRowW = minisData.length * MINI_W + (minisData.length - 1) * 10
+        const sameRow = minisRowW + 10 + allBooksW <= rowAvail
+        minisData.forEach((m, i) => {
+          const mx = left + i * (MINI_W + 10)
+          minis.push({
+            id: `shelf-mini-${m.id}`,
+            rect: { x: mx, y, width: MINI_W, height: MINI_H },
+            cover: { x: mx + (MINI_W - 36) / 2, y: y + 4, width: 36, height: 48 },
+          })
+        })
+        if (sameRow) {
+          allBooksRect = { x: left + rowAvail - allBooksW, y: y + (MINI_H - 44) / 2, width: allBooksW, height: 44 }
+          y += MINI_H + 16
+        } else {
+          y += MINI_H + 10
+          allBooksRect = { x: left + rowAvail - allBooksW, y, width: allBooksW, height: 44 }
+          y += 44 + 16
+        }
+      }
+      bento = {
+        continueCard: cb ? contCard : null,
+        continueEmpty: cb ? null : contCard,
+        continueCover: continueCoverRect,
+        continueBtn: continueBtnRect,
+        minis,
+        allBooks: allBooksRect,
+        stats: statsRect,
+      }
+    }
+
+    // -- 工具栏(ready 且原始 total>0;即使筛选结果为空) ------------------------
+    let toolbarRects: ShelfGeomData['toolbar'] = null
+    if (ready && view.total > 0) {
+      const sortLabel = `排序 · ${view.sortLabel}`
+      const groupLabel = `分组 · ${view.groupLabel}`
+      const extraW = [
+        Math.max(100, Math.ceil(measure(sortLabel, 12)) + 30),
+        Math.max(100, Math.ceil(measure(groupLabel, 12)) + 30),
+        Math.max(100, Math.ceil(measure(view.skinLabel, 12)) + 30),
+      ]
+      const widths = [...view.tabs.map((t) => Math.max(76, Math.ceil(measure(`${t.label} ${t.count}`, 12)) + 28)), ...extraW]
+      const placed = wrap(y, widths)
+      const tabs = view.tabs.map((t, i) => ({
+        id: `shelf-state-${t.id}`,
+        rect: { x: placed[i]!.x, y: placed[i]!.y, width: placed[i]!.w, height: BTN_H },
+      }))
+      const base = view.tabs.length
+      toolbarRects = {
+        tabs,
+        sort: { x: placed[base]!.x, y: placed[base]!.y, width: placed[base]!.w, height: BTN_H },
+        group: { x: placed[base + 1]!.x, y: placed[base + 1]!.y, width: placed[base + 1]!.w, height: BTN_H },
+        skin: { x: placed[base + 2]!.x, y: placed[base + 2]!.y, width: placed[base + 2]!.w, height: BTN_H },
+      }
+      const last = placed[placed.length - 1]!
+      y = last.y + BTN_H + 16
+    }
+
+    // -- 内容区 ----------------------------------------------------------------
+    let stateInfo: ShelfGeomData['state'] = null
+    const cardsGeom: ShelfCardGeom[] = []
+    let contentBottom: number
+    if (view.phase === 'loading') {
+      const textY = layout.main.y + Math.max(0, (layout.main.height - 20) / 2)
+      stateInfo = {
+        kind: 'loading',
+        card: null,
+        title: { x: left, y: textY, width: cw, height: 20 },
+        body: null,
+        action: null,
+      }
+      contentBottom = layout.main.y + layout.main.height
+    } else if (view.phase === 'error' || view.phase === 'empty' || view.books.length === 0) {
+      const kind: 'error' | 'empty' | 'nomatch' =
+        view.phase === 'error' ? 'error' : view.phase === 'empty' ? 'empty' : 'nomatch'
+      const cardW = Math.min(420, cw)
+      const cardX = left + (cw - cardW) / 2
+      const cardH = kind === 'empty' ? 168 : 148
+      const cardY = layout.main.y + Math.max(24, (layout.main.height - cardH) / 2)
+      const card: SemanticRect = { x: cardX, y: cardY, width: cardW, height: cardH }
+      const btnLabel = kind === 'error' ? '重试' : kind === 'empty' ? '去导入书源' : '清除筛选'
+      const btnW = Math.max(112, Math.ceil(measure(btnLabel, 13)) + 40)
+      const action: SemanticRect = { x: cardX + (cardW - btnW) / 2, y: cardY + cardH - 20 - 44, width: btnW, height: 44 }
+      if (kind === 'error') {
+        stateInfo = { kind, card, title: { x: cardX + 16, y: cardY + 28, width: cardW - 32, height: 40 }, body: null, action }
+      } else if (kind === 'empty') {
+        stateInfo = {
+          kind,
+          card,
+          title: { x: cardX + 16, y: cardY + 30, width: cardW - 32, height: 24 },
+          body: { x: cardX + 16, y: cardY + 62, width: cardW - 32, height: 18 },
+          action,
+        }
+      } else {
+        stateInfo = { kind, card, title: { x: cardX + 16, y: cardY + 36, width: cardW - 32, height: 20 }, body: null, action }
+      }
+      contentBottom = layout.main.y + layout.main.height
+    } else {
+      if (view.skin === 'grid') {
+        const gapCol = compact ? 12 : 18
+        const gapRow = compact ? 14 : 22
+        const cols = Math.max(1, Math.floor((cw + gapCol) / (132 + gapCol)))
+        const cardW = (cw - (cols - 1) * gapCol) / cols
+        const coverH = Math.round(cardW * 1.5)
+        const cardH = coverH + 101
+        view.books.forEach((b, i) => {
+          const col = i % cols
+          const row = Math.floor(i / cols)
+          const rx = left + col * (cardW + gapCol)
+          const ry = y + row * (cardH + gapRow)
+          cardsGeom.push({
+            id: b.id,
+            url: (b.coverUrl ?? '').trim(),
+            rect: { x: rx, y: ry, width: cardW, height: cardH },
+            cover: { x: rx, y: ry, width: cardW, height: coverH },
+          })
+        })
+        const rows = Math.max(1, Math.ceil(view.books.length / cols))
+        contentBottom = y + rows * (cardH + gapRow) - gapRow
+      } else {
+        const rowH = 76
+        view.books.forEach((b, i) => {
+          const ry = y + i * rowH
+          cardsGeom.push({
+            id: b.id,
+            url: (b.coverUrl ?? '').trim(),
+            rect: { x: left, y: ry, width: cw, height: rowH },
+            cover: { x: left + 8, y: ry + 9, width: 44, height: 58 },
+          })
+        })
+        contentBottom = y + Math.max(1, view.books.length) * rowH
+      }
+    }
+    const contentHeight = contentBottom - layout.main.y + 24
+
+    // -- 控件注册(焦点顺序:标题区→tabs/sort/group/skin→批处理→bento→卡片) -----
+    push('shelf-kicker', 'status', view.todayLabel, { ...kickerRect, width: titleTextW }, null)
+    push('shelf-title', 'heading', '我的书架', { ...headingRect, width: titleTextW }, null)
+    push('shelf-count', 'status', `${view.total} 本 · ${view.readingCount} 本在读`, { ...countRect, width: titleTextW }, null)
+    if (selectedCountRect) push('shelf-selected-count', 'status', `已选 ${view.selectedCount} 本`, selectedCountRect, null)
+    if (manageRect) push('shelf-manage', 'button', '管理', manageRect, () => this.shelfAction('enter-select'))
+    if (exitRect) push('shelf-exit-select', 'button', '退出管理', exitRect, () => this.shelfAction('exit-select'))
+    if (selectAllRect) push('shelf-select-all', 'button', selectAllLabel, selectAllRect, () => this.shelfAction('select-all'))
+    if (toolbarRects) {
+      view.tabs.forEach((t, i) => {
+        const tr = toolbarRects!.tabs[i]
+        if (!tr) return
+        push(tr.id, 'button', `${t.label} ${t.count}`, tr.rect, () => this.shelfAction('set-state', t.id), view.state === t.id ? { selected: true } : undefined)
+      })
+      push('shelf-sort', 'button', `排序 · ${view.sortLabel}`, toolbarRects.sort, () => this.shelfAction('cycle-sort'))
+      push('shelf-group', 'button', `分组 · ${view.groupLabel}`, toolbarRects.group, () => this.shelfAction('cycle-group'))
+      push('shelf-skin', 'button', view.skinLabel, toolbarRects.skin, () => this.shelfAction('toggle-skin'))
+    }
+    if (batch) {
+      const disabled = view.selectedCount === 0
+      for (const b of batch) {
+        const def = BATCH_DEFS.find((x) => x.id === b.id)
+        push(b.id, 'button', b.label, b.rect, disabled || !def ? null : () => this.shelfAction(def.act), disabled ? { disabled: true } : undefined)
+      }
+    }
+    if (showBento && bento) {
+      const cb = view.continueBook
+      if (cb && bento.continueCard) {
+        push('shelf-continue', 'button', `接着读 ${cb.name}`, bento.continueCard, () => this.shelfAction('continue'))
+      } else if (bento.continueEmpty) {
+        push('shelf-continue-empty', 'status', '还没有在读的书 从书架挑一本开始读', bento.continueEmpty, null)
+      }
+      for (const m of bento.minis) {
+        const card = view.inProgress.find((c) => `shelf-mini-${c.id}` === m.id)
+        const bookId = card?.id
+        push(
+          m.id,
+          'button',
+          card?.name ?? m.id,
+          m.rect,
+          view.selecting ? () => this.shelfAction('select-book', undefined, bookId) : () => this.shelfAction('open-book', undefined, bookId),
+        )
+      }
+      if (bento.allBooks) push('shelf-all-books', 'button', '全部书籍', bento.allBooks, () => this.shelfAction('all-books'))
+      if (bento.stats) push('shelf-stats', 'button', '统计', bento.stats, () => this.shelfAction('stats'))
+    }
+    for (const cg of cardsGeom) {
+      const b = view.books.find((bk) => bk.id === cg.id)
+      if (!b) continue
+      const bookId = b.id
+      const name = [b.name, b.author, b.progressText || b.updateLabel].filter((s) => (s ?? '').trim()).join(' · ')
+      push(
+        `shelf-book-${bookId}`,
+        'button',
+        name,
+        cg.rect,
+        view.selecting ? () => this.shelfAction('select-book', undefined, bookId) : () => this.shelfAction('open-book', undefined, bookId),
+        b.selected ? { selected: true } : undefined,
+      )
+    }
+    if (stateInfo) {
+      if (stateInfo.kind === 'loading' && stateInfo.title) {
+        push('shelf-loading', 'status', '正在加载书架…', stateInfo.title, null)
+      } else if (stateInfo.kind === 'error' && stateInfo.title && stateInfo.action) {
+        push('shelf-error', 'alert', view.error?.trim() || '书架加载失败', stateInfo.title, null, { error: true })
+        push('shelf-error-retry', 'button', '重试', stateInfo.action, () => this.shelfAction('retry'))
+      } else if (stateInfo.kind === 'empty' && stateInfo.title && stateInfo.body && stateInfo.action) {
+        push('shelf-empty-title', 'heading', '书架还是空的', stateInfo.title, null)
+        push('shelf-empty-body', 'status', '从书源或本地导入书籍开始阅读', stateInfo.body, null)
+        push('shelf-empty-sources', 'button', '去导入书源', stateInfo.action, () => this.shelfAction('empty-sources'))
+      } else if (stateInfo.kind === 'nomatch' && stateInfo.title && stateInfo.action) {
+        push('shelf-no-match', 'status', '没有符合条件的书', stateInfo.title, null)
+        push('shelf-reset-filters', 'button', '清除筛选', stateInfo.action, () => this.shelfAction('reset-filters'))
+      }
+    }
+
+    this.shelfGeomData = {
+      contentHeight,
+      cards: cardsGeom,
+      continueCover: bento?.continueCover ?? null,
+      minis: bento?.minis ?? [],
+      geomControls,
+      titleTextW,
+      title: {
+        kicker: kickerRect,
+        heading: headingRect,
+        count: countRect,
+        manage: manageRect,
+        exitSelect: exitRect,
+        selectAll: selectAllRect,
+        selectedCount: selectedCountRect,
+      },
+      batch,
+      bento,
+      toolbar: toolbarRects,
+      state: stateInfo,
+    }
+    this.maxScroll = layout.maxScrollFor(contentHeight)
+    this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
+    this.controls = controls
+    this.builtRoute = this.route
   }
 
   private headingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
@@ -1347,7 +1921,7 @@ class GpuAppShellScene implements RenderScene {
     // 品牌:墨 mark + 标题(t205a-fix2:常量与 computeGpuTopbar 同源,rect 与视觉一致)
     d.roundRect(16, 10, 34, 34, 8, rgba(THEME.ink), 1)
     text.drawText(env, '墨', 33, centerY(10, 34, 17), 17, C.paper, { align: 'center' })
-    this.drawSpaced(env, BRAND_TITLE_TEXT, BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING)
+    this.drawSpaced(env, this.route === 'shelf' ? '书库' : BRAND_TITLE_TEXT, BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING)
     // 右:搜索 / 状态 / 版本 / 刷新
     const search = this.controls.find((c) => c.id === 'shell-search')!.rect
     d.roundRect(search.x, search.y, 44, 44, 10, rgba(THEME.paper2), 1)
@@ -1381,7 +1955,7 @@ class GpuAppShellScene implements RenderScene {
       d.rect(layout.nav.x + layout.nav.width - 1, layout.nav.y, 1, layout.nav.height, rgba(THEME.line), 1)
       for (const item of NAV_ITEMS) {
         const c = this.controls.find((x) => x.id === item.id)!
-        const selected = item.view === 'home'
+        const selected = item.view === this.route
         if (selected) d.roundRect(c.rect.x, c.rect.y, c.rect.width, c.rect.height, 10, rgba(THEME.accentSoft), 1)
         const color = selected ? THEME.accent : THEME.ink2
         this.icon(env, item.icon, c.rect.x + 14, c.rect.y + (44 - 20) / 2, 20, color)
@@ -1393,7 +1967,7 @@ class GpuAppShellScene implements RenderScene {
       const colW = layout.nav.width / NAV_ITEMS.length
       for (const item of NAV_ITEMS) {
         const c = this.controls.find((x) => x.id === item.id)!
-        const selected = item.view === 'home'
+        const selected = item.view === this.route
         const colorRgb = selected ? THEME.accent : THEME.ink2
         const cxI = c.rect.x + colW / 2
         this.icon(env, item.icon, cxI - 10, c.rect.y + 10, 20, colorRgb)
@@ -1559,6 +2133,356 @@ class GpuAppShellScene implements RenderScene {
     // 主区文字在 clip 内提交,严格被 layout.main 裁剪(t205a 修订 1)。
     text.flushQuads(env)
     d.popClip()
+  }
+
+  // -------------------------------------------------------------------------
+  // #t206a 书库:绘制
+  // -------------------------------------------------------------------------
+
+  private drawShelf(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const view = this.shelf
+    const data = this.shelfGeomData
+    if (!view || !data) return
+    const d = env.draw
+    const text = this.text!
+    const off = this.scrollOffset
+    // 与 drawHome 同口径:主区文字严格被 layout.main 裁剪。
+    text.flushQuads(env)
+    d.pushClip(layout.main.x, layout.main.y, layout.main.width, layout.main.height)
+
+    const drawBtn = (
+      r: SemanticRect,
+      label: string,
+      opts: { stroke?: UiRgb; color?: string; fontSize?: number; disabled?: boolean } = {},
+    ): void => {
+      const fontSize = opts.fontSize ?? 13
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, opts.stroke ?? THEME.line, THEME.paper2)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, opts.color ?? C.ink2, { align: 'center' })
+    }
+
+    // -- 标题区 ---------------------------------------------------------------
+    const t = data.title
+    this.drawSpaced(env, view.todayLabel, t.kicker.x, t.kicker.y - off, 11, C.ink3, 11 * 0.14)
+    text.drawText(env, '我的书架', t.heading.x, t.heading.y - off, layout.compact ? 26 : 32, C.ink, { maxWidth: data.titleTextW })
+    text.drawText(env, `${view.total} 本 · ${view.readingCount} 本在读`, t.count.x, t.count.y - off, 12, C.ink2, { maxWidth: data.titleTextW })
+    if (t.selectedCount && view.selecting) {
+      text.drawText(env, `已选 ${view.selectedCount} 本`, t.selectedCount.x, t.selectedCount.y - off, 11, C.ink3, { maxWidth: data.titleTextW })
+    }
+    if (t.manage) drawBtn(t.manage, '管理', { color: C.ink })
+    if (t.exitSelect) drawBtn(t.exitSelect, '退出管理')
+    if (t.selectAll) drawBtn(t.selectAll, view.selectedCount === view.books.length && view.books.length > 0 ? '取消全选' : '全选')
+
+    // -- 批处理条 ---------------------------------------------------------------
+    if (data.batch) {
+      const disabled = view.selectedCount === 0
+      for (const b of data.batch) {
+        drawBtn(b.rect, b.label, { disabled, stroke: b.danger ? THEME.danger : undefined, color: b.danger ? C.danger : undefined })
+      }
+    }
+
+    // -- bento -------------------------------------------------------------------
+    const b = data.bento
+    if (b) {
+      const cb = view.continueBook
+      if (cb && b.continueCard) {
+        const r = b.continueCard
+        const y0 = r.y - off
+        d.rect(r.x + 1, y0 + 3, r.width, r.height, rgba(THEME.ink, 26))
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+        d.rect(r.x, y0 + 4, 3, r.height - 8, rgba(THEME.accent), 1)
+        const cov = b.continueCover
+        if (cov) this.drawShelfCover(env, cb.id, cb.name, cb.coverUrl, { ...cov, y: cov.y - off }, 22)
+        if (b.continueBtn) {
+          const pill = b.continueBtn
+          d.roundRect(pill.x, pill.y - off, pill.width, pill.height, 999, rgba(THEME.accent), 1)
+          text.drawText(env, '继续', pill.x + pill.width / 2, centerY(pill.y - off, pill.height, 12.5), 12.5, C.paper, { align: 'center' })
+        }
+        const tx = cov ? cov.x + cov.width + 14 : r.x + 16
+        const rightLimit = b.continueBtn ? b.continueBtn.x - 12 : r.x + r.width - 8
+        const textMaxW = Math.max(60, rightLimit - tx)
+        const pct = clamp(Math.round(cb.percent ?? 0), 0, 100)
+        const side = layout.navMode === 'side'
+        const nameSize = side ? 20 : 18
+        const metaSize = side ? 12 : 11.5
+        const l1Y = r.y + (side ? 20 : 16) - off
+        const nameY = l1Y + 13 + 4
+        const metaY = nameY + nameSize + 4
+        const barY = metaY + metaSize + 6
+        text.drawText(env, `接着读 · ${cb.progressText || '开始阅读'}`, tx, l1Y, 10.5, C.accent, { maxWidth: textMaxW })
+        text.drawText(env, cb.name, tx, nameY, nameSize, C.ink, { maxWidth: textMaxW })
+        text.drawText(env, `${cb.timeLabel || '刚开始读'} · 已读 ${pct}%`, tx, metaY, metaSize, C.ink2, { maxWidth: textMaxW })
+        d.roundRect(tx, barY, textMaxW, 2, 1, rgba(THEME.accentSoft), 1)
+        if (pct > 0) d.roundRect(tx, barY, Math.max(2, (textMaxW * pct) / 100), 2, 1, rgba(THEME.accent), 1)
+      } else if (b.continueEmpty) {
+        const r = b.continueEmpty
+        const y0 = r.y - off
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper2)
+        text.drawText(env, '还没有在读的书', r.x + r.width / 2, r.y + r.height / 2 - 18 - off, 15, C.ink, { align: 'center' })
+        text.drawText(env, '从书架挑一本开始读', r.x + r.width / 2, r.y + r.height / 2 + 6 - off, 12, C.ink2, { align: 'center' })
+      }
+      // 在读 minis
+      for (const m of b.minis) {
+        const card = view.inProgress.find((c) => `shelf-mini-${c.id}` === m.id)
+        if (!card) continue
+        if (m.cover) this.drawShelfCover(env, card.id, card.name, card.coverUrl, { ...m.cover, y: m.cover.y - off }, 15)
+        text.drawText(env, card.name, m.rect.x, m.rect.y + 56 - off, 10, C.ink2, { maxWidth: m.rect.width, align: 'center' })
+      }
+      // 全部书籍
+      if (b.allBooks) {
+        const r = b.allBooks
+        const y0 = r.y - off
+        d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, r.x, y0, r.width, r.height, 999, THEME.line, THEME.paper2)
+        text.drawText(env, '全部书籍', r.x + r.width / 2, centerY(y0, r.height, 12), 12, C.accent, { align: 'center' })
+      }
+      // stats(单个按钮;内部竖排/横排 3 张卡)
+      if (b.stats) {
+        const r = b.stats
+        const y0 = r.y - off
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper2)
+        const stats = view.stats
+        if (!stats) {
+          text.drawText(env, '正在统计', r.x + r.width / 2, centerY(y0, r.height, 12), 12, C.ink3, { align: 'center' })
+        } else {
+          const cells: Array<[string, string, string]> = [
+            ['今天', stats.today, stats.todayDelta],
+            ['连续', stats.streak, stats.streakFootnote],
+            ['累计', stats.total, stats.totalFootnote],
+          ]
+          const inner = 8
+          if (layout.navMode !== 'side') {
+            const cellW = (r.width - inner * 2 - 2 * 8) / 3
+            const cellH = r.height - inner * 2
+            cells.forEach((cell, i) => {
+              this.drawStatCell(env, cell, { x: r.x + inner + i * (cellW + 8), y: y0 + inner, width: cellW, height: cellH })
+            })
+          } else {
+            const cellH = (r.height - inner * 2 - 2 * 6) / 3
+            cells.forEach((cell, i) => {
+              this.drawStatCell(env, cell, { x: r.x + inner, y: y0 + inner + i * (cellH + 6), width: r.width - inner * 2, height: cellH })
+            })
+          }
+        }
+      }
+    }
+
+    // -- 工具栏 -------------------------------------------------------------------
+    if (data.toolbar) {
+      const tb = data.toolbar
+      view.tabs.forEach((tab, i) => {
+        const tr = tb.tabs[i]
+        if (!tr) return
+        const label = `${tab.label} ${tab.count}`
+        const r = tr.rect
+        const y0 = r.y - off
+        if (view.state === tab.id) {
+          d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.accentSoft), 1)
+          this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.accent, THEME.accentSoft)
+          text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, 12), 12, C.accent, { align: 'center' })
+        } else {
+          drawBtn(r, label, { fontSize: 12 })
+        }
+      })
+      drawBtn(tb.sort, `排序 · ${view.sortLabel}`, { fontSize: 12 })
+      drawBtn(tb.group, `分组 · ${view.groupLabel}`, { fontSize: 12 })
+      drawBtn(tb.skin, view.skinLabel, { fontSize: 12 })
+    }
+
+    // -- 卡片/状态区 ---------------------------------------------------------------
+    for (let i = 0; i < data.cards.length; i++) {
+      const cg = data.cards[i]
+      const card = view.books[i]
+      if (!cg || !card) continue
+      if (view.skin === 'grid') this.drawShelfGridCard(env, card, cg, off)
+      else this.drawShelfListRow(env, card, cg, off, i === data.cards.length - 1)
+    }
+    const st = data.state
+    if (st) {
+      if (st.kind === 'loading' && st.title) {
+        text.drawText(env, '正在加载书架…', st.title.x + st.title.width / 2, st.title.y - off, 13, C.ink3, { align: 'center' })
+      } else if (st.card) {
+        const y0 = st.card.y - off
+        d.rect(st.card.x + 1, y0 + 3, st.card.width, st.card.height, rgba(THEME.ink, 26))
+        d.roundRect(st.card.x, y0, st.card.width, st.card.height, 12, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, st.card.x, y0, st.card.width, st.card.height, 12, st.kind === 'error' ? THEME.danger : THEME.line, THEME.paper2)
+        if (st.kind === 'error' && st.title) {
+          text.drawText(env, view.error?.trim() || '书架加载失败', st.title.x + st.title.width / 2, st.title.y - off, 15, C.danger, { align: 'center', maxWidth: st.title.width })
+        } else if (st.kind === 'empty' && st.title && st.body) {
+          text.drawText(env, '书架还是空的', st.title.x + st.title.width / 2, st.title.y - off, 18, C.ink, { align: 'center' })
+          text.drawText(env, '从书源或本地导入书籍开始阅读', st.body.x + st.body.width / 2, st.body.y - off, 12.5, C.ink2, { align: 'center', maxWidth: st.body.width })
+        } else if (st.kind === 'nomatch' && st.title) {
+          text.drawText(env, '没有符合条件的书', st.title.x + st.title.width / 2, st.title.y - off, 14, C.ink2, { align: 'center' })
+        }
+        if (st.action) {
+          const label = st.kind === 'error' ? '重试' : st.kind === 'empty' ? '去导入书源' : '清除筛选'
+          d.roundRect(st.action.x, st.action.y - off, st.action.width, st.action.height, 999, rgba(THEME.accent), 1)
+          text.drawText(env, label, st.action.x + st.action.width / 2, centerY(st.action.y - off, st.action.height, 13), 13, C.paper, { align: 'center' })
+        }
+      }
+    }
+    this.drawPressedAndRing(env, 'home')
+    text.flushQuads(env)
+    d.popClip()
+  }
+
+  /** 统计小卡(label/value/note 均 fitFontSize 防截断)。 */
+  private drawStatCell(env: SceneEnv, cell: [string, string, string], r: SemanticRect): void {
+    const d = env.draw
+    const text = this.text!
+    d.roundRect(r.x, r.y, r.width, r.height, 8, rgba(THEME.paper), 1)
+    const m = (t: string, s: number) => text.measure(t, s)
+    const maxW = Math.max(20, r.width - 12)
+    const labelSize = fitFontSize(m, cell[0], 10, maxW, 8)
+    const valueSize = fitFontSize(m, cell[1], Math.max(10, Math.min(15, r.height * 0.34)), maxW, 8.5)
+    const noteSize = fitFontSize(m, cell[2], 9, maxW, 8)
+    text.drawText(env, cell[0], r.x + 6, r.y + 3, labelSize, C.ink3, { maxWidth: maxW })
+    text.drawText(env, cell[1], r.x + 6, r.y + 4 + labelSize * 1.2, valueSize, C.ink, { maxWidth: maxW })
+    text.drawText(env, cell[2], r.x + 6, r.y + r.height - noteSize * 1.2 - 3, noteSize, C.ink3, { maxWidth: maxW })
+  }
+
+  /** 网格卡:封面(投影/圆角/图片回退/徽标/选择态)+ 名称/作者/进度条/状态/tags。 */
+  private drawShelfGridCard(env: SceneEnv, card: GpuShelfCard, cg: ShelfCardGeom, off: number): void {
+    const d = env.draw
+    const text = this.text!
+    const r = { x: cg.rect.x, y: cg.rect.y - off, width: cg.rect.width, height: cg.rect.height }
+    const cov = { x: cg.cover.x, y: cg.cover.y - off, width: cg.cover.width, height: cg.cover.height }
+    d.rect(cov.x + 1, cov.y + 2, cov.width, cov.height, rgba(THEME.ink, 26))
+    this.drawShelfCover(env, card.id, card.name, card.coverUrl, cov, Math.round(cov.width * 0.26))
+    const badge = (label: string, side: 'l' | 'r', by: number, bg: RGBA, fg: string): void => {
+      const maxW = Math.max(24, cov.width - 12)
+      const w = Math.min(maxW, Math.ceil(text.measure(label, 9)) + 12)
+      const bx = side === 'l' ? cov.x + 6 : cov.x + cov.width - w - 6
+      d.roundRect(bx, by, w, 16, 8, bg, 1)
+      text.drawText(env, label, bx + w / 2, by + 2.5, 9, fg, { align: 'center', maxWidth: w - 8 })
+    }
+    if (card.pinned) badge('置顶', 'l', cov.y + 6, rgba(THEME.accent), C.paper)
+    if (card.localMissing) badge('缺失', 'r', card.selected ? cov.y + 30 : cov.y + 6, rgba(THEME.danger, 235), C.paper)
+    if (card.metadataOnly) badge('仅书目', 'r', cov.y + cov.height - 22, rgba(THEME.ink, 210), C.paper)
+    if (card.originName.trim()) badge(card.originName, 'l', cov.y + cov.height - 22, rgba(THEME.paper2, 235), C.ink2)
+    if (card.selected) {
+      d.rect(cov.x - 2, cov.y - 2, cov.width + 4, 2, rgba(THEME.accent), 1)
+      d.rect(cov.x - 2, cov.y + cov.height, cov.width + 4, 2, rgba(THEME.accent), 1)
+      d.rect(cov.x - 2, cov.y - 2, 2, cov.height + 4, rgba(THEME.accent), 1)
+      d.rect(cov.x + cov.width, cov.y - 2, 2, cov.height + 4, rgba(THEME.accent), 1)
+      const cx = cov.x + cov.width - 4 - 22
+      const cy = cov.y + 4
+      d.roundRect(cx, cy, 22, 22, 11, rgba(THEME.accent), 1)
+      d.line(cx + 6, cy + 11.5, cx + 9.5, cy + 15, 2, rgba(THEME.paper), 1)
+      d.line(cx + 9.5, cy + 15, cx + 16, cy + 7, 2, rgba(THEME.paper), 1)
+    }
+    let ty = cov.y + cov.height + 10
+    text.drawText(env, card.name, r.x, ty, 13, C.ink, { maxWidth: r.width })
+    ty += 20
+    text.drawText(env, card.author?.trim() || '未知作者', r.x, ty, 11, C.ink2, { maxWidth: r.width })
+    ty += 17
+    if (card.percent !== null) {
+      const pct = clamp(card.percent, 0, 100)
+      d.roundRect(r.x, ty, r.width, 2, 1, rgba(THEME.accentSoft), 1)
+      if (pct > 0) d.roundRect(r.x, ty, Math.max(2, (r.width * pct) / 100), 2, 1, rgba(THEME.accent), 1)
+    }
+    ty += 8
+    const statusText = (card.progressText || '').trim()
+    if (statusText) {
+      text.drawText(env, statusText, r.x, ty, 10, C.ink3, { maxWidth: r.width })
+      ty += 16
+    }
+    const dl = card.downloaded > 0 ? `已下 ${card.downloaded} 章` : ''
+    const ul = (card.updateLabel || '').trim()
+    if (dl && ul) {
+      const dlW = Math.ceil(text.measure(dl, 10))
+      text.drawText(env, dl, r.x + r.width, ty, 10, C.ink3, { align: 'right' })
+      text.drawText(env, ul, r.x, ty, 10, C.ink3, { maxWidth: Math.max(20, r.width - dlW - 8) })
+    } else if (dl || ul) {
+      text.drawText(env, dl || ul, r.x, ty, 10, C.ink3, { maxWidth: r.width })
+    }
+  }
+
+  /** 列表行:44×58 封面缩略 + 名称/作者/进度条/进度文案/tags 单列 ellipsis + 行分隔线。 */
+  private drawShelfListRow(env: SceneEnv, card: GpuShelfCard, cg: ShelfCardGeom, off: number, isLast: boolean): void {
+    const d = env.draw
+    const text = this.text!
+    const r = { x: cg.rect.x, y: cg.rect.y - off, width: cg.rect.width, height: cg.rect.height }
+    const cov = { x: cg.cover.x, y: cg.cover.y - off, width: cg.cover.width, height: cg.cover.height }
+    d.rect(cov.x + 1, cov.y + 1, cov.width, cov.height, rgba(THEME.ink, 20))
+    this.drawShelfCover(env, card.id, card.name, card.coverUrl, cov, 16)
+    if (card.selected) {
+      d.rect(cov.x - 2, cov.y - 2, cov.width + 4, 2, rgba(THEME.accent), 1)
+      d.rect(cov.x - 2, cov.y + cov.height, cov.width + 4, 2, rgba(THEME.accent), 1)
+      d.rect(cov.x - 2, cov.y - 2, 2, cov.height + 4, rgba(THEME.accent), 1)
+      d.rect(cov.x + cov.width, cov.y - 2, 2, cov.height + 4, rgba(THEME.accent), 1)
+      const cx = cov.x + cov.width - 4 - 22
+      const cy = cov.y + 4
+      d.roundRect(cx, cy, 22, 22, 11, rgba(THEME.accent), 1)
+      d.line(cx + 6, cy + 11.5, cx + 9.5, cy + 15, 2, rgba(THEME.paper), 1)
+      d.line(cx + 9.5, cy + 15, cx + 16, cy + 7, 2, rgba(THEME.paper), 1)
+    }
+    const tx = cov.x + cov.width + 12
+    const tw = Math.max(40, r.x + r.width - tx - 8)
+    let ty = r.y + 8
+    text.drawText(env, card.name, tx, ty, 13, C.ink, { maxWidth: tw })
+    ty += 16
+    text.drawText(env, card.author?.trim() || '未知作者', tx, ty, 11, C.ink2, { maxWidth: tw })
+    ty += 15
+    if (card.percent !== null) {
+      const pct = clamp(card.percent, 0, 100)
+      d.roundRect(tx, ty, tw, 2, 1, rgba(THEME.accentSoft), 1)
+      if (pct > 0) d.roundRect(tx, ty, Math.max(2, (tw * pct) / 100), 2, 1, rgba(THEME.accent), 1)
+    }
+    ty += 7
+    const statusText = (card.progressText || '').trim()
+    if (statusText) {
+      text.drawText(env, statusText, tx, ty, 10, C.ink3, { maxWidth: tw })
+      ty += 13
+    }
+    const dl = card.downloaded > 0 ? `已下 ${card.downloaded} 章` : ''
+    const ul = (card.updateLabel || '').trim()
+    const tags = [ul, dl].filter(Boolean).join(' · ')
+    if (tags) text.drawText(env, tags, tx, ty, 10, C.ink3, { maxWidth: tw })
+    if (!isLast) d.line(r.x, r.y + r.height - 0.5, r.x + r.width, r.y + r.height - 0.5, 1, rgba(THEME.line), 1)
+  }
+
+  /** 书库封面:key 含 book id 与 coverUrl;完成/失败各触发一次重绘;加载/失败回退首字。 */
+  private drawShelfCover(env: SceneEnv, id: string, name: string, coverUrl: string | undefined, rect: SemanticRect, glyphSize: number): void {
+    const d = env.draw
+    const text = this.text!
+    const url = (coverUrl ?? '').trim()
+    if (url) {
+      const key = `appshelf-cover:${id}:${url}`
+      let entry = env.cache.get(key)
+      if (!entry) {
+        void env.cache.load(key, url).then(
+          () => this.env?.requestFrame(),
+          () => this.env?.requestFrame(),
+        )
+        entry = env.cache.get(key)
+      }
+      if (entry && !entry.loadError && entry.source) {
+        const src = entry.source
+        const sw = src instanceof HTMLImageElement ? src.naturalWidth : src.width
+        const sh = src instanceof HTMLImageElement ? src.naturalHeight : src.height
+        const crop = sw > 0 && sh > 0 ? coverCrop(sw, sh, rect.width, rect.height) : null
+        const tex = crop ? env.cache.ensureTexture(entry) : null
+        if (tex && crop) {
+          d.roundRect(rect.x, rect.y, rect.width, rect.height, 6, rgba(coverTone(name)), 1)
+          d.pushClip(rect.x, rect.y, rect.width, rect.height)
+          d.texturedQuadUV(tex, rect.x, rect.y, rect.width, rect.height, crop.u0, crop.v0, crop.u1, crop.v1, 1)
+          d.popClip()
+          return
+        }
+      }
+      // 加载中/失败:回退首字封面
+    }
+    d.roundRect(rect.x, rect.y, rect.width, rect.height, 6, rgba(coverTone(name)), 1)
+    text.drawText(env, firstGrapheme(name), rect.x + rect.width / 2, rect.y + (rect.height - glyphSize * 1.2) / 2, glyphSize, C.paper, { align: 'center' })
   }
 
   /** 首字/图片封面:coverUrl 非空走 TextureCache(等比裁切),加载中/失败回退首字。 */
@@ -1774,17 +2698,43 @@ class GpuAppShellScene implements RenderScene {
     const nodes = new Map<string, DesiredNode>()
     const off = this.scrollOffset
     const add = (id: string, role: SemanticRole, name: string, rect: SemanticRect | null, states?: SemanticStates): void => {
-      nodes.set(id, { role, name, states: { ...(states ?? {}) }, bounds: rect ?? undefined })
+      // #t206a:SemanticRegistry.upsert 对 states 与旧值浅合并(ui-semantic.ts:
+      // `{...prev.states, ...node.states}`,render/ 保护目录不可改);若清除某状态
+      // (如 tab 选中→取消、书卡退出选择)时省略该键,旧 true 会永久残留。这里把
+      // 全部状态键显式补 false 再交给 upsert,合并结果即等于期望值。sameStates
+      // 与 applyNode 均按 `?? false` / `=== true` 判定,显式 false 与缺键完全等价,
+      // 旧路由(nav 选中恒真、路由不本地切换)行为零变化。
+      nodes.set(id, {
+        role,
+        name,
+        states: {
+          disabled: false,
+          selected: false,
+          expanded: false,
+          checked: false,
+          focused: false,
+          busy: false,
+          error: false,
+          modal: false,
+          ...(states ?? {}),
+        },
+        bounds: rect ?? undefined,
+      })
     }
     for (const c of this.controls) {
       const rect = { ...c.rect }
       if (c.region === 'home') rect.y -= off
       add(c.id, c.role, c.name, rect, { ...(c.states ?? {}), focused: this.focusId === c.id })
     }
-    for (const h of this.headingNodes) {
-      const rect = { ...h.rect }
-      rect.y -= off
-      add(h.id, h.role, h.name, rect, { focused: this.focusId === h.id })
+    // #t206a:headingNodes 为 home 路由标题(home-title/home-updates-heading),仅
+    // route==='home' 时并入语义 DOM;否则 home→shelf 切换后旧 home 标题以桌面几何
+    // 泄漏进 shelf 语义树(375 宽水平越界)。旧 home 用例 route 恒 'home',行为不变。
+    if (this.route === 'home') {
+      for (const h of this.headingNodes) {
+        const rect = { ...h.rect }
+        rect.y -= off
+        add(h.id, h.role, h.name, rect, { focused: this.focusId === h.id })
+      }
     }
     const toastRect = this.layout ? this.toastRect(this.layout) : null
     if (this.toast && toastRect) {
@@ -1886,8 +2836,11 @@ export async function mountGpuAppShell(
         scene?.getLayout() ??
         computeGpuAppShellLayout(host.clientWidth || rs.canvasWidth || 0, host.clientHeight || rs.canvasHeight || 0)
       const home = scene?.getHome() ?? options.home
+      // #t206a:route==='shelf' 时 homeGeom 必为 null(不返回残留 home 几何);
+      // route==='home' 保持既有语义;shelfGeom 仅 route==='shelf' 且可布局时非 null。
+      const route = scene?.getRoute() ?? 'home'
       return {
-        route: 'home',
+        route,
         home,
         phase: home.phase,
         focusId: scene?.getFocusId() ?? null,
@@ -1905,12 +2858,23 @@ export async function mountGpuAppShell(
         rootExists: host.isConnected,
         version: options.version ?? '',
         navMode: layout.navMode,
-        homeGeom: scene?.getHomeGeom() ?? null,
+        homeGeom: route === 'shelf' ? null : scene?.getHomeGeom() ?? null,
+        shelf: route === 'shelf' ? scene?.getShelf() ?? null : null,
+        shelfPhase: route === 'shelf' ? scene?.getShelfPhase() ?? null : null,
+        shelfGeom: route === 'shelf' ? scene?.getShelfGeom() ?? null : null,
       }
     },
     updateHome(view: GpuHomeView): void {
       if (destroyed) return
       scene?.setHome(view)
+    },
+    updateShelf(view: GpuShelfView): void {
+      if (destroyed) return
+      scene?.setShelf(view)
+    },
+    setRoute(route: 'home' | 'shelf'): void {
+      if (destroyed) return
+      scene?.setRoute(route)
     },
     setStatus(text: string, alert = false): void {
       if (destroyed) return

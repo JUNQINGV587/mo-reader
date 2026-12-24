@@ -1991,6 +1991,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "gpu-shelf-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 435,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 409,
+        "frameCount": 24,
+        "avgFrameMs": 16.78,
+        "p50FrameMs": 17.060000000000002,
+        "p95FrameMs": 17.159999999999997,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:58:59.747Z"

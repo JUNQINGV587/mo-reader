@@ -18229,6 +18229,658 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    name: 'gpu-shelf-gpu',
+    async run(t) {
+      // #t206a (#194) GPU 书库场景核心:纯 TS 壳层书库路由(bento/工具栏/网格/列表/选择态/
+      // 四态/封面回退)+ 冒烟页/E2E。server.mjs 是固定路由表(本卡白名单外,不得修改),
+      // 故本用例自带临时静态服务,只服务冒烟页与 bundle;旧 67 条用例、旧 helper、
+      // 旧基线条目与旧截图全部零改;本用例只新增 2 张授权截图(桌面/移动)。
+      const { createServer } = await import('node:http');
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-shelf-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-shelf-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-shelf-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-shelf-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-shelf-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      const onConsole = (msg) => { if (msg.type() === 'error') consoleErrs.push(msg.text().slice(0, 200)); };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const shelfState = () => t.page.evaluate(() => window.__SHELF__.state());
+      const shelfEvents = () => t.page.evaluate(() => window.__SHELF__.events());
+      const shelfActions = () => t.page.evaluate(() => window.__SHELF__.actions());
+      const shelfRendererState = () => t.page.evaluate(() => window.__SHELF__.rendererState());
+      const shelfWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      /** 语义节点等待(存在/消失)。 */
+      const shelfWaitNode = (id, present = true) =>
+        shelfWait(
+          ({ id, present }) => {
+            const sd = window.__SHELF__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            return present === nodes.some((n) => n.id === id);
+          },
+          { id, present },
+        );
+      const shelfNodes = () =>
+        t.page.evaluate(() => {
+          const sd = window.__SHELF__.semanticDom();
+          return sd && sd.container ? sd.container.nodes : [];
+        });
+      const shelfNode = async (id) => {
+        const nodes = await shelfNodes();
+        const n = nodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      const shelfNodeCenter = async (id) => {
+        const n = await shelfNode(id);
+        return { x: n.left + n.width / 2, y: n.top + n.height / 2 };
+      };
+      const shelfClick = async (id) => {
+        const pt = await shelfNodeCenter(id);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(120);
+      };
+      /**
+       * 点击「可能滚出视口」的控件(如选择态下靠下的书卡):若节点底边超出主视口,
+       * 先把它滚进视口(模拟真实用户滚到底再点)再点击。命中裁剪是卡 §3 契约
+       * (「仅当命中点在 layout.main 内才生效」),指针聚焦滚入(scrollFocusIntoView,
+       * base 既有行为)会把标题区顶出视口,故标题区控件点击前需先复位滚动。
+       */
+      const shelfClickInView = async (id) => {
+        let n = await shelfNode(id);
+        const st = await shelfState();
+        const mainB = st.layout.main.y + st.layout.main.height;
+        if (n.top + n.height > mainB - 4) {
+          const delta = n.top + n.height - mainB + 24;
+          await t.page.evaluate((d) => window.__SHELF__.scrollTo(window.__SHELF__.state().scrollOffset + d), delta);
+          await t.page.waitForTimeout(200);
+          n = await shelfNode(id);
+          const st2 = await shelfState();
+          const mainB2 = st2.layout.main.y + st2.layout.main.height;
+          if (n.top < st2.layout.main.y - 0.5 || n.top + n.height > mainB2 + 0.5) {
+            throw new Error(`${id} 滚入后仍不在视口(top=${n.top} bottom=${n.top + n.height} main=${st2.layout.main.y}..${mainB2})`);
+          }
+        }
+        await t.page.mouse.click(n.left + n.width / 2, n.top + n.height / 2);
+        await t.page.waitForTimeout(120);
+      };
+      /** 焦点检查:语义 focused 标记 + state.focusId 双口径(与 gpu-app-shell-gpu 同模式)。 */
+      const shelfFocus = async (expectedId) => {
+        let synced = false;
+        try {
+          await shelfWait(({ id }) => {
+            const st = window.__SHELF__.state();
+            if (st.focusId !== id) return false;
+            const sd = window.__SHELF__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            const n = nodes.find((x) => x.id === id);
+            return !!n && n.focused === 'true';
+          }, { id: expectedId }, 5000);
+          synced = true;
+        } catch { /* 落到下方带明细的断言 */ }
+        const st = await shelfState();
+        const n = await shelfNode(expectedId).catch(() => null);
+        assert(synced && st.focusId === expectedId,
+          `focusId 应为 ${expectedId}(实际 ${st.focusId},帧同步=${synced})`);
+        assert(n && n.focused === 'true', `${expectedId} 应带 data-focused=true(实际 ${n ? n.focused : '节点缺失'})`);
+      };
+      /** 像素采样(带断言):坐标按截图/视口缩放(与 gpu-app-shell-gpu 同口径)。 */
+      const sampleShot = async (points) => {
+        const buf = await t.page.screenshot();
+        const png = decodePngShot(buf);
+        const vpShot = t.page.viewportSize();
+        const sx = png.width / vpShot.width;
+        const sy = png.height / vpShot.height;
+        const near = (px, rgb, tol = 4) =>
+          Math.abs(px[0] - rgb[0]) <= tol && Math.abs(px[1] - rgb[1]) <= tol && Math.abs(px[2] - rgb[2]) <= tol;
+        const out = {};
+        for (const [label, x, y, rgb] of points) {
+          const px = [
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels],
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels + 1],
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels + 2],
+          ];
+          out[label] = { px, ok: near(px, rgb) };
+          assert(near(px, rgb), `${label} 像素应≈rgb(${rgb.join(',')}) 容差±4(实际 ${px.join(',')})`);
+        }
+        return out;
+      };
+      /** 无内置断言的采样(封面回退色/条带恒等对比用)。 */
+      const sampleShotRaw = async (points) => {
+        const buf = await t.page.screenshot();
+        const png = decodePngShot(buf);
+        const vpShot = t.page.viewportSize();
+        const sx = png.width / vpShot.width;
+        const sy = png.height / vpShot.height;
+        const out = {};
+        for (const [label, x, y] of points) {
+          out[label] = [
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels],
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels + 1],
+            png.data[(Math.round(y * sy) * png.width + Math.round(x * sx)) * png.channels + 2],
+          ];
+        }
+        return out;
+      };
+      /** 两两重叠检查(面积 >4px² 判重叠;边线相接不算)。 */
+      const assertNoOverlap = (nodes, label) => {
+        for (let i = 0; i < nodes.length; i++) {
+          for (let j = i + 1; j < nodes.length; j++) {
+            const a = nodes[i], b = nodes[j];
+            const ow = Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left);
+            const oh = Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top);
+            assert(ow <= 0.5 || oh <= 0.5 || ow * oh <= 4,
+              `${label} ${a.id} 与 ${b.id} 不应重叠(重叠 ${ow.toFixed(1)}×${oh.toFixed(1)})`);
+          }
+        }
+      };
+      /** 固定 chrome(顶栏 shell- 前缀、底栏 nav- 前缀):内容允许滚入其下(命中裁剪在 main 内,属设计内遮挡),
+       *  窄屏两两重叠检查只查内容节点;chrome 自身的可达性由水平越界/命中区断言覆盖。 */
+      const contentNodes = (nodes) =>
+        nodes.filter((n) => !n.id.startsWith('shell-') && !n.id.startsWith('nav-'));
+      try {
+        await t.page.goto(smokeUrl, { waitUntil: 'domcontentloaded' });
+        await shelfWait(() => window.__SHELF__ && window.__SHELF__.ready === true, null, 10000);
+        await t.page.evaluate(() => window.__SHELF__.open());
+        const st0 = await shelfState();
+        if (!st0.webgl2) {
+          // firefox no-webgl2 guard(现有 GPU 用例同口径):open() 不挂起、错误页如实断言、不产图。
+          assert(st0.rendererStatus === 'no-webgl2', `无 WebGL2 时 rendererStatus 应为 no-webgl2(实际 ${st0.rendererStatus})`);
+          assert(st0.error === 'webgl2-unavailable', `无 WebGL2 时 error 应为 webgl2-unavailable(实际 ${st0.error})`);
+          assert(st0.rootExists === true, '无 WebGL2 时挂载 root 应存在(错误页在 root 内)');
+          const errPage = await t.page.evaluate(() => {
+            const el = document.querySelector('[data-testid="render-error-page"]');
+            return el ? { text: el.textContent ?? '' } : null;
+          });
+          assert(errPage !== null, '无 WebGL2 时 root 内应有 render-error-page');
+          assert(errPage.text.includes('渲染不可用'), `错误页应含『渲染不可用』(实际 ${errPage.text.slice(0, 80)})`);
+          const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+          assert(canvases === 0, `无 WebGL2 不应有 canvas(实际 ${canvases})`);
+          assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+          assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+          t.log('#t206a 引擎无 WebGL2(环境事实):open() 正常 resolve、rendererStatus no-webgl2、错误页如实断言、无 canvas 残留;不产图');
+          return;
+        }
+
+        // ---- 1) 挂载:route=shelf、单一 canvas、品牌标题『书库」、旧 DOM 零残留、零错误 ----
+        assert(st0.opened === true && st0.error === null, `open 后 opened 应为 true 且无错误(实际 ${JSON.stringify({ opened: st0.opened, error: st0.error })})`);
+        assert(st0.route === 'shelf', `initialRoute 应为 shelf(实际 ${st0.route})`);
+        assert(st0.phase === 'ready' || st0.shelfPhase === 'ready', `挂载后应为 ready(实际 phase=${st0.phase} shelfPhase=${st0.shelfPhase})`);
+        assert(st0.homeGeom === null, 'route=shelf 时 homeGeom 必须为 null(不返回残留 home 几何)');
+        assert(st0.shelfGeom !== null && Array.isArray(st0.shelfGeom.cards), 'route=shelf 且可布局时 shelfGeom 应非 null');
+        assert(st0.shelfGeom.cards.length === 8, `ready 网格应有 8 张卡片几何(实际 ${st0.shelfGeom.cards.length})`);
+        assert(st0.navMode === 'side', `1280×800 应为侧栏导航(实际 ${st0.navMode})`);
+        const canvases0 = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases0 === 1, `应只有 1 个 canvas(实际 ${canvases0})`);
+        const brand0 = await shelfNode('shell-brand');
+        assert(brand0.name === '书库', `shelf 路由品牌标题应为『书库』(实际 ${brand0.name})`);
+        const legacyDom = await t.page.evaluate(() => document.querySelectorAll('.mo-shelf, .mo-cover-card, .mo-topbar').length);
+        assert(legacyDom === 0, `旧 DOM 结构应零残留(实际 ${legacyDom})`);
+        assert(consoleErrs.length === 0, `挂载不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `挂载不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t206a 步骤1:挂载 OK(route=shelf/单 canvas/品牌『书库』/homeGeom null/shelfGeom 8 卡/旧 DOM 零残留/零错误)');
+
+        // ---- 2) 语义:heading/status/button 角色与名称、几何与语义一致、视口内、两两不重叠 ----
+        const nodes2 = await shelfNodes();
+        const byId2 = Object.fromEntries(nodes2.map((n) => [n.id, n]));
+        const expectNode = (id, role, nameIncludes) => {
+          const n = byId2[id];
+          assert(n, `语义节点 ${id} 应存在`);
+          assert(n.role === role, `${id} role 应为 ${role}(实际 ${n.role})`);
+          if (nameIncludes) assert(String(n.name).includes(nameIncludes), `${id} name 应含『${nameIncludes}』(实际 ${n.name})`);
+          assert(n.width > 0 && n.height > 0, `${id} 应有非零尺寸`);
+          return n;
+        };
+        expectNode('shelf-kicker', 'status', '12 月 23 日');
+        expectNode('shelf-title', 'heading', '我的书架');
+        expectNode('shelf-count', 'status', '8 本 · 3 本在读');
+        expectNode('shelf-manage', 'button', '管理');
+        expectNode('shelf-state-all', 'button', '全部 8');
+        expectNode('shelf-state-reading', 'button', '在读 3');
+        expectNode('shelf-state-unread', 'button', '未读 4');
+        expectNode('shelf-state-done', 'button', '已读 1');
+        assert(byId2['shelf-state-all'].selected === 'true', 'shelf-state-all 应为选中态');
+        expectNode('shelf-sort', 'button', '排序 · 最近阅读');
+        expectNode('shelf-group', 'button', '分组 · 全部分组');
+        expectNode('shelf-skin', 'button', '网格');
+        expectNode('shelf-continue', 'button', '接着读 三体');
+        expectNode('shelf-all-books', 'button', '全部书籍');
+        expectNode('shelf-stats', 'button', '统计');
+        const b1Node = expectNode('shelf-book-b1', 'button', '三体');
+        assert(String(b1Node.name).includes('刘慈欣'), `b1 name 应含作者(实际 ${b1Node.name})`);
+        assert(String(b1Node.name).includes('黑暗森林'), `b1 name 应含进度文案(实际 ${b1Node.name})`);
+        expectNode('shelf-book-b8', 'button', '更新最快的书');
+        // 卡 §3.2:语义 name 含书名/作者/进度文案或更新文案(非空拼接;进度文案优先)
+        assert(String(byId2['shelf-book-b8'].name).includes('第 6 章'), `b8(有进度)name 应含进度文案(实际 ${byId2['shelf-book-b8'].name})`);
+        expectNode('shelf-book-b7', 'button', '未读长篇');
+        assert(String(byId2['shelf-book-b7'].name).includes('更新 50 章'), `b7(无进度)name 应含更新文案(实际 ${byId2['shelf-book-b7'].name})`);
+        // minis = inProgress.slice(0,4)(卡 §3.2:不排除 continueBook)→ b1/b8/b2 均在
+        expectNode('shelf-mini-b1', 'button', '三体');
+        expectNode('shelf-mini-b8', 'button', '更新最快的书');
+        expectNode('shelf-mini-b2', 'button', '球形闪电');
+        // 几何与语义一致:shelfGeom.cards[i].rect(scrollOffset 已减)↔ shelf-book-* 节点
+        const st2 = await shelfState();
+        for (const cg of st2.shelfGeom.cards) {
+          const n = byId2[`shelf-book-${cg.id}`];
+          assert(n, `几何卡片 ${cg.id} 应有语义节点`);
+          assert(Math.abs(n.left - cg.rect.x) <= 0.6 && Math.abs(n.top - cg.rect.y) <= 0.6
+            && Math.abs(n.width - cg.rect.width) <= 0.6 && Math.abs(n.height - cg.rect.height) <= 0.6,
+            `卡片 ${cg.id} 几何与语义应一致(几何 ${JSON.stringify(cg.rect)} 语义 ${n.left},${n.top},${n.width},${n.height})`);
+        }
+        for (const c of st2.shelfGeom.controls) {
+          assert(byId2[c.id], `控件 ${c.id} 应有语义节点`);
+        }
+        // 可见节点视口约束:全部节点水平不越界、顶边不在视口上方;
+        // 书卡为可滚动内容,允许延伸至 fold 之下(滚动裁切属正常),其余节点须完整在视口内;两两不重叠。
+        for (const n of nodes2) {
+          assert(n.left >= -0.5 && n.left + n.width <= 1280.5 && n.top >= -0.5,
+            `节点 ${n.id} 应水平不越界且不在视口上方(实际 ${n.left}..${n.left + n.width} × ${n.top}..${n.top + n.height})`);
+          if (!n.id.startsWith('shelf-book-')) {
+            assert(n.top + n.height <= 800.5, `非书卡节点 ${n.id} 应完整在视口内(实际底边 ${n.top + n.height})`);
+          }
+        }
+        assertNoOverlap(nodes2, 't206a 1280×800');
+        t.log(`#t206a 步骤2:语义 OK(${nodes2.length} 节点/角色名称/几何一致/视口内/两两不重叠)`);
+
+        // ---- 3) 封面:四态像素(loaded 实色/error 回退/无 URL 首字)+ 静态不重绘 ----
+        // 等封面异步加载落定(loading → loaded|error)。
+        await shelfWait(() => {
+          const st = window.__SHELF__.state();
+          const cards = st.shelfGeom ? st.shelfGeom.cards : [];
+          return cards.length > 0 && cards.every((c) => c.coverPhase !== 'loading');
+        }, null, 10000);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        const st3 = await shelfState();
+        const phaseOf = (id) => st3.shelfGeom.cards.find((c) => c.id === id)?.coverPhase;
+        assert(phaseOf('b1') === 'loaded' && phaseOf('b2') === 'loaded' && phaseOf('b5') === 'loaded' && phaseOf('b8') === 'loaded',
+          `合法 SVG 封面应为 loaded(实际 ${JSON.stringify(['b1', 'b2', 'b5', 'b8'].map(phaseOf))})`);
+        assert(phaseOf('b3') === 'error', `非法 data URL 封面应为 error(实际 ${phaseOf('b3')})`);
+        assert(phaseOf('b4') === 'error' && phaseOf('b6') === 'error', `无 URL 封面应为 error(实际 b4=${phaseOf('b4')} b6=${phaseOf('b6')})`);
+        const coverCenter = (id) => {
+          const cg = st3.shelfGeom.cards.find((c) => c.id === id);
+          assert(cg, `卡片 ${id} 几何应存在`);
+          return { x: cg.cover.x + cg.cover.width / 2, y: cg.cover.y + cg.cover.height / 2 };
+        };
+        const p1 = coverCenter('b1'), p2 = coverCenter('b2'), p3 = coverCenter('b3'), p4 = coverCenter('b4');
+        const p5 = coverCenter('b5'), p8 = coverCenter('b8');
+        // loaded:实色封面像素(夹具色 #c0392b/#2980b9/#27ae60/#8e44ad)
+        await sampleShot([
+          ['b1 封面', p1.x, p1.y, [192, 57, 43]],
+          ['b2 封面', p2.x, p2.y, [41, 128, 185]],
+          ['b5 封面', p5.x, p5.y, [39, 174, 96]],
+          ['b8 封面', p8.x, p8.y, [142, 68, 173]],
+        ]);
+        // error 回退:b3(非法 URL)与 b4(无 URL)封面中心不得是实色红/蓝,应是 coverTone 回退底
+        const fallback = await sampleShotRaw([['b3', p3.x, p3.y], ['b4', p4.x, p4.y]]);
+        const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        assert(dist(fallback.b3, [192, 57, 43]) > 12 && dist(fallback.b4, [192, 57, 43]) > 12,
+          `error 回退封面不应是实色红(实际 ${JSON.stringify(fallback)})`);
+        // 静态不重绘:400ms 空闲 frameCount 不变
+        const f1 = (await shelfRendererState()).frameCount;
+        await t.page.waitForTimeout(400);
+        const f2 = (await shelfRendererState()).frameCount;
+        assert(f2 - f1 <= 1, `空闲 400ms 不应重绘(frameCount ${f1} → ${f2})`);
+        t.log('#t206a 步骤3:封面 OK(4 实色像素/2 回退非实色/无 URL 首字回退/静态不重绘)');
+
+        // ---- 4) 交互:tabs/排序/分组/皮肤/接着读/开书/管理/选择/全选/批处理 全回调 + 视图更新 ----
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('shelf-state-reading');
+        let acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'set-state' && a.payload === 'reading'), `点击在读 tab 应发 set-state(实际 ${JSON.stringify(acts)})`);
+        let st4 = await shelfState();
+        assert(st4.shelf.books.length === 3, `在读过滤应剩 3 本(实际 ${st4.shelf.books.length})`);
+        assert(st4.shelf.books.every((b) => ['b1', 'b2', 'b8'].includes(b.id)), '在读集合应为 b1/b2/b8');
+        const nodes4r = await shelfNodes();
+        assert(nodes4r.find((n) => n.id === 'shelf-state-reading')?.selected === 'true', '在读 tab 点击后应为选中态');
+        assert(nodes4r.find((n) => n.id === 'shelf-state-all')?.selected !== 'true', '全部 tab 应取消选中');
+        await shelfClick('shelf-state-all');
+        st4 = await shelfState();
+        assert(st4.shelf.books.length === 8, `回全部应剩 8 本(实际 ${st4.shelf.books.length})`);
+        // 排序:recent → name → progress(recent 首序 [b1,b8,b2,b4,...];name 首本按拼音;progress 首本 b1 pinned 仍置顶?progress 排序 pinned 稳定置顶)
+        await shelfClick('shelf-sort');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'cycle-sort'), '点击排序应发 cycle-sort');
+        st4 = await shelfState();
+        assert(st4.shelf.sort === 'name' && st4.shelf.sortLabel === '书名', `排序应循环到 name(实际 ${st4.shelf.sort}/${st4.shelf.sortLabel})`);
+        const nameOrder = st4.shelf.books.map((b) => b.id);
+        assert(nameOrder[0] === 'b1', `name 排序 pinned b1 应置顶(实际 ${nameOrder.join(',')})`);
+        await shelfClick('shelf-sort');
+        st4 = await shelfState();
+        assert(st4.shelf.sort === 'progress', `再点应到 progress(实际 ${st4.shelf.sort})`);
+        await shelfClick('shelf-sort');
+        st4 = await shelfState();
+        assert(st4.shelf.sort === 'recent', `三次应回到 recent(实际 ${st4.shelf.sort})`);
+        // 分组:'' → 科幻(4 本)→ 言情(2 本)→ 工具(2 本)→ ''(8 本)
+        await shelfClick('shelf-group');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'cycle-group'), '点击分组应发 cycle-group');
+        st4 = await shelfState();
+        assert(st4.shelf.group === '科幻' && st4.shelf.groupLabel === '科幻', `分组应为科幻(实际 ${st4.shelf.group})`);
+        assert(st4.shelf.books.length === 4 && st4.shelf.books.every((b) => b.group === '科幻'), `科幻分组应 4 本(实际 ${st4.shelf.books.length})`);
+        await shelfClick('shelf-group');
+        st4 = await shelfState();
+        assert(st4.shelf.group === '言情' && st4.shelf.books.length === 2, `分组应为言情 2 本(实际 ${st4.shelf.group}/${st4.shelf.books.length})`);
+        await shelfClick('shelf-group');
+        st4 = await shelfState();
+        assert(st4.shelf.group === '工具' && st4.shelf.books.length === 2, `分组应为工具 2 本(实际 ${st4.shelf.group}/${st4.shelf.books.length})`);
+        await shelfClick('shelf-group');
+        st4 = await shelfState();
+        assert(st4.shelf.group === '' && st4.shelf.books.length === 8, '分组应循环回全部');
+        // 皮肤:grid → list,几何行数变化(列表 8 行 ×76)
+        await shelfClick('shelf-skin');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'toggle-skin'), '点击皮肤应发 toggle-skin');
+        st4 = await shelfState();
+        assert(st4.shelf.skin === 'list' && st4.shelf.skinLabel === '列表视图', `皮肤应为 list(实际 ${st4.shelf.skin}/${st4.shelf.skinLabel})`);
+        assert(st4.shelfGeom.cards.every((c) => c.rect.height === 76), `列表行高应 76(实际 ${st4.shelfGeom.cards.map((c) => c.rect.height).join(',')})`);
+        await shelfClick('shelf-skin');
+        st4 = await shelfState();
+        assert(st4.shelf.skin === 'grid', `应切回 grid(实际 ${st4.shelf.skin})`);
+        // 接着读 / 全部书籍 / 统计 / 开书(记录型动作)
+        await shelfClick('shelf-continue');
+        await shelfClick('shelf-all-books');
+        await shelfClick('shelf-stats');
+        await shelfClick('shelf-book-b2');
+        acts = await shelfActions();
+        for (const [act, payload, bookId] of [['continue', null, null], ['all-books', null, null], ['stats', null, null], ['open-book', null, 'b2']]) {
+          assert(acts.some((a) => a.action === act && a.payload === payload && a.bookId === bookId),
+            `应记录 ${act}(payload=${payload} bookId=${bookId})(实际 ${JSON.stringify(acts)})`);
+        }
+        // 管理 → 选择态:批处理条出现、0 选禁用、点卡选中、全选、批处理、退出
+        // 前置复位:b2 点击的指针聚焦会把靠下卡片滚入视口(scrollFocusIntoView,base 既有
+        // 行为),标题区(管理钮)随之滚出 main 顶界被裁剪命中(卡 §3 契约);真实用户会先
+        // 滚回顶部,这里同样复位后再点管理。
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(180);
+        await shelfClick('shelf-manage');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'enter-select'), '点击管理应发 enter-select');
+        st4 = await shelfState();
+        assert(st4.shelf.selecting === true && st4.shelf.selectedCount === 0, '应进入选择态且 0 选');
+        await shelfWaitNode('shelf-batch-pin');
+        for (const id of ['shelf-batch-pin', 'shelf-batch-unpin', 'shelf-batch-toc', 'shelf-batch-remove']) {
+          assert((await shelfNode(id)).disabled === 'true', `${id} 0 选时应禁用`);
+        }
+        await shelfClickInView('shelf-book-b3');
+        await shelfClickInView('shelf-book-b5');
+        acts = await shelfActions();
+        assert(acts.filter((a) => a.action === 'select-book').length === 2, '选择态点卡应发 select-book ×2');
+        st4 = await shelfState();
+        assert(st4.shelf.selectedCount === 2, `选中数应为 2(实际 ${st4.shelf.selectedCount})`);
+        const selNodes = await shelfNodes();
+        for (const id of ['shelf-book-b3', 'shelf-book-b5']) {
+          assert(selNodes.find((n) => n.id === id)?.selected === 'true', `${id} 应带选中态`);
+        }
+        assert((await shelfNode('shelf-batch-pin')).disabled !== 'true', '有选中后批处理应可用');
+        // 选卡滚动后批处理条/标题区可能滚出视口:复位到顶再点批处理与全选。
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(180);
+        await shelfClick('shelf-batch-pin');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'batch-pin'), '应发 batch-pin');
+        const selAllBefore = (await shelfNode('shelf-select-all')).name;
+        await shelfClick('shelf-select-all');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'select-all'), '应发 select-all');
+        st4 = await shelfState();
+        assert(st4.shelf.selectedCount === 8, `全选应 8 本(实际 ${st4.shelf.selectedCount})`);
+        const selAllAfter = (await shelfNode('shelf-select-all')).name;
+        assert(selAllBefore !== selAllAfter && selAllAfter === '取消全选', `全选后按钮应『取消全选』(实际 ${selAllAfter})`);
+        await shelfClick('shelf-select-all');
+        st4 = await shelfState();
+        assert(st4.shelf.selectedCount === 0, `再点应清空选择(实际 ${st4.shelf.selectedCount})`);
+        await shelfClick('shelf-exit-select');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'exit-select'), '应发 exit-select');
+        st4 = await shelfState();
+        assert(st4.shelf.selecting === false, '应退出选择态');
+        await shelfWaitNode('shelf-batch-pin', false);
+        t.log('#t206a 步骤4:交互 OK(tabs/排序三循环/分组三循环/皮肤往返/接着读/全部/统计/开书/管理选择/全选/批处理/退出,回调与视图同步更新)');
+
+        // ---- 5) 键盘:焦点环(data-focused)、Enter/Space 激活、Shift+Tab 反向 ----
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(150);
+        let st5 = await shelfState();
+        assert(st5.focusId !== null, `Tab 应进入焦点环(实际 ${st5.focusId})`);
+        const focus0 = st5.focusId;
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(150);
+        const st5b = await shelfState();
+        assert(st5b.focusId !== null && st5b.focusId !== focus0, `Tab 应移动焦点(${focus0} → ${st5b.focusId})`);
+        await shelfClick('shelf-sort');
+        await shelfFocus('shelf-sort');
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(150);
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'cycle-sort'), 'Enter 应激活 shelf-sort(cycle-sort)');
+        await shelfClick('shelf-group');
+        await shelfFocus('shelf-group');
+        await t.page.keyboard.press('Space');
+        await t.page.waitForTimeout(150);
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'cycle-group'), 'Space 应激活 shelf-group(cycle-group)');
+        await t.page.keyboard.press('Shift+Tab');
+        await shelfFocus('shelf-sort');
+        st5 = await shelfState();
+        assert(st5.focusId === 'shelf-sort', `Shift+Tab 应反向到 shelf-sort(实际 ${st5.focusId})`);
+        // 焦点环可视化:focusRing 与焦点节点一致
+        const ring = (await shelfState()).focusRing;
+        assert(ring && ring.id === 'shelf-sort', `focusRing 应跟随焦点节点(实际 ${JSON.stringify(ring)})`);
+        // 复位:排序/分组回到初始
+        await t.page.evaluate(() => window.__SHELF__.setInput({ sort: 'recent', group: '' }));
+        t.log('#t206a 步骤5:键盘 OK(Tab 进入/移动、Enter/Space 各激活一次、Shift+Tab 反向、focusRing 跟随)');
+
+        // ---- 6) 滚动:滚轮改 offset、卡片上移、顶栏条带恒等;路由往返 home↔shelf 滚动保留;几何互斥 ----
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        const st6a = await shelfState();
+        assert(st6a.scrollOffset === 0, `前置 scrollOffset 应为 0(实际 ${st6a.scrollOffset})`);
+        const cardB1Top0 = (await shelfNode('shelf-book-b1')).top;
+        // 顶栏条带采样点(滚动前后应恒等:顶栏不随内容滚动)
+        const topbarY = Math.round(st6a.layout.topbar.y + st6a.layout.topbar.height / 2);
+        const stripPts = [
+          ['strip-a', Math.round(st6a.layout.width * 0.3), topbarY],
+          ['strip-b', Math.round(st6a.layout.width * 0.5), topbarY],
+          ['strip-c', Math.round(st6a.layout.width * 0.7), topbarY],
+        ];
+        const stripBefore = await sampleShotRaw(stripPts);
+        const mainCx = Math.round(st6a.layout.main.x + st6a.layout.main.width / 2);
+        const mainCy = Math.round(st6a.layout.main.y + st6a.layout.main.height / 2);
+        await t.page.mouse.move(mainCx, mainCy);
+        await t.page.mouse.wheel(0, 600);
+        await t.page.waitForTimeout(300);
+        const st6b = await shelfState();
+        assert(st6b.scrollOffset > 0, `滚轮后 scrollOffset 应 >0(实际 ${st6b.scrollOffset})`);
+        const cardB1Top1 = (await shelfNode('shelf-book-b1')).top;
+        assert(cardB1Top1 < cardB1Top0, `滚动后 b1 应上移(${cardB1Top0} → ${cardB1Top1})`);
+        const stripAfter = await sampleShotRaw(stripPts);
+        for (const [label] of stripPts) {
+          assert(JSON.stringify(stripBefore[label]) === JSON.stringify(stripAfter[label]),
+            `滚动前后顶栏条带 ${label} 像素应恒等(前 ${stripBefore[label]} 后 ${stripAfter[label]})`);
+        }
+        // 滚到底:末卡可见(底边 ≤ 视口底)
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(99999));
+        await t.page.waitForTimeout(200);
+        const st6c = await shelfState();
+        assert(st6c.scrollOffset === st6c.maxScroll, `scrollTo 超大值应 clamp 到 maxScroll(实际 ${st6c.scrollOffset}/${st6c.maxScroll})`);
+        const lastNode = await shelfNode('shelf-book-b7');
+        assert(lastNode.top + lastNode.height <= 800.5, `滚到底末卡应在视口内(实际底边 ${lastNode.top + lastNode.height})`);
+        // 路由往返:shelf 滚到 300 → home(shelfGeom null/homeGeom 非 null/品牌『墨读 首页』)→ 回 shelf 滚动保留
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(300));
+        await t.page.waitForTimeout(150);
+        const st6d = await shelfState();
+        const shelfOffsetKept = st6d.scrollOffset;
+        assert(shelfOffsetKept > 0, `前置应滚到 300 或 clamp(实际 ${shelfOffsetKept})`);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('nav-home');
+        acts = await shelfEvents();
+        assert(acts.some((a) => a.type === 'navigate' && a.view === 'home'), `nav-home 应发 navigate home(实际 ${JSON.stringify(acts)})`);
+        const st6e = await shelfState();
+        assert(st6e.route === 'home', `应切到 home(实际 ${st6e.route})`);
+        assert(st6e.shelfGeom === null, 'route=home 时 shelfGeom 必须为 null');
+        assert(st6e.homeGeom !== null, 'route=home 时 homeGeom 应非 null(既有语义)');
+        const brandHome = await shelfNode('shell-brand');
+        assert(brandHome.name === '墨读 首页', `home 品牌标题应『墨读 首页』(实际 ${brandHome.name})`);
+        await shelfClick('nav-shelf');
+        acts = await shelfEvents();
+        assert(acts.some((a) => a.type === 'navigate' && a.view === 'shelf'), 'nav-shelf 应发 navigate shelf');
+        const st6f = await shelfState();
+        assert(st6f.route === 'shelf', '应切回 shelf');
+        assert(st6f.scrollOffset === shelfOffsetKept, `shelf 滚动应保留(离开时 ${shelfOffsetKept} 回来 ${st6f.scrollOffset})`);
+        // setRoute 不回调 onNavigate
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await t.page.evaluate(() => window.__SHELF__.handle().setRoute('home'));
+        await t.page.waitForTimeout(150);
+        acts = await shelfEvents();
+        assert(!acts.some((a) => a.type === 'navigate'), `setRoute 不应回调 onNavigate(实际 ${JSON.stringify(acts)})`);
+        await t.page.evaluate(() => window.__SHELF__.handle().setRoute('shelf'));
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        t.log('#t206a 步骤6:滚动 OK(滚轮/上移/顶栏恒等/clamp 末卡可见/home↔shelf 往返滚动保留/几何互斥/setRoute 零回调)');
+
+        // ---- 7) 四态:error(重试)/loading/empty(去导入)/nomatch(清除筛选)----
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await t.page.evaluate(() => window.__SHELF__.setInput({ error: '书架加载失败' }));
+        await shelfWaitNode('shelf-error');
+        let st7 = await shelfState();
+        assert(st7.shelfPhase === 'error', `phase 应为 error(实际 ${st7.shelfPhase})`);
+        const errNode = await shelfNode('shelf-error');
+        assert(errNode.role === 'alert' && errNode.name === '书架加载失败', `error 节点应 alert+原文(实际 ${errNode.role}/${errNode.name})`);
+        assert((await shelfNodes()).every((n) => !n.id.startsWith('shelf-book-')), 'error 态不应有书卡节点');
+        await shelfClick('shelf-error-retry');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'retry'), '重试应发 retry');
+        await t.page.evaluate(() => window.__SHELF__.setInput({ error: '', loaded: false }));
+        await shelfWaitNode('shelf-loading');
+        st7 = await shelfState();
+        assert(st7.shelfPhase === 'loading', `phase 应为 loading(实际 ${st7.shelfPhase})`);
+        assert((await shelfNode('shelf-loading')).name === '正在加载书架…', 'loading 文案应『正在加载书架…』');
+        await t.page.evaluate(() => window.__SHELF__.resetInput());
+        await t.page.evaluate(() => window.__SHELF__.setInput({ books: [] }));
+        await shelfWaitNode('shelf-empty-title');
+        st7 = await shelfState();
+        assert(st7.shelfPhase === 'empty', `phase 应为 empty(实际 ${st7.shelfPhase})`);
+        assert((await shelfNode('shelf-empty-title')).role === 'heading', 'empty 标题应 heading');
+        await shelfClick('shelf-empty-sources');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'empty-sources'), '去导入书源应发 empty-sources');
+        await t.page.evaluate(() => window.__SHELF__.resetInput());
+        await t.page.evaluate(() => window.__SHELF__.setInput({ state: 'done', group: '言情' }));
+        await shelfWaitNode('shelf-no-match');
+        st7 = await shelfState();
+        assert(st7.shelfPhase === 'ready', `nomatch 时 phase 仍 ready(实际 ${st7.shelfPhase})`);
+        assert((await shelfNode('shelf-no-match')).name === '没有符合条件的书', 'nomatch 文案断言');
+        await shelfClick('shelf-reset-filters');
+        acts = await shelfActions();
+        assert(acts.some((a) => a.action === 'reset-filters'), '清除筛选应发 reset-filters');
+        st7 = await shelfState();
+        assert(st7.shelf.books.length === 8 && st7.shelf.state === 'all' && st7.shelf.group === '', `清除筛选应复位(实际 ${st7.shelf.books.length}/${st7.shelf.state}/${st7.shelf.group})`);
+        await shelfWaitNode('shelf-no-match', false);
+        t.log('#t206a 步骤7:四态 OK(error+重试/loading/empty+去导入/nomatch+清除筛选,复位回 ready 8 本)');
+
+        // ---- 8) 响应式:桌面截图(ready 网格)→ 375×667(底栏/两列/无溢出/截图)→ 320×640(按钮 ≥44/无溢出)----
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.shot('gpu-shelf-desktop-gpu');
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        const st8 = await shelfState();
+        assert(st8.navMode === 'bottom', `375 宽应底部导航(实际 ${st8.navMode})`);
+        const nodes8 = await shelfNodes();
+        const byId8 = Object.fromEntries(nodes8.map((n) => [n.id, n]));
+        for (const id of ['nav-home', 'nav-shelf', 'nav-explore', 'nav-rss', 'nav-profile']) {
+          assert(byId8[id] && byId8[id].top >= 600, `${id} 底栏 y 应 ≥600(实际 ${byId8[id] ? byId8[id].top : '缺失'})`);
+        }
+        for (const n of nodes8) {
+          assert(n.left >= -0.5 && n.left + n.width <= 375.5, `375 节点 ${n.id} 水平越界(${n.left}..${n.left + n.width})`);
+        }
+        // 两列:卡 0/1 同排不同列,卡 2 换行(同列 x、更大 y)
+        const c0 = byId8['shelf-book-b1'], c1 = byId8['shelf-book-b8'], c2 = byId8['shelf-book-b2'];
+        assert(c0 && c1 && c2, '移动网格前三卡应存在');
+        assert(c0.top === c1.top && c0.left !== c1.left, `前两卡应同排不同列(${c0.left}/${c0.top} vs ${c1.left}/${c1.top})`);
+        assert(Math.abs(c2.left - c0.left) <= 0.6 && c2.top > c0.top, `第三卡应换行到首列(${c0.left},${c0.top} vs ${c2.left},${c2.top})`);
+        // 头部栈高于窄屏 main 时,工具栏末行会滑入固定底栏之下(设计内遮挡);重叠只查内容节点。
+        assertNoOverlap(contentNodes(nodes8), 't206a 375×667 内容节点');
+        // 移动滚动仍工作
+        await t.page.mouse.move(Math.round(375 / 2), 400);
+        await t.page.mouse.wheel(0, 400);
+        await t.page.waitForTimeout(250);
+        const st8b = await shelfState();
+        assert(st8b.scrollOffset > 0, `移动滚轮应滚动(实际 ${st8b.scrollOffset})`);
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.shot('gpu-shelf-mobile-gpu');
+        // 320×640:全部按钮命中区 ≥44、无溢出、不重叠(不产截图,避免非白名单文件进基线)
+        await t.page.setViewportSize({ width: 320, height: 640 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        const nodes9 = await shelfNodes();
+        for (const n of nodes9) {
+          assert(n.left >= -0.5 && n.left + n.width <= 320.5, `320 节点 ${n.id} 水平越界(${n.left}..${n.left + n.width})`);
+          if (n.role === 'button') {
+            assert(n.height >= 43.5, `320 按钮 ${n.id} 命中区高应 ≥44(实际 ${n.height})`);
+          }
+        }
+        assertNoOverlap(contentNodes(nodes9), 't206a 320×640 内容节点');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        t.log('#t206a 步骤8:响应式 OK(桌面截图/375 底栏+两列+无溢出+滚动+截图/320 按钮 ≥44+无溢出+不重叠)');
+
+        // ---- 9) 静态不重绘(滚动后恢复空闲)+ destroy 清场 + 全程零错误 ----
+        await t.page.waitForTimeout(300);
+        const f3 = (await shelfRendererState()).frameCount;
+        await t.page.waitForTimeout(400);
+        const f4 = (await shelfRendererState()).frameCount;
+        assert(f4 - f3 <= 1, `恢复空闲后不应重绘(frameCount ${f3} → ${f4})`);
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(120));
+        await t.page.waitForTimeout(200);
+        const f5 = (await shelfRendererState()).frameCount;
+        assert(f5 > f4, `滚动应触发重绘(${f4} → ${f5})`);
+        await t.page.evaluate(() => window.__SHELF__.destroy());
+        const sdEnd = await t.page.evaluate(() => window.__SHELF__.semanticDom());
+        assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');
+        assert(sdEnd.canvas === null, 'destroy 后 canvas 应移除');
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页不应残留 canvas');
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t206a gpu-shelf-gpu 全步骤通过(挂载/语义不重叠/封面四态像素/交互全回调/键盘焦点环/滚动+路由保留/四态/375+320 响应式/静态不重绘/destroy 清场);旧 67 条零改');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
+  {
     name: 'gpu-home-production-gpu',
     async run(t) {
       // #194 t205b:生产 GPU 首页集成用例(真实 App.vue + mountGpuAppShell,非冒烟页)。

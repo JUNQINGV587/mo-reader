@@ -1984,6 +1984,35 @@
         "maxLongTaskMs": 183,
         "longTaskTotalMs": 2366
       }
+    },
+    {
+      "name": "gpu-shelf-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 12100,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 11997,
+        "frameCount": 595,
+        "avgFrameMs": 20.14,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 50,
+        "longTaskCount": 39,
+        "maxLongTaskMs": 275,
+        "longTaskTotalMs": 2442
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"
