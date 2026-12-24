@@ -358,3 +358,38 @@ test('computeGpuTopbar:空间不足版本胶囊/状态让位;1280 与旧内联�
   assert.ok(tNoV.search.x >= tNoV.brand.x + tNoV.brand.width, 'w390 无版本时搜索仍在品牌右侧')
   assert.ok(tNoV.status.width <= 240)
 })
+
+// ---------------------------------------------------------------------------
+// #t206c focusScrollTarget:焦点滚入目标(纯函数 seam)。
+// 可视带 = [main.y+off, main.y+main.height+off](与 hitTestControls 的 main 裁剪同口径,
+// 视口 y = 内容 y - off)。修复背景:旧 scrollFocusIntoView 漏 main.y(顶栏 55px),
+// 触发提前 55px——点近折线按钮时 pointerdown 焦点滚动把按钮滚离按下点,
+// pointerup 重判失配丢点击(t206c E2E 实测:保存按钮内容 791..835 @off59 旧口径滚到 98)。
+// ---------------------------------------------------------------------------
+
+test('focusScrollTarget:完全可见(含折线上方 24px 余量)→ 不滚', () => {
+  assert.equal(typeof shellMod.focusScrollTarget, 'function', 'focusScrollTarget 应导出(单测 seam)')
+  const main = { x: 0, y: 55, width: 1280, height: 745 }
+  // t206c 实测回归:保存按钮内容 791..835,off=59 → 视口 732..776(折线上方 24px)→ null。
+  assert.equal(shellMod.focusScrollTarget({ rect: { x: 440, y: 791, width: 104, height: 44 } }, main, 59), null)
+  // 中部完全可见 → null。
+  assert.equal(shellMod.focusScrollTarget({ rect: { x: 0, y: 400, width: 100, height: 44 } }, main, 59), null)
+  // main 缺失 → null。
+  assert.equal(shellMod.focusScrollTarget({ rect: { x: 0, y: 791, width: 104, height: 44 } }, null, 59), null)
+})
+
+test('focusScrollTarget:底边越折线 → 滚到底边=mainB-8', () => {
+  const main = { x: 0, y: 55, width: 1280, height: 745 }
+  // 视口底 793(= mainB-8+1)→ c.y=808;target=808+44-55-745+8=60 → 新视口底 792。
+  assert.equal(shellMod.focusScrollTarget({ rect: { x: 0, y: 808, width: 100, height: 44 } }, main, 59), 60)
+  // 边界:视口底恰 792(mainB-8)未越 → null。
+  assert.equal(shellMod.focusScrollTarget({ rect: { x: 0, y: 807, width: 100, height: 44 } }, main, 59), null)
+})
+
+test('focusScrollTarget:顶边侵入顶栏区 → 滚到顶边=main.y+8', () => {
+  const main = { x: 0, y: 55, width: 1280, height: 745 }
+  // c.y=100 < viewTop+margin=122 → target=100-55-8=37 → 新视口顶 63。
+  assert.equal(shellMod.focusScrollTarget({ rect: { x: 0, y: 100, width: 100, height: 44 } }, main, 59), 37)
+  // 边界:c.y=122(= viewTop+margin)未侵入 → null。
+  assert.equal(shellMod.focusScrollTarget({ rect: { x: 0, y: 122, width: 100, height: 44 } }, main, 59), null)
+})

@@ -18303,15 +18303,24 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForTimeout(120);
       };
       /**
-       * 点击「可能滚出视口」的控件(如选择态下靠下的书卡):若节点底边超出主视口,
-       * 先把它滚进视口(模拟真实用户滚到底再点)再点击。命中裁剪是卡 §3 契约
+       * 点击「可能滚出视口」的控件(如选择态下靠下的书卡):若节点超出主视口,
+       * 先把它滚进视口(模拟真实用户滚到可见再点)再点击。命中裁剪是卡 §3 契约
        * (「仅当命中点在 layout.main 内才生效」),指针聚焦滚入(scrollFocusIntoView,
        * base 既有行为)会把标题区顶出视口,故标题区控件点击前需先复位滚动。
+       * #t206c:补顶缘情形——子块内行操作(删除/移动)把视图滚深后,再点子块
+       * 开关时它已在视口上方,只滚底边会让点击落在顶栏/命不中。
        */
       const shelfClickInView = async (id) => {
         let n = await shelfNode(id);
         const st = await shelfState();
         const mainB = st.layout.main.y + st.layout.main.height;
+        if (n.top < st.layout.main.y + 0.5) {
+          // 顶缘滚出:向上滚到节点顶 = main.y + 24(delta 为负)。
+          const delta = n.top - st.layout.main.y - 24;
+          await t.page.evaluate((d) => window.__SHELF__.scrollTo(window.__SHELF__.state().scrollOffset + d), delta);
+          await t.page.waitForTimeout(200);
+          n = await shelfNode(id);
+        }
         if (n.top + n.height > mainB - 4) {
           const delta = n.top + n.height - mainB + 24;
           await t.page.evaluate((d) => window.__SHELF__.scrollTo(window.__SHELF__.state().scrollOffset + d), delta);
@@ -18988,6 +18997,287 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForTimeout(150);
         await t.page.evaluate(() => window.__SHELF__.flush());
         t.log('#t206b 步骤7b:工具菜单/书架工具折 OK(开关/菜单项 import-local+enter-select/Escape/scrim/键盘 Tab+Enter/工具按钮 4 动作/空 URL 与 busy 禁用/原生输入 Enter 双 payload/语义节点/桌面+移动截图/复位零漂移)');
+
+        // ---- 7c) #t206c TXT 目录规则 + 分组管理:展开/收起/加规则/改字段/试切预览/
+        //      保存(busy+校验+成功通知)/行移动/启用/删除/分组行保存/切标志/移动/删除/
+        //      新建(按钮+Enter)/焦点释放/语义/键盘/命中;新截图 2 张 ----
+        await t.page.evaluate(() => { window.__SHELF__.resetRulesGroups(); window.__SHELF__.resetTools(); window.__SHELF__.clearEvents(); });
+        await t.page.waitForTimeout(150);
+        // -- 工具折展开(两个子块挂在工具折内) --
+        await t.page.evaluate(() => window.__SHELF__.setTools({ toolboxOpen: true }));
+        await shelfWaitNode('shelf-toolbox');
+        // == TXT 目录规则子块 ==
+        // -- 初始收起;展开后发 toggle-txt-rules,容器/开关语义 --
+        await shelfWaitNode('shelf-txt-rules', false);
+        await shelfClickInView('shelf-txt-rules-toggle');
+        await shelfWaitNode('shelf-txt-rules');
+        let acts7c = await shelfActions();
+        assert(acts7c.some((a) => a.action === 'toggle-txt-rules'), '展开规则块应发 toggle-txt-rules');
+        assert((await shelfNode('shelf-txt-rules-toggle')).expanded === 'true', '规则块展开时开关应 aria-expanded=true');
+        const rulesBox7c = await shelfNode('shelf-txt-rules');
+        assert(rulesBox7c.role === 'group' && rulesBox7c.name === 'TXT 目录规则', `规则容器语义(group/TXT 目录规则;实际 ${rulesBox7c.role}/${rulesBox7c.name})`);
+        // -- 示例为空:试切禁用,点击无动作 --
+        const testBtn7c = await shelfNode('shelf-txt-rule-test');
+        assert(testBtn7c.disabled === 'true', `示例为空时试切应禁用(实际 ${testBtn7c.disabled})`);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('shelf-txt-rule-test');
+        acts7c = await shelfActions();
+        assert(!acts7c.some((a) => a.action === 'test-txt-rules'), '禁用试切点击不应发 test-txt-rules');
+        // -- 加规则 → add-txt-rule(draft 1 条) + 行字段出现 --
+        await shelfClickInView('shelf-txt-rule-add');
+        acts7c = await shelfActions();
+        const addAct7c = acts7c.find((a) => a.action === 'add-txt-rule');
+        assert(addAct7c && JSON.parse(addAct7c.payload).draft.length === 1, `加规则应发 add-txt-rule 且 draft 1 条(实际 ${JSON.stringify(addAct7c ?? null)})`);
+        const ruleNameSel7c = '[data-native-field^="shelf-txt-rule-"][data-native-field$="-name"]';
+        await t.page.waitForSelector(ruleNameSel7c, { timeout: 5000 });
+        // -- 改字段:示例 textarea + 名称/正则(原生输入事件写回镜像) --
+        await t.page.fill('[data-native-field="shelf-txt-rules-sample"]', '第一章 开端\n正文一行\n第二章 继续');
+        await t.page.waitForTimeout(150);
+        await t.page.fill(ruleNameSel7c, '章节规则');
+        await t.page.fill('[data-native-field^="shelf-txt-rule-"][data-native-field$="-pattern"]', '^第.+章');
+        await t.page.waitForTimeout(150);
+        // -- 示例非空 → 试切解禁 --
+        await t.page.waitForFunction(() => {
+          const sd = window.__SHELF__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shelf-txt-rule-test') : null;
+          return !!n && n.disabled !== 'true';
+        }, null, { timeout: 5000 });
+        // -- 试切 → test-txt-rules(payload draft+sample) + 预览节点 --
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-txt-rule-test');
+        acts7c = await shelfActions();
+        const testAct7c = acts7c.find((a) => a.action === 'test-txt-rules');
+        assert(testAct7c, '试切应发 test-txt-rules');
+        const testP7c = JSON.parse(testAct7c.payload);
+        assert(testP7c.draft.length === 1 && testP7c.sample.includes('第二章 继续'), `test payload 应带 draft+sample(实际 ${testAct7c.payload.slice(0, 100)})`);
+        await shelfWaitNode('shelf-txt-rules-preview');
+        const pv7c = await shelfNode('shelf-txt-rules-preview');
+        assert(pv7c.role === 'status' && pv7c.name.includes('会切出 2 个标题') && pv7c.name.includes('第一章 开端（规则 1）'), `试切预览语义(实际 ${pv7c.role}/${String(pv7c.name).slice(0, 60)})`);
+        // -- 保存规则 → save-txt-rules;宿主 busy 循环后回成功通知 --
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-txt-rule-save');
+        acts7c = await shelfActions();
+        const saveAct7c = acts7c.find((a) => a.action === 'save-txt-rules');
+        assert(saveAct7c && JSON.parse(saveAct7c.payload).draft.length === 1, `保存应发 save-txt-rules(实际 ${JSON.stringify(saveAct7c ?? null)})`);
+        await t.page.waitForFunction(() => {
+          const sd = window.__SHELF__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shelf-txt-rules-notice') : null;
+          return !!n && n.name === '已保存 1 条规则，导入 TXT 时生效';
+        }, null, { timeout: 5000 });
+        // -- busy:保存禁用,点击无动作 --
+        await t.page.evaluate(() => { window.__SHELF__.setRules({ txtRuleBusy: true }); window.__SHELF__.clearEvents(); });
+        await t.page.waitForTimeout(150);
+        assert((await shelfNode('shelf-txt-rule-save')).disabled === 'true', 'busy 时保存规则应禁用');
+        await shelfClick('shelf-txt-rule-save');
+        acts7c = await shelfActions();
+        assert(!acts7c.some((a) => a.action === 'save-txt-rules'), 'busy 时点保存不应发 save-txt-rules');
+        await t.page.evaluate(() => window.__SHELF__.setRules({ txtRuleBusy: false }));
+        await t.page.waitForTimeout(120);
+        // -- 保存校验失败:加一条未填正则 → 保存 → 通知「第 2 条规则还没填正则」 --
+        await shelfClickInView('shelf-txt-rule-add');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-txt-rule-save');
+        acts7c = await shelfActions();
+        assert(acts7c.some((a) => a.action === 'save-txt-rules'), '校验失败也应发 save-txt-rules(由宿主校验)');
+        await t.page.waitForFunction(() => {
+          const sd = window.__SHELF__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shelf-txt-rules-notice') : null;
+          return !!n && n.name === '第 2 条规则还没填正则';
+        }, null, { timeout: 5000 });
+        // -- 规则行操作:首行上移/末行下移禁用;上移;启用翻转;删除 --
+        let nodesR7c = await shelfNodes();
+        const ups7c = nodesR7c.filter((n) => n.id.startsWith('shelf-txt-rule-') && /-up$/.test(n.id));
+        const downs7c = nodesR7c.filter((n) => n.id.startsWith('shelf-txt-rule-') && /-down$/.test(n.id));
+        assert(ups7c.length === 2 && downs7c.length === 2, `两条规则行应各有上移/下移(实际 up ${ups7c.length}/down ${downs7c.length})`);
+        assert(ups7c[0].disabled === 'true' && downs7c[1].disabled === 'true', '首行上移/末行下移应禁用');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView(ups7c[1].id);
+        acts7c = await shelfActions();
+        const mv7c = acts7c.find((a) => a.action === 'move-txt-rule');
+        assert(mv7c && JSON.parse(mv7c.payload).index === 1 && JSON.parse(mv7c.payload).delta === -1, `上移应发 move-txt-rule{index:1,delta:-1}(实际 ${JSON.stringify(mv7c ?? null)})`);
+        const en7c = (await shelfNodes()).find((n) => n.id.startsWith('shelf-txt-rule-') && /-enabled$/.test(n.id));
+        assert(en7c && en7c.checked === 'true', `新规则默认启用(实际 ${en7c ? en7c.checked : '缺失'})`);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView(en7c.id);
+        acts7c = await shelfActions();
+        assert(acts7c.some((a) => a.action === 'toggle-txt-rule-enabled'), '启用翻转应发 toggle-txt-rule-enabled');
+        await t.page.waitForTimeout(150);
+        assert((await shelfNode(en7c.id)).checked !== 'true', '翻转后启用应取消勾选');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        const rm7c = (await shelfNodes()).find((n) => n.id.startsWith('shelf-txt-rule-') && /-remove$/.test(n.id));
+        await shelfClickInView(rm7c.id);
+        acts7c = await shelfActions();
+        assert(acts7c.some((a) => a.action === 'remove-txt-rule'), '删除应发 remove-txt-rule');
+        await t.page.waitForTimeout(150);
+        const rulesSt7c = await t.page.evaluate(() => window.__SHELF__.getRules());
+        assert(rulesSt7c.txtRuleDraft.length === 1, `删除后草稿应剩 1 条(实际 ${rulesSt7c.txtRuleDraft.length})`);
+        // -- 键盘+焦点:点开关收起(焦点在子块内 → 释放);再展开,Enter 激活开关收起 --
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-txt-rules-toggle');
+        await shelfWaitNode('shelf-txt-rules', false);
+        acts7c = await shelfActions();
+        assert(acts7c.some((a) => a.action === 'toggle-txt-rules'), '收起规则块应发 toggle-txt-rules');
+        assert((await shelfState()).focusId === null, `规则子块收起应释放焦点(实际 ${(await shelfState()).focusId})`);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-txt-rules-toggle');
+        await shelfWaitNode('shelf-txt-rules');
+        await shelfFocus('shelf-txt-rules-toggle');
+        await t.page.keyboard.press('Enter');
+        await shelfWaitNode('shelf-txt-rules', false);
+        acts7c = await shelfActions();
+        assert(acts7c.some((a) => a.action === 'toggle-txt-rules'), '开关上 Enter 应发 toggle-txt-rules');
+        // == 分组管理子块 ==
+        await shelfWaitNode('shelf-group-manager', false);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-group-manager-toggle');
+        await shelfWaitNode('shelf-group-manager');
+        acts7c = await shelfActions();
+        assert(acts7c.some((a) => a.action === 'toggle-group-manager'), '展开分组管理应发 toggle-group-manager');
+        const grpBox7c = await shelfNode('shelf-group-manager');
+        assert(grpBox7c.role === 'group' && grpBox7c.name === '分组管理', `分组容器语义(group/分组管理;实际 ${grpBox7c.role}/${grpBox7c.name})`);
+        // -- 三个夹具行:名称字段 aria-label「分组名 <原名>」(旧 DOM 约定) --
+        await t.page.waitForSelector('[data-native-field="shelf-group-name-g1"]', { timeout: 5000 });
+        await t.page.waitForSelector('[data-native-field="shelf-group-new"]', { timeout: 5000 });
+        for (const [rid, gname] of [['g1', '科幻'], ['g2', '言情'], ['g3', '工具']]) {
+          const aria = await t.page.getAttribute(`[data-native-field="shelf-group-name-${rid}"]`, 'aria-label');
+          assert(aria === `分组名 ${gname}`, `分组 ${rid} 字段 aria-label 应为「分组名 ${gname}」(实际 ${aria})`);
+        }
+        // -- 空名:新建按钮禁用,点击无动作;首行上移禁用 --
+        assert((await shelfNode('shelf-group-create')).disabled === 'true', '空名时新建分组按钮应禁用');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('shelf-group-create');
+        acts7c = await shelfActions();
+        assert(!acts7c.some((a) => a.action === 'create-group'), '禁用新建按钮点击不应发 create-group');
+        assert((await shelfNode('shelf-group-up-g1')).disabled === 'true', '首行上移应禁用');
+        // -- 行保存:改 g1 名 → save-group(rowId+name) → 通知 + 字段值同步 --
+        await t.page.fill('[data-native-field="shelf-group-name-g1"]', '科幻·重命名');
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-group-save-g1');
+        acts7c = await shelfActions();
+        const sg7c = acts7c.find((a) => a.action === 'save-group');
+        assert(sg7c && JSON.parse(sg7c.payload).rowId === 'g1' && JSON.parse(sg7c.payload).name === '科幻·重命名', `行保存应发 save-group{g1,科幻·重命名}(实际 ${JSON.stringify(sg7c ?? null)})`);
+        await t.page.waitForFunction(() => {
+          const sd = window.__SHELF__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shelf-group-notice') : null;
+          return !!n && n.name === '已保存分组「科幻·重命名」';
+        }, null, { timeout: 5000 });
+        const g1val7c = await t.page.inputValue('[data-native-field="shelf-group-name-g1"]');
+        assert(g1val7c === '科幻·重命名', `保存后 g1 字段值应为新名(实际 ${g1val7c})`);
+        // -- 切标志:禁刷勾选 → toggle-group-flag{g1,noRefresh} + checked 态 --
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-group-norefresh-g1');
+        acts7c = await shelfActions();
+        const fl7c = acts7c.find((a) => a.action === 'toggle-group-flag');
+        assert(fl7c && JSON.parse(fl7c.payload).rowId === 'g1' && JSON.parse(fl7c.payload).flag === 'noRefresh', `切标志应发 toggle-group-flag{g1,noRefresh}(实际 ${JSON.stringify(fl7c ?? null)})`);
+        await t.page.waitForTimeout(150);
+        assert((await shelfNode('shelf-group-norefresh-g1')).checked === 'true', '切标志后禁刷应勾选');
+        await shelfClickInView('shelf-group-norefresh-g1');
+        await t.page.waitForTimeout(150);
+        // -- 移动:g2 上移 → move-group{index:1,delta:-1} + 顺序通知 --
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-group-up-g2');
+        acts7c = await shelfActions();
+        const mg7c = acts7c.find((a) => a.action === 'move-group');
+        assert(mg7c && JSON.parse(mg7c.payload).index === 1 && JSON.parse(mg7c.payload).delta === -1, `移动应发 move-group{1,-1}(实际 ${JSON.stringify(mg7c ?? null)})`);
+        await t.page.waitForFunction(() => {
+          const sd = window.__SHELF__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shelf-group-notice') : null;
+          return !!n && n.name === '分组顺序已保存';
+        }, null, { timeout: 5000 });
+        // -- 删除:g3 → remove-group{g3} + 通知;行字段消失 --
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-group-remove-g3');
+        acts7c = await shelfActions();
+        const rg7c = acts7c.find((a) => a.action === 'remove-group');
+        assert(rg7c && JSON.parse(rg7c.payload).rowId === 'g3', `删除应发 remove-group{g3}(实际 ${JSON.stringify(rg7c ?? null)})`);
+        await t.page.waitForFunction(() => {
+          const sd = window.__SHELF__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shelf-group-notice') : null;
+          return !!n && n.name === '已删除分组「工具」，书回到未分组';
+        }, null, { timeout: 5000 });
+        await t.page.waitForSelector('[data-native-field="shelf-group-name-g3"]', { state: 'detached', timeout: 5000 });
+        // -- 新建(按钮):填名 → 按钮解禁 → 点击 → create-group(name) + 通知 --
+        await t.page.fill('[data-native-field="shelf-group-new"]', '玄幻');
+        await t.page.waitForTimeout(150);
+        await t.page.waitForFunction(() => {
+          const sd = window.__SHELF__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shelf-group-create') : null;
+          return !!n && n.disabled !== 'true';
+        }, null, { timeout: 5000 });
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-group-create');
+        acts7c = await shelfActions();
+        const cg7c = acts7c.find((a) => a.action === 'create-group');
+        assert(cg7c && cg7c.payload === '玄幻', `新建分组应发 create-group payload=名(实际 ${JSON.stringify(cg7c ?? null)})`);
+        await t.page.waitForFunction(() => {
+          const sd = window.__SHELF__.semanticDom();
+          const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === 'shelf-group-notice') : null;
+          return !!n && n.name === '已新建分组「玄幻」';
+        }, null, { timeout: 5000 });
+        // -- 新建(Enter):填名回车 → create-group;字段清空;行数 4 --
+        await t.page.fill('[data-native-field="shelf-group-new"]', '武侠');
+        await t.page.waitForTimeout(120);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await t.page.focus('[data-native-field="shelf-group-new"]');
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(200);
+        acts7c = await shelfActions();
+        const cg27c = acts7c.find((a) => a.action === 'create-group');
+        assert(cg27c && cg27c.payload === '武侠', `Enter 新建应发 create-group payload=武侠(实际 ${JSON.stringify(cg27c ?? null)})`);
+        const groupsSt7c = await t.page.evaluate(() => window.__SHELF__.getGroups());
+        assert(groupsSt7c.groupRows.length === 4, `两次新建后应 4 行(实际 ${groupsSt7c.groupRows.length})`);
+        const newVal7c = await t.page.inputValue('[data-native-field="shelf-group-new"]');
+        assert(newVal7c === '', `新建后新分组名字段应清空(实际 ${JSON.stringify(newVal7c)})`);
+        // -- 收起分组管理:焦点释放 --
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClickInView('shelf-group-manager-toggle');
+        await shelfWaitNode('shelf-group-manager', false);
+        acts7c = await shelfActions();
+        assert(acts7c.some((a) => a.action === 'toggle-group-manager'), '收起分组管理应发 toggle-group-manager');
+        assert((await shelfState()).focusId === null, '分组子块收起应释放焦点');
+        // -- 截图:桌面 1280×800,两子块展开 + 确定性内容 --
+        await t.page.evaluate(() => {
+          const w = window.__SHELF__;
+          w.resetRulesGroups();
+          w.setTools({ toolboxOpen: true });
+          w.setRules({
+            txtRulesOpen: true,
+            txtRuleDraft: [{ id: 'rule-shot-1', name: '章节规则', pattern: '^第.+章', flags: '', enabled: true }],
+            txtRuleSample: '第一章 开端\n正文一行\n第二章 继续',
+            txtRulePreview: { titles: ['第一章 开端', '第二章 继续'], matchedRules: [1, 1], error: '' },
+            txtRuleNotice: '已保存 1 条规则，导入 TXT 时生效',
+          });
+          w.setGroupsState({ groupManagerOpen: true });
+          w.clearEvents();
+        });
+        await t.page.waitForTimeout(300);
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.shot('gpu-shelf-rules-desktop-gpu');
+        // -- 截图:移动 375×667 --
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.shot('gpu-shelf-rules-mobile-gpu');
+        // 移动视口下子块节点水平不越界
+        const nodes7cM = await shelfNodes();
+        for (const n of nodes7cM) {
+          assert(n.left >= -0.5 && n.left + n.width <= 375.5, `375 子块节点 ${n.id} 水平越界(${n.left}..${n.left + n.width})`);
+        }
+        // -- 复位:回桌面视口、全部收起、滚回顶(步骤8 从干净态开始) --
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => { window.__SHELF__.resetTools(); window.__SHELF__.resetRulesGroups(); window.__SHELF__.clearEvents(); });
+        await t.page.waitForTimeout(200);
+        await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        t.log('#t206c 步骤7c:TXT 目录规则+分组管理 OK(展开收起/加规则/改字段/试切预览/保存+busy+校验通知/移动/启用/删除/分组行保存/切标志/移动/删除/新建按钮+Enter/焦点释放/语义/键盘/桌面+移动截图/复位零漂移)');
 
         // ---- 8) 响应式:桌面截图(ready 网格)→ 375×667(底栏/两列/无溢出/截图)→ 320×640(按钮 ≥44/无溢出)----
         await t.page.evaluate(() => window.__SHELF__.scrollTo(0));

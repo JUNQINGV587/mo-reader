@@ -4,6 +4,8 @@
 // src/core/reader/{shelf-load,simulate,stats}。文案纯函数与统计口径与 gpu-home-bindings.ts
 // 保持一致(此处自带副本,避免单测包拉入渲染链;gpu-home-bindings.ts 本卡禁改)。
 import type { HomeBindingsStats } from './gpu-home-bindings'
+// #t206c 仅类型引入(esbuild 擦除,不进单测 bundle 运行时;规则引擎在 gpu-shelf-rules.ts)。
+import type { ShelfGroupRow, TxtTocPreview, TxtTocRule } from './gpu-shelf-rules'
 
 // ---------------------------------------------------------------------------
 // 契约类型(卡 §3.1,命名固定)
@@ -135,6 +137,30 @@ export interface GpuShelfView {
   localImportMessage?: string
   /** 本地导入错误列表。 */
   localImportErrors?: readonly string[]
+  // -- #t206c TXT 目录规则 / 分组管理(宿主回传字段,全部可选;默认值与语义见
+  //    gpu-shelf-rules.ts 的 resolveShelfRules / resolveShelfGroups / SHELF_RULE_ACTIONS)。
+  //    草稿类动作(add/remove/move/toggle-enabled/test/save)的 payload 带完整草稿 JSON,
+  //    宿主处理后回传新值;行级动作 payload 带行 id/索引/字段。
+  /** TXT 目录规则子块展开态(默认收起)。 */
+  txtRulesOpen?: boolean
+  /** 规则保存进行中:禁用「保存规则」(旧 DOM busy)。 */
+  txtRuleBusy?: boolean
+  /** 当前规则草稿(未保存;宿主拥有,场景做输入镜像)。 */
+  txtRuleDraft?: readonly TxtTocRule[]
+  /** 试切示例文本。 */
+  txtRuleSample?: string
+  /** 最近一次试切结果(null=还没试切过)。 */
+  txtRulePreview?: TxtTocPreview | null
+  /** 规则块通知文案。 */
+  txtRuleNotice?: string
+  /** 分组管理子块展开态(默认收起)。 */
+  groupManagerOpen?: boolean
+  /** 分组管理行(含 id/name/order/noRefresh/readOnly)。 */
+  groupRows?: readonly ShelfGroupRow[]
+  /** 分组名输入草稿:id → 输入中值。 */
+  groupDrafts?: Record<string, string>
+  /** 分组块通知文案。 */
+  groupNotice?: string
 }
 
 // ---------------------------------------------------------------------------

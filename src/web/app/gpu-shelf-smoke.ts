@@ -22,6 +22,20 @@ import {
   type GpuShelfStateFilter,
 } from './gpu-shelf-bindings'
 import type { ShelfToolsFields } from './gpu-shelf-tools'
+import {
+  groupCreatedNotice,
+  groupOrderSavedNotice,
+  groupRemovedNotice,
+  groupSavedNotice,
+  moveGroupRowAt,
+  runTxtRulesPreview,
+  txtRulesSavedNotice,
+  validateTxtRuleDraft,
+  type ShelfGroupFields,
+  type ShelfGroupRow,
+  type ShelfRulesFields,
+  type TxtTocRule,
+} from './gpu-shelf-rules'
 import { FOCUSED_ATTR, SEMANTIC_CONTAINER_ID, SEMANTIC_ID_ATTR } from '../render/index'
 
 const hostEl = document.getElementById('gpu-shelf-host')
@@ -158,6 +172,48 @@ function defaultTools(): ShelfToolsFields {
 }
 let tools: ShelfToolsFields = defaultTools()
 
+/** #t206c 宿主侧 TXT 规则子块状态(默认收起/空草稿;动作处理后随视图回传)。 */
+function defaultRules(): ShelfRulesFields {
+  return {
+    txtRulesOpen: false,
+    txtRuleBusy: false,
+    txtRuleDraft: [],
+    txtRuleSample: '',
+    txtRulePreview: null,
+    txtRuleNotice: '',
+  }
+}
+let rules: ShelfRulesFields = defaultRules()
+
+/** #t206c 宿主侧分组管理状态(默认收起;3 个夹具分组与书架 input.groups 对齐)。 */
+function fixtureGroups(): ShelfGroupRow[] {
+  return [
+    { id: 'g1', name: '科幻', order: 0, noRefresh: false, readOnly: false },
+    { id: 'g2', name: '言情', order: 1, noRefresh: false, readOnly: false },
+    { id: 'g3', name: '工具', order: 2, noRefresh: false, readOnly: false },
+  ]
+}
+function defaultGroups(): ShelfGroupFields {
+  return {
+    groupManagerOpen: false,
+    groupRows: fixtureGroups(),
+    groupDrafts: {},
+    groupNotice: '',
+  }
+}
+let groups: ShelfGroupFields = defaultGroups()
+
+/** #t206c 规则动作 payload 解析(草稿类动作带 {draft, sample?});坏 payload 返回 null。 */
+function parseRulePayload(payload?: string): { draft: TxtTocRule[]; sample?: unknown } | null {
+  try {
+    const p = JSON.parse(payload ?? '{}') as { draft?: unknown; sample?: unknown }
+    if (!Array.isArray(p.draft)) return null
+    return { draft: p.draft as TxtTocRule[], sample: p.sample }
+  } catch {
+    return null
+  }
+}
+
 /** 宿主侧动作分发(卡 §3.3:常规动作更新本地输入/视图,其余记录即可)。 */
 function onShelfAction(action: GpuShelfAction, payload?: string, bookId?: string): void {
   eventLog.push({ type: 'shelf-action', action, payload: payload ?? null, bookId: bookId ?? null })
@@ -210,6 +266,145 @@ function onShelfAction(action: GpuShelfAction, payload?: string, bookId?: string
       // 菜单项「导入本地」:宿主处理完关菜单(与本卡 default 分支不同,需改 tools)。
       tools = { ...tools, toolsOpen: false }
       break
+    // #t206c TXT 规则子块:草稿类动作采纳 payload.draft;保存做校验+busy+通知(旧 DOM 口径)。
+    case 'toggle-txt-rules':
+      rules = { ...rules, txtRulesOpen: !rules.txtRulesOpen }
+      break
+    case 'add-txt-rule':
+    case 'remove-txt-rule':
+    case 'move-txt-rule':
+    case 'toggle-txt-rule-enabled': {
+      const p = parseRulePayload(payload)
+      if (p) rules = { ...rules, txtRuleDraft: p.draft }
+      break
+    }
+    case 'test-txt-rules': {
+      const p = parseRulePayload(payload)
+      if (p) {
+        const sample = typeof p.sample === 'string' ? p.sample : ''
+        rules = {
+          ...rules,
+          txtRuleDraft: p.draft,
+          txtRuleSample: sample,
+          txtRulePreview: runTxtRulesPreview(p.draft, sample),
+        }
+      }
+      break
+    }
+    case 'save-txt-rules': {
+      const p = parseRulePayload(payload)
+      const draft = p?.draft ?? []
+      const err = validateTxtRuleDraft(draft)
+      if (err) {
+        // 校验失败:只回通知,不动草稿/不 busy(旧 DOM throw 前 notice='')。
+        rules = { ...rules, txtRuleNotice: err }
+      } else {
+        rules = { ...rules, txtRuleBusy: true, txtRuleNotice: '' }
+        update()
+        // busy 循环模拟旧 DOM saving 态;E2E 断言 busy 禁用也可直接用 setRuleBusy。
+        setTimeout(() => {
+          rules = {
+            ...rules,
+            txtRuleBusy: false,
+            txtRuleDraft: draft,
+            txtRuleNotice: txtRulesSavedNotice(draft.length),
+          }
+          update()
+        }, 30)
+      }
+      break
+    }
+    // #t206c 分组管理子块:行保存/切标志/移动/删除/新建(通知文案与旧 DOM 一致)。
+    case 'toggle-group-manager':
+      groups = { ...groups, groupManagerOpen: !groups.groupManagerOpen }
+      break
+    case 'save-group': {
+      try {
+        const p = JSON.parse(payload ?? '{}') as { rowId?: string; name?: string }
+        const rowId = String(p.rowId ?? '')
+        const name = String(p.name ?? '').trim()
+        if (rowId && name) {
+          const rows = (groups.groupRows ?? []).map((r) => (r.id === rowId ? { ...r, name } : r))
+          const drafts = { ...(groups.groupDrafts ?? {}), [rowId]: name }
+          groups = { ...groups, groupRows: rows, groupDrafts: drafts, groupNotice: groupSavedNotice(name) }
+        }
+      } catch {
+        /* 坏 payload 忽略(事件已记录) */
+      }
+      break
+    }
+    case 'toggle-group-flag': {
+      try {
+        const p = JSON.parse(payload ?? '{}') as { rowId?: string; flag?: string }
+        const rowId = String(p.rowId ?? '')
+        const flag = p.flag === 'noRefresh' || p.flag === 'readOnly' ? p.flag : null
+        if (rowId && flag) {
+          let savedName = ''
+          const rows = (groups.groupRows ?? []).map((r) => {
+            if (r.id !== rowId) return r
+            savedName = r.name
+            return flag === 'noRefresh' ? { ...r, noRefresh: !r.noRefresh } : { ...r, readOnly: !r.readOnly }
+          })
+          groups = {
+            ...groups,
+            groupRows: rows,
+            groupNotice: savedName ? groupSavedNotice(savedName) : (groups.groupNotice ?? ''),
+          }
+        }
+      } catch {
+        /* 坏 payload 忽略 */
+      }
+      break
+    }
+    case 'move-group': {
+      try {
+        const p = JSON.parse(payload ?? '{}') as { index?: number; delta?: number }
+        const index = Number(p.index)
+        const delta = Number(p.delta)
+        if (Number.isInteger(index) && Number.isInteger(delta)) {
+          groups = {
+            ...groups,
+            groupRows: moveGroupRowAt(groups.groupRows ?? [], index, delta),
+            groupNotice: groupOrderSavedNotice(),
+          }
+        }
+      } catch {
+        /* 坏 payload 忽略 */
+      }
+      break
+    }
+    case 'remove-group': {
+      try {
+        const p = JSON.parse(payload ?? '{}') as { rowId?: string }
+        const rowId = String(p.rowId ?? '')
+        const row = (groups.groupRows ?? []).find((r) => r.id === rowId)
+        if (row) {
+          const rows = (groups.groupRows ?? []).filter((r) => r.id !== rowId)
+          const drafts = { ...(groups.groupDrafts ?? {}) }
+          delete drafts[rowId]
+          groups = { ...groups, groupRows: rows, groupDrafts: drafts, groupNotice: groupRemovedNotice(row.name) }
+        }
+      } catch {
+        /* 坏 payload 忽略 */
+      }
+      break
+    }
+    case 'create-group': {
+      // payload = 分组名(纯字符串;旧 DOM createBookGroup{name})。
+      const name = String(payload ?? '').trim()
+      if (name) {
+        const rows = groups.groupRows ?? []
+        const id = `g-${Date.now().toString(36)}-${rows.length}`
+        const drafts = { ...(groups.groupDrafts ?? {}), [id]: name }
+        groups = {
+          ...groups,
+          groupRows: [...rows, { id, name, order: rows.length, noRefresh: false, readOnly: false }],
+          groupDrafts: drafts,
+          groupNotice: groupCreatedNotice(name),
+        }
+      }
+      break
+    }
     default:
       // continue/open-book/stats/batch-*/retry/empty-sources/import-meta/export-*/
       // import-folder/add-url/import-remote-list:记录即可。
@@ -219,8 +414,8 @@ function onShelfAction(action: GpuShelfAction, payload?: string, bookId?: string
 }
 
 function update(): void {
-  // #t206b tools 字段并入视图(宿主回传契约;缺省值由场景 resolveShelfTools 兜底)。
-  currentView = { ...buildShelfView(input), ...tools }
+  // #t206b/#t206c tools/rules/groups 字段并入视图(宿主回传契约;缺省值由场景 resolve 兜底)。
+  currentView = { ...buildShelfView(input), ...tools, ...rules, ...groups }
   handle?.updateShelf(currentView)
 }
 
@@ -242,6 +437,8 @@ async function open(
   eventLog = []
   openError = null
   tools = defaultTools()
+  rules = defaultRules()
+  groups = defaultGroups()
   input = { ...input, ...(overrides ?? {}) }
   currentView = buildShelfView(input)
   // 具体回调内联(契约:onNavigate/onHomeAction 必选)——Partial 展开会把必选回调
@@ -391,6 +588,33 @@ function resetTools(): void {
   update()
 }
 
+/** #t206c 规则/分组子块状态 patch(E2E 断言 busy 禁用等用)。 */
+function setRules(patch: ShelfRulesFields): void {
+  rules = { ...rules, ...patch }
+  update()
+}
+
+/** #t206c 分组子块状态 patch。 */
+function setGroupsState(patch: ShelfGroupFields): void {
+  groups = { ...groups, ...patch }
+  update()
+}
+
+function getRules(): ShelfRulesFields {
+  return { ...rules }
+}
+
+function getGroups(): ShelfGroupFields {
+  return { ...groups }
+}
+
+/** 复位规则/分组子块状态(E2E 步骤结束后恢复,零漂移)。 */
+function resetRulesGroups(): void {
+  rules = defaultRules()
+  groups = defaultGroups()
+  update()
+}
+
 /** 恢复初始夹具输入(E2E 四态测试后复位用)。 */
 function resetInput(): void {
   input = {
@@ -450,6 +674,11 @@ const api = {
   setTools,
   getTools,
   resetTools,
+  setRules,
+  setGroupsState,
+  getRules,
+  getGroups,
+  resetRulesGroups,
   resetInput,
   getInput,
   update,

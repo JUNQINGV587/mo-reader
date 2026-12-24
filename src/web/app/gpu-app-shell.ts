@@ -51,6 +51,28 @@ import {
   resolveShelfTools,
   type ShelfToolsFields,
 } from './gpu-shelf-tools'
+import {
+  SHELF_GROUP_NEW_NAME_FIELD,
+  SHELF_RULE_ACTIONS,
+  SHELF_TXT_RULE_SAMPLE_FIELD,
+  addTxtRuleToDraft,
+  canAddTxtRule,
+  canCreateGroup,
+  canTestTxtRules,
+  groupNameDraftOf,
+  moveGroupRowAt,
+  moveTxtRuleAt,
+  removeTxtRuleAt,
+  resolveShelfGroups,
+  resolveShelfRules,
+  runTxtRulesPreview,
+  shelfGroupNameFieldId,
+  shelfTxtRuleFieldId,
+  toggleTxtRuleEnabledAt,
+  type ShelfGroupRow,
+  type TxtTocPreview,
+  type TxtTocRule,
+} from './gpu-shelf-rules'
 
 // ---------------------------------------------------------------------------
 // #t206b 书库工具箱面板几何(绘制/语义/原生输入共用;纯逻辑在 gpu-shelf-tools.ts)
@@ -72,12 +94,87 @@ export interface ShelfToolboxMessageGeom {
   size: number
 }
 
+/** #t206c TXT 规则行几何(两行制:上行三字段,下行开关+移动+删除)。 */
+export interface ShelfRuleRowGeom {
+  ruleId: string
+  index: number
+  nameField: SemanticRect
+  patternField: SemanticRect
+  flagsField: SemanticRect
+  enabled: { id: string; label: string; rect: SemanticRect; checked: boolean }
+  up: { id: string; rect: SemanticRect; disabled: boolean }
+  down: { id: string; rect: SemanticRect; disabled: boolean }
+  remove: { id: string; rect: SemanticRect }
+}
+
+/** #t206c TXT 目录规则子块几何(工具折面板内):开关在工具折展开时恒在;内容只在展开时构建。 */
+export interface ShelfRulesBlockGeom {
+  toggle: { id: string; label: string; rect: SemanticRect; expanded: boolean }
+  content: ShelfRulesContentGeom | null
+}
+
+/** #t206c TXT 目录规则子块内容几何(展开时构建)。 */
+export interface ShelfRulesContentGeom {
+  container: SemanticRect
+  desc: { text: string; rect: SemanticRect; size: number }
+  sampleField: SemanticRect
+  rows: ShelfRuleRowGeom[]
+  addBtn: { id: string; label: string; rect: SemanticRect; disabled: boolean }
+  testBtn: { id: string; label: string; rect: SemanticRect; disabled: boolean }
+  saveBtn: { id: string; label: string; rect: SemanticRect; disabled: boolean }
+  notice: { id: string; text: string; rect: SemanticRect; size: number } | null
+  /** 试切结果:错误一行,或「会切出 N 个标题:」+ 每条标题(命中标签随行)。 */
+  preview:
+    | { id: string; error: string; rect: SemanticRect; size: number }
+    | {
+        id: string
+        header: string
+        lines: Array<{ title: string; tag: string }>
+        rect: SemanticRect
+        size: number
+      }
+    | null
+}
+
+/** #t206c 分组管理行几何(两行制:上行名称+保存,下行标志+移动+删除)。 */
+export interface ShelfGroupRowGeom {
+  rowId: string
+  index: number
+  nameField: SemanticRect
+  nameAria: string
+  noRefresh: { id: string; label: string; rect: SemanticRect; checked: boolean }
+  readOnly: { id: string; label: string; rect: SemanticRect; checked: boolean }
+  save: { id: string; rect: SemanticRect }
+  up: { id: string; rect: SemanticRect; disabled: boolean }
+  down: { id: string; rect: SemanticRect; disabled: boolean }
+  remove: { id: string; rect: SemanticRect }
+}
+
+/** #t206c 分组管理子块几何(工具折面板内):开关在工具折展开时恒在;内容只在展开时构建。 */
+export interface ShelfGroupsBlockGeom {
+  toggle: { id: string; label: string; rect: SemanticRect; expanded: boolean }
+  content: ShelfGroupsContentGeom | null
+}
+
+/** #t206c 分组管理子块内容几何(展开时构建)。 */
+export interface ShelfGroupsContentGeom {
+  container: SemanticRect
+  rows: ShelfGroupRowGeom[]
+  newNameField: SemanticRect
+  createBtn: { id: string; label: string; rect: SemanticRect; disabled: boolean }
+  notice: { id: string; text: string; rect: SemanticRect; size: number } | null
+  footer: { text: string; rect: SemanticRect; size: number } | null
+}
+
 export interface ShelfToolboxGeom {
   panel: SemanticRect
   labels: Array<{ text: string; rect: SemanticRect; size: number }>
   buttons: ShelfToolboxButtonGeom[]
   fields: { url: SemanticRect | null; remote: SemanticRect | null }
   messages: ShelfToolboxMessageGeom[]
+  /** #t206c 两个可折叠子块(开关在工具折展开时恒在;内容只在展开时构建)。 */
+  rules: ShelfRulesBlockGeom | null
+  groups: ShelfGroupsBlockGeom | null
 }
 
 export interface ShelfToolMenuGeom {
@@ -144,6 +241,12 @@ export type GpuShelfAction =
   | 'import-local' | 'import-meta' | 'export-legado' | 'export-full'
   | 'import-folder' | 'add-url' | 'import-remote-list'
   | 'toggle-tools' | 'toggle-toolbox'
+  // #t206c TXT 目录规则/分组管理(值常量在 gpu-shelf-rules.ts SHELF_RULE_ACTIONS;
+  // 草稿类动作 payload 带完整草稿 JSON,行级动作 payload 带索引/行 id/字段)。
+  | 'toggle-txt-rules' | 'add-txt-rule' | 'remove-txt-rule' | 'move-txt-rule'
+  | 'toggle-txt-rule-enabled' | 'test-txt-rules' | 'save-txt-rules'
+  | 'toggle-group-manager' | 'save-group' | 'toggle-group-flag'
+  | 'move-group' | 'remove-group' | 'create-group'
 
 /** 书库封面几何卡:整卡命中区 + 封面区 + 当前加载相位。 */
 export interface GpuShelfGeomCard {
@@ -689,6 +792,29 @@ export function hitTestControls<T extends HitControl>(
   return null
 }
 
+/**
+ * #t206c 焦点滚入目标 scrollOffset(null = 无需滚动)。单测 seam。
+ * 可视内容带 = [main.y + off, main.y + main.height + off](与 hitTestControls 的
+ * main 裁剪同口径;视口 y = 内容 y - off)。t205a 旧实现漏 main.y(顶栏高度),
+ * 触发提前 55px:点近折线控件时 pointerdown 焦点滚动把它滚离按下点,
+ * pointerup 重判失配丢点击(t206c E2E 实测)。
+ */
+export function focusScrollTarget<T extends { rect: SemanticRect }>(
+  c: T,
+  main: SemanticRect | null,
+  scrollOffset: number,
+  margin = 8,
+): number | null {
+  if (!main) return null
+  const viewTop = main.y + scrollOffset
+  const viewBottom = viewTop + main.height
+  if (c.rect.y < viewTop + margin) return c.rect.y - main.y - margin
+  if (c.rect.y + c.rect.height > viewBottom - margin) {
+    return c.rect.y + c.rect.height - main.y - main.height + margin
+  }
+  return null
+}
+
 function firstGrapheme(name: string): string {
   return Array.from(name || '书')[0] ?? '书'
 }
@@ -805,9 +931,28 @@ class GpuAppShellScene implements RenderScene {
   private shelfGeomData: ShelfGeomData | null = null
   private builtRoute: 'home' | 'shelf' | null = null
   /** #t206b 工具菜单/工具折展开态镜像(焦点迁移用)+ 输入框本地镜像(原生输入用)。 */
-  private prevShelfTools = { toolsOpen: false, toolboxOpen: false }
+  private prevShelfTools = { toolsOpen: false, toolboxOpen: false, rulesOpen: false, groupsOpen: false }
   private toolsInputs = { importUrl: '', remoteListUrl: '' }
   private lastToolUrls = { importUrl: '', remoteListUrl: '' }
+  /**
+   * #t206c 规则/分组子块的场景镜像(宿主 view 为准,场景只持输入草稿)。
+   * 采纳守卫:lastRulesKey/lastGroupsKey 记录上次采纳的 view 内容 JSON;
+   * view 内容未变时不覆盖本地镜像(防输入中被 stale view 冲掉,沿 t206b
+   * lastToolUrls 模式)。折叠不清草稿(与旧 DOM 展开即 sync 重置不同,记 gap)。
+   */
+  private rulesMirror = {
+    draft: [] as TxtTocRule[],
+    sample: '',
+    preview: null as TxtTocPreview | null,
+    notice: '',
+  }
+  private groupMirror = {
+    rows: [] as ShelfGroupRow[],
+    drafts: {} as Record<string, string>,
+  }
+  private groupNewName = ''
+  private lastRulesKey = ''
+  private lastGroupsKey = ''
   private coverPending = new Set<string>()
   private version: string
   private layout: GpuAppShellLayout | null = null
@@ -841,6 +986,8 @@ class GpuAppShellScene implements RenderScene {
     // #t206a:initialRoute='shelf' 仅在传入 shelf 时生效,否则回落 'home'(旧行为)。
     this.route = options.shelf && options.initialRoute === 'shelf' ? 'shelf' : 'home'
     this.shelf = options.shelf ?? null
+    // #t206c 初始视图若带规则/分组字段,构造期即采纳(与 setShelf 同守卫)。
+    if (this.shelf) this.adoptRulesGroups(this.shelf)
     this.brandTitle = this.route === 'shelf' ? '书库' : '墨读 首页'
     this.version = options.version ?? ''
     this.scrollOffset = clamp(options.initialScrollOffset ?? 0, 0, Number.MAX_SAFE_INTEGER)
@@ -898,8 +1045,39 @@ class GpuAppShellScene implements RenderScene {
       this.toolsInputs = { importUrl: nextUrl, remoteListUrl: nextRemote }
       this.lastToolUrls = { importUrl: nextUrl, remoteListUrl: nextRemote }
     }
+    // #t206c 规则/分组子块:宿主回传内容变化时才采纳进镜像(同 URL 字段的守卫模式)。
+    this.adoptRulesGroups(view)
     this.geomDirty = true
     this.requestFrame()
+  }
+
+  /**
+   * #t206c 采纳宿主 view 的规则/分组内容进场景镜像。守卫:内容与上次采纳
+   * 相同(JSON 键)则不动镜像——原生输入先落镜像,宿主未回传新内容时不冲掉。
+   */
+  private adoptRulesGroups(view: GpuShelfView): void {
+    const rulesView = resolveShelfRules(view)
+    const rulesKey = JSON.stringify([
+      rulesView.txtRuleDraft,
+      rulesView.txtRuleSample,
+      rulesView.txtRulePreview,
+      rulesView.txtRuleNotice,
+    ])
+    if (rulesKey !== this.lastRulesKey) {
+      this.rulesMirror = {
+        draft: [...rulesView.txtRuleDraft],
+        sample: rulesView.txtRuleSample,
+        preview: rulesView.txtRulePreview,
+        notice: rulesView.txtRuleNotice,
+      }
+      this.lastRulesKey = rulesKey
+    }
+    const groupsView = resolveShelfGroups(view)
+    const groupsKey = JSON.stringify([groupsView.groupRows, groupsView.groupDrafts, groupsView.groupNotice])
+    if (groupsKey !== this.lastGroupsKey) {
+      this.groupMirror = { rows: [...groupsView.groupRows], drafts: groupsView.groupDrafts }
+      this.lastGroupsKey = groupsKey
+    }
   }
 
   /** 宿主直接切换路由(不回调 onNavigate);保留各路由滚动偏移。 */
@@ -917,12 +1095,25 @@ class GpuAppShellScene implements RenderScene {
   /**
    * #t206b 原生输入事件回调(NativeInputLayer.onEvent):把输入框当前值写回本地镜像,
    * 触发重绘与语义同步。值由 mount 层的 onEvent 转发。
+   * #t206c 增:规则示例 textarea、规则行 name/pattern/flags、分组行名、新建分组名。
    */
   onNativeFieldEvent(rec: NativeFieldEventRecord): void {
     const v = rec.value ?? ''
     if (rec.fieldId === SHELF_TOOL_URL_FIELD) this.toolsInputs.importUrl = v
     else if (rec.fieldId === SHELF_TOOL_REMOTE_URL_FIELD) this.toolsInputs.remoteListUrl = v
-    else return
+    else if (rec.fieldId === SHELF_TXT_RULE_SAMPLE_FIELD) this.rulesMirror.sample = v
+    else if (rec.fieldId === SHELF_GROUP_NEW_NAME_FIELD) this.groupNewName = v
+    else if (rec.fieldId.startsWith('shelf-txt-rule-')) {
+      // shelf-txt-rule-<ruleId>-name|pattern|flags(ruleId 可含 '-',贪婪匹配到最后一个 -)
+      const m = /^shelf-txt-rule-(.+)-(name|pattern|flags)$/.exec(rec.fieldId)
+      const rule = m ? this.rulesMirror.draft.find((r) => r.id === m[1]) : undefined
+      if (!rule || !m) return
+      if (m[2] === 'flags') rule.flags = v.slice(0, 4) // 旧 DOM maxlength=4;NativeFieldSpec 无 maxlength,场景内钳制
+      else if (m[2] === 'name') rule.name = v
+      else rule.pattern = v
+    } else if (rec.fieldId.startsWith('shelf-group-name-')) {
+      this.groupMirror.drafts[rec.fieldId.slice('shelf-group-name-'.length)] = v
+    } else return
     this.geomDirty = true
     this.requestFrame()
   }
@@ -931,7 +1122,23 @@ class GpuAppShellScene implements RenderScene {
   getToolFieldValue(fieldId: string): string {
     if (fieldId === SHELF_TOOL_URL_FIELD) return this.toolsInputs.importUrl
     if (fieldId === SHELF_TOOL_REMOTE_URL_FIELD) return this.toolsInputs.remoteListUrl
+    if (fieldId === SHELF_GROUP_NEW_NAME_FIELD) return this.groupNewName
     return ''
+  }
+
+  /**
+   * #t206c 新建分组名 Enter 提交:trim 非空 → create-group(payload=名字);
+   * 乐观清空输入框(旧 DOM 成功后 newGroupName='')。空名不发动作。
+   * 返回是否实际创建(挂载层据此清 DOM 字段值,见 onToolFieldKeydown)。
+   */
+  submitGroupName(): boolean {
+    const name = this.groupNewName.trim()
+    if (!canCreateGroup(name)) return false
+    this.groupNewName = ''
+    this.shelfAction(SHELF_RULE_ACTIONS.createGroup, name)
+    this.geomDirty = true
+    this.requestFrame()
+    return true
   }
 
   /**
@@ -969,6 +1176,84 @@ class GpuAppShellScene implements RenderScene {
         height: tb.fields.remote.height,
         value: this.toolsInputs.remoteListUrl,
         placeholder: '远程 books.json 地址',
+      })
+    }
+    // #t206c 规则子块字段:示例 textarea + 每行 name/pattern/flags(值取场景镜像;仅展开时)。
+    const rg = tb.rules ? tb.rules.content : null
+    if (rg) {
+      specs.push({
+        id: SHELF_TXT_RULE_SAMPLE_FIELD,
+        name: '示例文本',
+        kind: 'textarea',
+        x: rg.sampleField.x,
+        y: rg.sampleField.y - off,
+        width: rg.sampleField.width,
+        height: rg.sampleField.height,
+        value: this.rulesMirror.sample,
+        placeholder: '粘贴一段示例文本，点「试切」看哪些行会被当成章节',
+      })
+      for (const row of rg.rows) {
+        specs.push({
+          id: shelfTxtRuleFieldId(row.ruleId, 'name'),
+          name: '规则名',
+          kind: 'input',
+          x: row.nameField.x,
+          y: row.nameField.y - off,
+          width: row.nameField.width,
+          height: row.nameField.height,
+          value: this.rulesMirror.draft[row.index]?.name ?? '',
+          placeholder: '规则名',
+        })
+        specs.push({
+          id: shelfTxtRuleFieldId(row.ruleId, 'pattern'),
+          name: '正则',
+          kind: 'input',
+          x: row.patternField.x,
+          y: row.patternField.y - off,
+          width: row.patternField.width,
+          height: row.patternField.height,
+          value: this.rulesMirror.draft[row.index]?.pattern ?? '',
+          placeholder: '正则，如 ^【.+】',
+        })
+        specs.push({
+          id: shelfTxtRuleFieldId(row.ruleId, 'flags'),
+          name: 'flags',
+          kind: 'input',
+          x: row.flagsField.x,
+          y: row.flagsField.y - off,
+          width: row.flagsField.width,
+          height: row.flagsField.height,
+          value: this.rulesMirror.draft[row.index]?.flags ?? '',
+          placeholder: 'i',
+        })
+      }
+    }
+    // #t206c 分组子块字段:每行分组名 + 新建分组名(仅展开时)。
+    const gg = tb.groups ? tb.groups.content : null
+    if (gg) {
+      for (const row of gg.rows) {
+        specs.push({
+          id: shelfGroupNameFieldId(row.rowId),
+          name: row.nameAria,
+          kind: 'input',
+          x: row.nameField.x,
+          y: row.nameField.y - off,
+          width: row.nameField.width,
+          height: row.nameField.height,
+          value: groupNameDraftOf(this.groupMirror.rows, this.groupMirror.drafts, row.rowId),
+          placeholder: '分组名',
+        })
+      }
+      specs.push({
+        id: SHELF_GROUP_NEW_NAME_FIELD,
+        name: '新分组名',
+        kind: 'input',
+        x: gg.newNameField.x,
+        y: gg.newNameField.y - off,
+        width: gg.newNameField.width,
+        height: gg.newNameField.height,
+        value: this.groupNewName,
+        placeholder: '新分组名',
       })
     }
     return specs
@@ -1274,14 +1559,12 @@ class GpuAppShellScene implements RenderScene {
     const c = this.controls.find((x) => x.id === id)
     const main = this.layout?.main
     if (!c || !main || c.region !== 'home') return
-    const margin = 8
-    const viewTop = this.scrollOffset
-    const viewBottom = this.scrollOffset + main.height
-    if (c.rect.y < viewTop + margin) this.scrollOffset = c.rect.y - margin
-    else if (c.rect.y + c.rect.height > viewBottom - margin) {
-      this.scrollOffset = c.rect.y + c.rect.height - main.height + margin
-    }
-    this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
+    // #t206c 修复:可视带须含 main.y(顶栏高度,与命中裁剪同口径)——旧实现
+    // [off, off+main.height] 整体上移 55px、触发提前:点近折线按钮时
+    // pointerdown 焦点滚动把按钮滚离按下点,pointerup 重判失配丢点击。
+    const target = focusScrollTarget(c, main, this.scrollOffset)
+    if (target === null) return
+    this.scrollOffset = clamp(target, 0, this.maxScroll)
     this.requestFrame()
   }
 
@@ -1817,6 +2100,9 @@ class GpuAppShellScene implements RenderScene {
 
     // 工具折面板:两节(书架迁移/更多导入)+ 网址行 + 远程行 + 消息行
     let toolboxGeom: ShelfToolboxGeom | null = null
+    // #t206c 两个可折叠子块几何(只在工具折打开且子块展开时非 null;注册/绘制/焦点迁移共用)。
+    let rulesGeom: ShelfRulesBlockGeom | null = null
+    let groupsGeom: ShelfGroupsBlockGeom | null = null
     if (tools.toolboxOpen) {
       const PAD = 12
       const innerW = cw - PAD * 2
@@ -1851,6 +2137,33 @@ class GpuAppShellScene implements RenderScene {
           cx += w + 8
         }
         py += rowH
+      }
+      // #t206c 流式行:checkbox/小按钮从左往右排,超宽换行;返回与入参同序的 {id, rect}。
+      // check 宽 = 16 方框 + 4 距 + 文本 + 10 边距;btn 默认宽 = max(56, 文本(12px) + 24)。
+      const flowCtls = (
+        defs: Array<{ id: string; label: string; kind: 'check' | 'btn'; w?: number }>,
+        h: number,
+      ): Array<{ id: string; rect: SemanticRect }> => {
+        const out: Array<{ id: string; rect: SemanticRect }> = []
+        let cx = left + PAD
+        let rowH = 0
+        for (const d of defs) {
+          const w =
+            d.w ??
+            (d.kind === 'check'
+              ? 16 + 4 + Math.ceil(measure(d.label, 12)) + 10
+              : Math.max(56, Math.ceil(measure(d.label, 12)) + 24))
+          if (cx > left + PAD && cx + w > left + cw - PAD) {
+            cx = left + PAD
+            py += rowH + 8
+            rowH = 0
+          }
+          out.push({ id: d.id, rect: { x: cx, y: py, width: w, height: h } })
+          cx += w + 8
+          rowH = Math.max(rowH, h)
+        }
+        py += rowH
+        return out
       }
       // 节一:书架迁移(导入书目/导出兼容版/导出全量版;id 见卡 §交付2)
       label('书架迁移')
@@ -1920,6 +2233,176 @@ class GpuAppShellScene implements RenderScene {
       pushErrorList('shelf-tool-remote-errors', tools.remoteErrors ?? [])
       pushMessage('shelf-tool-local-message', 'status', tools.localImportMessage ?? '')
       pushErrorList('shelf-tool-local-errors', tools.localImportErrors ?? [])
+
+      // -- #t206c 子块一:TXT 目录规则(开关 + 可折叠内容;草稿/示例/预览/通知读场景镜像) ----
+      // 宿主拥有持久值与校验;场景只镜像展示 + 乐观编辑(add/remove/move/toggle/test)。
+      const rulesOpen = view.txtRulesOpen === true
+      const rulesToggleY = py
+      const rulesToggleW = Math.max(120, Math.ceil(measure('TXT 目录规则', 13)) + 32 + 16)
+      const rulesToggleRect: SemanticRect = { x: left + PAD, y: rulesToggleY, width: rulesToggleW, height: 36 }
+      py += 36 + 8
+      let rulesContent: ShelfRulesContentGeom | null = null
+      if (rulesOpen) {
+        const mirror = this.rulesMirror
+        const draft = mirror.draft
+        // 说明行(旧 DOM 文案:导入 TXT 时按顺序匹配行;内置的「第X章/卷」仍然生效。)
+        const descRect: SemanticRect = { x: left + PAD, y: py, width: innerW, height: 14 }
+        nextRow(14)
+        // 示例 textarea(4 行 ≈ 76px;原生字段,占位文案沿旧 DOM)
+        const sampleField: SemanticRect = { x: left + PAD, y: py, width: innerW, height: 76 }
+        nextRow(76)
+        // 规则行:上行 name/pattern/flags 三字段,下行 启用 + 上移/下移 + 删除
+        const rows: ShelfRuleRowGeom[] = []
+        const flagsW = 48
+        const nameW = Math.max(84, Math.round((innerW - flagsW - 16) * 0.45))
+        const patternW = Math.max(80, innerW - nameW - flagsW - 16)
+        for (let i = 0; i < draft.length; i++) {
+          const rule = draft[i]!
+          const nameField: SemanticRect = { x: left + PAD, y: py, width: nameW, height: 40 }
+          const patternField: SemanticRect = { x: left + PAD + nameW + 8, y: py, width: patternW, height: 40 }
+          const flagsField: SemanticRect = { x: left + PAD + nameW + patternW + 16, y: py, width: flagsW, height: 40 }
+          nextRow(40)
+          const ctls = flowCtls(
+            [
+              { id: `shelf-txt-rule-${rule.id}-enabled`, label: '启用', kind: 'check' },
+              { id: `shelf-txt-rule-${rule.id}-up`, label: '↑', kind: 'btn', w: 40 },
+              { id: `shelf-txt-rule-${rule.id}-down`, label: '↓', kind: 'btn', w: 40 },
+              { id: `shelf-txt-rule-${rule.id}-remove`, label: '删除', kind: 'btn' },
+            ],
+            32,
+          )
+          rows.push({
+            ruleId: rule.id,
+            index: i,
+            nameField,
+            patternField,
+            flagsField,
+            enabled: { id: ctls[0]!.id, label: '启用', rect: ctls[0]!.rect, checked: rule.enabled },
+            up: { id: ctls[1]!.id, rect: ctls[1]!.rect, disabled: i === 0 },
+            down: { id: ctls[2]!.id, rect: ctls[2]!.rect, disabled: i === draft.length - 1 },
+            remove: { id: ctls[3]!.id, rect: ctls[3]!.rect },
+          })
+        }
+        // 动作行:加规则(满 20 禁用)/试切(示例空禁用)/保存规则(busy 禁用)
+        const act = flowCtls(
+          [
+            { id: 'shelf-txt-rule-add', label: '加规则', kind: 'btn', w: Math.max(88, Math.ceil(measure('加规则', 13)) + 32) },
+            { id: 'shelf-txt-rule-test', label: '试切', kind: 'btn', w: Math.max(88, Math.ceil(measure('试切', 13)) + 32) },
+            { id: 'shelf-txt-rule-save', label: '保存规则', kind: 'btn', w: Math.max(104, Math.ceil(measure('保存规则', 13)) + 32) },
+          ],
+          BTN_H0,
+        )
+        // 通知(校验失败/满上限/保存成功;旧 DOM muted 行)
+        let noticeGeom: ShelfRulesContentGeom['notice'] = null
+        if (mirror.notice.trim()) {
+          noticeGeom = { id: 'shelf-txt-rules-notice', text: mirror.notice, rect: { x: left + PAD, y: py, width: innerW, height: 14 }, size: 11 }
+          nextRow(14)
+        }
+        // 试切预览:error 一行;否则「会切出 N 个标题:」+ 标题行(命中标签:内置/规则 n)
+        let previewGeom: ShelfRulesContentGeom['preview'] = null
+        const pv = mirror.preview
+        if (pv && pv.error) {
+          previewGeom = { id: 'shelf-txt-rules-preview', error: pv.error, rect: { x: left + PAD, y: py, width: innerW, height: 14 }, size: 11 }
+          nextRow(14)
+        } else if (pv) {
+          const lines = pv.titles.map((title, i) => ({
+            title,
+            tag: pv.matchedRules[i] === 0 ? '内置' : `规则 ${pv.matchedRules[i]}`,
+          }))
+          previewGeom = {
+            id: 'shelf-txt-rules-preview',
+            header: `会切出 ${pv.titles.length} 个标题：`,
+            lines,
+            rect: { x: left + PAD, y: py, width: innerW, height: (lines.length + 1) * 16 },
+            size: 11,
+          }
+          nextRow((lines.length + 1) * 16)
+        }
+        rulesContent = {
+          container: { x: left + PAD, y: rulesToggleY, width: innerW, height: py - rulesToggleY },
+          desc: { text: '导入 TXT 时按顺序匹配行；内置的「第X章/卷」仍然生效。', rect: descRect, size: 11 },
+          sampleField,
+          rows,
+          addBtn: { id: act[0]!.id, label: '加规则', rect: act[0]!.rect, disabled: !canAddTxtRule(draft) },
+          testBtn: { id: act[1]!.id, label: '试切', rect: act[1]!.rect, disabled: !canTestTxtRules(mirror.sample) },
+          saveBtn: { id: act[2]!.id, label: '保存规则', rect: act[2]!.rect, disabled: view.txtRuleBusy === true },
+          notice: noticeGeom,
+          preview: previewGeom,
+        }
+      }
+      rulesGeom = {
+        toggle: { id: 'shelf-txt-rules-toggle', label: 'TXT 目录规则', rect: rulesToggleRect, expanded: rulesOpen },
+        content: rulesContent,
+      }
+
+      // -- #t206c 子块二:分组管理(开关 + 可折叠内容;行值读场景镜像 groupMirror) ----------
+      const groupsOpen = view.groupManagerOpen === true
+      const groupsToggleY = py
+      const groupsToggleW = Math.max(104, Math.ceil(measure('分组管理', 13)) + 32 + 16)
+      const groupsToggleRect: SemanticRect = { x: left + PAD, y: groupsToggleY, width: groupsToggleW, height: 36 }
+      py += 36 + 8
+      let groupsContent: ShelfGroupsContentGeom | null = null
+      if (groupsOpen) {
+        const rowsMirror = this.groupMirror.rows
+        const gRows: ShelfGroupRowGeom[] = []
+        for (let i = 0; i < rowsMirror.length; i++) {
+          const row = rowsMirror[i]!
+          const saveW = Math.max(72, Math.ceil(measure('保存', 13)) + 32)
+          const nameField: SemanticRect = { x: left + PAD, y: py, width: Math.max(96, innerW - saveW - 8), height: 40 }
+          const saveRect: SemanticRect = { x: left + PAD + innerW - saveW, y: py, width: saveW, height: 40 }
+          nextRow(40)
+          const ctls = flowCtls(
+            [
+              { id: `shelf-group-norefresh-${row.id}`, label: '禁刷', kind: 'check' },
+              { id: `shelf-group-readonly-${row.id}`, label: '只更新已读', kind: 'check' },
+              { id: `shelf-group-up-${row.id}`, label: '↑', kind: 'btn', w: 40 },
+              { id: `shelf-group-down-${row.id}`, label: '↓', kind: 'btn', w: 40 },
+              { id: `shelf-group-remove-${row.id}`, label: '删除', kind: 'btn' },
+            ],
+            32,
+          )
+          gRows.push({
+            rowId: row.id,
+            index: i,
+            nameField,
+            nameAria: `分组名 ${row.name}`,
+            noRefresh: { id: ctls[0]!.id, label: '禁刷', rect: ctls[0]!.rect, checked: row.noRefresh },
+            readOnly: { id: ctls[1]!.id, label: '只更新已读', rect: ctls[1]!.rect, checked: row.readOnly },
+            save: { id: `shelf-group-save-${row.id}`, rect: saveRect },
+            up: { id: ctls[2]!.id, rect: ctls[2]!.rect, disabled: i === 0 },
+            down: { id: ctls[3]!.id, rect: ctls[3]!.rect, disabled: i === rowsMirror.length - 1 },
+            remove: { id: ctls[4]!.id, rect: ctls[4]!.rect },
+          })
+        }
+        // 新分组行:名称字段 + 新建按钮(空名禁用;Enter 同效)
+        const createW = Math.max(104, Math.ceil(measure('新建分组', 13)) + 32)
+        const newNameField: SemanticRect = { x: left + PAD, y: py, width: Math.max(96, innerW - createW - 8), height: 40 }
+        const createRect: SemanticRect = { x: left + PAD + innerW - createW, y: py, width: createW, height: 40 }
+        nextRow(40)
+        // 通知(新建/保存/删除/排序;宿主经 view.groupNotice 回传)
+        let gNoticeGeom: ShelfGroupsContentGeom['notice'] = null
+        const gNotice = (view.groupNotice ?? '').trim()
+        if (gNotice) {
+          gNoticeGeom = { id: 'shelf-group-notice', text: gNotice, rect: { x: left + PAD, y: py, width: innerW, height: 14 }, size: 11 }
+          nextRow(14)
+        }
+        // 页脚提示(旧 DOM 文案)
+        const footerRect: SemanticRect = { x: left + PAD, y: py, width: innerW, height: 14 }
+        nextRow(14)
+        groupsContent = {
+          container: { x: left + PAD, y: groupsToggleY, width: innerW, height: py - groupsToggleY },
+          rows: gRows,
+          newNameField,
+          createBtn: { id: 'shelf-group-create', label: '新建分组', rect: createRect, disabled: !canCreateGroup(this.groupNewName) },
+          notice: gNoticeGeom,
+          footer: { text: '「只更新已读」只跳过从没打开过的书；禁刷分组整组跳过。', rect: footerRect, size: 11 },
+        }
+      }
+      groupsGeom = {
+        toggle: { id: 'shelf-group-manager-toggle', label: '分组管理', rect: groupsToggleRect, expanded: groupsOpen },
+        content: groupsContent,
+      }
+
       const panelH = py + PAD - y
       toolboxGeom = {
         panel: { x: left, y, width: cw, height: panelH },
@@ -1927,6 +2410,8 @@ class GpuAppShellScene implements RenderScene {
         buttons,
         fields: { url: urlField, remote: remoteField },
         messages,
+        rules: rulesGeom,
+        groups: groupsGeom,
       }
       // 面板底部推进;内容区起点随之下移
       y += panelH + 12
@@ -2161,6 +2646,259 @@ class GpuAppShellScene implements RenderScene {
       for (const m of toolboxGeom.messages) {
         push(m.id, m.role, m.text, m.rect, null)
       }
+      // #t206c 子块注册:TXT 目录规则(容器/开关/说明/示例/规则行/动作/通知/预览)。
+      // 草稿类动作(add/remove/move/toggle/test)乐观改场景镜像再上抛 payload.draft;
+      // 保存类动作(save)不改镜像,校验/busy/通知由宿主回传。
+      // 声明顺序(t206c E2E 实测):hitTestControls home 区逆序遍历、后声明者命中优先;
+      // 容器矩形与 toggle 同原点起、覆盖 toggle 行,toggle 若先声明会被容器抢走命中
+      // (点 toggle 中心 hitAt=shelf-txt-rules,收起点击无效)。故 toggle 声明在容器与
+      // 全部内容之后(if (rg) 块之后);收起态 rg=null 时 toggle 仍独立注册。
+      const rulesBlock = toolboxGeom.rules
+      const rg = rulesBlock ? rulesBlock.content : null
+      if (rg) {
+        push('shelf-txt-rules', 'scrollbox', 'TXT 目录规则', rg.container, null)
+        push('shelf-txt-rules-desc', 'status', rg.desc.text, rg.desc.rect, null)
+        for (const row of rg.rows) {
+          push(
+            row.enabled.id,
+            'button',
+            row.enabled.label,
+            row.enabled.rect,
+            () => {
+              const next = toggleTxtRuleEnabledAt(this.rulesMirror.draft, row.index)
+              this.rulesMirror.draft = next
+              this.shelfAction(SHELF_RULE_ACTIONS.toggleTxtRuleEnabled, JSON.stringify({ draft: next, index: row.index }))
+              this.geomDirty = true
+              this.requestFrame()
+            },
+            row.enabled.checked ? { checked: true } : undefined,
+          )
+          push(
+            row.up.id,
+            'button',
+            '上移',
+            row.up.rect,
+            row.up.disabled
+              ? null
+              : () => {
+                  const next = moveTxtRuleAt(this.rulesMirror.draft, row.index, -1)
+                  this.rulesMirror.draft = next
+                  this.shelfAction(SHELF_RULE_ACTIONS.moveTxtRule, JSON.stringify({ draft: next, index: row.index, delta: -1 }))
+                  this.geomDirty = true
+                  this.requestFrame()
+                },
+            row.up.disabled ? { disabled: true } : undefined,
+          )
+          push(
+            row.down.id,
+            'button',
+            '下移',
+            row.down.rect,
+            row.down.disabled
+              ? null
+              : () => {
+                  const next = moveTxtRuleAt(this.rulesMirror.draft, row.index, +1)
+                  this.rulesMirror.draft = next
+                  this.shelfAction(SHELF_RULE_ACTIONS.moveTxtRule, JSON.stringify({ draft: next, index: row.index, delta: +1 }))
+                  this.geomDirty = true
+                  this.requestFrame()
+                },
+            row.down.disabled ? { disabled: true } : undefined,
+          )
+          push(
+            row.remove.id,
+            'button',
+            '删除',
+            row.remove.rect,
+            () => {
+              const next = removeTxtRuleAt(this.rulesMirror.draft, row.index)
+              this.rulesMirror.draft = next
+              this.shelfAction(SHELF_RULE_ACTIONS.removeTxtRule, JSON.stringify({ draft: next, index: row.index }))
+              this.geomDirty = true
+              this.requestFrame()
+            },
+          )
+        }
+        push(
+          rg.addBtn.id,
+          'button',
+          rg.addBtn.label,
+          rg.addBtn.rect,
+          rg.addBtn.disabled
+            ? null
+            : () => {
+                const { draft, notice } = addTxtRuleToDraft(this.rulesMirror.draft)
+                this.rulesMirror.draft = draft
+                if (notice) this.rulesMirror.notice = notice
+                this.shelfAction(SHELF_RULE_ACTIONS.addTxtRule, JSON.stringify({ draft }))
+                this.geomDirty = true
+                this.requestFrame()
+              },
+          rg.addBtn.disabled ? { disabled: true } : undefined,
+        )
+        push(
+          rg.testBtn.id,
+          'button',
+          rg.testBtn.label,
+          rg.testBtn.rect,
+          rg.testBtn.disabled
+            ? null
+            : () => {
+                // 本地先跑同一纯函数出预览(即时反馈),再上抛宿主(持久 sample + 回传同值)。
+                this.rulesMirror.preview = runTxtRulesPreview(this.rulesMirror.draft, this.rulesMirror.sample)
+                this.shelfAction(SHELF_RULE_ACTIONS.testTxtRules, JSON.stringify({ draft: this.rulesMirror.draft, sample: this.rulesMirror.sample }))
+                this.geomDirty = true
+                this.requestFrame()
+              },
+          rg.testBtn.disabled ? { disabled: true } : undefined,
+        )
+        push(
+          rg.saveBtn.id,
+          'button',
+          rg.saveBtn.label,
+          rg.saveBtn.rect,
+          rg.saveBtn.disabled
+            ? null
+            : () => {
+                this.shelfAction(SHELF_RULE_ACTIONS.saveTxtRules, JSON.stringify({ draft: this.rulesMirror.draft }))
+              },
+          rg.saveBtn.disabled ? { disabled: true } : undefined,
+        )
+        if (rg.notice) push(rg.notice.id, 'status', rg.notice.text, rg.notice.rect, null)
+        if (rg.preview) {
+          const pvNode = rg.preview
+          push(
+            pvNode.id,
+            'status',
+            'error' in pvNode
+              ? pvNode.error
+              : [pvNode.header, ...pvNode.lines.map((l) => `${l.title}（${l.tag}）`)].join('\n'),
+            pvNode.rect,
+            null,
+          )
+        }
+      }
+      if (rulesBlock) {
+        push(
+          rulesBlock.toggle.id,
+          'button',
+          rulesBlock.toggle.label,
+          rulesBlock.toggle.rect,
+          () => this.shelfAction(SHELF_RULE_ACTIONS.toggleTxtRules),
+          rulesBlock.toggle.expanded ? { expanded: true } : undefined,
+        )
+      }
+      // #t206c 子块注册:分组管理(容器/开关/行[名+保存+禁刷+只更新已读+移动+删除]/新建/通知/页脚)。
+      // 声明顺序:toggle 在容器与内容之后(同规则块——容器覆盖 toggle 行会抢命中)。
+      const groupsBlock = toolboxGeom.groups
+      const gg = groupsBlock ? groupsBlock.content : null
+      if (gg) {
+        push('shelf-group-manager', 'scrollbox', '分组管理', gg.container, null)
+        for (const row of gg.rows) {
+          push(
+            row.noRefresh.id,
+            'button',
+            row.noRefresh.label,
+            row.noRefresh.rect,
+            () => {
+              this.groupMirror.rows = this.groupMirror.rows.map((r) =>
+                r.id === row.rowId ? { ...r, noRefresh: !r.noRefresh } : r,
+              )
+              this.shelfAction(SHELF_RULE_ACTIONS.toggleGroupFlag, JSON.stringify({ rowId: row.rowId, flag: 'noRefresh' }))
+              this.geomDirty = true
+              this.requestFrame()
+            },
+            row.noRefresh.checked ? { checked: true } : undefined,
+          )
+          push(
+            row.readOnly.id,
+            'button',
+            row.readOnly.label,
+            row.readOnly.rect,
+            () => {
+              this.groupMirror.rows = this.groupMirror.rows.map((r) =>
+                r.id === row.rowId ? { ...r, readOnly: !r.readOnly } : r,
+              )
+              this.shelfAction(SHELF_RULE_ACTIONS.toggleGroupFlag, JSON.stringify({ rowId: row.rowId, flag: 'readOnly' }))
+              this.geomDirty = true
+              this.requestFrame()
+            },
+            row.readOnly.checked ? { checked: true } : undefined,
+          )
+          push(
+            row.save.id,
+            'button',
+            '保存',
+            row.save.rect,
+            () => {
+              const name = groupNameDraftOf(this.groupMirror.rows, this.groupMirror.drafts, row.rowId)
+              this.shelfAction(SHELF_RULE_ACTIONS.saveGroup, JSON.stringify({ rowId: row.rowId, name }))
+            },
+          )
+          push(
+            row.up.id,
+            'button',
+            '上移',
+            row.up.rect,
+            row.up.disabled
+              ? null
+              : () => {
+                  this.groupMirror.rows = moveGroupRowAt(this.groupMirror.rows, row.index, -1)
+                  this.shelfAction(SHELF_RULE_ACTIONS.moveGroup, JSON.stringify({ index: row.index, delta: -1 }))
+                  this.geomDirty = true
+                  this.requestFrame()
+                },
+            row.up.disabled ? { disabled: true } : undefined,
+          )
+          push(
+            row.down.id,
+            'button',
+            '下移',
+            row.down.rect,
+            row.down.disabled
+              ? null
+              : () => {
+                  this.groupMirror.rows = moveGroupRowAt(this.groupMirror.rows, row.index, +1)
+                  this.shelfAction(SHELF_RULE_ACTIONS.moveGroup, JSON.stringify({ index: row.index, delta: +1 }))
+                  this.geomDirty = true
+                  this.requestFrame()
+                },
+            row.down.disabled ? { disabled: true } : undefined,
+          )
+          push(
+            row.remove.id,
+            'button',
+            '删除',
+            row.remove.rect,
+            () => {
+              this.groupMirror.rows = this.groupMirror.rows.filter((r) => r.id !== row.rowId)
+              this.shelfAction(SHELF_RULE_ACTIONS.removeGroup, JSON.stringify({ rowId: row.rowId }))
+              this.geomDirty = true
+              this.requestFrame()
+            },
+          )
+        }
+        push(
+          gg.createBtn.id,
+          'button',
+          gg.createBtn.label,
+          gg.createBtn.rect,
+          gg.createBtn.disabled ? null : () => this.submitGroupName(),
+          gg.createBtn.disabled ? { disabled: true } : undefined,
+        )
+        if (gg.notice) push(gg.notice.id, 'status', gg.notice.text, gg.notice.rect, null)
+        if (gg.footer) push('shelf-group-footer', 'status', gg.footer.text, gg.footer.rect, null)
+      }
+      if (groupsBlock) {
+        push(
+          groupsBlock.toggle.id,
+          'button',
+          groupsBlock.toggle.label,
+          groupsBlock.toggle.rect,
+          () => this.shelfAction(SHELF_RULE_ACTIONS.toggleGroupManager),
+          groupsBlock.toggle.expanded ? { expanded: true } : undefined,
+        )
+      }
     }
     if (toolbarRects) {
       view.tabs.forEach((t, i) => {
@@ -2247,20 +2985,37 @@ class GpuAppShellScene implements RenderScene {
       }
     }
 
-    // #t206b 开关焦点迁移:菜单展开且焦点不在菜单内 → 移到第一项;
-    // 收起时焦点仍在菜单/工具折内 → 释放(避免焦点指向已移除节点)。
+    // #t206b/#t206c 开关焦点迁移:菜单展开且焦点不在菜单内 → 移到第一项;
+    // 收起时焦点仍在菜单/工具折/子块内 → 释放(避免焦点指向已移除节点)。
     const prevTools = this.prevShelfTools
-    if (tools.toolsOpen !== prevTools.toolsOpen || tools.toolboxOpen !== prevTools.toolboxOpen) {
+    const rulesOpen = view.txtRulesOpen === true
+    const groupsOpen = view.groupManagerOpen === true
+    if (
+      tools.toolsOpen !== prevTools.toolsOpen ||
+      tools.toolboxOpen !== prevTools.toolboxOpen ||
+      rulesOpen !== prevTools.rulesOpen ||
+      groupsOpen !== prevTools.groupsOpen
+    ) {
       const toolboxFocusIds = new Set(toolboxGeom ? toolboxGeom.buttons.map((b) => b.id) : [])
       const menuFocusIds = new Set(SHELF_TOOL_MENU_ITEMS.map((it) => it.id))
-      if (tools.toolsOpen && !menuFocusIds.has(this.focusId ?? '')) {
+      // #t206c 子块焦点 id 按前缀匹配:块收起时其几何为 null,收不全 id 集合。
+      const inTxtRules = (fid: string): boolean =>
+        fid === 'shelf-txt-rules-toggle' || fid === 'shelf-txt-rules' || fid.startsWith('shelf-txt-rule')
+      const inGroupMgr = (fid: string): boolean =>
+        fid === 'shelf-group-manager-toggle' || fid === 'shelf-group-manager' || fid.startsWith('shelf-group-')
+      const fid = this.focusId ?? ''
+      if (tools.toolsOpen && !menuFocusIds.has(fid)) {
         this.setFocus(SHELF_TOOL_MENU_ITEMS[0]!.id)
-      } else if (!tools.toolsOpen && menuFocusIds.has(this.focusId ?? '')) {
+      } else if (!tools.toolsOpen && menuFocusIds.has(fid)) {
         this.setFocus(null)
-      } else if (!tools.toolboxOpen && toolboxFocusIds.has(this.focusId ?? '')) {
+      } else if (!tools.toolboxOpen && (toolboxFocusIds.has(fid) || inTxtRules(fid) || inGroupMgr(fid))) {
+        this.setFocus(null)
+      } else if (!rulesOpen && inTxtRules(fid)) {
+        this.setFocus(null)
+      } else if (!groupsOpen && inGroupMgr(fid)) {
         this.setFocus(null)
       }
-      this.prevShelfTools = { toolsOpen: tools.toolsOpen, toolboxOpen: tools.toolboxOpen }
+      this.prevShelfTools = { toolsOpen: tools.toolsOpen, toolboxOpen: tools.toolboxOpen, rulesOpen, groupsOpen }
     }
 
     this.shelfGeomData = {
@@ -2546,6 +3301,21 @@ class GpuAppShellScene implements RenderScene {
       this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, opts.stroke ?? THEME.line, THEME.paper2)
       text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, opts.color ?? C.ink2, { align: 'center' })
     }
+    // #t206c 复选框:16px 方框(选中=accent 填充+✓)+ 右侧文本。
+    const drawCheck = (r: SemanticRect, label: string, checked: boolean): void => {
+      const y0 = r.y - off
+      const boxY = y0 + (r.height - 16) / 2
+      d.roundRect(r.x, boxY, 16, 16, 4, checked ? rgba(THEME.accent) : rgba(THEME.paper), 1)
+      this.strokeRoundRect(env, r.x, boxY, 16, 16, 4, checked ? THEME.accent : THEME.line, checked ? THEME.accent : THEME.paper)
+      if (checked) text.drawText(env, '✓', r.x + 8, centerY(boxY, 16, 11), 11, C.paper, { align: 'center' })
+      text.drawText(env, label, r.x + 20, centerY(y0, r.height, 12), 12, C.ink2)
+    }
+    // #t206c 原生输入占位底(URL/规则/分组字段同款:纸色底 + 描边)。
+    const drawFieldBg = (fr: SemanticRect): void => {
+      const fy = fr.y - off
+      d.roundRect(fr.x, fy, fr.width, fr.height, 8, rgba(THEME.paper), 1)
+      this.strokeRoundRect(env, fr.x, fy, fr.width, fr.height, 8, THEME.line, THEME.paper)
+    }
 
     // -- 标题区 ---------------------------------------------------------------
     const t = data.title
@@ -2583,6 +3353,69 @@ class GpuAppShellScene implements RenderScene {
       }
       for (const m of tb.messages) {
         text.drawText(env, m.text, m.rect.x, m.rect.y - off, m.size, m.role === 'alert' ? C.danger : C.ink3, { maxWidth: m.rect.width })
+      }
+      // -- #t206c 子块一:TXT 目录规则(开关/说明/示例/规则行/动作/通知/预览) ----------
+      if (tb.rules) {
+        drawBtn(tb.rules.toggle.rect, `${tb.rules.toggle.expanded ? '▾' : '▸'} ${tb.rules.toggle.label}`)
+      }
+      const rg = tb.rules ? tb.rules.content : null
+      if (rg) {
+        text.drawText(env, rg.desc.text, rg.desc.rect.x, rg.desc.rect.y - off, rg.desc.size, C.ink3, { maxWidth: rg.desc.rect.width })
+        drawFieldBg(rg.sampleField)
+        for (const row of rg.rows) {
+          drawFieldBg(row.nameField)
+          drawFieldBg(row.patternField)
+          drawFieldBg(row.flagsField)
+          drawCheck(row.enabled.rect, row.enabled.label, row.enabled.checked)
+          drawBtn(row.up.rect, '↑', { disabled: row.up.disabled, fontSize: 12 })
+          drawBtn(row.down.rect, '↓', { disabled: row.down.disabled, fontSize: 12 })
+          drawBtn(row.remove.rect, '删除', { stroke: THEME.danger, color: C.danger, fontSize: 12 })
+        }
+        drawBtn(rg.addBtn.rect, rg.addBtn.label, { disabled: rg.addBtn.disabled })
+        drawBtn(rg.testBtn.rect, rg.testBtn.label, { disabled: rg.testBtn.disabled })
+        drawBtn(rg.saveBtn.rect, rg.saveBtn.label, { disabled: rg.saveBtn.disabled })
+        if (rg.notice) {
+          text.drawText(env, rg.notice.text, rg.notice.rect.x, rg.notice.rect.y - off, rg.notice.size, C.ink3, { maxWidth: rg.notice.rect.width })
+        }
+        if (rg.preview) {
+          if ('error' in rg.preview) {
+            text.drawText(env, rg.preview.error, rg.preview.rect.x, rg.preview.rect.y - off, rg.preview.size, C.ink3, { maxWidth: rg.preview.rect.width })
+          } else {
+            let pvY = rg.preview.rect.y - off
+            text.drawText(env, rg.preview.header, rg.preview.rect.x, pvY, rg.preview.size, C.ink3)
+            pvY += 16
+            for (const l of rg.preview.lines) {
+              const titleW = Math.min(text.measure(l.title, rg.preview.size), rg.preview.rect.width - 56)
+              text.drawText(env, l.title, rg.preview.rect.x, pvY, rg.preview.size, C.ink2, { maxWidth: titleW })
+              text.drawText(env, l.tag, rg.preview.rect.x + titleW + 8, pvY, rg.preview.size, C.ink3)
+              pvY += 16
+            }
+          }
+        }
+      }
+      // -- #t206c 子块二:分组管理(开关/行[名+保存+禁刷+只更新已读+移动+删除]/新建/通知/页脚) --
+      if (tb.groups) {
+        drawBtn(tb.groups.toggle.rect, `${tb.groups.toggle.expanded ? '▾' : '▸'} ${tb.groups.toggle.label}`)
+      }
+      const gg = tb.groups ? tb.groups.content : null
+      if (gg) {
+        for (const row of gg.rows) {
+          drawFieldBg(row.nameField)
+          drawCheck(row.noRefresh.rect, row.noRefresh.label, row.noRefresh.checked)
+          drawCheck(row.readOnly.rect, row.readOnly.label, row.readOnly.checked)
+          drawBtn(row.save.rect, '保存', { fontSize: 12 })
+          drawBtn(row.up.rect, '↑', { disabled: row.up.disabled, fontSize: 12 })
+          drawBtn(row.down.rect, '↓', { disabled: row.down.disabled, fontSize: 12 })
+          drawBtn(row.remove.rect, '删除', { stroke: THEME.danger, color: C.danger, fontSize: 12 })
+        }
+        drawFieldBg(gg.newNameField)
+        drawBtn(gg.createBtn.rect, gg.createBtn.label, { disabled: gg.createBtn.disabled })
+        if (gg.notice) {
+          text.drawText(env, gg.notice.text, gg.notice.rect.x, gg.notice.rect.y - off, gg.notice.size, C.ink3, { maxWidth: gg.notice.rect.width })
+        }
+        if (gg.footer) {
+          text.drawText(env, gg.footer.text, gg.footer.rect.x, gg.footer.rect.y - off, gg.footer.size, C.ink3, { maxWidth: gg.footer.rect.width })
+        }
       }
     }
 
@@ -3272,6 +4105,12 @@ export async function mountGpuAppShell(
       } else if (fieldId === SHELF_TOOL_REMOTE_URL_FIELD) {
         const value = scene.getToolFieldValue(SHELF_TOOL_REMOTE_URL_FIELD)
         if (canSubmitUrl(value)) options.onShelfAction?.('import-remote-list', value)
+      } else if (fieldId === SHELF_GROUP_NEW_NAME_FIELD) {
+        // #t206c 新分组名 Enter 创建(旧 DOM @keyup.enter=createBookGroup;空名内部拒绝)。
+        // 创建成功后直接清 DOM 字段值:原生层聚焦期间不采纳外部值
+        // (shouldAdoptExternalValue focused 拒绝,render/ 保护不可改),
+        // 镜像已清而 DOM 残留旧名会造成镜像/DOM 不一致;此处与 spec 对齐,焦点保持(旧 App UX)。
+        if (scene.submitGroupName() && target instanceof HTMLInputElement) target.value = ''
       }
     }
     nativeLayer.root.addEventListener('keydown', onToolFieldKeydown)
