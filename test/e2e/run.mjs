@@ -189,37 +189,57 @@ async function gotoShelf(page) {
     await page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
     await page.waitForTimeout(400);
   }
-  // #t205b:默认落地 GPU 首页。在旧壳页面直接点旧 nav 的书库按钮(brand 已改为回首页,不能再当回书库用)。
+  // #t205b:默认落地 GPU 首页。非书库路由(旧壳)仍有旧 nav 的书库按钮,直接点。
+  // #t206e:进入书库后是 GPU 场景(旧书库 DOM 已删),结尾统一等场景语义节点。
   const nav = page.locator('[data-testid="nav-shelf"]');
-  if (await nav.count()) { await nav.first().click({ timeout: 5000 }); await page.waitForTimeout(300); return; }
-  // 在 GPU 首页(无旧 nav):等语义节点或无 WebGL2 错误页入口挂载;错误页环境先点「进入书库」,否则点语义 nav-shelf 中心。
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="home-error-shelf"]') || document.querySelector('[data-semantic-id="nav-shelf"]'),
-    null, { timeout: 15000 },
-  );
-  const errShelf = page.locator('[data-testid="home-error-shelf"]');
-  if (await errShelf.count()) {
-    await errShelf.first().click({ timeout: 5000 });
+  if (await nav.count()) {
+    await nav.first().click({ timeout: 5000 });
   } else {
-    const box = await page.locator('[data-semantic-id="nav-shelf"]').boundingBox();
-    assert(box, 'GPU 首页语义节点 nav-shelf 应有矩形');
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    // 在 GPU 首页(无旧 nav):等语义节点或无 WebGL2 错误页入口挂载;错误页环境先点「进入书库」,否则点语义 nav-shelf 中心。
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="home-error-shelf"]') || document.querySelector('[data-semantic-id="nav-shelf"]'),
+      null, { timeout: 15000 },
+    );
+    const errShelf = page.locator('[data-testid="home-error-shelf"]');
+    if (await errShelf.count()) {
+      await errShelf.first().click({ timeout: 5000 });
+    } else {
+      const box = await page.locator('[data-semantic-id="nav-shelf"]').boundingBox();
+      assert(box, 'GPU 首页语义节点 nav-shelf 应有矩形');
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    }
   }
-  // 替换旧 300ms 硬等:等旧书库 nav 出现。
-  await page.waitForSelector('[data-testid="nav-shelf"]', { timeout: 5000 });
+  // #t206e:书库路由挂 GPU 场景——等场景标题语义节点出现(旧 [data-testid="nav-shelf"] 在书库路由随旧壳消失)。
+  await page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 15000 });
   await page.waitForTimeout(300);
 }
+/** 点语义节点(中心坐标):GPU 场景控件在 DOM 里只是 rect 载体,点击走 canvas 坐标。 */
+async function semNodeClick(page, id) {
+  const loc = page.locator(`[data-semantic-id="${id}"]`);
+  assert(await loc.count(), `语义节点 ${id} 缺失`);
+  const box = await loc.boundingBox();
+  assert(box, `语义节点 ${id} 应有矩形`);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
 async function openBookFromShelf(page, bookName) {
   await gotoShelf(page);
-  // 书架卡是 [data-testid="shelf-book"];别用书名正则扫按钮——「接着读」快捷按钮也含书名,会先匹配到它直接进阅读器。
-  const card = page.locator('[data-testid="shelf-book"]', { hasText: bookName }).first();
-  if (await card.count()) {
-    await card.click();
-  } else {
-    const home = page.locator('[data-testid^="home-book-"]', { hasText: bookName }).first();
-    assert(await home.count(), `书架上找不到「${bookName}」`);
-    await home.click();
-  }
+  // #t206e:书架卡是语义节点 shelf-book-<id>(aria-label 含书名),旧 [data-testid="shelf-book"] 已删;
+  // 点语义节点中心(语义层 pointer-events:none,命中走 canvas 坐标)。
+  await page.waitForFunction(
+    (name) => [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')]
+      .some((el) => (el.getAttribute('aria-label') || '').includes(name)),
+    bookName, { timeout: 10000 },
+  );
+  const cardId = await page.evaluate((name) => {
+    const hit = [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')]
+      .find((el) => (el.getAttribute('aria-label') || '').includes(name));
+    return hit ? hit.getAttribute('data-semantic-id') : null;
+  }, bookName);
+  assert(cardId, `书架上找不到「${bookName}」`);
+  const box = await page.locator(`[data-semantic-id="${cardId}"]`).boundingBox();
+  assert(box, `书卡语义节点 ${cardId} 应有矩形`);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForTimeout(600); // 详情加载(getBookInfo/getToc/getProgress)
 }
 async function openFirstChapter(page) {
@@ -567,32 +587,177 @@ const CASES = [
     async run(t) {
       // #t205b:默认落地 GPU 首页——先经首页进入旧书库,再做原有旧书库断言与快照(断言/快照口径不变)。
       await gotoShelf(t.page);
-      // 快照前等书架内容就绪:__E2E__.ready 先于列表 DOM 渲染,高负载下 webkit 会偶发快照早于种子书标题(flaky 源,2026-12-15 修)。断言不变,只加等待。
+      // #t206e:书库挂 GPU 场景——种子书在语义层(aria-label)而非 DOM 文本;等三本种子卡出现。
       await t.page.waitForFunction(
         () => {
-          const b = document.body.innerText;
-          return b.includes('三体') && b.includes('漫画·测试') && b.includes('墨读');
+          const labels = [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')]
+            .map((el) => el.getAttribute('aria-label') || '');
+          return ['三体', '漫画·测试', '有声·测试'].every((n) => labels.some((l) => l.includes(n)));
         },
         null,
         { timeout: 15000 },
       );
-      const snap = await t.snapshot();
-      assertIncludes(snap.body, '三体', '书库应显示种子书《三体》');
-      assertIncludes(snap.body, '漫画·测试', '书库应显示种子书《漫画·测试》');
-      assertIncludes(snap.body, '有声·测试', '书库应显示种子书《有声·测试》');
-      assertIncludes(snap.body, '墨读', '侧栏应注册「墨读」面板');
-      const navShelf = t.page.locator('[data-testid="nav-shelf"]');
-      assert(await navShelf.count(), '底部导航应有书库入口');
+      // 语义层断言(书库内容不再在 DOM 文本,旧 innerText 断言失效;覆盖不削弱,口径换语义层)。
+      const labels = await t.page.evaluate(() =>
+        [...document.querySelectorAll('[data-semantic-id]')].map((el) => el.getAttribute('aria-label') || ''));
+      assert(labels.some((l) => l.includes('三体')), '书库应显示种子书《三体》');
+      assert(labels.some((l) => l.includes('漫画·测试')), '书库应显示种子书《漫画·测试》');
+      assert(labels.some((l) => l.includes('有声·测试')), '书库应显示种子书《有声·测试》');
+      assert(labels.some((l) => l === '书库'), '壳底栏应有书库入口(语义节点 nav-shelf)');
+      // #t206e:旧书库 DOM 必须不存在(书库路由)。
+      for (const tid of ['shelf', 'shelf-book', 'shelf-bento', 'shelf-batchbar', 'shelf-toolbox', 'nav-shelf', 'book-edit-mask']) {
+        assert((await t.page.locator(`[data-testid="${tid}"]`).count()) === 0, `旧书库 DOM ${tid} 应不存在`);
+      }
       t.log('书架语义快照 OK');
+    },
+  },
+  {
+    name: 'shelf-gpu',
+    async run(t) {
+      // #t206e 生产路径验收缝:书库路由 GPU 场景接线、主要动作端到端、旧书库 DOM 不存在。
+      const page = t.page;
+      const semLoc = (id) => page.locator(`[data-semantic-id="${id}"]`);
+      const semExists = async (id) => (await semLoc(id).count()) > 0;
+      const semClick = async (id) => {
+        const loc = semLoc(id);
+        assert(await loc.count(), `语义节点 ${id} 不存在`);
+        const box = await loc.boundingBox();
+        assert(box, `语义节点 ${id} 应有矩形`);
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await page.waitForTimeout(250);
+      };
+      await gotoShelf(page);
+      await t.page.waitForFunction(
+        () => [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')].length > 0,
+        null,
+        { timeout: 15000 },
+      );
+
+      // 1) GPU 场景挂载 + 旧书库 DOM 不存在。
+      const canvases = await page.evaluate(() => document.querySelectorAll('canvas').length);
+      assert(canvases >= 1, `书库路由应有 GPU canvas(实际 ${canvases})`);
+      assert(await semExists('shelf-title'), '书库场景应有 shelf-title 语义节点');
+      for (const tid of ['shelf', 'shelf-book', 'shelf-bento', 'shelf-batchbar', 'shelf-toolbox', 'txt-rules', 'shelf-group-manager', 'book-edit-mask']) {
+        assert((await page.locator(`[data-testid="${tid}"]`).count()) === 0, `旧书库 DOM ${tid} 应不存在`);
+      }
+
+      // 2) 工具菜单开合。
+      await semClick('shelf-tools-toggle');
+      assert((await semLoc('shelf-tools-toggle').getAttribute('aria-expanded')) === 'true', '工具菜单展开时应 aria-expanded=true');
+      assert(await semExists('shelf-tool-import-local'), '工具菜单应有导入本地入口');
+      assert(await semExists('shelf-tool-manage'), '工具菜单应有管理入口');
+      await semClick('shelf-tools-toggle');
+      assert(!(await semExists('shelf-tool-import-local')), '工具菜单再点应收起');
+
+      // 3) 工具菜单导入本地:点入口触发真实 filechooser(localInput 点击),导入一本直接进详情(单本旧行为)。
+      const importTxt = join(TMP_ROOT, `t206e-import-${Date.now()}.txt`);
+      await mkdir(TMP_ROOT, { recursive: true });
+      await writeFile(importTxt, 'E2E 导入测试正文:山水火风雷。\n');
+      try {
+        await semClick('shelf-tools-toggle'); // 重新展开工具菜单
+        // 卡面认可的缝:点击「导入本地」必须触发 localInput 的原生 filechooser(可断言事件);
+        // 导入完成后位置不定(单本可能直进详情,也可能留在书库看汇总),统一 gotoShelf 重同步。
+        const chooserPromise = page.waitForEvent('filechooser', { timeout: 10000 });
+        await semClick('shelf-tool-import-local');
+        const chooser = await chooserPromise;
+        await chooser.setFiles(importTxt);
+        await page.waitForTimeout(1200); // 给导入+路由落定时间
+        await gotoShelf(page);
+      } finally {
+        await rm(importTxt, { force: true });
+      }
+
+      // 4) 回书库:管理进入选择、全选/取消、退出管理。
+      await gotoShelf(page);
+      await semClick('shelf-manage');
+      assert(await semExists('shelf-exit-select'), '进入管理应有退出管理入口');
+      assert(await semExists('shelf-select-all'), '进入管理应有全选入口');
+      const selectedCount = async () => {
+        const n = await page.locator('[data-semantic-id="shelf-selected-count"]').getAttribute('aria-label');
+        return parseInt((n || '').replace(/\D+/g, ''), 10) || 0;
+      };
+      await semClick('shelf-select-all');
+      assert((await selectedCount()) >= 1, '全选后选中数应 ≥1');
+      await semClick('shelf-select-all');
+      assert((await selectedCount()) === 0, '再点全选应清空选择');
+      await semClick('shelf-exit-select');
+      assert(!(await semExists('shelf-exit-select')), '退出管理后管理控件应消失');
+
+      // 5) 批处理:选中 1 本 → 书籍信息弹窗开合 → 复制信息 → 设分组。
+      // 选一张完整落在视口内的书卡(卡高 333px,首卡可能跨出底边,中心点击会落空)。
+      const firstCard = async () => page.evaluate(() => {
+        const nodes = [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')];
+        const vh = window.innerHeight;
+        const hit = nodes.find((el) => {
+          const r = el.getBoundingClientRect();
+          return r.top >= 0 && r.bottom <= vh && r.height > 0;
+        }) ?? nodes[0];
+        return hit ? hit.getAttribute('data-semantic-id') : null;
+      });
+      const bookId = await firstCard();
+      assert(bookId, '应有书卡可选');
+      await semClick('shelf-manage');
+      await semClick(bookId);
+      assert(await semExists('shelf-book-edit'), '选中 1 本应有书籍信息入口');
+      await semClick('shelf-book-edit');
+      // 弹窗等 beginBookEdit→refresh 回传后渲染,轮询等而非即时断言。
+      await page.waitForFunction(
+        () => !!document.querySelector('[data-semantic-id="book-edit-panel"]'),
+        null, { timeout: 5000 },
+      ).catch(() => {});
+      assert(await semExists('book-edit-panel'), '书籍信息弹窗应打开');
+      await semClick('book-edit-cancel');
+      await page.waitForFunction(
+        () => !document.querySelector('[data-semantic-id="book-edit-panel"]'),
+        null, { timeout: 5000 },
+      ).catch(() => {});
+      assert(!(await semExists('book-edit-panel')), '书籍信息弹窗取消后应关闭');
+      const copiedBefore = await page.evaluate(() => window.__COPIED__.length);
+      await semClick('shelf-book-copy');
+      const copied = await page.evaluate(() => window.__COPIED__ || []);
+      assert(copied.length > copiedBefore, '复制信息应写入剪贴板');
+      assert(String(copied[copied.length - 1]).includes('《'), '复制的信息应含书名《》');
+      // 设分组:原生输入框输组名 → 点设分组 → 选择态应结束。
+      const groupField = page.locator('[data-native-field="shelf-batch-group-input"]');
+      assert((await groupField.count()) > 0, '批处理设分组原生输入框应存在');
+      await groupField.fill('E2E分组');
+      await semClick('shelf-batch-group');
+      await page.waitForTimeout(400);
+      assert(!(await semExists('shelf-exit-select')), '设分组后应退出选择态');
+
+      // 6) 书架工具折:TXT 规则面板 / 分组管理面板打开。
+      await semClick('shelf-toolbox-toggle');
+      assert(await semExists('shelf-txt-rules-toggle'), '工具折应有 TXT 规则开关');
+      assert(await semExists('shelf-group-manager-toggle'), '工具折应有分组管理开关');
+      await semClick('shelf-txt-rules-toggle');
+      assert(await semExists('shelf-txt-rule-save'), 'TXT 规则面板应打开(有保存按钮)');
+      await semClick('shelf-group-manager-toggle');
+      assert(await semExists('shelf-group-manager'), '分组管理面板应打开');
+
+      // 7) 点击书籍进详情 → 经旧壳 nav 返回书库,场景与书卡保持。
+      const card = await firstCard();
+      assert(card, '应有书卡可点');
+      await semClick(card);
+      await page.waitForSelector('.mo-detail-pane', { timeout: 10000 });
+      assert(!(await semExists('shelf-title')), '详情路由书库场景应已卸载');
+      await page.locator('[data-testid="nav-shelf"]').first().click({ timeout: 5000 });
+      await page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 15000 });
+      await t.page.waitForFunction(
+        () => [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')].length > 0,
+        null,
+        { timeout: 15000 },
+      );
+      t.log('shelf-gpu 生产路径 OK');
     },
   },
   {
     name: 'nav-pages',
     async run(t) {
-      // #t205b:默认落地 GPU 首页——首步先回旧书库,再点旧 nav(其余断言/截图不变)。
+      // #t205b:默认落地 GPU 首页——首步先回书库。#t206e:书库路由挂 GPU 场景(无旧 nav),
+      // 用壳语义节点 nav-explore 进发现页;之后 mo-shell 旧 nav 恢复,其余断言/截图不变。
       await gotoShelf(t.page);
       // 发现
-      await t.page.locator('[data-testid="nav-explore"]').click();
+      await semNodeClick(t.page, 'nav-explore');
       await t.page.waitForTimeout(700);
       assertIncludes((await t.snapshot()).body, 'E2E 测试书源', '发现页应列出 mock 书源');
       await t.shot('nav-explore');

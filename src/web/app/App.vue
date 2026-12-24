@@ -7,9 +7,11 @@ import VideoReader from '../reader/VideoReader.vue'
 import { mountGpuTextReader } from '../reader/gpu-text-reader'
 import type { GpuTextReaderHandle } from '../reader/gpu-text-reader'
 import { mountGpuAppShell } from './gpu-app-shell'
-import type { GpuAppShellHandle, GpuHomeAction } from './gpu-app-shell'
+import type { GpuAppShellHandle, GpuHomeAction, GpuShelfAction } from './gpu-app-shell'
 import { buildHomeView, homeShellStatus, homeVersionLabel, mapHomeAction } from './gpu-home-bindings'
 import type { HomeBindingsBook, HomeBindingsInput } from './gpu-home-bindings'
+import { buildShelfView, cycleShelfGroup, nextShelfSkin, nextShelfSort } from './gpu-shelf-bindings'
+import type { GpuShelfInput } from './gpu-shelf-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
@@ -505,6 +507,10 @@ const bookEditCoverInput = ref<HTMLInputElement | null>(null)
 const bookEditNotice = ref('')
 const shelfSelecting = ref(false)
 const shelfToolsOpen = ref(false)
+// #t206e:GPU 书库场景纯渲染,三个折叠态(工具折/TXT 规则/分组管理)由宿主持有并回传。
+const shelfToolboxOpen = ref(false)
+const txtRulesOpen = ref(false)
+const groupManagerOpen = ref(false)
 const selectedBookIds = ref<Set<string>>(new Set())
 const localInput = ref<HTMLInputElement | null>(null)
 const localFolderInput = ref<HTMLInputElement | null>(null)
@@ -9176,6 +9182,9 @@ const homeNoWebgl2 = ref(false)
 let homeShellHandle: GpuAppShellHandle | null = null
 let homeMountToken = 0
 let savedHomeScroll = 0
+// #t206e:壳内 setRoute 只自动保持 home↔shelf;书库离开到非壳路由仍会销毁壳,
+// 滚存需宿主自己记,重挂(initialRoute='shelf')时经 initialScrollOffset 还原。
+let savedShelfScroll = 0
 // #t205b-fix2 B2：最近一次挂载/重挂载传给壳的版本标签（homeVersionLabel 口径）。
 // watch(version) 据此判断是否需要重挂：标签未变（如仅空白差异）不重挂，避免无谓销毁重建。
 let mountedHomeVersionLabel = ''
@@ -9215,10 +9224,288 @@ function homeBindingsInput(): HomeBindingsInput {
   }
 }
 
+// ---- #t206e 书库宿主回传:把旧书库 DOM 的全部状态映射进 GpuShelfInput ----
+function shelfBindingsInput(): GpuShelfInput {
+  const editDraft = (bookEditDraft.value ?? {}) as Record<string, unknown>
+  return {
+    books: shelfBooks.value,
+    groups: shelfGroups.value,
+    selecting: shelfSelecting.value,
+    selectedIds: [...selectedBookIds.value],
+    state: shelfState.value,
+    sort: shelfSort.value,
+    group: shelfGroup.value,
+    query: shelfQuery.value,
+    skin: shelfSkin.value,
+    error: shelfError.value,
+    loaded: homeReady.value,
+    stats: stats.value,
+    todayLabel: todayLabel.value,
+    tools: {
+      toolsOpen: shelfToolsOpen.value,
+      toolboxOpen: shelfToolboxOpen.value,
+      busy: busy.value,
+      importUrl: localUrl.value,
+      remoteListUrl: remoteBookListUrl.value,
+      transferStatus: shelfMessage.value,
+      remoteMessage: remoteBookListMessage.value,
+      remoteErrors: remoteBookListErrors.value,
+      localImportMessage: localImportMessage.value,
+      localImportErrors: localImportErrors.value,
+    },
+    rules: {
+      txtRulesOpen: txtRulesOpen.value,
+      txtRuleBusy: busy.value,
+      txtRuleDraft: txtRuleDraft.value,
+      txtRuleSample: txtRuleSample.value,
+      txtRulePreview: txtRulePreview.value,
+      txtRuleNotice: txtRuleNotice.value,
+    },
+    groupManager: {
+      groupManagerOpen: groupManagerOpen.value,
+      groupRows: bookGroups.value,
+      groupDrafts: groupDrafts.value,
+      groupNotice: groupNotice.value,
+    },
+    batch: {
+      batchGroupInput: shelfGroupInput.value,
+      batchBusy: busy.value,
+      bookEditOpen: bookEditOpen.value,
+      bookEditBookId: editDraft.id === undefined ? undefined : String(editDraft.id),
+      bookEditName: String(editDraft.name ?? ''),
+      bookEditAuthor: String(editDraft.author ?? ''),
+      bookEditIntro: String(editDraft.intro ?? ''),
+      bookEditCover: String(editDraft.coverUrl ?? ''),
+      bookEditNotice: bookEditNotice.value,
+    },
+  }
+}
+
+function parseShelfPayload(payload?: string): Record<string, unknown> {
+  try {
+    return JSON.parse(String(payload ?? '{}')) as Record<string, unknown>
+  } catch {
+    return {}
+  }
+}
+
+// ---- #t206e 书库动作:场景纯渲染,宿主执行旧 handler 并回传状态(语义与 gpu-shelf-smoke 参照一致)----
+function runShelfAction(action: GpuShelfAction, payload?: string, bookId?: string): void {
+  switch (action) {
+    case 'continue': {
+      // 场景按过滤后集合展示「接着读」;优先视图卡,回落宿主 continueBook。
+      const viewId = shelfShellView.value.continueBook?.id
+      const book =
+        (viewId ? shelfBooks.value.find((item: any) => item.id === viewId) : null) ?? continueBook.value
+      if (book) void continueShelfBook(book)
+      return
+    }
+    case 'open-book': {
+      const book = shelfBooks.value.find((item: any) => item.id === bookId)
+      if (book) void openShelfBook(book)
+      return
+    }
+    case 'stats':
+      // 旧 DOM bento 统计卡:view = 'profile'。
+      navTo('profile')
+      return
+    case 'all-books':
+      // 旧 DOM「全部书籍」是静态标题;场景做成按钮:清除筛选露出全部。
+      shelfState.value = 'all'
+      shelfGroup.value = ''
+      shelfQuery.value = ''
+      return
+    case 'enter-select':
+      shelfToolsOpen.value = false
+      startShelfSelect()
+      return
+    case 'exit-select':
+      exitShelfSelect()
+      return
+    case 'select-book': {
+      const book = shelfBooks.value.find((item: any) => item.id === bookId)
+      if (book) toggleShelfSelect(book)
+      return
+    }
+    case 'select-all': {
+      // 与场景参照同口径:当前可见(过滤+排序后)全已选则清空,否则全选。
+      const ids = shelfSortedBooks.value.map((book: any) => String(book.id))
+      const full = ids.length > 0 && ids.every((id) => selectedBookIds.value.has(id))
+      selectedBookIds.value = full ? new Set() : new Set(ids)
+      return
+    }
+    case 'set-state':
+      if (payload === 'all' || payload === 'reading' || payload === 'unread' || payload === 'done') {
+        shelfState.value = payload
+      }
+      return
+    case 'cycle-sort':
+      shelfSort.value = nextShelfSort(shelfSort.value)
+      return
+    case 'cycle-group':
+      shelfGroup.value = cycleShelfGroup(shelfGroup.value, shelfGroups.value)
+      return
+    case 'toggle-skin':
+      setShelfSkin(nextShelfSkin(shelfSkin.value))
+      return
+    case 'reset-filters':
+      shelfState.value = 'all'
+      shelfGroup.value = ''
+      shelfQuery.value = ''
+      return
+    case 'import-local':
+      shelfToolsOpen.value = false
+      localInput.value?.click()
+      return
+    case 'import-folder':
+      localFolderInput.value?.click()
+      return
+    case 'import-meta':
+      shelfInput.value?.click()
+      return
+    case 'export-legado':
+      exportShelf('legado')
+      return
+    case 'export-full':
+      exportShelf('full')
+      return
+    case 'add-url':
+      localUrl.value = String(payload ?? '')
+      void addBookByUrl()
+      return
+    case 'import-remote-list':
+      remoteBookListUrl.value = String(payload ?? '')
+      void importRemoteBookList()
+      return
+    case 'toggle-tools':
+      shelfToolsOpen.value = !shelfToolsOpen.value
+      return
+    case 'toggle-toolbox':
+      shelfToolboxOpen.value = !shelfToolboxOpen.value
+      return
+    case 'toggle-txt-rules':
+      txtRulesOpen.value = !txtRulesOpen.value
+      // 旧 DOM details 展开即同步持久化规则为草稿(清试切结果/通知)。
+      if (txtRulesOpen.value) syncTxtRuleDraft()
+      return
+    case 'add-txt-rule':
+    case 'remove-txt-rule':
+    case 'move-txt-rule':
+    case 'toggle-txt-rule-enabled': {
+      // 场景已改完镜像草稿,整体回传;宿主采纳。
+      const parsed = parseShelfPayload(payload)
+      if (Array.isArray(parsed.draft)) txtRuleDraft.value = parsed.draft as TxtTocRule[]
+      return
+    }
+    case 'test-txt-rules': {
+      const parsed = parseShelfPayload(payload)
+      if (!Array.isArray(parsed.draft)) return
+      txtRuleDraft.value = parsed.draft as TxtTocRule[]
+      txtRuleSample.value = typeof parsed.sample === 'string' ? parsed.sample : ''
+      testTxtRules()
+      return
+    }
+    case 'save-txt-rules': {
+      const parsed = parseShelfPayload(payload)
+      if (!Array.isArray(parsed.draft)) return
+      txtRuleDraft.value = parsed.draft as TxtTocRule[]
+      void saveTxtRules()
+      return
+    }
+    case 'toggle-group-manager':
+      groupManagerOpen.value = !groupManagerOpen.value
+      return
+    case 'save-group': {
+      const parsed = parseShelfPayload(payload)
+      const rowId = String(parsed.rowId ?? '')
+      const name = String(parsed.name ?? '').trim()
+      const row = bookGroups.value.find((group: any) => String(group.id) === rowId)
+      if (rowId && name && row) {
+        groupDrafts.value = { ...groupDrafts.value, [rowId]: name }
+        void saveBookGroupRow(row)
+      }
+      return
+    }
+    case 'toggle-group-flag': {
+      const parsed = parseShelfPayload(payload)
+      const rowId = String(parsed.rowId ?? '')
+      const flag = parsed.flag === 'noRefresh' || parsed.flag === 'readOnly' ? parsed.flag : null
+      const row = bookGroups.value.find((group: any) => String(group.id) === rowId)
+      if (row && flag) void toggleBookGroupFlag(row, flag)
+      return
+    }
+    case 'move-group': {
+      const parsed = parseShelfPayload(payload)
+      const index = Number(parsed.index)
+      const delta = Number(parsed.delta)
+      if (Number.isInteger(index) && Number.isInteger(delta)) void moveBookGroup(index, delta)
+      return
+    }
+    case 'remove-group': {
+      const parsed = parseShelfPayload(payload)
+      const rowId = String(parsed.rowId ?? '')
+      const row = bookGroups.value.find((group: any) => String(group.id) === rowId)
+      if (row) void removeBookGroup(row)
+      return
+    }
+    case 'create-group': {
+      const name = String(payload ?? '').trim()
+      if (name) {
+        newGroupName.value = name
+        void createBookGroup()
+      }
+      return
+    }
+    case 'batch-group':
+      // 旧 DOM applyGroupToSelected 读 shelfGroupInput;场景 payload 已 trim。
+      shelfGroupInput.value = String(payload ?? '').trim()
+      void applyGroupToSelected()
+      return
+    case 'batch-edit':
+      // 场景保证恰好选中 1 本(bookId=该书);beginBookEdit 读选中集建草稿。
+      beginBookEdit()
+      return
+    case 'batch-copy': {
+      const book = shelfBooks.value.find((item: any) => item.id === bookId)
+      if (book) void copyBookInfo(book)
+      return
+    }
+    case 'save-book-edit': {
+      const parsed = parseShelfPayload(payload)
+      bookEditDraft.value = {
+        id: String(parsed.id ?? ''),
+        name: String(parsed.name ?? ''),
+        author: String(parsed.author ?? ''),
+        intro: String(parsed.intro ?? ''),
+        coverUrl: String(parsed.coverUrl ?? ''),
+      }
+      bookEditNotice.value = ''
+      void saveBookEdit()
+      return
+    }
+    case 'close-book-edit':
+      bookEditOpen.value = false
+      bookEditNotice.value = ''
+      return
+    case 'pick-book-cover':
+      pickBookCover()
+      return
+    case 'retry':
+      void refresh()
+      return
+    case 'empty-sources':
+      // 旧 DOM 空书架「去导入书源」:view = 'sources'。
+      navTo('sources')
+      return
+    default:
+      return
+  }
+}
+
 async function mountHomeShell(): Promise<void> {
   const token = ++homeMountToken
   await nextTick()
-  if (token !== homeMountToken || view.value !== 'home') return
+  if (token !== homeMountToken || (view.value !== 'home' && view.value !== 'shelf')) return
   const host = homeHost.value
   if (!host) return
   homeNoWebgl2.value = false
@@ -9228,9 +9515,13 @@ async function mountHomeShell(): Promise<void> {
   const mountedVersion = homeVersionLabel(version.value)
   let handle: GpuAppShellHandle
   try {
+    const startRoute = view.value === 'shelf' ? 'shelf' : 'home'
     handle = await mountGpuAppShell(host, {
       home: buildHomeView(homeBindingsInput()),
-      initialScrollOffset: savedHomeScroll,
+      // #t206e:传入 shelf 即启用书库路由;直挂书库时滚存还原。
+      shelf: buildShelfView(shelfBindingsInput()),
+      initialRoute: startRoute,
+      initialScrollOffset: startRoute === 'shelf' ? savedShelfScroll : savedHomeScroll,
       version: mountedVersion,
       onNavigate: (next) => {
         // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
@@ -9238,12 +9529,14 @@ async function mountHomeShell(): Promise<void> {
         else navTo(next)
       },
       onHomeAction: (action: GpuHomeAction, bookId?: string) => runHomeAction(action, bookId),
+      onShelfAction: (action: GpuShelfAction, payload?: string, bookId?: string) =>
+        runShelfAction(action, payload, bookId),
       onRefresh: () => { void refresh() },
     })
   } catch {
     return
   }
-  if (token !== homeMountToken || view.value !== 'home') {
+  if (token !== homeMountToken || (view.value !== 'home' && view.value !== 'shelf')) {
     try { handle.destroy() } catch { /* 幂等 */ }
     return
   }
@@ -9254,6 +9547,7 @@ async function mountHomeShell(): Promise<void> {
   // 触发并被 `if (!handle) return` 丢弃；此后 bindings 不再变化，首页会永远卡在 'loading' 阶段。
   // 赋值句柄后立即按当前 bindings 重推一次视图，覆盖这个窗口。
   handle.updateHome(buildHomeView(homeBindingsInput()))
+  handle.updateShelf(buildShelfView(shelfBindingsInput()))
   const state = handle.statePublic()
   homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
@@ -9261,7 +9555,8 @@ async function mountHomeShell(): Promise<void> {
   // 保存当前滚动位置后销毁本句柄，用最新版本重挂；homeMountToken/destroyHomeShell 机制防竞态，
   // 先销毁再挂载不会残留双 canvas。版本稳定后标签一致，不再触发（无重挂循环）。
   if (homeVersionLabel(version.value) !== mountedVersion) {
-    savedHomeScroll = handle.scrollOffset()
+    if (view.value === 'shelf') savedShelfScroll = handle.scrollOffset()
+    else savedHomeScroll = handle.scrollOffset()
     destroyHomeShell()
     void mountHomeShell()
   }
@@ -9300,12 +9595,44 @@ watch(homeShellView, (nextView) => {
   if (!handle) return
   handle.updateHome(nextView)
 })
+// #t206e:书库视图同机制回传(路由在 home/shelf 间切换时句柄不销毁,数据变化照常推)。
+const shelfShellView = computed(() => buildShelfView(shelfBindingsInput()))
+watch(shelfShellView, (nextView) => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateShelf(nextView)
+})
 watch([status, statusAlert, busy], () => {
   const handle = homeShellHandle
   if (!handle) return
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
 })
 watch(view, (next, prev) => {
+  if (prev === next) return
+  // #t206e:书库路由复用首页壳——home↔shelf 只切路由不重挂(壳内自动保持两路由滚存)。
+  if (prev === 'home' && next === 'shelf') {
+    // #t206e:无 WebGL2 时壳只有首页错误页兜底(renderer.destroy 会 clearErrorPage);
+    // 切书库路由即销毁壳,错误页随宿主移除(旧书库 DOM 已删,无 GPU 时书库无内容可渲染)。
+    if (homeNoWebgl2.value) {
+      destroyHomeShell()
+      return
+    }
+    homeShellHandle?.setRoute('shelf')
+    return
+  }
+  if (prev === 'shelf' && next === 'home') {
+    homeShellHandle?.setRoute('home')
+    return
+  }
+  // 离开书库去非壳路由:先存书库滚存再销毁壳。
+  if (prev === 'shelf' && next !== 'shelf' && homeShellHandle) {
+    savedShelfScroll = homeShellHandle.scrollOffset()
+    destroyHomeShell()
+  }
+  if (next === 'shelf' && prev !== 'shelf') {
+    void mountHomeShell()
+    return
+  }
   if (prev === 'home' && next !== 'home') {
     if (homeShellHandle) savedHomeScroll = homeShellHandle.scrollOffset()
     destroyHomeShell()
@@ -9317,9 +9644,10 @@ watch(version, () => {
   // #t205b: 版本随 home 重挂载传入（顶栏版本号在壳层 options.version，无增量 API）；保持滚动位置。
   // #t205b-fix2 B2：按 homeVersionLabel 口径判断——展示标签未变（如仅空白差异）不重挂；
   // 挂载窗口内的版本变化（句柄未赋值）由 mountHomeShell 赋值后的变化检测覆盖，这里只处理赋值后场景。
-  if (view.value !== 'home' || !homeShellHandle) return
+  if ((view.value !== 'home' && view.value !== 'shelf') || !homeShellHandle) return
   if (homeVersionLabel(version.value) === mountedHomeVersionLabel) return
-  savedHomeScroll = homeShellHandle.scrollOffset()
+  if (view.value === 'shelf') savedShelfScroll = homeShellHandle.scrollOffset()
+  else savedHomeScroll = homeShellHandle.scrollOffset()
   destroyHomeShell()
   void mountHomeShell()
 })
@@ -9416,7 +9744,7 @@ onMounted(async () => {
       <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
     </svg>
     <div
-      v-if="view === 'home'"
+      v-if="view === 'home' || view === 'shelf'"
       ref="homeHost"
       class="mo-gpu-home-host"
       data-testid="gpu-home-host"
@@ -9428,9 +9756,38 @@ onMounted(async () => {
       type="button"
       data-testid="home-error-shelf"
       @click="navTo('shelf')"
-    >进入书库</button>
-    <template v-if="view !== 'reader' && view !== 'home'">
-      <header class="mo-head" :class="{ 'mo-head-shelf': view === 'shelf', 'mo-head-detail': view === 'detail' }">
+>进入书库</button>
+    <!-- #t206e:GPU 书库场景需要的隐藏 file inputs(动作 import-local/import-folder/
+         import-meta/pick-book-cover 经宿主 handler 触发原生选择;旧书库 DOM 已删)。
+         放根层:mo-shell 在书库路由不渲染,refs 必须始终存在。 -->
+    <div v-if="view === 'shelf'" style="display: none">
+      <input
+        ref="localInput"
+        type="file"
+        accept=".txt,.epub,.pdf,.mobi,.azw,.azw3,.zip,.rar,.7z"
+        multiple
+        data-testid="shelf-import-input"
+        @change="importLocalFile"
+      />
+      <input
+        ref="localFolderInput"
+        type="file"
+        webkitdirectory
+        multiple
+        data-testid="shelf-import-folder-input"
+        @change="importLocalFolder"
+      />
+      <input
+        ref="shelfInput"
+        type="file"
+        accept=".json,application/json"
+        data-testid="shelf-import-meta-input"
+        @change="importShelfFile"
+      />
+      <input ref="bookEditCoverInput" type="file" accept="image/*" @change="onBookCoverPicked" />
+    </div>
+    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf'">
+      <header class="mo-head" :class="{ 'mo-head-detail': view === 'detail' }">
         <button class="mo-brand" type="button" aria-label="回到首页" @click="navTo('home')">
           <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
           <svg v-if="compactChrome" class="mo-i mo-brand-icon" aria-hidden="true"><use href="#mo-i-book" /></svg>
@@ -9465,32 +9822,11 @@ onMounted(async () => {
           >
             <svg class="mo-i" aria-hidden="true"><use href="#mo-i-more" /></svg>
           </button>
-          <button
-            v-if="view === 'shelf' && !shelfSelecting"
-            class="mo-icon-btn mo-shelf-tool-btn"
-            type="button"
-            aria-label="书库操作"
-            :aria-expanded="shelfToolsOpen"
-            @click="shelfToolsOpen = !shelfToolsOpen"
-          >
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-more" /></svg>
-          </button>
-          <div v-if="view === 'shelf' && shelfToolsOpen" class="mo-shelf-tool-scrim" @click="shelfToolsOpen = false"></div>
-          <div v-if="view === 'shelf' && shelfToolsOpen" class="mo-shelf-tool-menu" role="menu">
-            <button type="button" role="menuitem" @click="shelfToolsOpen = false; localInput?.click()">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-upload" /></svg>
-              导入本地
-            </button>
-            <button type="button" role="menuitem" @click="shelfToolsOpen = false; startShelfSelect()">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-edit" /></svg>
-              管理
-            </button>
-          </div>
         </div>
       </header>
     </template>
 
-    <div v-if="view !== 'home'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
+    <div v-if="view !== 'home' && view !== 'shelf'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
       <nav v-if="view !== 'reader'" class="mo-nav" aria-label="主要页面">
         <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="navTo('shelf')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书库</span></button>
         <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-compass" /></svg><span class="mo-nav-label">发现</span></button>
@@ -9498,389 +9834,6 @@ onMounted(async () => {
         <button :class="{ on: navOn('profile') }" data-testid="nav-profile" @click="navTo('profile')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-person" /></svg><span class="mo-nav-label">我的</span></button>
       </nav>
     <main class="mo-body" tabindex="-1" :class="{ 'mo-body-reader': view === 'reader' }">
-      <section v-if="view === 'shelf'" class="mo-pane mo-shelf-pane">
-        <input
-          ref="localInput"
-          type="file"
-          accept=".txt,.epub,.pdf,.mobi,.azw,.azw3,.zip,.rar,.7z"
-          multiple
-          style="display: none"
-          data-testid="shelf-import-input"
-          @change="importLocalFile"
-        />
-        <input
-          ref="localFolderInput"
-          type="file"
-          webkitdirectory
-          multiple
-          style="display: none"
-          data-testid="shelf-import-folder-input"
-          @change="importLocalFolder"
-        />
-
-        <header v-if="shelfSelecting" class="mo-page-head">
-          <div class="mo-page-title">
-            <h2>{{ selectedBookCount ? `已选 ${selectedBookCount} 本` : '选择书籍' }}</h2>
-            <p class="mo-page-sub">共 {{ shelfBooks.length }} 本 · 点书选中</p>
-          </div>
-          <div class="mo-page-actions">
-            <button class="mo-btn" @click="exitShelfSelect">退出管理</button>
-          </div>
-        </header>
-
-        <div v-if="shelfSelecting" class="mo-batchbar" data-testid="shelf-batchbar">
-          <div class="mo-batch-top">
-            <input v-model="shelfGroupInput" class="mo-group-input" placeholder="分组名" aria-label="分组名" />
-            <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="applyGroupToSelected">设分组</button>
-          </div>
-          <div class="mo-batch-actions">
-            <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(true)">置顶</button>
-            <button v-if="!compactChrome" class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(false)">取消置顶</button>
-            <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="refreshSelectedToc">更新目录</button>
-            <button
-              class="mo-btn tiny"
-              data-testid="shelf-book-edit"
-              :disabled="selectedBookCount !== 1"
-              @click="beginBookEdit"
-            >
-              书籍信息
-            </button>
-            <button
-              v-if="selectedBookCount === 1 && !compactChrome"
-              class="mo-btn tiny"
-              data-testid="shelf-book-copy"
-              @click="copyBookInfo(shelfBooks.find((item) => item.id === [...selectedBookIds][0]))"
-            >
-              复制信息
-            </button>
-            <button
-              class="mo-btn tiny danger"
-              data-testid="shelf-remove"
-              :disabled="selectedBookCount === 0 || busy"
-              @click="removeSelectedBooks"
-            >
-              移出书架
-            </button>
-          </div>
-        </div>
-
-        <section v-if="!shelfSelecting && shelfBooks.length" class="mo-bento" data-testid="shelf-bento">
-          <div class="mo-bento-head">
-            <div>
-              <p class="mo-bento-kicker">{{ todayLabel }}</p>
-              <h2>我的书架</h2>
-              <p class="mo-bento-sub">{{ shelfBooks.length }} 本 · {{ shelfStateCounts.reading }} 本在读</p>
-            </div>
-          </div>
-
-          <button
-            v-if="continueBook"
-            type="button"
-            class="mo-home-continue mo-bento-continue"
-            data-testid="bento-continue"
-            @click="continueShelfBook(continueBook)"
-          >
-            <span class="mo-home-cover" :style="coverStyle(continueBook)">
-              <img v-if="continueBook.coverUrl" :src="continueBook.coverUrl" alt="" loading="lazy" />
-              <span v-else class="mo-cover-glyph">{{ String(continueBook.name || '书').slice(0, 1) }}</span>
-            </span>
-            <span class="mo-home-body">
-              <small>接着读 · 第 {{ Number(continueBook.progress?.chapterIndex ?? 0) + 1 }} 章</small>
-              <b>{{ continueBook.name }}</b>
-              <span class="mo-home-meta">{{ bookTimeShort(continueBook) || '刚开始读' }} · 已读 {{ shelfProgress(continueBook)?.percent ?? 0 }}%</span>
-              <span class="mo-home-bar"><i :style="{ width: `${shelfProgress(continueBook)?.percent ?? 0}%` }" /></span>
-            </span>
-            <span class="mo-home-go">继续</span>
-          </button>
-
-          <div class="mo-bento-row">
-            <button type="button" class="mo-bento-stat" @click="view = 'profile'">
-              <span>今天</span>
-              <b>{{ stats ? shortDuration(stats.todayMs) : '…' }}</b>
-              <span class="mo-bento-stat-foot" v-if="stats">
-                <small>{{ todayDelta }}</small>
-                <small>连续 {{ statsStreak }} 天 · 累计 {{ shortDuration(stats.totalMs) }}</small>
-              </span>
-              <small v-else class="mo-bento-stat-foot">统计加载中…</small>
-            </button>
-            <div class="mo-bento-inread" data-testid="bento-inread">
-              <div class="mo-bento-sh"><b>在读</b><span>{{ shelfStateCounts.reading }} 本</span></div>
-              <div v-if="bentoInProgress.length" class="mo-bento-minis">
-                <button
-                  v-for="book in bentoInProgress"
-                  :key="book.id"
-                  type="button"
-                  class="mo-bento-mini"
-                  :title="book.name"
-                  :style="coverStyle(book)"
-                  @click="openShelfBook(book)"
-                >
-                  <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
-                  <span v-else class="mo-cover-glyph">{{ String(book.name || '书').slice(0, 1) }}</span>
-                </button>
-              </div>
-              <p v-else class="mo-bento-empty">还没有在读的书</p>
-            </div>
-          </div>
-        </section>
-        <div v-if="!shelfSelecting && shelfBooks.length" class="mo-bento-allhead" data-testid="bento-allhead">
-          <h3>全部书籍</h3>
-          <span>{{ shelfBooks.length }} 本</span>
-        </div>
-
-        <StatePanel
-          v-if="shelfError"
-          kind="error"
-          glyph="!"
-          title="书架加载失败"
-          :message="shelfError"
-          data-testid="shelf-error"
-        >
-          <button class="mo-btn" data-testid="shelf-error-retry" :disabled="busy" @click="refresh">
-            {{ busy ? '重试中…' : '重试' }}
-          </button>
-        </StatePanel>
-
-        <StatePanel
-          v-if="shelfShowsEmpty(shelfBooks.length, shelfError)"
-          glyph="书"
-          title="书架还是空的"
-          message="先在「书源」导入书源，再去「搜索」找一本想读的书。"
-          data-testid="shelf-empty"
-        >
-          <button class="mo-btn" @click="view = 'sources'">去导入书源</button>
-        </StatePanel>
-
-        <div v-else-if="shelfBooks.length" :class="shelfSkin === 'list' ? 'mo-shelf-list' : 'mo-shelf'" data-testid="shelf">
-          <button
-            v-for="book in shelfSortedBooks"
-            :key="book.id"
-            class="mo-cover-card"
-            :class="{ selected: selectedBookIds.has(book.id) }"
-            data-testid="shelf-book"
-            @pointerdown="onShelfPointerDown(book)"
-            @pointerup="onShelfPointerUp"
-            @pointerleave="onShelfPointerUp"
-            @click="onShelfBookClick(book)"
-          >
-            <span class="mo-cover" :style="coverStyle(book)">
-              <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
-              <span
-                v-else
-                class="mo-cover-glyph"
-                :style="{ fontFamily: activeCoverFontFamily || undefined }"
-              >{{ String(book.name || '书').slice(0, 1) }}</span>
-              <span v-if="book.originName" class="mo-cover-origin">{{ book.originName }}</span>
-              <span v-if="book.download?.downloaded" class="mo-cover-badge" data-testid="shelf-download-badge">已下 {{ book.download.downloaded }} 章</span>
-              <span v-if="shelfSelecting" class="mo-cover-check" :class="{ on: selectedBookIds.has(book.id) }">
-                {{ selectedBookIds.has(book.id) ? '✓' : '' }}
-              </span>
-            </span>
-            <span class="mo-cover-name" :style="{ fontFamily: activeCoverFontFamily || undefined }" :title="book.name">{{ book.name }}</span>
-            <span class="mo-cover-meta" :title="book.author || '未知作者'">{{ book.author || '未知作者' }}</span>
-            <span class="mo-cover-progress">
-              <i :style="{ width: `${shelfProgress(book)?.percent ?? 0}%` }" />
-            </span>
-            <span class="mo-cover-status">{{ shelfProgress(book)?.text ?? '未读' }}</span>
-            <span class="mo-cover-tags">
-              <span v-if="bookTimeLabel(book)" class="mo-cover-time" data-testid="shelf-time">读了 {{ bookTimeShort(book) }}</span>
-              <span v-if="shelfUpdateLabel(book)" class="mo-cover-update" :title="shelfUpdateLabel(book)" data-testid="shelf-update">
-                {{ shelfUpdateLabel(book) }}
-              </span>
-              <span v-if="shelfSkin === 'list' && book.download?.downloaded" class="mo-cover-download">
-                已下 {{ book.download.downloaded }} 章
-              </span>
-            </span>
-          </button>
-        </div>
-
-        <details class="mo-fold mo-shelf-toolbox" data-testid="shelf-toolbox">
-          <summary>
-            <span class="mo-fold-title">书架工具</span>
-            <span class="muted">迁移 · 批量导入 · TXT 目录规则 · 分组</span>
-          </summary>
-          <div class="mo-fold-body">
-            <div class="mo-shelf-transfer">
-              <span class="muted">书架迁移</span>
-              <input
-                ref="shelfInput"
-                type="file"
-                accept=".json,application/json"
-                style="display: none"
-                data-testid="shelf-import-input"
-                @change="importShelfFile"
-              />
-              <button class="mo-btn" :disabled="busy" data-testid="shelf-import-meta" @click="shelfInput?.click()">
-                导入书目
-              </button>
-              <button class="mo-btn" :disabled="busy" data-testid="shelf-export-legado" @click="exportShelf('legado')">
-                导出兼容版
-              </button>
-              <button class="mo-btn" :disabled="busy" data-testid="shelf-export-full" @click="exportShelf('full')">
-                导出全量版
-              </button>
-              <span v-if="shelfMessage" class="muted mo-shelf-message" data-testid="shelf-transfer-status">
-                {{ shelfMessage }}
-              </span>
-            </div>
-
-            <div class="mo-shelf-transfer mo-import-more">
-              <span class="muted">更多导入</span>
-              <button class="mo-btn" :disabled="busy" data-testid="shelf-import-folder" @click="localFolderInput?.click()">
-                导入文件夹
-              </button>
-              <input
-                v-model="localUrl"
-                class="mo-group-input"
-                placeholder="书籍详情页网址"
-                data-testid="shelf-import-url"
-                @keyup.enter="addBookByUrl"
-              />
-              <button class="mo-btn" :disabled="busy || !localUrl.trim()" data-testid="shelf-add-url" @click="addBookByUrl">
-                网址加书
-              </button>
-              <input
-                v-model="remoteBookListUrl"
-                class="mo-group-input"
-                placeholder="远程 books.json 地址"
-                data-testid="shelf-remote-list-url"
-                @keyup.enter="importRemoteBookList"
-              />
-              <button class="mo-btn" :disabled="busy || !remoteBookListUrl.trim()" data-testid="shelf-remote-list" @click="importRemoteBookList">
-                导入远程书单
-              </button>
-              <span v-if="remoteBookListMessage" class="muted" data-testid="shelf-remote-list-message">{{ remoteBookListMessage }}</span>
-            </div>
-
-            <ul v-if="remoteBookListErrors.length" class="mo-import-errors">
-              <li v-for="(item, index) in remoteBookListErrors" :key="index">{{ item }}</li>
-            </ul>
-
-            <div v-if="localImportMessage || localImportErrors.length" class="mo-import-report">
-              <span v-if="localImportMessage" class="muted">{{ localImportMessage }}</span>
-              <ul v-if="localImportErrors.length" class="mo-import-errors">
-                <li v-for="(item, index) in localImportErrors" :key="index">{{ item }}</li>
-              </ul>
-            </div>
-
-            <details class="mo-import-rules" data-testid="txt-rules" @toggle="onTxtRulesToggle">
-              <summary>TXT 目录规则</summary>
-              <p class="muted">导入 TXT 时按顺序匹配行；内置的「第X章/卷」仍然生效。</p>
-              <textarea
-                v-model="txtRuleSample"
-                class="mo-import-sample"
-                rows="4"
-                placeholder="粘贴一段示例文本，点「试切」看哪些行会被当成章节"
-                data-testid="txt-rules-sample"
-              ></textarea>
-              <div v-if="txtRuleDraft.length" class="mo-rule-list">
-                <div v-for="(rule, index) in txtRuleDraft" :key="rule.id" class="mo-rule-row">
-                  <input v-model="rule.name" class="mo-group-input" aria-label="规则名" placeholder="规则名" />
-                  <input
-                    v-model="rule.pattern"
-                    class="mo-rule-pattern"
-                    aria-label="正则"
-                    placeholder="正则，如 ^【.+】"
-                    spellcheck="false"
-                  />
-                  <input v-model="rule.flags" class="mo-rule-flags" aria-label="flags" placeholder="i" maxlength="4" />
-                  <label class="mo-rule-enabled">
-                    <input v-model="rule.enabled" type="checkbox" />
-                    启用
-                  </label>
-                  <button class="mo-btn tiny" :disabled="index === 0" aria-label="上移" @click="moveTxtRule(index, -1)">↑</button>
-                  <button class="mo-btn tiny" :disabled="index === txtRuleDraft.length - 1" aria-label="下移" @click="moveTxtRule(index, 1)">↓</button>
-                  <button class="mo-btn tiny danger" @click="removeTxtRule(index)">删除</button>
-                </div>
-              </div>
-              <div class="mo-rule-actions">
-                <button class="mo-btn" :disabled="txtRuleDraft.length >= TXT_TOC_RULE_MAX" @click="addTxtRule">加规则</button>
-                <button class="mo-btn" :disabled="!txtRuleSample.trim()" data-testid="txt-rules-test" @click="testTxtRules">试切</button>
-                <button class="mo-btn" :disabled="busy" data-testid="txt-rules-save" @click="saveTxtRules">保存规则</button>
-                <span v-if="txtRuleNotice" class="muted">{{ txtRuleNotice }}</span>
-              </div>
-              <div v-if="txtRulePreview" class="mo-rule-preview">
-                <p v-if="txtRulePreview.error" class="muted">{{ txtRulePreview.error }}</p>
-                <template v-else>
-                  <p class="muted">会切出 {{ txtRulePreview.titles.length }} 个标题：</p>
-                  <ol>
-                    <li v-for="(title, index) in txtRulePreview.titles" :key="index">
-                      {{ title }}
-                      <span class="muted">{{ txtRulePreview.matchedRules[index] === 0 ? '内置' : `规则 ${txtRulePreview.matchedRules[index]}` }}</span>
-                    </li>
-                  </ol>
-                </template>
-              </div>
-            </details>
-
-            <details class="mo-group-manager" data-testid="shelf-group-manager">
-              <summary>分组管理</summary>
-              <div v-for="(group, index) in bookGroups" :key="group.id" class="mo-group-manage-row">
-                <input v-model="groupDrafts[group.id]" class="mo-group-input" :aria-label="`分组名 ${group.name}`" />
-                <label class="mo-switch" title="整个分组跳过「更新目录」">
-                  <input
-                    type="checkbox"
-                    :checked="group.noRefresh"
-                    @change="toggleBookGroupFlag(group, 'noRefresh')"
-                  />
-                  禁刷
-                </label>
-                <label class="mo-switch" title="只更新有阅读进度的书">
-                  <input
-                    type="checkbox"
-                    :checked="group.readOnly"
-                    @change="toggleBookGroupFlag(group, 'readOnly')"
-                  />
-                  只更新已读
-                </label>
-                <button class="mo-btn tiny" data-testid="shelf-group-save" @click="saveBookGroupRow(group)">保存</button>
-                <button class="mo-btn tiny" :disabled="index === 0" @click="moveBookGroup(index, -1)">↑</button>
-                <button class="mo-btn tiny" :disabled="index === bookGroups.length - 1" @click="moveBookGroup(index, 1)">↓</button>
-                <button class="mo-btn tiny danger" data-testid="shelf-group-remove" @click="removeBookGroup(group)">删除</button>
-              </div>
-              <div class="mo-group-manage-row">
-                <input v-model="newGroupName" class="mo-group-input" placeholder="新分组名" data-testid="shelf-group-new" @keyup.enter="createBookGroup" />
-                <button class="mo-btn" data-testid="shelf-group-create" :disabled="!newGroupName.trim()" @click="createBookGroup">新建分组</button>
-              </div>
-              <p v-if="groupNotice" class="muted" data-testid="shelf-group-notice">{{ groupNotice }}</p>
-              <p class="muted">「只更新已读」只跳过从没打开过的书；禁刷分组整组跳过。</p>
-            </details>
-          </div>
-        </details>
-
-        <div v-if="bookEditOpen && bookEditDraft" class="mo-sheet-mask" data-testid="book-edit-mask" @click.self="bookEditOpen = false">
-          <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="书籍信息">
-            <div class="mo-sheet-head">
-              <h3>书籍信息</h3>
-              <button class="mo-icon-btn" data-testid="book-edit-close" @click="bookEditOpen = false">✕</button>
-            </div>
-            <p class="muted">只改本地书架里的这本，不改书源。</p>
-            <label class="mo-form-row">
-              <span>书名</span>
-              <input v-model="bookEditDraft.name" data-testid="book-edit-name" />
-            </label>
-            <label class="mo-form-row">
-              <span>作者</span>
-              <input v-model="bookEditDraft.author" data-testid="book-edit-author" />
-            </label>
-            <label class="mo-form-row">
-              <span>简介</span>
-              <textarea v-model="bookEditDraft.intro" rows="4" data-testid="book-edit-intro" />
-            </label>
-            <label class="mo-form-row">
-              <span>封面地址</span>
-              <input v-model="bookEditDraft.coverUrl" data-testid="book-edit-cover" placeholder="https://… 或 data:image/…" />
-            </label>
-            <div class="mo-shelf-transfer">
-              <input ref="bookEditCoverInput" type="file" accept="image/*" style="display: none" @change="onBookCoverPicked" />
-              <button class="mo-btn" data-testid="book-edit-cover-pick" @click="pickBookCover">选封面图</button>
-              <button class="mo-btn" data-testid="book-edit-save" @click="saveBookEdit">保存</button>
-              <button class="mo-btn" @click="bookEditOpen = false">取消</button>
-            </div>
-            <p v-if="bookEditNotice" class="muted" data-testid="book-edit-notice">{{ bookEditNotice }}</p>
-          </div>
-        </div>
-      </section>
 
       <section v-if="view === 'search'" class="mo-pane mo-search-pane">
         <header class="mo-page-head">

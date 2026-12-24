@@ -503,6 +503,9 @@ export interface GpuAppShellHandle {
   scrollOffset(): number
   /** 设置滚动偏移(clamp 到 [0,maxScroll])。 */
   scrollTo(offset: number): void
+  /** #t206e 读场景原生输入字段镜像值(网址/分组名/规则示例/书籍信息草稿等;
+   *  fieldId 见 gpu-shelf-*.ts 的 SHELF_*_FIELD / BOOK_EDIT_*_FIELD 常量)。 */
+  getShelfFieldValue(fieldId: string): string
   flush(): Promise<void>
   /** 幂等。 */
   destroy(): void
@@ -4615,6 +4618,10 @@ export async function mountGpuAppShell(
     scrollTo(offset: number): void {
       if (destroyed) return
       scene?.setScrollOffset(offset)
+    },
+    getShelfFieldValue(fieldId: string): string {
+      // #t206e 场景镜像值(宿主动作 payload 已携带完整草稿时仅作兜底读取)。
+      return scene?.getToolFieldValue(fieldId) ?? ''
     },
     async flush(): Promise<void> {
       await twoFrames()

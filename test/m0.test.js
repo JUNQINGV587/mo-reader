@@ -233,8 +233,10 @@ test('client：bundle 可加载并注册 main 与 sidebar', async () => {
     assert.equal((btn.textContent ?? '').trim(), '进入书库', '入口按钮文案应为「进入书库」')
     // 视图切换纯 Vue 侧(navTo→watch(view)→旧壳渲染),无 React 更新,不需要 act 包裹。
     btn.click()
-    await waitFor(() => doc.querySelector('[data-testid="nav-shelf"]'), '进入书库后旧书库导航应出现')
-    assert.ok(doc.querySelector('[data-testid="nav-shelf"]'), '进入书库后旧书库导航应出现')
+    // #t206e:书库路由挂 GPU 场景(jsdom 无 WebGL2,壳渲染不了,但路由宿主 DOM 可见);
+    // 旧书库 DOM 已删——断言书库路由隐藏导入 inputs 出现 + 旧书库导航不出现(等价路由切换断言)。
+    await waitFor(() => doc.querySelector('[data-testid="shelf-import-input"]'), '进入书库后书库路由隐藏导入 inputs 应出现')
+    assert.equal(doc.querySelector('[data-testid="nav-shelf"]'), null, '进入书库后不应出现旧书库导航(旧 DOM 已删)')
     assert.equal(doc.querySelector('[data-testid="render-error-page"]'), null, '离开首页后错误页随首页宿主移除')
     assert.equal(doc.querySelector('[data-testid="home-error-shelf"]'), null, '离开首页后「进入书库」入口移除')
   } finally {

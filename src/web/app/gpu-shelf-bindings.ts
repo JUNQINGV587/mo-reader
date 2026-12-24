@@ -6,6 +6,13 @@
 import type { HomeBindingsStats } from './gpu-home-bindings'
 // #t206c 仅类型引入(esbuild 擦除,不进单测 bundle 运行时;规则引擎在 gpu-shelf-rules.ts)。
 import type { ShelfGroupRow, TxtTocPreview, TxtTocRule } from './gpu-shelf-rules'
+// #t206e 宿主回传扩展字段类型(类型引入;解析器为纯 TS,随 --bundle 进单测产物)。
+import { resolveShelfTools } from './gpu-shelf-tools'
+import { resolveShelfRules, resolveShelfGroups } from './gpu-shelf-rules'
+import { resolveShelfBatch } from './gpu-shelf-batch'
+import type { ShelfToolsFields } from './gpu-shelf-tools'
+import type { ShelfRulesFields, ShelfGroupFields } from './gpu-shelf-rules'
+import type { ShelfBatchFields } from './gpu-shelf-batch'
 
 // ---------------------------------------------------------------------------
 // 契约类型(卡 §3.1,命名固定)
@@ -87,6 +94,16 @@ export interface GpuShelfInput {
   stats: HomeBindingsStats | null
   todayLabel?: string
   now?: Date
+  // -- #t206e 宿主回传扩展字段(缺省=各组默认值,与场景 resolve* 一致)。
+  //    嵌套键避开既有 groups(分组名列表);buildShelfView 经 resolve* 归一后进视图。
+  /** 工具菜单/工具折字段(见 gpu-shelf-tools.ts ShelfToolsFields)。 */
+  tools?: ShelfToolsFields
+  /** TXT 目录规则字段(见 gpu-shelf-rules.ts ShelfRulesFields)。 */
+  rules?: ShelfRulesFields
+  /** 分组管理字段(见 gpu-shelf-rules.ts ShelfGroupFields;键名 groupManager 避开 groups)。 */
+  groupManager?: ShelfGroupFields
+  /** 批处理条/书籍信息弹窗字段(见 gpu-shelf-batch.ts ShelfBatchFields)。 */
+  batch?: ShelfBatchFields
 }
 
 export interface GpuShelfView {
@@ -508,6 +525,11 @@ export function buildShelfView(input: GpuShelfInput): GpuShelfView {
     selectedCount: selectedIds.length,
     books: orderedCards,
     stats: buildShelfStats(input.stats),
+    // #t206e 扩展字段:经 resolve* 归一(缺省=场景默认值),宿主始终回传全量。
+    ...resolveShelfTools(input.tools),
+    ...resolveShelfRules(input.rules),
+    ...resolveShelfGroups(input.groupManager),
+    ...resolveShelfBatch(input.batch),
   }
   if (error) view.error = error
   return view
