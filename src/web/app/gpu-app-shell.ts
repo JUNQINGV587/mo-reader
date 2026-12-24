@@ -38,6 +38,7 @@ import { coverCrop, imagePhase, type ImagePhase } from '../render/ui-image'
 import {
   NativeInputLayer,
   type NativeFieldEventRecord,
+  type NativeFieldOption,
   type NativeFieldSpec,
 } from '../render/index'
 import type { GpuShelfCard, GpuShelfPhase, GpuShelfView } from './gpu-shelf-bindings'
@@ -105,6 +106,35 @@ import {
   type GpuDetailSummary,
   type GpuDetailView,
 } from './gpu-detail-bindings'
+import {
+  SEARCH_KEY_FIELD,
+  SEARCH_SCOPE_FIELD,
+  normalizeSearchView,
+  searchScopeOptions,
+  searchScopeLabel,
+  searchSubmitDisabled,
+  searchProgressText,
+  searchAllFailedMessage,
+  searchEmptyMessage,
+  searchIsAllFailed,
+  searchIsEmpty,
+  searchFailureCountText,
+  searchSkippedMessage,
+  searchErrorItemText,
+  searchCoverGlyph,
+  searchBookMeta2,
+  searchBookSourceLabel,
+  searchBookAriaLabel,
+  searchResultRows,
+  SEARCH_RESULT_ROW_HEIGHT,
+  SEARCH_RESULT_COVER_WIDTH,
+  type GpuSearchAction,
+  type GpuSearchBook,
+  type GpuSearchError,
+  type GpuSearchScopeOption,
+  type GpuSearchSkipped,
+  type GpuSearchView,
+} from './gpu-search-bindings'
 import {
   SHELF_GROUP_NEW_NAME_FIELD,
   SHELF_RULE_ACTIONS,
@@ -359,8 +389,12 @@ export interface GpuAppShellOptions {
   detail?: GpuDetailView
   /** #t207a 详情动作回调;open-chapter payload=JSON {id,index}(见 gpu-detail-bindings)。 */
   onDetailAction?(action: GpuDetailAction, payload?: string): void
-  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail' 不依赖 shelf 数据。 */
-  initialRoute?: 'home' | 'shelf' | 'detail'
+  /** #t208a 搜索视图;传入即启用搜索路由(initialRoute 缺省 'home')。 */
+  search?: GpuSearchView
+  /** #t208a 搜索动作回调;payload 见 gpu-search-bindings GpuSearchAction。 */
+  onSearchAction?(action: GpuSearchAction, payload?: string): void
+  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search' 不依赖 shelf 数据。 */
+  initialRoute?: 'home' | 'shelf' | 'detail' | 'search'
   initialScrollOffset?: number
   onNavigate(view: GpuAppView): void
   onHomeAction(action: GpuHomeAction, bookId?: string): void
@@ -444,6 +478,11 @@ export interface GpuDetailGeomView {
   } | null
 }
 
+/** #t208a 搜索几何视图(内容高度;滚动偏移由场景 scrollOffset 处理)。 */
+export interface GpuSearchGeomView {
+  contentHeight: number
+}
+
 export interface GpuAppShellStateView {
   route: GpuAppView
   home: GpuHomeView
@@ -457,6 +496,10 @@ export interface GpuAppShellStateView {
   detail: GpuDetailView | null
   /** #t207a 详情几何内容高度;仅 route==='detail' 且可布局时非 null。 */
   detailGeom: GpuDetailGeomView | null
+  /** #t208a 搜索视图(未传 search 时 null)。 */
+  search: GpuSearchView | null
+  /** #t208a 搜索几何内容高度;仅 route==='search' 且可布局时非 null。 */
+  searchGeom: GpuSearchGeomView | null
   focusId: string | null
   focusRing: { id: string; x: number; y: number; width: number; height: number } | null
   scrollOffset: number
@@ -580,6 +623,70 @@ interface DetailTocErrorGeom {
 }
 
 /** #t207a 详情整页几何(内容坐标;y 轴随 scrollOffset 平移,rect 不减)。 */
+/** #t208a 搜索页几何(内容坐标;drawSearch/语义节点减 scrollOffset 绘制)。 */
+interface SearchGeomData {
+  contentHeight: number
+  heading: SemanticRect
+  subtitle: string
+  subtitleRect: SemanticRect
+  /** 搜索词输入框(原生 input 挂载位;canvas 只画底)。 */
+  field: SemanticRect
+  /** 清空钮(key 非空才有)。 */
+  clear: SemanticRect | null
+  submit: SemanticRect
+  submitLabel: string
+  submitDisabled: boolean
+  /** 范围 select(原生挂载位)。 */
+  scope: SemanticRect
+  /** 精确书名 checkbox(canvas 画;aria-checked)。 */
+  exact: SemanticRect
+  /** 取消钮(searching 才有)。 */
+  cancel: SemanticRect | null
+  progressText: string | null
+  progressRect: SemanticRect | null
+  history: Array<{ id: string; text: string; rect: SemanticRect }>
+  /** 历史 kicker「最近搜索」(history 非空才有)。 */
+  historyKicker: SemanticRect | null
+  /** 落地引导(!searching && !searchFinished && !books)。 */
+  landing: { text: string; textRect: SemanticRect; explore: SemanticRect; sources: SemanticRect } | null
+  resultsHeading: { heading: SemanticRect; countText: string; countRect: SemanticRect } | null
+  results: Array<{
+    book: GpuSearchBook
+    rect: SemanticRect
+    cover: SemanticRect
+    textX: number
+    textWidth: number
+    ariaLabel: string
+  }>
+  /** StatePanel 三态(failure > allFailed > empty 互斥;null 无面板)。 */
+  state: {
+    kind: 'failure' | 'allFailed' | 'empty'
+    title: string
+    message: string
+    card: SemanticRect
+    titleRect: SemanticRect
+    messageRect: SemanticRect
+    action: SemanticRect
+    actionId: string
+    actionLabel: string
+    actionDisabled: boolean
+  } | null
+  /** 失败源/跳过源区(errors||skipped 才有;与 state 面板可并存,同旧 DOM)。
+   *  count/toggle 仅 errors 非空时存在(仅 skipped 时只有 skippedText)。 */
+  failures: {
+    countText: string | null
+    countRect: SemanticRect | null
+    toggle: SemanticRect | null
+    toggleLabel: string
+    retry: SemanticRect | null
+    items: Array<{ id: string; text: string; rect: SemanticRect }>
+    /** 列表容器(failuresOpen 才有;语义 list)。 */
+    listRect: SemanticRect | null
+    skippedText: string | null
+    skippedRect: SemanticRect | null
+  } | null
+}
+
 interface DetailGeomData {
   contentHeight: number
   /** loading/empty/error 状态卡(与 hero 互斥;错误卡 danger 描边 + 重试)。 */
@@ -656,6 +763,8 @@ export interface GpuAppShellHandle {
   updateShelf(view: GpuShelfView): void
   /** #t207a 更新详情视图;保留当前路由滚动(内容变短时 clamp)。 */
   updateDetail(view: GpuDetailView): void
+  /** #t208a 更新搜索视图;保留当前路由滚动(内容变短时 clamp)。 */
+  updateSearch(view: GpuSearchView): void
   /** #t207b 滚动文件 sheet(钳 [0,maxScroll];sheet 未开/未建几何时忽略)。 */
   scrollFilesTo(offset: number): void
   /** #t207d 滚动换源弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
@@ -663,7 +772,7 @@ export interface GpuAppShellHandle {
   /** #t207d 滚动模拟阅读弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
   scrollSimulateTo(offset: number): void
   /** 宿主直接切换路由(不回调 onNavigate)。 */
-  setRoute(route: 'home' | 'shelf' | 'detail'): void
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search'): void
   setStatus(text: string, alert?: boolean): void
   /** 底部居中提示,约 1600ms 自动消失。 */
   showToast(text: string): void
@@ -1149,7 +1258,7 @@ class GpuAppShellScene implements RenderScene {
   private home: GpuHomeView
   /** #t206a 书库:视图/route/滚动/品牌标题/几何/封面相位(卡 §3.2)。 */
   private shelf: GpuShelfView | null
-  private route: 'home' | 'shelf' | 'detail'
+  private route: 'home' | 'shelf' | 'detail' | 'search'
   private homeScroll = 0
   private shelfScroll = 0
   /** #t207a 详情:视图/滚动/菜单与简介开合/目录分页镜像/几何/标题节点。 */
@@ -1209,9 +1318,20 @@ class GpuAppShellScene implements RenderScene {
   /** 两弹窗开边沿检测(开边沿滚回顶)。 */
   private detailSwitchWasOpen = false
   private detailSimulateWasOpen = false
+  /** #t208a 搜索:视图/滚动/几何/标题节点/输入镜像(宿主 view 为准,场景只持草稿)。
+   *  采纳守卫:lastSearchKeyHost/lastSearchScopeHost 记录上次采纳的宿主值;
+   *  宿主值未变时不覆盖本地镜像(防输入中被 stale view 冲掉,沿 t206b 模式)。 */
+  private search: GpuSearchView | null
+  private searchScroll = 0
+  private searchGeomData: SearchGeomData | null = null
+  private searchHeadingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
+  private searchKeyMirror = ''
+  private searchScopeMirror = ''
+  private lastSearchKeyHost: string | null = null
+  private lastSearchScopeHost: string | null = null
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
-  private builtRoute: 'home' | 'shelf' | 'detail' | null = null
+  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | null = null
   /** #t206b 工具菜单/工具折展开态镜像(焦点迁移用)+ 输入框本地镜像(原生输入用)。 */
   private prevShelfTools = { toolsOpen: false, toolboxOpen: false, rulesOpen: false, groupsOpen: false }
   private toolsInputs = { importUrl: '', remoteListUrl: '' }
@@ -1286,12 +1406,22 @@ class GpuAppShellScene implements RenderScene {
         ? 'detail'
         : options.shelf && options.initialRoute === 'shelf'
           ? 'shelf'
-          : 'home'
+          : options.search && options.initialRoute === 'search'
+            ? 'search'
+            : 'home'
     this.shelf = options.shelf ?? null
     this.detail = options.detail ? normalizeDetailView(options.detail) : null
+    // #t208a:'search' 不依赖 shelf 数据(view 经 options.search / updateSearch 传入)。
+    this.search = options.search ? normalizeSearchView(options.search) : null
+    if (this.search) {
+      this.searchKeyMirror = this.search.key ?? ''
+      this.searchScopeMirror = this.search.scope ?? ''
+      this.lastSearchKeyHost = this.search.key ?? ''
+      this.lastSearchScopeHost = this.search.scope ?? ''
+    }
     // #t206c 初始视图若带规则/分组字段,构造期即采纳(与 setShelf 同守卫)。
     if (this.shelf) this.adoptRulesGroups(this.shelf)
-    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : '墨读 首页'
+    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : '墨读 首页'
     this.version = options.version ?? ''
     this.scrollOffset = clamp(options.initialScrollOffset ?? 0, 0, Number.MAX_SAFE_INTEGER)
   }
@@ -1306,7 +1436,7 @@ class GpuAppShellScene implements RenderScene {
   // #t206a 书库路由与数据
   // -------------------------------------------------------------------------
 
-  getRoute(): 'home' | 'shelf' | 'detail' {
+  getRoute(): 'home' | 'shelf' | 'detail' | 'search' {
     return this.route
   }
 
@@ -1454,14 +1584,16 @@ class GpuAppShellScene implements RenderScene {
   }
 
   /** 宿主直接切换路由(不回调 onNavigate);保留各路由滚动偏移。 */
-  setRoute(route: 'home' | 'shelf' | 'detail'): void {
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search'): void {
     if (route === this.route) return
     if (this.route === 'home') this.homeScroll = this.scrollOffset
     else if (this.route === 'shelf') this.shelfScroll = this.scrollOffset
+    else if (this.route === 'search') this.searchScroll = this.scrollOffset
     else this.detailScroll = this.scrollOffset
     this.route = route
-    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : '墨读 首页'
-    this.scrollOffset = route === 'home' ? this.homeScroll : route === 'shelf' ? this.shelfScroll : this.detailScroll
+    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : '墨读 首页'
+    this.scrollOffset =
+      route === 'home' ? this.homeScroll : route === 'shelf' ? this.shelfScroll : route === 'search' ? this.searchScroll : this.detailScroll
     if (route !== 'detail') this.detailMoreOpen = false
     this.geomDirty = true
     this.requestFrame()
@@ -1541,6 +1673,15 @@ class GpuAppShellScene implements RenderScene {
       const field = DETAIL_SIMULATE_FIELD_MAP[rec.fieldId]
       this.detailSimulateMirror[field] = v
       this.detailAction('simulate-field', detailSimulateFieldPayload(field, v))
+    } else if (rec.fieldId === SEARCH_KEY_FIELD) {
+      // #t208a 搜索词输入:落镜像 + 上抛(旧 v-model searchKey);重建几何
+      // (清空钮显隐/提交禁用随词变)。
+      this.searchKeyMirror = v
+      this.searchAction('search-field', JSON.stringify({ key: v }))
+    } else if (rec.fieldId === SEARCH_SCOPE_FIELD) {
+      // #t208a 范围选择:落镜像 + 上抛(旧 v-model searchScope);重建几何(副标题随范围变)。
+      this.searchScopeMirror = v
+      this.searchAction('search-scope-change', JSON.stringify({ scope: v }))
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -1551,6 +1692,8 @@ class GpuAppShellScene implements RenderScene {
     if (fieldId === SHELF_TOOL_URL_FIELD) return this.toolsInputs.importUrl
     if (fieldId === SHELF_TOOL_REMOTE_URL_FIELD) return this.toolsInputs.remoteListUrl
     if (fieldId === SHELF_GROUP_NEW_NAME_FIELD) return this.groupNewName
+    if (fieldId === SEARCH_KEY_FIELD) return this.searchKeyMirror
+    if (fieldId === SEARCH_SCOPE_FIELD) return this.searchScopeMirror
     return ''
   }
 
@@ -1564,6 +1707,19 @@ class GpuAppShellScene implements RenderScene {
     if (!canCreateGroup(name)) return false
     this.groupNewName = ''
     this.shelfAction(SHELF_RULE_ACTIONS.createGroup, name)
+    this.geomDirty = true
+    this.requestFrame()
+    return true
+  }
+
+  /**
+   * #t208a 搜索词 Enter 提交:trim 非空 → search-submit(payload={key});
+   * 镜像不清(旧 DOM 输入框提交后保留值)。返回是否实际提交。
+   */
+  submitSearchKey(): boolean {
+    const key = this.searchKeyMirror.trim()
+    if (!key) return false
+    this.searchAction('search-submit', JSON.stringify({ key }))
     this.geomDirty = true
     this.requestFrame()
     return true
@@ -1658,9 +1814,53 @@ class GpuAppShellScene implements RenderScene {
     return specs
   }
 
+  /** #t208a 范围选项:宿主 scopeOptions 优先;缺省按 scopeGroups/scopeSources 派生。 */
+  private searchScopeOptionsDerived(): readonly NativeFieldOption[] {
+    const v = this.search
+    const opts = v?.scopeOptions
+    if (Array.isArray(opts) && opts.length) return opts
+    return searchScopeOptions(v?.scopeGroups, v?.scopeSources)
+  }
+
+  /** #t208a 搜索字段规格(仅 route==='search' 且几何已建;值取本地镜像)。 */
+  private searchFieldSpecs(): NativeFieldSpec[] {
+    const sd = this.searchGeomData
+    if (!sd) return []
+    const off = this.scrollOffset
+    // 清空钮在字段右区(46px);原生 input 让出该区,避免不透明字段盖住 canvas 清空钮。
+    const clearW = sd.clear ? 46 : 0
+    const specs: NativeFieldSpec[] = [
+      {
+        id: SEARCH_KEY_FIELD,
+        name: '搜索书名或作者',
+        kind: 'input',
+        x: sd.field.x,
+        y: sd.field.y - off,
+        width: sd.field.width - clearW,
+        height: sd.field.height,
+        value: this.searchKeyMirror,
+        placeholder: '输入书名或作者',
+      },
+    ]
+    specs.push({
+      id: SEARCH_SCOPE_FIELD,
+      name: '搜索范围',
+      kind: 'select',
+      x: sd.scope.x,
+      y: sd.scope.y - off,
+      width: sd.scope.width,
+      height: sd.scope.height,
+      value: this.searchScopeMirror,
+      options: this.searchScopeOptionsDerived(),
+    })
+    return specs
+  }
+
   getShelfToolFields(): NativeFieldSpec[] {
     // #t207a 详情路由:只挂目录搜索字段(原生输入叠层)。
     if (this.route === 'detail') return this.detailFieldSpecs()
+    // #t208a 搜索路由:只挂搜索词/范围字段(原生输入叠层)。
+    if (this.route === 'search') return this.searchFieldSpecs()
     if (this.route !== 'shelf') return []
     // #t206d 模态展开:只挂弹窗四字段——其余原生输入被遮罩盖住,卸下避免 DOM
     // 浮在遮罩之上(值在镜像里保留,关闭后重挂恢复;旧 DOM 遮罩同遮挡口径)。
@@ -2286,6 +2486,10 @@ class GpuAppShellScene implements RenderScene {
       if (this.options.shelf && (view === 'home' || view === 'shelf')) {
         this.setRoute(view)
       }
+      // #t208a:传入 search 时搜索路由本地切换(同一壳同一画布);否则仅回调宿主。
+      if (this.options.search && view === 'search') {
+        this.setRoute(view)
+      }
       this.options.onNavigate(view)
     } catch {
       /* 隔离 */
@@ -2323,6 +2527,7 @@ class GpuAppShellScene implements RenderScene {
     this.drawNav(env, layout)
     if (this.route === 'detail') this.drawDetail(env, layout)
     else if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
+    else if (this.route === 'search') this.drawSearch(env, layout)
     else this.drawHome(env, layout)
     // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
     if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
@@ -2356,7 +2561,7 @@ class GpuAppShellScene implements RenderScene {
       width: layout.width,
       version: this.version,
       measure,
-      title: this.route === 'shelf' ? '书库' : this.route === 'detail' ? '详情' : undefined,
+      title: this.route === 'shelf' ? '书库' : this.route === 'detail' ? '详情' : this.route === 'search' ? '搜索' : undefined,
     })
     this.topbarGeom = topbar
     controls.push({
@@ -2425,6 +2630,12 @@ class GpuAppShellScene implements RenderScene {
     // #t206a:书库路由——顶栏/导航控件已入 controls;书库几何独立构建,不建 home 几何。
     if (this.route === 'shelf' && this.shelf) {
       this.rebuildShelfGeometry(layout, controls, measure)
+      return
+    }
+
+    // #t208a:搜索路由——顶栏/导航控件已入 controls;搜索几何独立构建,不建 home 几何。
+    if (this.route === 'search') {
+      this.rebuildSearchGeometry(layout, controls, measure)
       return
     }
 
@@ -3839,6 +4050,45 @@ class GpuAppShellScene implements RenderScene {
     this.requestFrame()
   }
 
+  // -- #t208a 搜索路由 ----------------------------------------------------------------
+
+  /** #t208a 宿主更新搜索视图:采纳守卫(lastSearchKeyHost/lastSearchScopeHost 记录
+   *  上次采纳的宿主值;宿主值未变时不覆盖本地草稿,沿 t206b lastToolUrls 模式)。 */
+  setSearch(view: GpuSearchView): void {
+    const v = normalizeSearchView(view)
+    this.search = v
+    const key = v.key ?? ''
+    if (key !== this.lastSearchKeyHost) {
+      this.searchKeyMirror = key
+      this.lastSearchKeyHost = key
+    }
+    const scope = v.scope ?? ''
+    if (scope !== this.lastSearchScopeHost) {
+      this.searchScopeMirror = scope
+      this.lastSearchScopeHost = scope
+    }
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  getSearchView(): GpuSearchView | null {
+    return this.search
+  }
+
+  getSearchGeom(): GpuSearchGeomView | null {
+    const sd = this.searchGeomData
+    return sd ? { contentHeight: sd.contentHeight } : null
+  }
+
+  /** #t208a 搜索动作上抛(隔离:宿主回调异常不得打断壳层)。 */
+  private searchAction(action: GpuSearchAction, payload?: string): void {
+    try {
+      this.options.onSearchAction?.(action, payload)
+    } catch {
+      /* 隔离 */
+    }
+  }
+
   /**
    * #t207d 换源/模拟阅读弹窗状态同步(setDetail 内)。
    * - 开边沿(关→开)清滚动位置;
@@ -4410,6 +4660,393 @@ class GpuAppShellScene implements RenderScene {
     }
     this.detailGeomData = data
     this.maxScroll = layout.maxScrollFor(data.contentHeight)
+    this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
+    this.controls = controls
+    if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
+    this.builtRoute = this.route
+  }
+
+  /**
+   * #t208a 搜索页几何构建(内容坐标;布局块同旧 DOM L10103–10257 口径)。
+   * 块序:标题 → 副标题 → hero(字段 + 提交 [+ 清空])→ 选项行(范围 + 精确 + 取消)
+   * → 进度 → 历史 → 落地引导 → 结果列表 → 状态面板 → 失败源区(面板与失败区可并存)。
+   * 文案/条件全走 gpu-search-bindings;原生 input/select 让出字段区,canvas 不画底。
+   */
+  private rebuildSearchGeometry(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+  ): void {
+    const v = this.search
+    const cx = layout.homeContent.left
+    const cw = layout.homeContent.width
+    this.searchHeadingNodes = []
+    let y = layout.main.y + (layout.navMode === 'side' ? 24 : 16)
+
+    // -- 标题:h2「找一本书」+ 副标题「在 {scope} 里检索」--
+    const heading: SemanticRect = { x: cx, y, width: cw, height: 30 }
+    this.searchHeadingNodes.push({ id: 'search-heading', role: 'heading', name: '找一本书', rect: heading })
+    y += 34
+    const scopeLabel = searchScopeLabel(this.searchScopeMirror, v?.enabledSourceCount ?? 0, v?.sourceNames)
+    const subtitle = `在 ${scopeLabel} 里检索`
+    const subtitleRect: SemanticRect = { x: cx, y, width: cw, height: 18 }
+    y += 26
+
+    // -- hero:字段(原生叠加)+ 提交(主按钮);清空钮仅 key 非空显示 --
+    const searching = Boolean(v?.searching)
+    const key = this.searchKeyMirror
+    const submitLabel = searching ? '搜索中…' : '搜索'
+    const submitW = Math.max(96, Math.ceil(measure(submitLabel, 14)) + 36)
+    const fieldW = Math.max(140, cw - submitW - 10)
+    const field: SemanticRect = { x: cx, y, width: fieldW, height: 48 }
+    const submit: SemanticRect = { x: cx + fieldW + 10, y, width: submitW, height: 48 }
+    const clear: SemanticRect | null =
+      key !== '' ? { x: field.x + field.width - 46, y: field.y + 4, width: 40, height: 40 } : null
+    const submitDisabled = searchSubmitDisabled({ ...(v ?? {}), key } as GpuSearchView)
+    controls.push({
+      id: 'search', role: 'button', name: submitLabel, focusable: true,
+      rect: submit, region: 'home',
+      states: { disabled: submitDisabled, busy: searching },
+      action: () => this.submitSearchKey(),
+    })
+    // 字段语义节点(SemanticRole 无 searchbox,借 status 承载字段名;同 toc-smart-input 口径)。
+    controls.push({
+      id: SEARCH_KEY_FIELD, role: 'status', name: '搜索书名或作者', focusable: false,
+      rect: field, region: 'home', action: null,
+    })
+    if (clear) {
+      controls.push({
+        id: 'search-clear', role: 'button', name: '清空', focusable: true,
+        rect: clear, region: 'home',
+        action: () => {
+          this.searchKeyMirror = ''
+          this.geomDirty = true
+          this.searchAction('search-clear')
+          this.requestFrame()
+        },
+      })
+    }
+    y += 48 + 14
+
+    // -- 选项行:范围 select(原生叠加)+ 精确书名 checkbox + 取消(仅 searching) --
+    const cancel: SemanticRect | null = searching ? { x: cx + cw - 76, y, width: 76, height: 40 } : null
+    const scopeW = Math.min(280, Math.max(160, cw - (searching ? 88 : 0)))
+    const scope: SemanticRect = { x: cx, y, width: scopeW, height: 40 }
+    controls.push({
+      id: SEARCH_SCOPE_FIELD, role: 'status', name: '搜索范围', focusable: false,
+      rect: scope, region: 'home', action: null,
+    })
+    const exactChecked = Boolean(v?.exact)
+    const exactTextW = Math.ceil(measure('精确书名', 13))
+    const exact: SemanticRect = { x: scope.x + scope.width + 18, y: y + 9, width: 22, height: 22 }
+    controls.push({
+      id: 'search-exact', role: 'button', name: '精确书名', focusable: true,
+      rect: { x: exact.x - 6, y: y - 2, width: 34 + exactTextW, height: 44 },
+      region: 'home',
+      states: { checked: exactChecked },
+      action: () => {
+        this.geomDirty = true
+        this.searchAction('search-exact-toggle')
+        this.requestFrame()
+      },
+    })
+    if (cancel) {
+      controls.push({
+        id: 'search-cancel', role: 'button', name: '取消', focusable: true,
+        rect: cancel, region: 'home',
+        action: () => {
+          this.geomDirty = true
+          this.searchAction('search-cancel')
+          this.requestFrame()
+        },
+      })
+    }
+    y += 40 + 12
+
+    // -- 进度行(searching 时;宿主 progressText 优先,同旧 DOM) --
+    const job = v?.job ?? null
+    let progressText: string | null = null
+    if (job && searching) {
+      progressText = v?.progressText ? String(v.progressText) : searchProgressText(job, v?.books?.length ?? 0)
+    }
+    let progressRect: SemanticRect | null = null
+    if (progressText) {
+      progressRect = { x: cx, y, width: cw, height: 18 }
+      controls.push({
+        id: 'search-progress', role: 'status', name: progressText, focusable: false,
+        rect: progressRect, region: 'home', action: null,
+      })
+      y += 18 + 10
+    }
+
+    // -- 最近搜索(history 非空):kicker + chips(超宽换行) --
+    const historyRaw = Array.isArray(v?.history) ? v!.history! : []
+    const historyItems: SearchGeomData['history'] = []
+    let historyKicker: SemanticRect | null = null
+    if (historyRaw.length) {
+      historyKicker = { x: cx, y, width: cw, height: 16 }
+      y += 16 + 6
+      let chipX = cx
+      historyRaw.forEach((item, i) => {
+        const label = String(item ?? '')
+        const w = Math.ceil(measure(label, 13)) + 24
+        if (historyItems.length && chipX + w > cx + cw) {
+          chipX = cx
+          y += 32 + 8
+        }
+        const rect: SemanticRect = { x: chipX, y, width: w, height: 32 }
+        historyItems.push({ id: `search-history-${i}`, text: label, rect })
+        controls.push({
+          id: `search-history-${i}`, role: 'button', name: label, focusable: true,
+          rect, region: 'home',
+          action: () => {
+            this.searchKeyMirror = label
+            this.geomDirty = true
+            this.searchAction('use-history', JSON.stringify({ key: label }))
+            this.requestFrame()
+          },
+        })
+        chipX += w + 8
+      })
+      y += 32 + 14
+    }
+
+    // -- 落地引导(!searching && !searchFinished && !books.length) --
+    const books = Array.isArray(v?.books) ? v!.books! : []
+    const searchFinished = Boolean(v?.searchFinished)
+    let landing: SearchGeomData['landing'] = null
+    if (!searching && !searchFinished && books.length === 0) {
+      const landingText = '输入书名或作者，一次检索全部启用书源；结果会按来源合并。'
+      const lines = wrapText(landingText, cw, 13, measure)
+      const textRect: SemanticRect = { x: cx, y, width: cw, height: lines.length * 20 }
+      const exploreW = Math.ceil(measure('按分类逛逛', 13)) + 40
+      const sourcesW = Math.ceil(measure('管理书源', 13)) + 40
+      const linksY = y + lines.length * 20 + 10
+      const explore: SemanticRect = { x: cx, y: linksY, width: exploreW, height: 36 }
+      const sources: SemanticRect = { x: cx + exploreW + 12, y: linksY, width: sourcesW, height: 36 }
+      landing = { text: landingText, textRect, explore, sources }
+      controls.push({
+        id: 'search-explore', role: 'button', name: '按分类逛逛', focusable: true,
+        rect: explore, region: 'home',
+        action: () => {
+          this.geomDirty = true
+          this.searchAction('search-explore')
+          this.requestFrame()
+        },
+      })
+      controls.push({
+        id: 'search-sources', role: 'button', name: '管理书源', focusable: true,
+        rect: sources, region: 'home',
+        action: () => {
+          this.geomDirty = true
+          this.searchAction('search-sources')
+          this.requestFrame()
+        },
+      })
+      y = linksY + 36 + 18
+    }
+
+    // -- 结果(books.length):标题 + 计数 + 行列表(searchResultRows 与单测共用) --
+    let resultsHeading: SearchGeomData['resultsHeading'] = null
+    const resultRows: SearchGeomData['results'] = []
+    if (books.length) {
+      const countText = `${books.length} 本`
+      const headW = Math.ceil(measure('搜索结果', 16))
+      const headY = y
+      const headingRect: SemanticRect = { x: cx, y: headY, width: headW, height: 24 }
+      this.searchHeadingNodes.push({ id: 'search-results-heading', role: 'heading', name: '搜索结果', rect: headingRect })
+      const countW = Math.ceil(measure(countText, 12))
+      resultsHeading = {
+        heading: headingRect,
+        countText,
+        countRect: { x: cx + headW + 10, y: headY + 4, width: countW, height: 17 },
+      }
+      y += 24 + 8
+      const laid = searchResultRows({ width: cw, startY: y, count: books.length })
+      laid.rows.forEach((row, i) => {
+        const book = books[i]
+        const ariaLabel = searchBookAriaLabel(book)
+        resultRows.push({ book, rect: row.rect, cover: row.cover, textX: row.textX, textWidth: row.textWidth, ariaLabel })
+        controls.push({
+          id: `search-book-${i}`, role: 'button', name: ariaLabel, focusable: true,
+          rect: row.rect, region: 'home',
+          action: () => {
+            this.searchAction('open-book', JSON.stringify({ index: i, bookUrl: book?.bookUrl, origin: book?.origin }))
+          },
+        })
+      })
+      y = laid.endY + 24
+    }
+
+    // -- 状态面板(failure > allFailed > empty 互斥;文案逐字旧规格) --
+    const errors: GpuSearchError[] = Array.isArray(v?.errors) ? v!.errors! : []
+    const skipped: GpuSearchSkipped[] = Array.isArray(v?.skipped) ? v!.skipped! : []
+    const failure = v?.failure ? String(v.failure) : ''
+    const allFailed = searchIsAllFailed(v)
+    const emptyState = searchIsEmpty(v)
+    const buildState = (
+      kind: 'failure' | 'allFailed' | 'empty',
+      title: string,
+      message: string,
+      actionSpec: { id: string; label: string; disabled: boolean; action: GpuSearchAction; payload?: string },
+    ): NonNullable<SearchGeomData['state']> => {
+      const pad = 20
+      const textW = Math.max(120, cw - 64 - pad)
+      const msgLines = wrapText(message, textW, 13, measure)
+      const msgH = msgLines.length * 20
+      const actionW = Math.max(88, Math.ceil(measure(actionSpec.label, 13)) + 32)
+      const cardH = 18 + 24 + 6 + msgH + 14 + 40 + pad
+      const card: SemanticRect = { x: cx, y, width: cw, height: cardH }
+      const titleRect: SemanticRect = { x: cx + 64, y: y + 16, width: textW, height: 24 }
+      const messageRect: SemanticRect = { x: cx + 64, y: y + 46, width: textW, height: msgH }
+      const action: SemanticRect = { x: cx + pad, y: y + cardH - 60, width: actionW, height: 40 }
+      // 面板语义节点(旧 data-testid search-error/search-all-failed/search-no-results 口径)。
+      controls.push({
+        id: kind === 'failure' ? 'search-error' : kind === 'allFailed' ? 'search-all-failed' : 'search-no-results',
+        role: kind === 'empty' ? 'status' : 'alert',
+        name: title, focusable: false,
+        rect: card, region: 'home', action: null,
+      })
+      controls.push({
+        id: actionSpec.id, role: 'button', name: actionSpec.label, focusable: true,
+        rect: action, region: 'home',
+        states: { disabled: actionSpec.disabled },
+        action: () => {
+          this.geomDirty = true
+          this.searchAction(actionSpec.action, actionSpec.payload)
+          this.requestFrame()
+        },
+      })
+      return {
+        kind, title, message, card, titleRect, messageRect, action,
+        actionId: actionSpec.id, actionLabel: actionSpec.label, actionDisabled: actionSpec.disabled,
+      }
+    }
+    let state: SearchGeomData['state'] = null
+    if (failure) {
+      state = buildState('failure', '搜索中断', failure, {
+        id: 'search-error-retry', label: searching ? '重试中…' : '重试', disabled: searching, action: 'retry-search',
+      })
+    } else if (allFailed) {
+      state = buildState('allFailed', '没有成功获取书目', searchAllFailedMessage(errors.length), {
+        id: 'search-all-failed-retry',
+        label: searching ? '重试中…' : '重试失败源',
+        disabled: searching || (v?.retryableCount ?? 0) === 0,
+        action: 'retry-failed',
+      })
+    } else if (emptyState) {
+      state = buildState('empty', '没有找到相关书籍', searchEmptyMessage(scopeLabel, key), {
+        id: 'search-empty-retry', label: searching ? '搜索中…' : '重试', disabled: searching,
+        action: 'search-submit', payload: JSON.stringify({ key: key.trim() }),
+      })
+    }
+    if (state) y += state.card.height + 18
+
+    // -- 失败源/跳过源区(errors||skipped;可与状态面板并存,同旧 DOM) --
+    let failures: SearchGeomData['failures'] = null
+    if (errors.length || skipped.length) {
+      const failuresOpen = Boolean(v?.failuresOpen)
+      let countText: string | null = null
+      let countRect: SemanticRect | null = null
+      let toggle: SemanticRect | null = null
+      let toggleLabel = ''
+      let retry: SemanticRect | null = null
+      if (errors.length) {
+        countText = searchFailureCountText(errors.length)
+        const countW = Math.ceil(measure(countText, 13))
+        countRect = { x: cx, y: y + 7, width: countW, height: 18 }
+        controls.push({
+          id: 'search-failure-count', role: 'status', name: countText, focusable: false,
+          rect: countRect, region: 'home', action: null,
+        })
+        toggleLabel = failuresOpen ? '收起' : '展开'
+        const toggleW = Math.ceil(measure(toggleLabel, 12)) + 20
+        toggle = { x: cx + countW + 12, y, width: toggleW, height: 32 }
+        controls.push({
+          id: 'search-failures-toggle', role: 'button', name: toggleLabel, focusable: true,
+          rect: toggle, region: 'home',
+          states: { expanded: failuresOpen },
+          action: () => {
+            this.geomDirty = true
+            this.searchAction('search-failures-toggle')
+            this.requestFrame()
+          },
+        })
+        const retryable = v?.retryableCount ?? 0
+        if (!searching && !failure && !allFailed && retryable > 0) {
+          const retryW = Math.ceil(measure('重试失败源', 12)) + 20
+          retry = { x: toggle.x + toggleW + 8, y, width: retryW, height: 32 }
+          controls.push({
+            id: 'search-retry', role: 'button', name: '重试失败源', focusable: true,
+            rect: retry, region: 'home',
+            action: () => {
+              this.geomDirty = true
+              this.searchAction('retry-failed')
+              this.requestFrame()
+            },
+          })
+        }
+        y += 32 + 8
+      }
+      const items: Array<{ id: string; text: string; rect: SemanticRect }> = []
+      let listRect: SemanticRect | null = null
+      if (errors.length && failuresOpen) {
+        let itemY = y
+        errors.forEach((err, i) => {
+          const itemText = searchErrorItemText(err)
+          const lines = wrapText(itemText, cw - 24, 12.5, measure)
+          const h = lines.length * 18 + 6
+          const rect: SemanticRect = { x: cx + 12, y: itemY, width: cw - 24, height: h }
+          items.push({ id: `search-failure-${i}`, text: itemText, rect })
+          controls.push({
+            id: `search-failure-${i}`, role: 'listitem', name: itemText, focusable: false,
+            rect, region: 'home', action: null,
+          })
+          itemY += h + 2
+        })
+        listRect = { x: cx, y: y - 2, width: cw, height: Math.max(0, itemY - y) }
+        y = itemY + 6
+      }
+      let skippedText: string | null = null
+      let skippedRect: SemanticRect | null = null
+      if (skipped.length) {
+        skippedText = searchSkippedMessage(skipped)
+        const lines = wrapText(skippedText, cw, 12.5, measure)
+        skippedRect = { x: cx, y, width: cw, height: lines.length * 18 }
+        controls.push({
+          id: 'search-skipped', role: 'status', name: skippedText, focusable: false,
+          rect: skippedRect, region: 'home', action: null,
+        })
+        y += lines.length * 18 + 8
+      }
+      failures = { countText, countRect, toggle, toggleLabel, retry, items, listRect, skippedText, skippedRect }
+    }
+
+    const contentHeight = Math.max(0, y - layout.main.y + 24)
+    this.searchGeomData = {
+      contentHeight,
+      heading,
+      subtitle,
+      subtitleRect,
+      field,
+      clear,
+      submit,
+      submitLabel,
+      submitDisabled,
+      scope,
+      exact,
+      cancel,
+      progressText,
+      progressRect,
+      history: historyItems,
+      historyKicker,
+      landing,
+      resultsHeading,
+      results: resultRows,
+      state,
+      failures,
+    }
+    this.maxScroll = layout.maxScrollFor(contentHeight)
     this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
     this.controls = controls
     if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
@@ -5873,6 +6510,176 @@ class GpuAppShellScene implements RenderScene {
     d.popClip()
   }
 
+  /**
+   * #t208a 搜索页绘制(与 drawDetail 同口径:正文文字一律严格裁剪到 layout.main)。
+   * 原生 input/select 让出字段区(不画底);清空钮/精确 checkbox/状态面板/失败区画在 canvas。
+   */
+  private drawSearch(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const data = this.searchGeomData
+    if (!data) return
+    const d = env.draw
+    const text = this.text!
+    const off = this.scrollOffset
+    text.flushQuads(env)
+    d.pushClip(layout.main.x, layout.main.y, layout.main.width, layout.main.height)
+
+    const drawBtn = (
+      r: SemanticRect,
+      label: string,
+      opts: { stroke?: UiRgb; color?: string; fontSize?: number; disabled?: boolean } = {},
+    ): void => {
+      const fontSize = opts.fontSize ?? 13
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, opts.stroke ?? THEME.line, THEME.paper2)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, opts.color ?? C.ink2, { align: 'center' })
+    }
+    const drawPrimary = (r: SemanticRect, label: string, opts: { disabled?: boolean; fontSize?: number } = {}): void => {
+      const fontSize = opts.fontSize ?? 14
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.accent), 1)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.paper, { align: 'center' })
+    }
+
+    // -- 标题区(语义节点由 buildDesiredNodes 挂 searchHeadingNodes,减 off) --
+    text.drawText(env, '找一本书', data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink)
+    text.drawText(env, data.subtitle, data.subtitleRect.x, centerY(data.subtitleRect.y - off, data.subtitleRect.height, 13), 13, C.ink3)
+
+    // -- 提交钮(主按钮)+ 清空钮(仅 key 非空;✕ 两线交叉) --
+    drawPrimary(data.submit, data.submitLabel, { disabled: data.submitDisabled, fontSize: 14 })
+    if (data.clear) {
+      const c = data.clear
+      const cy0 = c.y - off
+      d.roundRect(c.x, cy0, c.width, c.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, c.x, cy0, c.width, c.height, 8, THEME.line, THEME.paper2)
+      const ccx = c.x + c.width / 2
+      const ccy = cy0 + c.height / 2
+      d.line(ccx - 6, ccy - 6, ccx + 6, ccy + 6, 2, rgba(THEME.ink2), 1)
+      d.line(ccx + 6, ccy - 6, ccx - 6, ccy + 6, 2, rgba(THEME.ink2), 1)
+    }
+
+    // -- 选项行:精确书名 checkbox(canvas 画;范围 select 原生叠加不画底) --
+    const ex = data.exact
+    const exY = ex.y - off
+    d.roundRect(ex.x, exY, ex.width, ex.height, 5, rgba(THEME.paper2), 1)
+    this.strokeRoundRect(env, ex.x, exY, ex.width, ex.height, 5, THEME.line, THEME.paper2)
+    if (this.search?.exact) {
+      d.line(ex.x + 5, exY + 11, ex.x + 9, exY + 16, 2, rgba(THEME.accent), 1)
+      d.line(ex.x + 9, exY + 16, ex.x + 17, exY + 6, 2, rgba(THEME.accent), 1)
+    }
+    text.drawText(env, '精确书名', ex.x + ex.width + 8, centerY(exY, ex.height, 13), 13, C.ink2)
+    if (data.cancel) drawBtn(data.cancel, '取消')
+
+    // -- 进度行 --
+    if (data.progressText && data.progressRect) {
+      text.drawText(env, data.progressText, data.progressRect.x, centerY(data.progressRect.y - off, data.progressRect.height, 12.5), 12.5, C.ink3)
+    }
+
+    // -- 最近搜索 chips --
+    if (data.historyKicker) {
+      text.drawText(env, '最近搜索', data.historyKicker.x, centerY(data.historyKicker.y - off, data.historyKicker.height, 12), 12, C.ink3)
+    }
+    for (const h of data.history) {
+      const hy = h.rect.y - off
+      d.roundRect(h.rect.x, hy, h.rect.width, h.rect.height, 999, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, h.rect.x, hy, h.rect.width, h.rect.height, 999, THEME.line, THEME.paper2)
+      text.drawText(env, h.text, h.rect.x + h.rect.width / 2, centerY(hy, h.rect.height, 13), 13, C.ink2, { align: 'center' })
+    }
+
+    // -- 落地引导 --
+    if (data.landing) {
+      const landing = data.landing
+      const lines = wrapText(landing.text, landing.textRect.width, 13, (t, s) => text.measure(t, s))
+      lines.forEach((ln, i) => {
+        text.drawText(env, ln, landing.textRect.x, landing.textRect.y - off + 10 + i * 20, 13, C.ink2)
+      })
+      drawBtn(landing.explore, '按分类逛逛')
+      drawBtn(landing.sources, '管理书源')
+    }
+
+    // -- 结果列表(封面走 drawShelfCover 缓存;行按钮语义由 controls 承载) --
+    if (data.resultsHeading) {
+      text.drawText(env, '搜索结果', data.resultsHeading.heading.x, centerY(data.resultsHeading.heading.y - off, data.resultsHeading.heading.height, 16), 16, C.ink)
+      text.drawText(env, data.resultsHeading.countText, data.resultsHeading.countRect.x, centerY(data.resultsHeading.countRect.y - off, data.resultsHeading.countRect.height, 12), 12, C.ink3)
+    }
+    for (let i = 0; i < data.results.length; i++) {
+      const row = data.results[i]
+      const ry = row.rect.y - off
+      d.roundRect(row.rect.x, ry, row.rect.width, row.rect.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, row.rect.x, ry, row.rect.width, row.rect.height, 10, THEME.line, THEME.paper2)
+      const book = row.book
+      this.drawShelfCover(env, `search-book-${i}`, book?.name || '书', book?.coverUrl, row.cover, 20)
+      const textCY = ry + row.rect.height / 2
+      text.drawText(env, book?.name || '书', row.textX, textCY - 24, 15, C.ink, { maxWidth: row.textWidth })
+      text.drawText(env, searchBookMeta2(book), row.textX, textCY, 12.5, C.ink3, { maxWidth: row.textWidth })
+      const srcLabel = searchBookSourceLabel(book)
+      if (srcLabel) text.drawText(env, srcLabel, row.textX, textCY + 22, 12, C.ink3, { maxWidth: row.textWidth })
+      const ax = row.rect.x + row.rect.width - 22
+      d.line(ax + 4, textCY - 7, ax - 3, textCY, 2, rgba(THEME.ink3), 1)
+      d.line(ax - 3, textCY, ax + 4, textCY + 7, 2, rgba(THEME.ink3), 1)
+    }
+
+    // -- 状态面板(failure/allFailed/empty 互斥;动作钮走 drawBtn) --
+    if (data.state) {
+      const st = data.state
+      const cy0 = st.card.y - off
+      const danger = st.kind !== 'empty'
+      d.roundRect(st.card.x, cy0, st.card.width, st.card.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, st.card.x, cy0, st.card.width, st.card.height, 12, danger ? THEME.danger : THEME.line, THEME.paper2)
+      const badge = { x: st.card.x + 20, y: cy0 + 16, width: 32, height: 32 }
+      d.roundRect(badge.x, badge.y, badge.width, badge.height, 999, rgba(danger ? THEME.danger : THEME.accentSoft), 1)
+      text.drawText(env, danger ? '!' : '寻', badge.x + 16, centerY(badge.y, badge.height, 16), 16, danger ? C.paper : C.accent, { align: 'center' })
+      text.drawText(env, st.title, st.titleRect.x, centerY(st.titleRect.y - off, st.titleRect.height, 16), 16, danger ? C.danger : C.ink)
+      const lines = wrapText(st.message, st.messageRect.width, 13, (t, s) => text.measure(t, s))
+      lines.forEach((ln, i) => {
+        text.drawText(env, ln, st.messageRect.x, st.messageRect.y - off + 10 + i * 20, 13, C.ink2)
+      })
+      drawBtn(st.action, st.actionLabel, {
+        disabled: st.actionDisabled,
+        stroke: danger ? THEME.danger : undefined,
+        color: danger ? C.danger : undefined,
+      })
+    }
+
+    // -- 失败源/跳过源区 --
+    const f = data.failures
+    if (f) {
+      if (f.countText && f.countRect) {
+        text.drawText(env, f.countText, f.countRect.x, centerY(f.countRect.y - off, f.countRect.height, 13), 13, C.danger)
+      }
+      if (f.toggle) drawBtn(f.toggle, f.toggleLabel, { fontSize: 12 })
+      if (f.retry) drawBtn(f.retry, '重试失败源', { fontSize: 12 })
+      if (f.listRect) {
+        d.roundRect(f.listRect.x, f.listRect.y - off, f.listRect.width, f.listRect.height, 8, rgba(THEME.ink, 10), 1)
+        for (const it of f.items) {
+          text.drawText(env, it.text, it.rect.x, centerY(it.rect.y - off, it.rect.height, 12.5), 12.5, C.ink2, { maxWidth: it.rect.width })
+        }
+      }
+      if (f.skippedText && f.skippedRect) {
+        const skippedText = f.skippedText
+        const skippedRect = f.skippedRect
+        const lines = wrapText(skippedText, skippedRect.width, 12.5, (t, s) => text.measure(t, s))
+        lines.forEach((ln, i) => {
+          text.drawText(env, ln, skippedRect.x, skippedRect.y - off + 9 + i * 18, 12.5, C.ink3)
+        })
+      }
+    }
+
+    this.drawPressedAndRing(env, 'home')
+    text.flushQuads(env)
+    d.popClip()
+  }
+
   private headingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
 
   private drawTopbar(env: SceneEnv, layout: GpuAppShellLayout): void {
@@ -5907,7 +6714,7 @@ class GpuAppShellScene implements RenderScene {
     // 品牌:墨 mark + 标题(t205a-fix2:常量与 computeGpuTopbar 同源,rect 与视觉一致)
     d.roundRect(16, 10, 34, 34, 8, rgba(THEME.ink), 1)
     text.drawText(env, '墨', 33, centerY(10, 34, 17), 17, C.paper, { align: 'center' })
-    this.drawSpaced(env, this.route === 'shelf' ? '书库' : BRAND_TITLE_TEXT, BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING)
+    this.drawSpaced(env, this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : BRAND_TITLE_TEXT, BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING)
     // 右:搜索 / 状态 / 版本 / 刷新
     const search = this.controls.find((c) => c.id === 'shell-search')!.rect
     d.roundRect(search.x, search.y, 44, 44, 10, rgba(THEME.paper2), 1)
@@ -7035,6 +7842,14 @@ class GpuAppShellScene implements RenderScene {
         })
       }
     }
+    // #t208a:搜索路由——标题节点(减 off;search-key/search-scope 等控件走 controls 循环)。
+    if (this.route === 'search') {
+      for (const h of this.searchHeadingNodes) {
+        add(h.id, h.role, h.name, { x: h.rect.x, y: h.rect.y - off, width: h.rect.width, height: h.rect.height }, {
+          focused: this.focusId === h.id,
+        })
+      }
+    }
     const toastRect = this.layout ? this.toastRect(this.layout) : null
     if (this.toast && toastRect) {
       add('shell-toast', 'status', this.toast.text, toastRect, {})
@@ -7139,6 +7954,9 @@ export async function mountGpuAppShell(
         // (shouldAdoptExternalValue focused 拒绝,render/ 保护不可改),
         // 镜像已清而 DOM 残留旧名会造成镜像/DOM 不一致;此处与 spec 对齐,焦点保持(旧 App UX)。
         if (scene.submitGroupName() && target instanceof HTMLInputElement) target.value = ''
+      } else if (fieldId === SEARCH_KEY_FIELD) {
+        // #t208a:字段 Enter 提交搜索(镜像已由 onNativeFieldEvent 同步;空/纯空白壳内拒绝)。
+        scene.submitSearchKey()
       }
     }
     nativeLayer.root.addEventListener('keydown', onToolFieldKeydown)
@@ -7198,6 +8016,9 @@ export async function mountGpuAppShell(
         // #t207a:detail/detailGeom 仅 route==='detail' 且可布局时非 null。
         detail: route === 'detail' ? scene?.getDetailView() ?? null : null,
         detailGeom: route === 'detail' ? scene?.getDetailGeom() ?? null : null,
+        // #t208a:search/searchGeom 仅 route==='search' 且可布局时非 null。
+        search: route === 'search' ? scene?.getSearchView() ?? null : null,
+        searchGeom: route === 'search' ? scene?.getSearchGeom() ?? null : null,
       }
     },
     updateHome(view: GpuHomeView): void {
@@ -7211,6 +8032,11 @@ export async function mountGpuAppShell(
     updateDetail(view: GpuDetailView): void {
       if (destroyed) return
       scene?.setDetail(view)
+    },
+    /** #t208a 搜索视图更新(宿主 searchResult 推送;镜像采纳宿主值)。 */
+    updateSearch(view: GpuSearchView): void {
+      if (destroyed) return
+      scene?.setSearch(view)
     },
     /** #t207b 文件 sheet 滚动(钳 [0,maxScroll];未开忽略)。 */
     scrollFilesTo(offset: number): void {
@@ -7227,7 +8053,7 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setDetailSimulateScroll(offset)
     },
-    setRoute(route: 'home' | 'shelf' | 'detail'): void {
+    setRoute(route: 'home' | 'shelf' | 'detail' | 'search'): void {
       if (destroyed) return
       scene?.setRoute(route)
     },

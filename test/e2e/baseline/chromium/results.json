@@ -2099,6 +2099,37 @@
         "maxLongTaskMs": 218,
         "longTaskTotalMs": 1521
       }
+    },
+    {
+      "name": "gpu-search-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 8434,
+      "consoleErrors": [
+        "Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 8332,
+        "frameCount": 423,
+        "avgFrameMs": 19.7,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 33.40000000000009,
+        "longTaskCount": 9,
+        "maxLongTaskMs": 176,
+        "longTaskTotalMs": 687
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

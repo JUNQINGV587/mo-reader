@@ -19584,6 +19584,447 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    name: 'gpu-search-gpu',
+    async run(t) {
+      // #t208a (#194 #208) GPU 搜索页:纯 TS 壳层 search 路由 + 冒烟夹具(非生产 App 路径)。
+      // 覆盖:落地引导/原生字段输入+Enter 提交/清空钮/范围 select/精确开关/搜索中进度+取消/
+      // 结果列表(多来源/无封面/封面失败/同源成功封面)/open-book payload/历史 chips use-history/
+      // searchFailure/searchAllFailed/searchEmpty 三态重试/失败源展开收起+重试失败源/
+      // 跳过源/键盘 Tab 焦点+Enter 激活/桌面+移动截图。
+      // server.mjs 是固定路由表(本卡白名单外,不得修改),故本用例自带临时静态服务,
+      // 只服务冒烟页与 bundle;旧用例、旧 helper、旧基线条目与旧截图全部零改。
+      const { createServer } = await import('node:http');
+      // 1×1 PNG(同源成功封面夹具,避免跨网/404 噪声)。
+      const FIXTURE_PNG = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-search-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-search-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-search-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-search-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/fixture-cover.png') {
+            res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'content-length': FIXTURE_PNG.length });
+            res.end(FIXTURE_PNG);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-search-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      // 封面失败态(球状闪电 同源 /missing-cover.png → 本服务 404)必然产生浏览器资源加载
+      // 噪声(「Failed to load resource…」),属夹具预期,不计入 console error 断言。
+      const isResourceNoise = (s) => /^Failed to load resource/i.test(s);
+      const onConsole = (msg) => {
+        if (msg.type() !== 'error') return;
+        const text = msg.text().slice(0, 200);
+        if (!isResourceNoise(text)) consoleErrs.push(text);
+      };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const searchState = () => t.page.evaluate(() => window.__SEARCH__.state());
+      const searchEvents = () => t.page.evaluate(() => window.__SEARCH__.events());
+      const searchClearEvents = () => t.page.evaluate(() => window.__SEARCH__.clearEvents());
+      const searchWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      /** 语义节点等待(存在/消失)。 */
+      const searchWaitNode = (id, present = true) =>
+        searchWait(
+          ({ id, present }) => {
+            const sd = window.__SEARCH__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            return present === nodes.some((n) => n.id === id);
+          },
+          { id, present },
+        ).catch((e) => {
+          throw new Error(`searchWaitNode(${id}, present=${present}) 超时:${(e && e.message) || e}`);
+        });
+      const searchNodes = () =>
+        t.page.evaluate(() => {
+          const sd = window.__SEARCH__.semanticDom();
+          return sd && sd.container ? sd.container.nodes : [];
+        });
+      const searchNodeMap = async () => Object.fromEntries((await searchNodes()).map((n) => [n.id, n]));
+      const searchNodeCenter = async (id) => {
+        const n = await (async () => {
+          const nodes = await searchNodes();
+          const found = nodes.find((x) => x.id === id);
+          if (!found) throw new Error(`语义节点 ${id} 不存在`);
+          return found;
+        })();
+        return { x: n.left + n.width / 2, y: n.top + n.height / 2 };
+      };
+      const searchClickNode = async (id) => {
+        const pt = await searchNodeCenter(id);
+        await t.page.mouse.click(pt.x, pt.y);
+        await t.page.waitForTimeout(120);
+      };
+      /** 节点属性等待(checked/disabled/busy/expanded 等)。 */
+      const searchWaitAttr = (id, attr, expected) =>
+        searchWait(
+          ({ id, attr, expected }) => {
+            const sd = window.__SEARCH__.semanticDom();
+            const n = ((sd && sd.container && sd.container.nodes) || []).find((x) => x.id === id);
+            return !!n && n[attr] === expected;
+          },
+          { id, attr, expected },
+          5000,
+        ).catch((e) => {
+          throw new Error(`searchWaitAttr(${id}.${attr}=${expected}) 超时:${(e && e.message) || e}`);
+        });
+      /** 最后一条上抛动作断言(payload 为 JSON 串时解析后深比)。 */
+      const assertLastAction = async (action, payload) => {
+        const evs = await searchEvents();
+        const last = evs.length ? evs[evs.length - 1] : null;
+        assert(last && last.type === 'search-action', `最后一个事件应为 search-action(实际 ${JSON.stringify(last)})`);
+        assert(last.action === action, `最后动作应为 ${action}(实际 ${last.action})`);
+        if (payload !== undefined) {
+          let got = last.payload;
+          if (typeof got === 'string') { try { got = JSON.parse(got); } catch { /* 保留原串比较 */ } }
+          assert(JSON.stringify(got) === JSON.stringify(payload),
+            `${action} payload 应为 ${JSON.stringify(payload)}(实际 ${JSON.stringify(got)})`);
+        }
+      };
+      /** 原生字段写值(input 事件触发上抛);Enter 经 keydown 冒泡到叠层 root。 */
+      const setSearchField = (value) =>
+        t.page.evaluate((v) => {
+          const el = document.querySelector('[data-native-field="search-key"]');
+          if (!el) throw new Error('缺少原生搜索字段 search-key');
+          el.focus();
+          el.value = v;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }, value);
+      const pressSearchEnter = () =>
+        t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="search-key"]');
+          if (!el) throw new Error('缺少原生搜索字段 search-key');
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        });
+      const setScopeField = (value) =>
+        t.page.evaluate((v) => {
+          const el = document.querySelector('[data-native-field="search-scope"]');
+          if (!el) throw new Error('缺少原生范围字段 search-scope');
+          el.value = v;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, value);
+      /** 截图前清焦点+光标:点标题节点(action:null/focusable:false → 清焦点),blur 原生字段。 */
+      const clearSearchFocus = async () => {
+        await t.page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); });
+        try { await searchClickNode('search-heading'); } catch { /* 标题不在时跳过 */ }
+        await t.page.waitForTimeout(250);
+      };
+
+      try {
+        // ================= 步骤1:落地(路由进入 + 语义节点就位) =================
+        await t.page.goto(smokeUrl);
+        await t.page.waitForFunction(() => window.__SEARCH__ && window.__SEARCH__.ready, undefined, { timeout: 15000 });
+        await t.page.evaluate(() => window.__SEARCH__.open());
+        await t.page.waitForTimeout(300);
+        let st = await searchState();
+        assert(st.opened === true, `壳应已挂载(实际 ${st.opened})`);
+        assert(st.route === 'search', `初始路由应为 search(实际 ${st.route})`);
+        const rs = await t.page.evaluate(() => window.__SEARCH__.rendererState());
+        assert(rs && rs.webgl2 === true, `应使用 WebGL2(实际 ${JSON.stringify(rs)})`);
+        await searchWaitNode('search-heading');
+        let byId = await searchNodeMap();
+        assert(byId['search-heading'] && byId['search-heading'].role === 'heading' && byId['search-heading'].name === '找一本书',
+          `search-heading 应为 heading「找一本书」(实际 ${JSON.stringify(byId['search-heading'])})`);
+        assert(byId['search-key'] && byId['search-key'].name === '搜索书名或作者',
+          `search-key 字段节点应存在(实际 ${JSON.stringify(byId['search-key'])})`);
+        assert(byId['search-scope'] && byId['search-scope'].name === '搜索范围',
+          `search-scope 字段节点应存在(实际 ${JSON.stringify(byId['search-scope'])})`);
+        assert(byId['search'] && byId['search'].name === '搜索' && byId['search'].disabled === 'true',
+          `空 key 提交钮应为「搜索」且禁用(实际 ${JSON.stringify(byId['search'])})`);
+        assert(byId['search-exact'] && byId['search-exact'].name === '精确书名' && byId['search-exact'].checked !== 'true',
+          `search-exact 应存在且未选(实际 ${JSON.stringify(byId['search-exact'])})`);
+        assert(!byId['search-clear'], '空 key 不应有清空钮');
+        assert(byId['search-explore'] && byId['search-explore'].name === '按分类逛逛',
+          `search-explore 应存在(实际 ${JSON.stringify(byId['search-explore'])})`);
+        assert(byId['search-sources'] && byId['search-sources'].name === '管理书源',
+          `search-sources 应存在(实际 ${JSON.stringify(byId['search-sources'])})`);
+        assert(byId['search-history-0'] && byId['search-history-0'].name === '三体',
+          `search-history-0 应为「三体」(实际 ${JSON.stringify(byId['search-history-0'])})`);
+        assert(byId['search-history-1'] && byId['search-history-1'].name === '黑暗森林',
+          `search-history-1 应为「黑暗森林」(实际 ${JSON.stringify(byId['search-history-1'])})`);
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 1,
+          '搜索页应恰有 1 个 canvas');
+        await t.shot('gpu-search-desktop-gpu');
+        t.log('#t208a 步骤1:路由进入 search/落地语义节点就位/桌面截图 gpu-search-desktop-gpu.png');
+
+        // ================= 步骤2:原生字段输入中文 + Enter 提交 =================
+        await searchClearEvents();
+        await setSearchField('三体');
+        await t.page.waitForTimeout(200);
+        await assertLastAction('search-field', { key: '三体' });
+        await searchWaitNode('search-clear');
+        byId = await searchNodeMap();
+        assert(byId['search'] && byId['search'].disabled !== 'true', '非空 key 提交钮应启用');
+        await pressSearchEnter();
+        await t.page.waitForTimeout(200);
+        await assertLastAction('search-submit', { key: '三体' });
+        t.log('#t208a 步骤2:原生字段输入「三体」→ search-field/search-clear 出现/Enter → search-submit');
+
+        // ================= 步骤3:清空钮 =================
+        await searchClearEvents();
+        await searchClickNode('search-clear');
+        await assertLastAction('search-clear', null);
+        await searchWaitNode('search-clear', false);
+        t.log('#t208a 步骤3:清空钮 → search-clear 上抛/按钮消失');
+
+        // ================= 步骤4:结果列表(多来源/无封面/封面失败/成功封面) =================
+        await setSearchField('三体');
+        await t.page.evaluate((books) => {
+          window.__SEARCH__.updateSearch({ searchFinished: true, key: '三体', books });
+        }, await t.page.evaluate(() => window.__SEARCH__.fixtureBooks()));
+        await searchWaitNode('search-book-0');
+        await searchWaitNode('search-results-heading');
+        byId = await searchNodeMap();
+        assert(byId['search-results-heading'] && byId['search-results-heading'].role === 'heading' && byId['search-results-heading'].name === '搜索结果',
+          `search-results-heading 应为 heading「搜索结果」(实际 ${JSON.stringify(byId['search-results-heading'])})`);
+        for (let i = 0; i < 4; i += 1) assert(byId[`search-book-${i}`], `search-book-${i} 应存在`);
+        assert(String(byId['search-book-0'].name).includes('三体') && String(byId['search-book-0'].name).includes('刘慈欣'),
+          `search-book-0 aria 应含书名作者(实际 ${byId['search-book-0'].name})`);
+        await searchClearEvents();
+        await searchClickNode('search-book-0');
+        await assertLastAction('open-book', { index: 0, bookUrl: '/book/1', origin: 'https://src-a.example' });
+        await t.page.waitForTimeout(300);
+        await clearSearchFocus();
+        await t.shot('gpu-search-results-desktop-gpu');
+        t.log('#t208a 步骤4:结果 4 行(无封面/失败封面/成功封面)/open-book payload/截图 gpu-search-results-desktop-gpu.png');
+
+        // ================= 步骤5:空结果态 + 重试 =================
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({ searchFinished: true, key: '三体', books: [] }));
+        await searchWaitNode('search-no-results');
+        byId = await searchNodeMap();
+        assert(byId['search-no-results'] && byId['search-no-results'].role === 'status' && byId['search-no-results'].name === '没有找到相关书籍',
+          `search-no-results 应为 status「没有找到相关书籍」(实际 ${JSON.stringify(byId['search-no-results'])})`);
+        assert(byId['search-empty-retry'] && byId['search-empty-retry'].name === '重试',
+          `search-empty-retry 应为「重试」(实际 ${JSON.stringify(byId['search-empty-retry'])})`);
+        await searchClearEvents();
+        await searchClickNode('search-empty-retry');
+        await assertLastAction('search-submit', { key: '三体' });
+        t.log('#t208a 步骤5:空结果态 search-no-results/search-empty-retry → search-submit');
+
+        // ================= 步骤6:全部失败态 + 失败源展开/收起 + 重试失败源 =================
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({
+          searchFinished: true,
+          books: [],
+          errors: [
+            { sourceName: '站内源 A', bookSourceUrl: 'https://src-a.example', error: '超时' },
+            { sourceName: '站内源 B', bookSourceUrl: 'https://src-b.example', message: '404' },
+          ],
+          retryableCount: 1,
+        }));
+        await searchWaitNode('search-all-failed');
+        await searchWaitNode('search-failure-count');
+        byId = await searchNodeMap();
+        assert(byId['search-all-failed'] && byId['search-all-failed'].role === 'alert' && byId['search-all-failed'].name === '没有成功获取书目',
+          `search-all-failed 应为 alert「没有成功获取书目」(实际 ${JSON.stringify(byId['search-all-failed'])})`);
+        assert(byId['search-failure-count'] && byId['search-failure-count'].name === '2 个书源检索失败',
+          `search-failure-count 文案(实际 ${byId['search-failure-count'] && byId['search-failure-count'].name})`);
+        assert(byId['search-failures-toggle'] && byId['search-failures-toggle'].name === '展开' && byId['search-failures-toggle'].expanded !== 'true',
+          `search-failures-toggle 应为「展开」未展开(实际 ${JSON.stringify(byId['search-failures-toggle'])})`);
+        assert(byId['search-all-failed-retry'] && byId['search-all-failed-retry'].name === '重试失败源',
+          `search-all-failed-retry 应为「重试失败源」(实际 ${JSON.stringify(byId['search-all-failed-retry'])})`);
+        await searchClearEvents();
+        await searchClickNode('search-failures-toggle');
+        await assertLastAction('search-failures-toggle', null);
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({ failuresOpen: true }));
+        await searchWaitNode('search-failure-0');
+        await searchWaitAttr('search-failures-toggle', 'expanded', 'true');
+        byId = await searchNodeMap();
+        assert(byId['search-failures-toggle'].name === '收起', `展开后 toggle 应为「收起」(实际 ${byId['search-failures-toggle'].name})`);
+        assert(byId['search-failure-0'] && byId['search-failure-0'].role === 'listitem' && byId['search-failure-0'].name === '站内源 A：超时',
+          `search-failure-0 文案(实际 ${byId['search-failure-0'] && byId['search-failure-0'].name})`);
+        assert(byId['search-failure-1'] && byId['search-failure-1'].name === '站内源 B：404',
+          `search-failure-1 文案(实际 ${byId['search-failure-1'] && byId['search-failure-1'].name})`);
+        await t.page.waitForTimeout(300);
+        await clearSearchFocus();
+        await t.shot('gpu-search-allfailed-desktop-gpu');
+        // 收起
+        await searchClearEvents();
+        await searchClickNode('search-failures-toggle');
+        await assertLastAction('search-failures-toggle', null);
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({ failuresOpen: false }));
+        await searchWaitNode('search-failure-0', false);
+        // 面板重试按钮(allFailed 态:区内 search-retry 隐藏,面板按钮承担重试)
+        await searchClearEvents();
+        await searchClickNode('search-all-failed-retry');
+        await assertLastAction('retry-failed', null);
+        // 部分失败态(有结果+errors):区内「重试失败源」出现并上抛 retry-failed
+        await t.page.evaluate((books) => {
+          window.__SEARCH__.updateSearch({ books, failuresOpen: false, retryableCount: 1 });
+        }, await t.page.evaluate(() => window.__SEARCH__.fixtureBooks()));
+        await searchWaitNode('search-retry');
+        await searchWaitNode('search-book-0');
+        await searchClearEvents();
+        await searchClickNode('search-retry');
+        await assertLastAction('retry-failed', null);
+        t.log('#t208a 步骤6:searchAllFailed 态/失败计数/展开收起(listitem 文案)/截图/面板重试/部分失败态区内重试');
+
+        // ================= 步骤7:跳过源提示 =================
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({
+          errors: [],
+          retryableCount: 0,
+          skipped: [{ sourceName: '站内源 C', bookSourceUrl: 'https://src-c.example' }],
+        }));
+        await searchWaitNode('search-skipped');
+        byId = await searchNodeMap();
+        assert(byId['search-skipped'] && byId['search-skipped'].name === '已跳过 1 个不可用书源：站内源 C',
+          `search-skipped 文案(实际 ${byId['search-skipped'] && byId['search-skipped'].name})`);
+        t.log('#t208a 步骤7:search-skipped 文案就位');
+
+        // ================= 步骤8:中断态(failure) =================
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({
+          skipped: [],
+          failure: '网络中断',
+          searchFinished: true,
+          books: [],
+          errors: [],
+        }));
+        await searchWaitNode('search-error');
+        byId = await searchNodeMap();
+        assert(byId['search-error'] && byId['search-error'].role === 'alert' && byId['search-error'].name === '搜索中断',
+          `search-error 应为 alert「搜索中断」(实际 ${JSON.stringify(byId['search-error'])})`);
+        assert(byId['search-error-retry'] && byId['search-error-retry'].name === '重试',
+          `search-error-retry 应为「重试」(实际 ${JSON.stringify(byId['search-error-retry'])})`);
+        await searchClearEvents();
+        await searchClickNode('search-error-retry');
+        await assertLastAction('retry-search', null);
+        t.log('#t208a 步骤8:searchFailure 态 search-error/search-error-retry → retry-search');
+
+        // ================= 步骤9:搜索中(进度 + 取消 + busy) =================
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({
+          failure: '',
+          searchFinished: false,
+          searching: true,
+          key: '三体',
+          job: { doneSources: 1, totalSources: 2, bookCount: 3 },
+        }));
+        await searchWaitNode('search-progress');
+        await searchWaitNode('search-cancel');
+        byId = await searchNodeMap();
+        assert(byId['search-progress'] && byId['search-progress'].name === '已搜 1/2 源、已得 3 本、失败 0 源',
+          `search-progress 文案(实际 ${byId['search-progress'] && byId['search-progress'].name})`);
+        assert(byId['search'] && byId['search'].name === '搜索中…' && byId['search'].busy === 'true' && byId['search'].disabled === 'true',
+          `搜索中提交钮应为「搜索中…」busy+禁用(实际 ${JSON.stringify(byId['search'])})`);
+        assert(byId['search-cancel'] && byId['search-cancel'].name === '取消',
+          `search-cancel 应为「取消」(实际 ${JSON.stringify(byId['search-cancel'])})`);
+        await searchClearEvents();
+        await searchClickNode('search-cancel');
+        await assertLastAction('search-cancel', null);
+        t.log('#t208a 步骤9:搜索中进度/取消钮/提交钮 busy 禁用 → search-cancel');
+
+        // ================= 步骤10:历史 chips + 范围 select + 精确开关 =================
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({
+          searching: false,
+          searchFinished: false,
+          key: '',
+          books: [],
+          job: null,
+        }));
+        // 步骤9 搜索中态也画历史 chips(旧几何即有 search-history-0),须先等重建完成
+        // (进度行消失 = 新几何就位),否则 chips 已上移 28px,点击落旧坐标。
+        await searchWaitNode('search-progress', false);
+        await searchWaitNode('search-history-0');
+        await searchClearEvents();
+        await searchClickNode('search-history-1');
+        await assertLastAction('use-history', { key: '黑暗森林' });
+        await setSearchField('三体');
+        await searchClearEvents();
+        await setScopeField('group:科幻');
+        await t.page.waitForTimeout(200);
+        await assertLastAction('search-scope-change', { scope: 'group:科幻' });
+        await searchClearEvents();
+        await searchClickNode('search-exact');
+        await assertLastAction('search-exact-toggle', null);
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({ exact: true }));
+        await searchWaitAttr('search-exact', 'checked', 'true');
+        t.log('#t208a 步骤10:历史 chips use-history/范围 select search-scope-change/精确开关 checked');
+
+        // ================= 步骤11:键盘 Tab 焦点 + Enter 激活 =================
+        // 先清焦点(步骤10 点过 search-exact)。壳层顶栏/侧栏也有可聚焦项(shell-brand 等),
+        // 首个 Tab 不一定落在 search:循环 Tab 直到聚焦 search(上限 20 步),再断言。
+        await clearSearchFocus();
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SEARCH__.clearEvents());
+        let tabbed = 0;
+        let tabFocus = null;
+        while (tabbed < 20) {
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(80);
+          tabFocus = (await searchState()).focusId;
+          if (tabFocus === 'search') break;
+          tabbed += 1;
+        }
+        assert(tabFocus === 'search', `Tab 循环应聚焦 search 提交钮(实际 ${tabFocus},第 ${tabbed + 1} 步)`);
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(200);
+        await assertLastAction('search-submit', { key: '三体' });
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(150);
+        st = await searchState();
+        assert(st.focusId === 'search-clear', `再次 Tab 应聚焦 search-clear(实际 ${st.focusId})`);
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(200);
+        await assertLastAction('search-clear', null);
+        t.log('#t208a 步骤11:Tab 循环到 search/Enter→search-submit/Tab→search-clear/Enter→search-clear');
+
+        // ================= 步骤12:移动视口截图 =================
+        await t.page.evaluate(() => window.__SEARCH__.updateSearch({
+          key: '', searching: false, searchFinished: false, books: [], job: null,
+          errors: [], skipped: [], failure: '',
+        }));
+        await searchWaitNode('search-explore');
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(300);
+        st = await searchState();
+        assert(st.navMode === 'bottom', `移动视口 navMode 应为 bottom(实际 ${st.navMode})`);
+        await clearSearchFocus();
+        await t.shot('gpu-search-mobile-gpu');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(200);
+        t.log('#t208a 步骤12:移动截图 gpu-search-mobile-gpu.png(navMode=bottom)');
+
+        // ================= 收尾 =================
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        await t.page.evaluate(() => window.__SEARCH__.destroy());
+        await t.page.waitForTimeout(100);
+        const stEnd = await searchState();
+        assert(stEnd.opened === false, `destroy 后 opened 应为 false(实际 ${stEnd.opened})`);
+        assert(stEnd.rootExists === true, 'host 为调用方节点,destroy 后应仍在 DOM');
+        const sdEnd = await t.page.evaluate(() => window.__SEARCH__.semanticDom());
+        assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页不应残留 canvas');
+        t.log('#t208a gpu-search-gpu 全步骤通过(落地/输入提交/清空/结果/三态重试/失败源展开/跳过源/键盘焦点/双截图/destroy 清场)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
+  {
     // #194 t207c: 生产路径详情接入用例(真实 App.vue + GPU 壳 detail 路由,非 smoke 夹具)。
     // 全链:书库进详情→GPU 详情挂载(旧详情 DOM 零残留/恰 1 WebGL2 canvas)→目录跳章进阅读→
     // 退出回详情→文件 sheet→下载开始/暂停(断言 mock RPC)→导出字体选择并触发导出(断言 RPC)→
