@@ -161,6 +161,29 @@ export interface GpuShelfView {
   groupDrafts?: Record<string, string>
   /** 分组块通知文案。 */
   groupNotice?: string
+  // -- #t206d 批处理条扩展 + 书籍信息弹窗(宿主回传字段,全部可选;默认值与语义见
+  //    gpu-shelf-batch.ts 的 resolveShelfBatch / SHELF_BATCH_ACTIONS / defaultShelfBatch)。
+  //    开关类动作(batch-edit/batch-copy/batch-group/save-book-edit/close-book-edit/
+  //    pick-book-cover)经 onShelfAction 上抛;batch-edit/save-book-edit 的 payload 带
+  //    书籍 id / BookEditSavePayload JSON;分组名输入值经原生输入镜像 batchGroupInput。
+  /** 批处理「分组名」输入框当前值(场景镜像;宿主回传优先)。 */
+  batchGroupInput?: string
+  /** 批处理进行中:禁用分组/书籍信息按钮(旧 DOM busy)。 */
+  batchBusy?: boolean
+  /** 书籍信息弹窗展开态。 */
+  bookEditOpen?: boolean
+  /** 弹窗正在编辑的书籍 id。 */
+  bookEditBookId?: string
+  /** 弹窗草稿:书名(镜像;保存时 trim/校验由宿主做)。 */
+  bookEditName?: string
+  /** 弹窗草稿:作者。 */
+  bookEditAuthor?: string
+  /** 弹窗草稿:简介。 */
+  bookEditIntro?: string
+  /** 弹窗草稿:封面 URL(选封面图动作写 data: URL)。 */
+  bookEditCover?: string
+  /** 弹窗通知文案(书名不能为空/封面已选好,保存后生效/封面图不能超过 1.5MB 等)。 */
+  bookEditNotice?: string
 }
 
 // ---------------------------------------------------------------------------

@@ -73,6 +73,20 @@ import {
   type TxtTocPreview,
   type TxtTocRule,
 } from './gpu-shelf-rules'
+import {
+  BOOK_EDIT_AUTHOR_FIELD,
+  BOOK_EDIT_COVER_FIELD,
+  BOOK_EDIT_INTRO_FIELD,
+  BOOK_EDIT_NAME_FIELD,
+  SHELF_BATCH_ACTIONS,
+  SHELF_BATCH_GROUP_FIELD,
+  canBookEdit,
+  isBatchButtonDisabled,
+  isBatchButtonVisible,
+  resolveShelfBatch,
+  type ResolvedShelfBatch,
+  type ShelfBatchFields,
+} from './gpu-shelf-batch'
 
 // ---------------------------------------------------------------------------
 // #t206b 书库工具箱面板几何(绘制/语义/原生输入共用;纯逻辑在 gpu-shelf-tools.ts)
@@ -247,6 +261,11 @@ export type GpuShelfAction =
   | 'toggle-txt-rule-enabled' | 'test-txt-rules' | 'save-txt-rules'
   | 'toggle-group-manager' | 'save-group' | 'toggle-group-flag'
   | 'move-group' | 'remove-group' | 'create-group'
+  // #t206d 批处理条补全 / 书籍信息弹窗(值常量在 gpu-shelf-batch.ts SHELF_BATCH_ACTIONS;
+  // batch-group 的 payload=分组名;batch-edit/batch-copy 的 bookId=被操作书 id;
+  // save-book-edit 的 payload=BookEditSavePayload JSON;close-book-edit/pick-book-cover 无 payload)。
+  | 'batch-group' | 'batch-edit' | 'batch-copy'
+  | 'save-book-edit' | 'close-book-edit' | 'pick-book-cover'
 
 /** 书库封面几何卡:整卡命中区 + 封面区 + 当前加载相位。 */
 export interface GpuShelfGeomCard {
@@ -416,6 +435,8 @@ interface ShelfGeomData {
     selectedCount: SemanticRect | null
   }
   batch: Array<{ id: string; label: string; rect: SemanticRect; danger: boolean }> | null
+  /** #t206d 批处理条首行:设分组输入框 + 「设分组」按钮(选择模式)。 */
+  batchInput: { input: SemanticRect; group: SemanticRect } | null
   bento: {
     continueCard: SemanticRect | null
     continueEmpty: SemanticRect | null
@@ -440,6 +461,29 @@ interface ShelfGeomData {
   } | null
   /** #t206b 工具菜单/书架工具折几何(开关恒有;菜单/面板随宿主状态可为 null)。 */
   tools: ShelfToolsGeom
+}
+
+/**
+ * #t206d 书籍信息弹窗几何(每帧重算,弹窗展开时非空)。
+ * 面板居中遮罩;字段行 label 在上输入框在下;按钮行 选封面/保存/取消;notice 有文案才占位。
+ */
+interface BookEditGeom {
+  panel: SemanticRect
+  close: SemanticRect
+  /** 标题「书籍信息」与说明文案的绘制位置(仅绘制用,非控件)。 */
+  heading: { x: number; y: number }
+  desc: { x: number; y: number }
+  fields: Array<{
+    fieldId: string
+    kind: 'input' | 'textarea'
+    label: string
+    labelPos: { x: number; y: number }
+    rect: SemanticRect
+  }>
+  pick: SemanticRect
+  save: SemanticRect
+  cancel: SemanticRect
+  notice: SemanticRect | null
 }
 
 export interface GpuAppShellHandle {
@@ -953,6 +997,20 @@ class GpuAppShellScene implements RenderScene {
   private groupNewName = ''
   private lastRulesKey = ''
   private lastGroupsKey = ''
+  /**
+   * #t206d 批处理条 / 书籍信息弹窗镜像(宿主 view 为准,场景只持输入草稿)。
+   * 采纳守卫:lastBatch / lastBookEdit 记录上次采纳的宿主值;宿主值未变时不覆盖本地
+   * 镜像(防输入中被 stale view 冲掉,沿 t206b lastToolUrls / t206c lastRulesKey 模式)。
+   * 弹窗开→关转换回收焦点到打开前焦点(bookEditPrevFocus);几何每帧重算存 bookEditGeom。
+   */
+  private batchGroupMirror = ''
+  private lastBatchGroupHost = ''
+  private batchResolved: ResolvedShelfBatch = resolveShelfBatch(null)
+  private bookEditMirror = { bookId: '', name: '', author: '', intro: '', cover: '' }
+  private lastBookEditHost: ShelfBatchFields = {}
+  private bookEditOpenSeen = false
+  private bookEditPrevFocus: string | null = null
+  private bookEditGeom: BookEditGeom | null = null
   private coverPending = new Set<string>()
   private version: string
   private layout: GpuAppShellLayout | null = null
@@ -1047,6 +1105,8 @@ class GpuAppShellScene implements RenderScene {
     }
     // #t206c 规则/分组子块:宿主回传内容变化时才采纳进镜像(同 URL 字段的守卫模式)。
     this.adoptRulesGroups(view)
+    // #t206d 批处理条 / 书籍信息弹窗:宿主回传字段变化时才采纳(同守卫模式)。
+    this.adoptBatchFields(view)
     this.geomDirty = true
     this.requestFrame()
   }
@@ -1077,6 +1137,74 @@ class GpuAppShellScene implements RenderScene {
     if (groupsKey !== this.lastGroupsKey) {
       this.groupMirror = { rows: [...groupsView.groupRows], drafts: groupsView.groupDrafts }
       this.lastGroupsKey = groupsKey
+    }
+  }
+
+  /**
+   * #t206d 采纳宿主 view 的批处理/弹窗字段进场景镜像。守卫:宿主字段与上次采纳
+   * 相同则不动镜像——原生输入先落镜像,宿主未回传新值时不冲掉(沿 t206b/c 模式)。
+   * 弹窗开→关转换:回收焦点到打开前焦点(bookEditPrevFocus),清几何;
+   * 关→开转换:记当前焦点为打开前焦点。
+   */
+  private adoptBatchFields(view: GpuShelfView): void {
+    const b = resolveShelfBatch(view)
+    this.batchResolved = b
+    // 设分组输入框:宿主值变化才采纳。
+    if (b.batchGroupInput !== this.lastBatchGroupHost) {
+      this.batchGroupMirror = b.batchGroupInput
+      this.lastBatchGroupHost = b.batchGroupInput
+    }
+    // 书籍信息弹窗:宿主字段变化才采纳草稿/通知。
+    const prev = this.lastBookEditHost
+    const changed =
+      b.bookEditOpen !== (prev.bookEditOpen ?? false) ||
+      b.bookEditBookId !== (prev.bookEditBookId ?? '') ||
+      b.bookEditName !== (prev.bookEditName ?? '') ||
+      b.bookEditAuthor !== (prev.bookEditAuthor ?? '') ||
+      b.bookEditIntro !== (prev.bookEditIntro ?? '') ||
+      b.bookEditCover !== (prev.bookEditCover ?? '') ||
+      b.bookEditNotice !== (prev.bookEditNotice ?? '')
+    if (changed) {
+      // 开/关或换书:整份草稿采纳(宿主草稿覆盖镜像)。同书弹窗内宿主字段
+      // 变化(如选封面只回 cover/notice):逐字段只采纳变化字段——镜像里的
+      // 用户输入(原生 input 事件落镜像,宿主不回传)不得被整份冲掉。
+      const prevHost = this.lastBookEditHost
+      const full =
+        b.bookEditOpen !== (prevHost.bookEditOpen ?? false) ||
+        b.bookEditBookId !== (prevHost.bookEditBookId ?? '')
+      const m = this.bookEditMirror
+      if (full) {
+        m.bookId = b.bookEditBookId
+        m.name = b.bookEditName
+        m.author = b.bookEditAuthor
+        m.intro = b.bookEditIntro
+        m.cover = b.bookEditCover
+      } else {
+        if (b.bookEditName !== (prevHost.bookEditName ?? '')) m.name = b.bookEditName
+        if (b.bookEditAuthor !== (prevHost.bookEditAuthor ?? '')) m.author = b.bookEditAuthor
+        if (b.bookEditIntro !== (prevHost.bookEditIntro ?? '')) m.intro = b.bookEditIntro
+        if (b.bookEditCover !== (prevHost.bookEditCover ?? '')) m.cover = b.bookEditCover
+      }
+      this.lastBookEditHost = {
+        bookEditOpen: b.bookEditOpen,
+        bookEditBookId: b.bookEditBookId,
+        bookEditName: b.bookEditName,
+        bookEditAuthor: b.bookEditAuthor,
+        bookEditIntro: b.bookEditIntro,
+        bookEditCover: b.bookEditCover,
+        bookEditNotice: b.bookEditNotice,
+      }
+    }
+    // 开→关转换:回收焦点 + 清几何。关→开转换:记打开前焦点。
+    if (b.bookEditOpen && !this.bookEditOpenSeen) {
+      this.bookEditPrevFocus = this.focusId
+      this.bookEditOpenSeen = true
+    } else if (!b.bookEditOpen && this.bookEditOpenSeen) {
+      this.bookEditOpenSeen = false
+      this.bookEditGeom = null
+      const back = this.bookEditPrevFocus
+      this.bookEditPrevFocus = null
+      if (back) this.setFocus(back)
     }
   }
 
@@ -1113,6 +1241,22 @@ class GpuAppShellScene implements RenderScene {
       else rule.pattern = v
     } else if (rec.fieldId.startsWith('shelf-group-name-')) {
       this.groupMirror.drafts[rec.fieldId.slice('shelf-group-name-'.length)] = v
+    } else if (rec.fieldId === SHELF_BATCH_GROUP_FIELD) {
+      // #t206d 设分组输入框:只落镜像(字段 rect 静态,值由原生 DOM 显示,不触发重建)。
+      this.batchGroupMirror = v
+      return
+    } else if (
+      rec.fieldId === BOOK_EDIT_NAME_FIELD ||
+      rec.fieldId === BOOK_EDIT_AUTHOR_FIELD ||
+      rec.fieldId === BOOK_EDIT_INTRO_FIELD ||
+      rec.fieldId === BOOK_EDIT_COVER_FIELD
+    ) {
+      // #t206d 书籍信息弹窗四字段:只落镜像(同上,不触发重建)。
+      if (rec.fieldId === BOOK_EDIT_NAME_FIELD) this.bookEditMirror.name = v
+      else if (rec.fieldId === BOOK_EDIT_AUTHOR_FIELD) this.bookEditMirror.author = v
+      else if (rec.fieldId === BOOK_EDIT_INTRO_FIELD) this.bookEditMirror.intro = v
+      else this.bookEditMirror.cover = v
+      return
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -1147,11 +1291,29 @@ class GpuAppShellScene implements RenderScene {
    */
   getShelfToolFields(): NativeFieldSpec[] {
     if (this.route !== 'shelf') return []
+    // #t206d 模态展开:只挂弹窗四字段——其余原生输入被遮罩盖住,卸下避免 DOM
+    // 浮在遮罩之上(值在镜像里保留,关闭后重挂恢复;旧 DOM 遮罩同遮挡口径)。
+    if (this.batchResolved.bookEditOpen) return this.bookEditFieldSpecs()
     const sd = this.shelfGeomData
-    if (!sd?.tools.toolbox) return []
-    const tb = sd.tools.toolbox
     const off = this.scrollOffset
     const specs: NativeFieldSpec[] = []
+    // #t206d 批处理条「设分组」输入框(选择模式;不依赖工具折)。
+    if (sd?.batchInput?.input) {
+      specs.push({
+        id: SHELF_BATCH_GROUP_FIELD,
+        name: '分组名',
+        kind: 'input',
+        x: sd.batchInput.input.x,
+        y: sd.batchInput.input.y - off,
+        width: sd.batchInput.input.width,
+        height: sd.batchInput.input.height,
+        value: this.batchGroupMirror,
+        placeholder: '分组名',
+      })
+    }
+    // #t206b/c 工具折字段(仅工具折展开时)。
+    const tb = sd?.tools.toolbox
+    if (tb) {
     if (tb.fields.url) {
       specs.push({
         id: SHELF_TOOL_URL_FIELD,
@@ -1256,7 +1418,36 @@ class GpuAppShellScene implements RenderScene {
         placeholder: '新分组名',
       })
     }
+    }
     return specs
+  }
+
+  /**
+   * #t206d 书籍信息弹窗四字段 spec(intro 为 textarea;值取场景镜像)。
+   * 弹窗为视口固定覆盖层(不随列表滚动),几何已是视口坐标,不减 scrollOffset。
+   */
+  private bookEditFieldSpecs(): NativeFieldSpec[] {
+    const beg = this.bookEditGeom
+    if (!beg) return []
+    return beg.fields.map((f) => ({
+      id: f.fieldId,
+      name: f.label,
+      kind: f.kind,
+      x: f.rect.x,
+      y: f.rect.y,
+      width: f.rect.width,
+      height: f.rect.height,
+      value:
+        f.fieldId === BOOK_EDIT_NAME_FIELD
+          ? this.bookEditMirror.name
+          : f.fieldId === BOOK_EDIT_AUTHOR_FIELD
+            ? this.bookEditMirror.author
+            : f.fieldId === BOOK_EDIT_INTRO_FIELD
+              ? this.bookEditMirror.intro
+              : this.bookEditMirror.cover,
+      placeholder:
+        f.fieldId === BOOK_EDIT_COVER_FIELD ? 'https://… 或 data:image/…' : f.label,
+    }))
   }
 
   /** #t206b 字段集合变化时才回调 mount(key=id|x|y|w|h|value);避免每帧 setFields。 */
@@ -1434,11 +1625,12 @@ class GpuAppShellScene implements RenderScene {
         const m0 = this.layout?.main
         this.pressScrollable =
           !this.dialog &&
+          !this.batchResolved.bookEditOpen &&
           !!m0 &&
           ev.x >= m0.x && ev.x <= m0.x + m0.width &&
           ev.y >= m0.y && ev.y <= m0.y + m0.height
         if (hit?.focusable) this.setFocus(hit.id)
-        else if (!this.dialog) this.setFocus(null)
+        else if (!this.dialog && !this.batchResolved.bookEditOpen) this.setFocus(null)
         break
       }
       case 'pointermove': {
@@ -1469,7 +1661,7 @@ class GpuAppShellScene implements RenderScene {
         break
       }
       case 'wheel': {
-        if (this.dialog) break
+        if (this.dialog || this.batchResolved.bookEditOpen) break
         const main = this.layout?.main
         if (!main) break
         if (ev.x >= main.x && ev.x <= main.x + main.width && ev.y >= main.y && ev.y <= main.y + main.height) {
@@ -1489,6 +1681,22 @@ class GpuAppShellScene implements RenderScene {
   }
 
   private handleKey(key: string): void {
+    // #t206d 书籍信息弹窗展开:焦点陷阱只在弹窗四个按钮间循环;Enter/空格激活;
+    // Escape 发 close-book-edit(遮罩/✕/取消同路);其余键不进下层(模态)。
+    if (this.batchResolved.bookEditOpen) {
+      const order = ['book-edit-close', 'book-edit-cover-pick', 'book-edit-save', 'book-edit-cancel']
+      if (key === 'Tab') {
+        const dir = this.shiftHeld ? -1 : 1
+        const idx = this.focusId ? order.indexOf(this.focusId) : -1
+        const next = order[(idx + dir + order.length * 2) % order.length]
+        this.setFocus(next)
+      } else if (key === 'Enter' || key === ' ') {
+        if (this.focusId) this.activate(this.focusId)
+      } else if (key === 'Escape') {
+        this.shelfAction(SHELF_BATCH_ACTIONS.closeBookEdit)
+      }
+      return
+    }
     if (this.dialog) {
       // 焦点陷阱:Tab/Shift+Tab 只在 confirm/cancel 之间循环。
       const order = ['dialog-confirm', 'dialog-cancel']
@@ -1638,6 +1846,7 @@ class GpuAppShellScene implements RenderScene {
     else this.drawHome(env, layout)
     this.drawToast(env, layout)
     this.drawDialog(env, layout)
+    this.drawBookEdit(env, layout)
     this.syncSemantic()
     // #t206b 原生输入字段同步(工具折展开/几何变化 → mount 层 setFields;key 去抖)。
     this.syncToolFields()
@@ -2435,17 +2644,34 @@ class GpuAppShellScene implements RenderScene {
     }
 
     // -- 批处理条(选择态;标题区与内容区之间) ---------------------------------
+    // #t206d 顺序照旧 DOM batch-actions:置顶/取消置顶/更新目录/书籍信息/复制信息/移出书架;
+    // 复制信息仅恰好 1 本且非紧凑显示(isBatchButtonVisible),其余常显。
     const BATCH_DEFS: Array<{ id: string; label: string; act: GpuShelfAction; danger: boolean }> = [
       { id: 'shelf-batch-pin', label: '置顶', act: 'batch-pin', danger: false },
       { id: 'shelf-batch-unpin', label: '取消置顶', act: 'batch-unpin', danger: false },
       { id: 'shelf-batch-toc', label: '更新目录', act: 'batch-toc', danger: false },
+      { id: 'shelf-book-edit', label: '书籍信息', act: 'batch-edit', danger: false },
+      { id: 'shelf-book-copy', label: '复制信息', act: 'batch-copy', danger: false },
       { id: 'shelf-batch-remove', label: '移出书架', act: 'batch-remove', danger: true },
     ]
     let batch: ShelfGeomData['batch'] = null
+    let batchInput: ShelfGeomData['batchInput'] = null
     if (view.selecting) {
-      const placed = wrap(y, BATCH_DEFS.map((b) => Math.max(88, Math.ceil(measure(b.label, 13)) + 32)))
+      // #t206d 首行(旧 DOM mo-batch-top):设分组输入框 + 「设分组」按钮;输入框占剩余宽。
+      const groupLabel = '设分组'
+      const groupW = Math.max(88, Math.ceil(measure(groupLabel, 13)) + 32)
+      const inputW = Math.max(120, cw - groupW - 10)
+      batchInput = {
+        input: { x: left, y, width: inputW, height: BTN_H },
+        group: { x: left + inputW + 10, y, width: groupW, height: BTN_H },
+      }
+      y += BTN_H + 12
+      // 动作行:按显隐规则过滤后排布(复制信息随选中数/紧凑态显隐)。
+      const visibleDefs = BATCH_DEFS.filter((b) =>
+        isBatchButtonVisible(b.id, { selectedCount: view.selectedCount, compact }))
+      const placed = wrap(y, visibleDefs.map((b) => Math.max(88, Math.ceil(measure(b.label, 13)) + 32)))
       batch = placed.map((p, i) => {
-        const def = BATCH_DEFS[i]!
+        const def = visibleDefs[i]!
         return { id: def.id, label: def.label, rect: { x: p.x, y: p.y, width: p.w, height: BTN_H }, danger: def.danger }
       })
       const last = placed[placed.length - 1]!
@@ -2911,10 +3137,37 @@ class GpuAppShellScene implements RenderScene {
       push('shelf-skin', 'button', view.skinLabel, toolbarRects.skin, () => this.shelfAction('toggle-skin'))
     }
     if (batch) {
-      const disabled = view.selectedCount === 0
+      // #t206d 「设分组」按钮(首行;0 选中或 busy 禁用,旧 DOM 口径)。
+      if (batchInput?.group) {
+        const groupDis = view.selectedCount === 0 || this.batchResolved.batchBusy
+        push(
+          'shelf-batch-group',
+          'button',
+          '设分组',
+          batchInput.group,
+          groupDis ? null : () => this.shelfAction(SHELF_BATCH_ACTIONS.batchGroup, this.batchGroupMirror.trim()),
+          groupDis ? { disabled: true } : undefined,
+        )
+      }
+      // 恰好选中 1 本时的该书 id(书籍信息/复制信息的 bookId)。
+      const single = view.selectedCount === 1 ? view.books.find((b) => b.selected) : undefined
       for (const b of batch) {
         const def = BATCH_DEFS.find((x) => x.id === b.id)
-        push(b.id, 'button', b.label, b.rect, disabled || !def ? null : () => this.shelfAction(def.act), disabled ? { disabled: true } : undefined)
+        if (!def) continue
+        if (b.id === 'shelf-book-edit') {
+          const dis = !canBookEdit(view.selectedCount)
+          push(
+            b.id, 'button', b.label, b.rect,
+            dis ? null : () => this.shelfAction(SHELF_BATCH_ACTIONS.batchEdit, undefined, single?.id),
+            dis ? { disabled: true } : undefined,
+          )
+        } else if (b.id === 'shelf-book-copy') {
+          // 复制信息无 disabled(旧 DOM 同),bookId 同上。
+          push(b.id, 'button', b.label, b.rect, () => this.shelfAction(SHELF_BATCH_ACTIONS.batchCopy, undefined, single?.id))
+        } else {
+          const dis = isBatchButtonDisabled(b.id, { selectedCount: view.selectedCount, batchBusy: this.batchResolved.batchBusy })
+          push(b.id, 'button', b.label, b.rect, dis ? null : () => this.shelfAction(def.act), dis ? { disabled: true } : undefined)
+        }
       }
     }
     if (showBento && bento) {
@@ -3035,6 +3288,7 @@ class GpuAppShellScene implements RenderScene {
         selectedCount: selectedCountRect,
       },
       batch,
+      batchInput,
       bento,
       toolbar: toolbarRects,
       state: stateInfo,
@@ -3420,10 +3674,16 @@ class GpuAppShellScene implements RenderScene {
     }
 
     // -- 批处理条 ---------------------------------------------------------------
+    // #t206d 首行「设分组」输入框占位底 + 按钮(禁用口径与注册一致:0 选或 busy)。
+    if (data.batchInput?.input) {
+      drawFieldBg(data.batchInput.input)
+      const groupDis = view.selectedCount === 0 || this.batchResolved.batchBusy
+      drawBtn(data.batchInput.group, '设分组', { disabled: groupDis })
+    }
     if (data.batch) {
-      const disabled = view.selectedCount === 0
       for (const b of data.batch) {
-        drawBtn(b.rect, b.label, { disabled, stroke: b.danger ? THEME.danger : undefined, color: b.danger ? C.danger : undefined })
+        const dis = isBatchButtonDisabled(b.id, { selectedCount: view.selectedCount, batchBusy: this.batchResolved.batchBusy })
+        drawBtn(b.rect, b.label, { disabled: dis, stroke: b.danger ? THEME.danger : undefined, color: b.danger ? C.danger : undefined })
       }
     }
 
@@ -3819,8 +4079,9 @@ class GpuAppShellScene implements RenderScene {
     text.drawText(env, cancelLabel, cancelRect.x + cancelRect.width / 2, centerY(cancelRect.y, 44, 13), 13, C.ink2, { align: 'center' })
     d.roundRect(confirmRect.x, confirmRect.y, confirmRect.width, confirmRect.height, 999, rgba(THEME.accent), 1)
     text.drawText(env, confirmLabel, confirmRect.x + confirmRect.width / 2, centerY(confirmRect.y, 44, 13), 13, C.paper, { align: 'center' })
-    // 弹窗控件(命中/焦点陷阱用)
-    this.controls = this.controls.filter((c) => c.region !== 'dialog')
+    // 弹窗控件(命中/焦点陷阱用)。#t206d:保留书籍信息弹窗控件(book-edit-*),
+    // 壳弹窗与模态弹窗可共存(正常宿主不会同时开,防御性处理)。
+    this.controls = this.controls.filter((c) => c.region !== 'dialog' || c.id.startsWith('book-edit-'))
     this.controls.push({
       id: 'dialog-confirm', role: 'button', name: confirmLabel, focusable: true,
       rect: confirmRect, region: 'dialog',
@@ -3841,6 +4102,150 @@ class GpuAppShellScene implements RenderScene {
       rect: cancelRect, region: 'dialog',
       action: () => this.closeDialog(),
     })
+    this.drawPressedAndRing(env, 'dialog')
+  }
+
+  /**
+   * #t206d 书籍信息弹窗(模态覆盖层,旧 DOM book-edit-mask/panel 口径):
+   * 遮罩(点击关闭)→ 面板(role dialog)→ 标题/✕/说明 → 四字段行(书名/作者/简介/封面 URL,
+   * 原生输入在 NativeInputLayer)→ 按钮行(选封面图/保存/取消)→ 通知(有文案才占位)。
+   * 几何每帧重算(视口坐标,不随列表滚动);控件每帧注册(只清 book-edit- 前缀,
+   * 与壳弹窗控件共存);遮罩/面板不可聚焦,四按钮可聚焦(Tab 焦点陷阱见 handleKey)。
+   * 保存按钮发 save-book-edit,payload = BookEditSavePayload JSON(场景发原值,
+   * trim/校验由宿主做,与旧 DOM saveBookEdit 同口径)。
+   */
+  private drawBookEdit(env: SceneEnv, layout: GpuAppShellLayout): void {
+    // 清理模态残留控件(未展开时),保证关闭后命中/语义树无残留。
+    this.controls = this.controls.filter((c) => !c.id.startsWith('book-edit-'))
+    if (!this.batchResolved.bookEditOpen || !this.shelf) {
+      this.bookEditGeom = null
+      return
+    }
+    const d = env.draw
+    const text = this.text!
+    const W = layout.width
+    const H = layout.height
+    // -- 几何(视口坐标) ------------------------------------------------------
+    const pw = Math.min(520, W - 32)
+    const pad = 16
+    const innerW = pw - pad * 2
+    const headH = 44
+    const descH = 20
+    const labelH = 18
+    const rowH = 44
+    const introH = 88
+    const btnH = 44
+    const noticeH = 20
+    const noticeText = this.batchResolved.bookEditNotice
+    const hasNotice = !!noticeText
+    let h = pad + headH + 8 + descH + 10
+    h += labelH + 4 + rowH // 书名
+    h += labelH + 4 + rowH // 作者
+    h += labelH + 4 + introH // 简介(textarea)
+    h += labelH + 4 + rowH // 封面 URL
+    h += 14 + btnH
+    if (hasNotice) h += 10 + noticeH
+    h += pad
+    const x = (W - pw) / 2
+    const y = Math.max(16, (H - h) / 2)
+    // -- 绘制 ------------------------------------------------------------------
+    d.rect(0, 0, W, H, rgba(THEME.ink, 128)) // 遮罩
+    d.rect(x + 2, y + 6, pw, h, rgba(THEME.ink, 30)) // 投影
+    d.roundRect(x, y, pw, h, 12, rgba(THEME.paper), 1) // 面板
+    text.drawText(env, '书籍信息', x + pad, y + pad + (headH - 22) / 2, 16, C.ink)
+    const closeRect: SemanticRect = { x: x + pw - pad - 44, y: y + pad, width: 44, height: 44 }
+    text.drawText(env, '✕', closeRect.x + closeRect.width / 2, centerY(closeRect.y, 44, 16), 16, C.ink2, { align: 'center' })
+    text.drawText(env, '只改本地书架里的这本，不改书源。', x + pad, y + pad + headH + 8, 13, C.ink2, { maxWidth: innerW })
+    // 字段行:label 在上,输入框底在下(原生输入覆盖其上)。
+    let fy = y + pad + headH + 8 + descH + 10
+    const fields: BookEditGeom['fields'] = []
+    const addField = (fieldId: string, label: string, kind: 'input' | 'textarea', fh: number): void => {
+      text.drawText(env, label, x + pad, fy, 12, C.ink2)
+      const rect: SemanticRect = { x: x + pad, y: fy + labelH + 4, width: innerW, height: fh }
+      d.roundRect(rect.x, rect.y, rect.width, rect.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, rect.x, rect.y, rect.width, rect.height, 8, THEME.line, THEME.paper2)
+      fields.push({ fieldId, kind, label, labelPos: { x: x + pad, y: fy }, rect })
+      fy += labelH + 4 + fh
+    }
+    addField(BOOK_EDIT_NAME_FIELD, '书名', 'input', rowH)
+    addField(BOOK_EDIT_AUTHOR_FIELD, '作者', 'input', rowH)
+    addField(BOOK_EDIT_INTRO_FIELD, '简介', 'textarea', introH)
+    addField(BOOK_EDIT_COVER_FIELD, '封面地址', 'input', rowH)
+    // 按钮行(旧 DOM 顺序:选封面图/保存/取消;保存为强调色)。
+    const btnY = fy + 14
+    const pickLabel = '选封面图'
+    const saveLabel = '保存'
+    const cancelLabel = '取消'
+    const pickW = Math.max(88, Math.ceil(text.measure(pickLabel, 13)) + 32)
+    const saveW = Math.max(88, Math.ceil(text.measure(saveLabel, 13)) + 32)
+    const cancelW = Math.max(88, Math.ceil(text.measure(cancelLabel, 13)) + 32)
+    const pickRect: SemanticRect = { x: x + pad, y: btnY, width: pickW, height: btnH }
+    const saveRect: SemanticRect = { x: pickRect.x + pickW + 10, y: btnY, width: saveW, height: btnH }
+    const cancelRect: SemanticRect = { x: saveRect.x + saveW + 10, y: btnY, width: cancelW, height: btnH }
+    d.roundRect(pickRect.x, pickRect.y, pickRect.width, pickRect.height, 999, rgba(THEME.paper2), 1)
+    this.strokeRoundRect(env, pickRect.x, pickRect.y, pickRect.width, pickRect.height, 999, THEME.line, THEME.paper2)
+    text.drawText(env, pickLabel, pickRect.x + pickRect.width / 2, centerY(pickRect.y, btnH, 13), 13, C.ink2, { align: 'center' })
+    d.roundRect(saveRect.x, saveRect.y, saveRect.width, saveRect.height, 999, rgba(THEME.accent), 1)
+    text.drawText(env, saveLabel, saveRect.x + saveRect.width / 2, centerY(saveRect.y, btnH, 13), 13, C.paper, { align: 'center' })
+    d.roundRect(cancelRect.x, cancelRect.y, cancelRect.width, cancelRect.height, 999, rgba(THEME.paper2), 1)
+    this.strokeRoundRect(env, cancelRect.x, cancelRect.y, cancelRect.width, cancelRect.height, 999, THEME.line, THEME.paper2)
+    text.drawText(env, cancelLabel, cancelRect.x + cancelRect.width / 2, centerY(cancelRect.y, btnH, 13), 13, C.ink2, { align: 'center' })
+    // 通知(有文案才画/占位;语义节点同条件,见 buildDesiredNodes)。
+    let noticeRect: SemanticRect | null = null
+    if (hasNotice) {
+      const ny = btnY + btnH + 10
+      text.drawText(env, noticeText, x + pad, ny, 12, C.ink2, { maxWidth: innerW })
+      noticeRect = { x: x + pad, y: ny, width: innerW, height: noticeH }
+    }
+    // -- 控件注册(命中顺序=注册逆序:取消→保存→选封面→✕→面板→遮罩) ----------
+    const mirror = this.bookEditMirror
+    const closeAction = (): void => {
+      this.shelfAction(SHELF_BATCH_ACTIONS.closeBookEdit)
+    }
+    this.controls.push(
+      {
+        id: 'book-edit-mask', role: 'button', name: '关闭书籍信息', focusable: false,
+        rect: { x: 0, y: 0, width: W, height: H }, region: 'dialog', action: closeAction,
+      },
+      {
+        id: 'book-edit-panel', role: 'dialog', name: '书籍信息', focusable: false,
+        rect: { x, y, width: pw, height: h }, region: 'dialog', action: null, states: { modal: true },
+      },
+      { id: 'book-edit-close', role: 'button', name: '关闭', focusable: true, rect: closeRect, region: 'dialog', action: closeAction },
+      {
+        id: 'book-edit-cover-pick', role: 'button', name: pickLabel, focusable: true, rect: pickRect, region: 'dialog',
+        action: (): void => {
+          this.shelfAction(SHELF_BATCH_ACTIONS.pickBookCover)
+        },
+      },
+      {
+        id: 'book-edit-save', role: 'button', name: saveLabel, focusable: true, rect: saveRect, region: 'dialog',
+        action: (): void => {
+          this.shelfAction(
+            SHELF_BATCH_ACTIONS.saveBookEdit,
+            JSON.stringify({
+              id: mirror.bookId,
+              name: mirror.name,
+              author: mirror.author,
+              intro: mirror.intro,
+              coverUrl: mirror.cover,
+            }),
+          )
+        },
+      },
+      { id: 'book-edit-cancel', role: 'button', name: cancelLabel, focusable: true, rect: cancelRect, region: 'dialog', action: closeAction },
+    )
+    this.bookEditGeom = {
+      panel: { x, y, width: pw, height: h },
+      close: closeRect,
+      heading: { x: x + pad, y: y + pad },
+      desc: { x: x + pad, y: y + pad + headH + 8 },
+      fields,
+      pick: pickRect,
+      save: saveRect,
+      cancel: cancelRect,
+      notice: noticeRect,
+    }
     this.drawPressedAndRing(env, 'dialog')
   }
 
@@ -3977,6 +4382,13 @@ class GpuAppShellScene implements RenderScene {
       const rect = { ...c.rect }
       if (c.region === 'home') rect.y -= off
       add(c.id, c.role, c.name, rect, { ...(c.states ?? {}), focused: this.focusId === c.id })
+    }
+    // #t206d:书籍信息弹窗通知节点(role status,仅弹窗展开且有文案时注册;
+    // 弹窗为视口坐标,不减 off)。控件由上面 controls 循环带入(含 modal/焦点态)。
+    if (this.route === 'shelf' && this.batchResolved.bookEditOpen && this.bookEditGeom?.notice) {
+      add('book-edit-notice', 'status', this.batchResolved.bookEditNotice, this.bookEditGeom.notice, {
+        focused: this.focusId === 'book-edit-notice',
+      })
     }
     // #t206a:headingNodes 为 home 路由标题(home-title/home-updates-heading),仅
     // route==='home' 时并入语义 DOM;否则 home→shelf 切换后旧 home 标题以桌面几何

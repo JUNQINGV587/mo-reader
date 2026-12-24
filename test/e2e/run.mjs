@@ -19279,6 +19279,213 @@ await openBookFromShelf(t.page, '三体');
         await t.page.evaluate(() => window.__SHELF__.flush());
         t.log('#t206c 步骤7c:TXT 目录规则+分组管理 OK(展开收起/加规则/改字段/试切预览/保存+busy+校验通知/移动/启用/删除/分组行保存/切标志/移动/删除/新建按钮+Enter/焦点释放/语义/键盘/桌面+移动截图/复位零漂移)');
 
+        // ---- 7d) #t206d 批处理条扩展 + 书籍信息弹窗(旧 DOM mo-batch-top/mo-sheet-mask 契约)----
+        t.log('#t206d 步骤7d:批处理条扩展+书籍信息弹窗(设分组输入+按钮/busy 禁用/书籍信息·复制信息显隐与 bookId/弹窗四字段草稿/选封面通知/保存+status/复制五元组/取消·✕·Escape·遮罩四路关闭/空名通知/桌面截图×2/零漂移)');
+        // 起点:干净态(7c 已复位工具/规则;这里再复位输入 + 批处理)。
+        await t.page.evaluate(() => {
+          window.__SHELF__.resetInput();
+          window.__SHELF__.resetBatch();
+          window.__SHELF__.clearEvents();
+          window.__SHELF__.scrollTo(0);
+        });
+        await t.page.waitForTimeout(200);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        let st7d = await shelfState();
+        // 选择态点击书卡会把视图滚入视口(shelfClickInView),批处理条随之顶进
+        // topbar 固定区被吞点击;点批处理条按钮前先复位滚动(用户同义动作)。
+        const reset7d = async () => {
+          await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
+          await t.page.waitForTimeout(150);
+        };
+
+        // a) 非选择态:无批处理条、无弹窗。
+        assert(st7d.shelf.selecting === false, '起点应为非选择态');
+        await shelfWaitNode('shelf-batch-group', false);
+        await shelfWaitNode('shelf-book-edit', false);
+        await shelfWaitNode('book-edit-panel', false);
+
+        // b) 管理 → 批处理条:设分组输入框+按钮;0 选:设分组/书籍信息禁用、复制信息隐藏。
+        await shelfClick('shelf-manage');
+        await shelfWaitNode('shelf-batch-group');
+        st7d = await shelfState();
+        assert(st7d.shelf.selecting === true, '应进入选择态');
+        const grp0 = await shelfNode('shelf-batch-group');
+        assert(grp0.role === 'button' && grp0.name === '设分组', `设分组按钮 name/role(实际 ${grp0.name}/${grp0.role})`);
+        assert(grp0.disabled === 'true', '0 选设分组应禁用');
+        assert((await shelfNode('shelf-book-edit')).disabled === 'true', '0 选书籍信息应禁用');
+        assert(!(await shelfNodes()).some((n) => n.id === 'shelf-book-copy'), '0 选复制信息应隐藏');
+        await t.page.waitForSelector('[data-native-field="shelf-batch-group-input"]', { timeout: 5000 });
+
+        // c) 选 b1+b2 → 填分组名 → 截图 → busy 注入禁用 → 设分组:payload/通知/退出选择态。
+        await shelfClickInView('shelf-book-b1');
+        await shelfClickInView('shelf-book-b2');
+        st7d = await shelfState();
+        assert(st7d.shelf.selectedCount === 2, `应选中 2 本(实际 ${st7d.shelf.selectedCount})`);
+        assert((await shelfNode('shelf-book-edit')).disabled === 'true', '2 选书籍信息应禁用');
+        await t.page.fill('[data-native-field="shelf-batch-group-input"]', '科幻');
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await reset7d();
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.shot('gpu-shelf-batch-desktop-gpu');
+        await t.page.evaluate(() => window.__SHELF__.setBatch({ batchBusy: true }));
+        await t.page.waitForTimeout(150);
+        for (const id of ['shelf-batch-group', 'shelf-batch-pin', 'shelf-batch-toc', 'shelf-batch-remove']) {
+          assert((await shelfNode(id)).disabled === 'true', `busy 时 ${id} 应禁用`);
+        }
+        await t.page.evaluate(() => window.__SHELF__.setBatch({ batchBusy: false }));
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await reset7d();
+        await shelfClick('shelf-batch-group');
+        await t.page.waitForTimeout(350);
+        const actsGrp = await shelfActions();
+        const aGrp = actsGrp.find((a) => a.action === 'batch-group');
+        assert(aGrp && aGrp.payload === '科幻', `设分组应发 batch-group payload=科幻(实际 ${JSON.stringify(aGrp)})`);
+        st7d = await shelfState();
+        assert(st7d.shelf.selecting === false, '设分组后应退出选择态(旧 DOM 口径)');
+        assert(st7d.status.text === '已分组 2 本', `status 应为已分组 2 本(实际 ${st7d.status.text})`);
+        await shelfWaitNode('shelf-batch-group', false);
+
+        // d) 重新进入选择态,单选 b1 → 书籍信息/复制信息可用;打开弹窗。
+        await shelfClick('shelf-manage');
+        await shelfWaitNode('shelf-batch-group');
+        await shelfClickInView('shelf-book-b1');
+        st7d = await shelfState();
+        assert(st7d.shelf.selectedCount === 1, `应单选 b1(实际 ${st7d.shelf.selectedCount})`);
+        assert((await shelfNode('shelf-book-edit')).disabled !== 'true', '恰好 1 选书籍信息应可用');
+        const cp1 = await shelfNode('shelf-book-copy');
+        assert(cp1.name === '复制信息', `复制信息按钮 name(实际 ${cp1.name})`);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await reset7d();
+        await shelfClick('shelf-book-edit');
+        const actsEdit = await shelfActions();
+        const aEdit = actsEdit.find((a) => a.action === 'batch-edit');
+        assert(aEdit && aEdit.bookId === 'b1', `batch-edit 应带 b1(实际 ${JSON.stringify(aEdit)})`);
+        await shelfWaitNode('book-edit-panel');
+        const panel = await shelfNode('book-edit-panel');
+        assert(panel.role === 'dialog' && panel.name === '书籍信息', `面板 role/name(实际 ${panel.role}/${panel.name})`);
+        assert(panel.modal === 'true', '面板应带 modal 态');
+        await shelfWaitNode('book-edit-mask');
+        // 四字段原生输入框存在;草稿=书四字段。
+        for (const fid of ['book-edit-name', 'book-edit-author', 'book-edit-intro', 'book-edit-cover']) {
+          await t.page.waitForSelector(`[data-native-field="${fid}"]`, { timeout: 5000 });
+        }
+        assert((await t.page.inputValue('[data-native-field="book-edit-name"]')) === '三体', '书名字段草稿应为三体');
+        assert((await t.page.inputValue('[data-native-field="book-edit-author"]')) === '刘慈欣', '作者字段草稿应为刘慈欣');
+
+        // e) 改书名/简介 + 选封面 → 通知;截图;保存 → payload/书更新/弹窗关闭/status。
+        await t.page.fill('[data-native-field="book-edit-name"]', '新书名');
+        await t.page.fill('[data-native-field="book-edit-intro"]', '测试简介');
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('book-edit-cover-pick');
+        const actsCov = await shelfActions();
+        assert(actsCov.some((a) => a.action === 'pick-book-cover'), '应发 pick-book-cover');
+        await t.page.waitForTimeout(150);
+        const noticeCov = await shelfNode('book-edit-notice');
+        assert(noticeCov.name === '封面已选好，保存后生效', `选封面通知(实际 ${noticeCov.name})`);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        await t.shot('gpu-shelf-edit-desktop-gpu');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await reset7d();
+        await shelfClick('book-edit-save');
+        const actsSave = await shelfActions();
+        const aSave = actsSave.find((a) => a.action === 'save-book-edit');
+        assert(aSave, '应发 save-book-edit');
+        const pl = JSON.parse(aSave.payload);
+        assert(pl.id === 'b1' && pl.name === '新书名' && pl.intro === '测试简介', `保存 payload(实际 ${JSON.stringify(pl)})`);
+        assert(typeof pl.coverUrl === 'string' && pl.coverUrl.startsWith('data:'), `封面应为 dataURL(实际 ${String(pl.coverUrl).slice(0, 24)}…)`);
+        await shelfWaitNode('book-edit-panel', false);
+        await t.page.waitForTimeout(150);
+        st7d = await shelfState();
+        assert(st7d.status.text === '书籍信息已保存', `status 应为书籍信息已保存(实际 ${st7d.status.text})`);
+        const b1n = await shelfNode('shelf-book-b1');
+        assert(b1n.name.startsWith('新书名'), `书卡名应更新(实际 ${b1n.name})`);
+
+        // f) 复制信息:五元组文本 + status(冒烟不写系统剪贴板,用 getCopyText 核对)。
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await reset7d();
+        await shelfClick('shelf-book-copy');
+        const actsCopy = await shelfActions();
+        const aCopy = actsCopy.find((a) => a.action === 'batch-copy');
+        assert(aCopy && aCopy.bookId === 'b1', `batch-copy 应带 b1(实际 ${JSON.stringify(aCopy)})`);
+        const copyText = await t.page.evaluate(() => window.__SHELF__.getCopyText());
+        assert(copyText === '《新书名》\n作者：刘慈欣\n简介：测试简介\n来源：书源A', `复制五元组(实际 ${JSON.stringify(copyText)})`);
+        st7d = await shelfState();
+        assert(st7d.status.text === '已复制书籍信息', `status(实际 ${st7d.status.text})`);
+
+        // g) 空名:清空书名 → 保存 → 通知「书名不能为空」,弹窗不关、书不改。
+        await reset7d();
+        await shelfClick('shelf-book-edit');
+        await shelfWaitNode('book-edit-panel');
+        await t.page.fill('[data-native-field="book-edit-name"]', '   ');
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('book-edit-save');
+        await t.page.waitForTimeout(150);
+        const actsEmpty = await shelfActions();
+        const aEmpty = actsEmpty.find((a) => a.action === 'save-book-edit');
+        assert(aEmpty && JSON.parse(aEmpty.payload).name === '   ', `空名保存应发原值 payload(实际 ${JSON.stringify(aEmpty)})`);
+        await shelfWaitNode('book-edit-panel');
+        const noticeEmpty = await shelfNode('book-edit-notice');
+        assert(noticeEmpty.name === '书名不能为空', `空名通知(实际 ${noticeEmpty.name})`);
+        assert((await shelfNode('shelf-book-b1')).name.startsWith('新书名'), '空名保存不应改书');
+
+        // h) 关闭四路:取消 / ✕ / Escape(面板吞点击+画布获焦)/ 遮罩(面板外)。
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('book-edit-cancel');
+        await shelfWaitNode('book-edit-panel', false);
+        let actsCls = await shelfActions();
+        assert(actsCls.some((a) => a.action === 'close-book-edit'), '取消应发 close-book-edit');
+
+        await reset7d();
+        await shelfClick('shelf-book-edit');
+        await shelfWaitNode('book-edit-panel');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await shelfClick('book-edit-close');
+        await shelfWaitNode('book-edit-panel', false);
+        actsCls = await shelfActions();
+        assert(actsCls.some((a) => a.action === 'close-book-edit'), '✕ 应发 close-book-edit');
+
+        await reset7d();
+        await shelfClick('shelf-book-edit');
+        await shelfWaitNode('book-edit-panel');
+        const panelPt = await shelfNode('book-edit-panel');
+        await t.page.mouse.click(panelPt.left + 40, panelPt.top + 14);
+        await t.page.waitForTimeout(120);
+        await shelfWaitNode('book-edit-panel');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForTimeout(150);
+        await shelfWaitNode('book-edit-panel', false);
+        actsCls = await shelfActions();
+        assert(actsCls.some((a) => a.action === 'close-book-edit'), 'Escape 应发 close-book-edit');
+
+        await reset7d();
+        await shelfClick('shelf-book-edit');
+        await shelfWaitNode('book-edit-panel');
+        await t.page.evaluate(() => window.__SHELF__.clearEvents());
+        await t.page.mouse.click(8, 8);
+        await t.page.waitForTimeout(150);
+        await shelfWaitNode('book-edit-panel', false);
+        actsCls = await shelfActions();
+        assert(actsCls.some((a) => a.action === 'close-book-edit'), '遮罩点击应发 close-book-edit');
+
+        // i) 退出选择态 → 批处理条消失;复位零漂移(步骤8 从干净态开始)。
+        await shelfClick('shelf-exit-select');
+        await shelfWaitNode('shelf-batch-group', false);
+        st7d = await shelfState();
+        assert(st7d.shelf.selecting === false, '应退出选择态');
+        await t.page.evaluate(() => {
+          window.__SHELF__.resetInput();
+          window.__SHELF__.resetBatch();
+          window.__SHELF__.clearEvents();
+        });
+        await t.page.waitForTimeout(200);
+        await t.page.evaluate(() => window.__SHELF__.flush());
+        t.log('#t206d 步骤7d:批处理条扩展+书籍信息弹窗 OK(设分组输入+按钮/busy 禁用/显隐与 bookId/四字段草稿/选封面通知/保存+status/复制五元组/四路关闭/空名通知/桌面截图×2/零漂移)');
+
         // ---- 8) 响应式:桌面截图(ready 网格)→ 375×667(底栏/两列/无溢出/截图)→ 320×640(按钮 ≥44/无溢出)----
         await t.page.evaluate(() => window.__SHELF__.scrollTo(0));
         await t.page.waitForTimeout(150);

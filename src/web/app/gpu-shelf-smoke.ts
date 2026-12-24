@@ -23,6 +23,18 @@ import {
 } from './gpu-shelf-bindings'
 import type { ShelfToolsFields } from './gpu-shelf-tools'
 import {
+  bookEditCopiedNotice,
+  bookEditSavedNotice,
+  coverPickedNotice,
+  coverTooLargeNotice,
+  copyBookInfoText,
+  defaultShelfBatch,
+  batchGroupedNotice,
+  validateBookEditName,
+  type BookEditSavePayload,
+  type ShelfBatchFields,
+} from './gpu-shelf-batch'
+import {
   groupCreatedNotice,
   groupOrderSavedNotice,
   groupRemovedNotice,
@@ -202,6 +214,11 @@ function defaultGroups(): ShelfGroupFields {
   }
 }
 let groups: ShelfGroupFields = defaultGroups()
+
+/** #t206d 宿主侧批处理条 / 书籍信息弹窗状态(默认全关/空;动作处理后随视图回传)。 */
+let batch: ShelfBatchFields = defaultShelfBatch()
+/** 最近一次「复制信息」动作组装的文本(E2E 核对五元组用;冒烟不写系统剪贴板)。 */
+let lastCopyText: string | null = null
 
 /** #t206c 规则动作 payload 解析(草稿类动作带 {draft, sample?});坏 payload 返回 null。 */
 function parseRulePayload(payload?: string): { draft: TxtTocRule[]; sample?: unknown } | null {
@@ -405,8 +422,101 @@ function onShelfAction(action: GpuShelfAction, payload?: string, bookId?: string
       }
       break
     }
+    // #t206d 批处理条扩展 + 书籍信息弹窗(契约照抄旧 DOM;冒烟不写系统剪贴板)。
+    case 'batch-group': {
+      // payload = 分组名(场景已 trim);旧 DOM applyGroupToSelected:无空名守卫,
+      // busy → 逐本更新 group → 退出选择模式 → status「已分组 n 本」。
+      const ids = input.selectedIds
+      if (ids.length === 0) break
+      const name = String(payload ?? '').trim()
+      batch = { ...batch, batchBusy: true }
+      update()
+      setTimeout(() => {
+        input = {
+          ...input,
+          books: input.books.map((b) => (ids.includes(b.id) ? { ...b, group: name } : b)),
+          selecting: false,
+          selectedIds: [],
+        }
+        batch = { ...batch, batchBusy: false }
+        update()
+        handle?.setStatus(batchGroupedNotice(ids.length))
+      }, 30)
+      break
+    }
+    case 'batch-edit': {
+      // 恰好选中 1 本才可点(场景已按 canBookEdit 禁用);草稿 = 该书四字段(旧 DOM beginBookEdit)。
+      if (!bookId) break
+      const book = input.books.find((b) => b.id === bookId)
+      if (!book) break
+      batch = {
+        ...batch,
+        bookEditOpen: true,
+        bookEditBookId: bookId,
+        bookEditName: book.name ?? '',
+        bookEditAuthor: book.author ?? '',
+        bookEditIntro: (book as { intro?: string }).intro ?? '',
+        bookEditCover: book.coverUrl ?? '',
+        bookEditNotice: '',
+      }
+      break
+    }
+    case 'batch-copy': {
+      // 复制信息:冒烟只组装文本 + status(旧 DOM 写剪贴板;E2E 用 getCopyText 核对)。
+      const book = bookId ? input.books.find((b) => b.id === bookId) : undefined
+      lastCopyText = copyBookInfoText(book)
+      update()
+      handle?.setStatus(bookEditCopiedNotice())
+      break
+    }
+    case 'save-book-edit': {
+      try {
+        const p = JSON.parse(payload ?? '{}') as Partial<BookEditSavePayload>
+        const name = String(p.name ?? '').trim()
+        const err = validateBookEditName(name)
+        if (err) {
+          // 校验失败:只回通知,不关弹窗(旧 DOM saveBookEdit 同口径)。
+          batch = { ...batch, bookEditNotice: err }
+          break
+        }
+        const id = String(p.id ?? '')
+        input = {
+          ...input,
+          books: input.books.map((b) =>
+            b.id === id
+              ? ({
+                  ...b,
+                  name,
+                  author: String(p.author ?? '').trim(),
+                  coverUrl: String(p.coverUrl ?? ''),
+                  intro: String(p.intro ?? ''),
+                } as GpuShelfBookInput)
+              : b,
+          ),
+        }
+        batch = { ...batch, bookEditOpen: false, bookEditNotice: '' }
+        update()
+        handle?.setStatus(bookEditSavedNotice())
+      } catch {
+        /* 坏 payload 忽略(事件已记录) */
+      }
+      break
+    }
+    case 'close-book-edit':
+      batch = { ...batch, bookEditOpen: false, bookEditNotice: '' }
+      break
+    case 'pick-book-cover': {
+      // 冒烟模拟选图成功(payload='oversize' 走超限通知分支);生产宿主接原生文件选择。
+      if (!batch.bookEditOpen) break
+      if (payload === 'oversize') {
+        batch = { ...batch, bookEditNotice: coverTooLargeNotice() }
+      } else {
+        batch = { ...batch, bookEditCover: svgCover('#16a085'), bookEditNotice: coverPickedNotice() }
+      }
+      break
+    }
     default:
-      // continue/open-book/stats/batch-*/retry/empty-sources/import-meta/export-*/
+      // continue/open-book/stats/retry/empty-sources/import-meta/export-*/
       // import-folder/add-url/import-remote-list:记录即可。
       break
   }
@@ -414,8 +524,9 @@ function onShelfAction(action: GpuShelfAction, payload?: string, bookId?: string
 }
 
 function update(): void {
-  // #t206b/#t206c tools/rules/groups 字段并入视图(宿主回传契约;缺省值由场景 resolve 兜底)。
-  currentView = { ...buildShelfView(input), ...tools, ...rules, ...groups }
+  // #t206b/#t206c/#t206d tools/rules/groups/batch 字段并入视图(宿主回传契约;
+  // 缺省值由场景 resolve 兜底)。
+  currentView = { ...buildShelfView(input), ...tools, ...rules, ...groups, ...batch }
   handle?.updateShelf(currentView)
 }
 
@@ -439,6 +550,8 @@ async function open(
   tools = defaultTools()
   rules = defaultRules()
   groups = defaultGroups()
+  batch = defaultShelfBatch()
+  lastCopyText = null
   input = { ...input, ...(overrides ?? {}) }
   currentView = buildShelfView(input)
   // 具体回调内联(契约:onNavigate/onHomeAction 必选)——Partial 展开会把必选回调
@@ -615,6 +728,27 @@ function resetRulesGroups(): void {
   update()
 }
 
+/** #t206d 批处理/弹窗状态 patch(E2E:busy 注入、直接开弹窗等)。 */
+function setBatch(patch: ShelfBatchFields): void {
+  batch = { ...batch, ...patch }
+  update()
+}
+
+function getBatch(): ShelfBatchFields {
+  return { ...batch }
+}
+
+/** 复位批处理/弹窗状态(E2E 步骤结束后恢复,零漂移)。 */
+function resetBatch(): void {
+  batch = defaultShelfBatch()
+  update()
+}
+
+/** 最近一次复制信息动作的文本(E2E 核对五元组;冒烟不写系统剪贴板)。 */
+function getCopyText(): string | null {
+  return lastCopyText
+}
+
 /** 恢复初始夹具输入(E2E 四态测试后复位用)。 */
 function resetInput(): void {
   input = {
@@ -679,6 +813,10 @@ const api = {
   getRules,
   getGroups,
   resetRulesGroups,
+  setBatch,
+  getBatch,
+  resetBatch,
+  getCopyText,
   resetInput,
   getInput,
   update,
