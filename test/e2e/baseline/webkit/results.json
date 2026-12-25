@@ -3227,6 +3227,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "gpu-storage-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 15945,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 15919,
+        "frameCount": 937,
+        "avgFrameMs": 16.97,
+        "p50FrameMs": 16,
+        "p95FrameMs": 29,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:57:16.174Z"

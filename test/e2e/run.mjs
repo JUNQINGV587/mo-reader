@@ -25534,6 +25534,491 @@ await openBookFromShelf(t.page, '三体');
       }
     },
   },
+  {
+    name: 'gpu-storage-gpu',
+    async run(t) {
+      const { createServer } = await import('node:http');
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-storage-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-storage-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-storage-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-storage-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-storage-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      const onConsole = (msg) => { const text = msg.text(); if (msg.type() !== 'error') return; consoleErrs.push(text.slice(0, 200)); };
+      const onPageError = (err) => { pageErrors.push(String((err && err.message) || err).slice(0, 200)); };
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const stState = () => t.page.evaluate(() => window.__STORAGE__.state());
+      const stEvents = () => t.page.evaluate(() => window.__STORAGE__.events());
+      const stClearEvents = () => t.page.evaluate(() => window.__STORAGE__.clearEvents());
+      const stWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      const stWaitNode = (id, present = true) =>
+        stWait(({ id, present }) => {
+          const sd = window.__STORAGE__.semanticDom();
+          const nodes = sd && sd.container ? sd.container.nodes : [];
+          return present === nodes.some((n) => n.id === id);
+        }, { id, present }).catch((e) => { throw new Error(`stWaitNode(${id}, present=${present}) 超时: ${(e && e.message) || e}`); });
+      const stNodes = () => t.page.evaluate(() => { const sd = window.__STORAGE__.semanticDom(); return sd && sd.container ? sd.container.nodes : []; });
+      const stNodeMap = async () => Object.fromEntries((await stNodes()).map((n) => [n.id, n]));
+      const assertOnScreen = (n, id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        assert(n.width > 0 && n.height > 0, `节点 ${id} 应有正尺寸(实际 ${JSON.stringify(n)})`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= vp.width && n.top + n.height <= vp.height,
+          `节点 ${id} 应完整在屏内(视口 ${vp.width}×${vp.height},实际 rect ${JSON.stringify({ l: n.left, t: n.top, w: n.width, h: n.height })})`);
+      };
+      const stScrollIntoView = async (id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        await t.page.mouse.move(vp.width / 2, Math.min(120, Math.max(60, Math.floor(vp.height / 2))));
+        const st = await stState();
+        const bandTop = (st.layout && st.layout.main && st.layout.main.y) || 0;
+        const step = Math.max(60, Math.floor(vp.height / 3));
+        for (let i = 0; i < 40; i++) {
+          const nodes = await stNodes();
+          const n = nodes.find((x) => x.id === id);
+          if (!n) throw new Error(`语义节点 ${id} 不存在`);
+          if (n.top >= bandTop && n.top + n.height <= vp.height) return n;
+          await t.page.mouse.wheel(0, n.top < bandTop ? -step : step);
+          await t.page.waitForTimeout(120);
+        }
+        const nodes = await stNodes();
+        const n = nodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      const stClickNode = async (id) => {
+        const n = await stScrollIntoView(id);
+        assertOnScreen(n, id);
+        await t.page.mouse.click(n.left + n.width / 2, n.top + n.height / 2);
+        await t.page.waitForTimeout(120);
+      };
+      const assertLastAction = async (action) => {
+        const evs = await stEvents();
+        const last = evs.length ? evs[evs.length - 1] : null;
+        assert(last && last.type === 'storage-action', `最后事件应为 storage-action(实际 ${JSON.stringify(last)})`);
+        assert(last.action === action, `最后动作应为 ${action}(实际 ${last.action})`);
+      };
+      const assertLastActionPayload = async (action, payload) => {
+        const evs = await stEvents();
+        const last = evs.length ? evs[evs.length - 1] : null;
+        assert(last && last.type === 'storage-action', `最后事件应为 storage-action(实际 ${JSON.stringify(last)})`);
+        assert(last.action === action, `最后动作应为 ${action}(实际 ${last.action})`);
+        assert(last.payload === payload, `最后动作 payload 应为 ${JSON.stringify(payload)}(实际 ${JSON.stringify(last.payload)})`);
+      };
+      const stRegionInk = (x, y, w, h) => t.page.evaluate(([x, y, w, h]) => window.__STORAGE__.regionInk(x, y, w, h), [x, y, w, h]);
+      const stFocusCanvas = () => t.page.evaluate(() => { const c = document.querySelector('canvas'); if (c) c.focus(); });
+      const stWaitFocus = (id) => stWait((id) => window.__STORAGE__.state().focusId === id, id, 5000)
+        .catch(async (e) => {
+          const dbg = await t.page.evaluate(() => { const st = window.__STORAGE__.state(); return { focusId: st.focusId, route: st.route }; }).catch(() => null);
+          throw new Error(`stWaitFocus(${id}) 超时: 现场=${JSON.stringify(dbg)}: ${(e && e.message) || e}`);
+        });
+      const stField = (id) => t.page.evaluate((fid) => window.__STORAGE__.toolFieldValue(fid), id);
+      const stSetField = (id, value) => t.page.evaluate(([fid, v]) => window.__STORAGE__.setFieldInput(fid, v), [id, value]);
+
+      try {
+        // ===== 步骤 1:落地 + 缺省夹具 + desktop 截图 =====
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.goto(smokeUrl);
+        await t.page.waitForFunction(() => window.__STORAGE__ && window.__STORAGE__.ready, undefined, { timeout: 15000 });
+        await t.page.evaluate(() => window.__STORAGE__.open());
+        await t.page.waitForTimeout(300);
+        let st = await stState();
+        assert(st.opened === true, `壳应挂载(实际 ${st.opened})`);
+        assert(st.route === 'storage', `初始路由应为 storage(实际 ${st.route})`);
+        const rs = await t.page.evaluate(() => window.__STORAGE__.rendererState());
+        assert(rs && rs.webgl2 === true, `应使用 WebGL2(实际 ${JSON.stringify(rs)})`);
+        assert(rs && rs.glLost === false, `GL 不应丢失(实际 ${JSON.stringify(rs)})`);
+        await stWaitNode('storage-heading');
+        let byId = await stNodeMap();
+        // 页头/副标/刷新
+        assert(byId['storage-heading'] && byId['storage-heading'].role === 'heading' && byId['storage-heading'].name === '空间去哪了', `storage-heading 应为 heading「空间去哪了」(实际 ${JSON.stringify(byId['storage-heading'])})`);
+        assert(byId['storage-sub'] && byId['storage-sub'].role === 'status' && byId['storage-sub'].name === '文字缓存 · 媒体缓存 · 导出文件', `storage-sub 应为 status 副标(实际 ${JSON.stringify(byId['storage-sub'])})`);
+        assert(byId['storage-refresh'] && byId['storage-refresh'].role === 'button' && byId['storage-refresh'].name === '刷新' && byId['storage-refresh'].disabled !== 'true', `storage-refresh 应为可用 button「刷新」(实际 ${JSON.stringify(byId['storage-refresh'])})`);
+        // 占用总览卡 + 三格
+        assert(byId['storage-overview'] && byId['storage-overview'].name === '占用总览', `storage-overview 应为「占用总览」(实际 ${JSON.stringify(byId['storage-overview'])})`);
+        assert(byId['storage-overview-total'] && String(byId['storage-overview-total'].name).includes('11.8 MB') && String(byId['storage-overview-total'].name).includes('42 个文件'), `storage-overview-total 应含「11.8 MB」「42 个文件」(实际 ${JSON.stringify(byId['storage-overview-total'])})`);
+        const ovText = byId['storage-overview-text'];
+        assert(ovText && String(ovText.name).includes('文字缓存') && String(ovText.name).includes('3.3 MB') && String(ovText.name).includes('17 个文件'), `storage-overview-text 应含「文字缓存」「3.3 MB」「17 个文件」(实际 ${JSON.stringify(ovText)})`);
+        const ovMedia = byId['storage-overview-media'];
+        assert(ovMedia && String(ovMedia.name).includes('媒体缓存') && String(ovMedia.name).includes('7.5 MB') && String(ovMedia.name).includes('35 章') && String(ovMedia.name).includes('4 本'), `storage-overview-media 应含「媒体缓存」「7.5 MB」「35 章」「4 本」(实际 ${JSON.stringify(ovMedia)})`);
+        const ovExports = byId['storage-overview-exports'];
+        assert(ovExports && String(ovExports.name).includes('导出文件') && String(ovExports.name).includes('976.6 KB') && String(ovExports.name).includes('6 个文件'), `storage-overview-exports 应含「导出文件」「976.6 KB」「6 个文件」(实际 ${JSON.stringify(ovExports)})`);
+        // 三格 percent(绑定计算→壳视图;条宽=percent%,几何公开面仿 profile 先例只暴露 contentHeight)
+        const view = st.storage;
+        assert(view && view.overview && view.overview.items && view.overview.items.length === 3, `storage.overview 应有 3 格`);
+        const expectedPercents = [28, 64, 8];
+        for (let i = 0; i < 3; i++) {
+          assert(view.overview.items[i].percent === expectedPercents[i], `overview[${i}] percent 应为 ${expectedPercents[i]}(实际 ${view.overview.items[i].percent})`);
+        }
+        const geom = st.storageGeom;
+        assert(geom && typeof geom.contentHeight === 'number' && geom.contentHeight > 0, `storageGeom.contentHeight 应为正(实际 ${JSON.stringify(geom)})`);
+        // 导出文件卡 + 3 行
+        assert(byId['storage-exports'] && byId['storage-exports'].name === '导出文件', `storage-exports 应为「导出文件」(实际 ${JSON.stringify(byId['storage-exports'])})`);
+        assert(byId['storage-exports-count'] && String(byId['storage-exports-count'].name).includes('3 个') && String(byId['storage-exports-count'].name).includes('976.6 KB'), `storage-exports-count 应含「3 个」「976.6 KB」(实际 ${JSON.stringify(byId['storage-exports-count'])})`);
+        const rowA = byId['export-file-export-a.md'];
+        assert(rowA && rowA.role === 'listitem' && String(rowA.name).includes('导出 A.md') && String(rowA.name).includes('390.6 KB'), `export-file-export-a.md 应为 listitem 含「导出 A.md」「390.6 KB」(实际 ${JSON.stringify(rowA)})`);
+        const delA = byId['export-file-delete-export-a.md'];
+        assert(delA && delA.role === 'button' && delA.name === '删除' && delA.disabled !== 'true', `export-file-delete-export-a.md 应为可用 button「删除」(实际 ${JSON.stringify(delA)})`);
+        const rowB = byId['export-file-export-b.md'];
+        assert(rowB && rowB.role === 'listitem' && String(rowB.name).includes('导出 B.md'), `export-file-export-b.md 应为 listitem 含「导出 B.md」(实际 ${JSON.stringify(rowB)})`);
+        const delB = byId['export-file-delete-export-b.md'];
+        assert(delB && delB.role === 'button' && delB.name === '删除' && delB.disabled === 'true', `export-file-delete-export-b.md 应为禁用 button(实际 ${JSON.stringify(delB)})`);
+        const reasonB = byId['export-file-reason-export-b.md'];
+        assert(reasonB && reasonB.role === 'status' && reasonB.name === '正在导出', `export-file-reason-export-b.md 应为 status「正在导出」(实际 ${JSON.stringify(reasonB)})`);
+        const rowC = byId['export-file-export-c.md'];
+        assert(rowC && rowC.role === 'listitem' && String(rowC.name).includes('导出 C.md') && String(rowC.name).includes('97.7 KB'), `export-file-export-c.md 应为 listitem 含「导出 C.md」「97.7 KB」(实际 ${JSON.stringify(rowC)})`);
+        // 媒体配额卡
+        assert(byId['storage-quota'] && byId['storage-quota'].name === '媒体配额', `storage-quota 应为「媒体配额」(实际 ${JSON.stringify(byId['storage-quota'])})`);
+        assert(byId['quota-source'] && byId['quota-source'].role === 'status' && byId['quota-source'].name === '设置', `quota-source 应为 status「设置」(实际 ${JSON.stringify(byId['quota-source'])})`);
+        assert(byId['quota-note'] && byId['quota-note'].role === 'status' && String(byId['quota-note'].name).includes('当前生效 2.0 GB'), `quota-note 应含「当前生效 2.0 GB」(实际 ${JSON.stringify(byId['quota-note'])})`);
+        assert(byId['quota-input'] && byId['quota-input'].role === 'status' && byId['quota-input'].name === '媒体配额（GB）', `quota-input 应为 status aria「媒体配额（GB）」(实际 ${JSON.stringify(byId['quota-input'])})`);
+        assert(byId['quota-unit'] && byId['quota-unit'].role === 'status' && byId['quota-unit'].name === 'GB', `quota-unit 应为 status「GB」(实际 ${JSON.stringify(byId['quota-unit'])})`);
+        const qSave = byId['quota-save'];
+        assert(qSave && qSave.role === 'button' && qSave.name === '保存' && qSave.disabled !== 'true', `quota-save 应为可用 button「保存」(实际 ${JSON.stringify(qSave)})`);
+        assert(byId['quota-hint'] && byId['quota-hint'].role === 'status' && byId['quota-hint'].name === '填 0 用默认或环境变量', `quota-hint 应为 status(实际 ${JSON.stringify(byId['quota-hint'])})`);
+        // 按书清理卡 + 3 本
+        assert(byId['storage-books'] && byId['storage-books'].name === '按书清理', `storage-books 应为「按书清理」(实际 ${JSON.stringify(byId['storage-books'])})`);
+        assert(byId['storage-books-count'] && byId['storage-books-count'].name === '3 本有缓存', `storage-books-count 应为「3 本有缓存」(实际 ${JSON.stringify(byId['storage-books-count'])})`);
+        const bk1 = byId['storage-book-bk-1'];
+        assert(bk1 && bk1.role === 'listitem' && String(bk1.name).includes('置顶') && String(bk1.name).includes('测试书目 1') && String(bk1.name).includes('文字 1.1 MB') && String(bk1.name).includes('12 章'), `storage-book-bk-1 应含「置顶」「测试书目 1」「文字 1.1 MB」「12 章」(实际 ${JSON.stringify(bk1)})`);
+        assert(byId['storage-book-bk-1-pinned'] && byId['storage-book-bk-1-pinned'].name === '置顶', `storage-book-bk-1-pinned 应为「置顶」(实际 ${JSON.stringify(byId['storage-book-bk-1-pinned'])})`);
+        assert(byId['storage-book-bk-1-text'] && byId['storage-book-bk-1-text'].name === '文字 1.1 MB · 12 章', `storage-book-bk-1-text 应为「文字 1.1 MB · 12 章」(实际 ${JSON.stringify(byId['storage-book-bk-1-text'])})`);
+        assert(byId['storage-book-bk-1-media'] && byId['storage-book-bk-1-media'].name === '媒体 2.3 MB · 8 章', `storage-book-bk-1-media 应为「媒体 2.3 MB · 8 章」(实际 ${JSON.stringify(byId['storage-book-bk-1-media'])})`);
+        const clrBk1 = byId['clear-book-bk-1'];
+        assert(clrBk1 && clrBk1.role === 'button' && clrBk1.name === '清理' && clrBk1.disabled !== 'true', `clear-book-bk-1 应为可用 button「清理」(实际 ${JSON.stringify(clrBk1)})`);
+        const bk3 = byId['storage-book-bk-3'];
+        assert(bk3 && bk3.role === 'listitem' && String(bk3.name).includes('（未命名）'), `storage-book-bk-3 应含「（未命名）」(实际 ${JSON.stringify(bk3)})`);
+        // 全部缓存卡 + 清空媒体卡
+        assert(byId['storage-clear-all'] && byId['storage-clear-all'].name === '全部缓存', `storage-clear-all 应为「全部缓存」(实际 ${JSON.stringify(byId['storage-clear-all'])})`);
+        assert(byId['storage-clear-all-note'] && byId['storage-clear-all-note'].name === '文字与媒体一起清空，书架不受影响', `storage-clear-all-note 应为说明(实际 ${JSON.stringify(byId['storage-clear-all-note'])})`);
+        const clrAll = byId['clear-all-caches'];
+        assert(clrAll && clrAll.role === 'button' && clrAll.name === '清空全部' && clrAll.disabled !== 'true', `clear-all-caches 应为可用 button「清空全部」(实际 ${JSON.stringify(clrAll)})`);
+        assert(byId['storage-clear-media'] && byId['storage-clear-media'].name === '清空媒体', `storage-clear-media 应为「清空媒体」(实际 ${JSON.stringify(byId['storage-clear-media'])})`);
+        assert(byId['storage-clear-media-note'] && byId['storage-clear-media-note'].name === '文字缓存与书架不受影响', `storage-clear-media-note 应为说明(实际 ${JSON.stringify(byId['storage-clear-media-note'])})`);
+        const clrMedia = byId['clear-all-media'];
+        assert(clrMedia && clrMedia.role === 'button' && clrMedia.name === '清空媒体' && clrMedia.disabled !== 'true', `clear-all-media 应为可用 button「清空媒体」(实际 ${JSON.stringify(clrMedia)})`);
+        // quota-input 镜像初值 = 宿主 draft '2'
+        const mirror0 = await stField('quota-input');
+        assert(mirror0 === '2', `quota-input 镜像初值应为「2」(实际 ${JSON.stringify(mirror0)})`);
+        // 像素墨迹:页头区域有绘制(防坐标停 0)
+        const head = byId['storage-heading'];
+        const headInk = await stRegionInk(head.left, head.top, head.width, head.height);
+        assert(headInk !== null && headInk >= 3, `页头区域应有墨迹(实际 ${headInk})—防坐标停相对 0/被裁剪`);
+        await t.shot('gpu-storage-gpu-desktop');
+        t.log('#t211e 步骤1:storage 落地/页头+副标+刷新/总览三格文案+percent 条宽/导出 3 行(可删/不可删+reason)/配额卡/书籍 3 行(置顶/未命名)/清空两卡/镜像初值/页头墨迹/desktop 截图');
+
+        // ===== 步骤 2:14 个动作上抛 =====
+        await stClearEvents();
+        // storage-refresh
+        await stClickNode('storage-refresh');
+        await assertLastAction('storage-refresh');
+        // export-delete-open(export-a)
+        await stClickNode('export-file-delete-export-a.md');
+        await assertLastActionPayload('export-delete-open', JSON.stringify({ name: 'export-a.md' }));
+        // 进入确认态:updateStorage deleteTarget=export-a.md → confirm/cancel/hint
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ deleteTarget: 'export-a.md' }));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('export-file-confirm-export-a.md');
+        byId = await stNodeMap();
+        assert(byId['export-file-confirm-export-a.md'] && byId['export-file-confirm-export-a.md'].role === 'button' && byId['export-file-confirm-export-a.md'].name === '确认删除', `confirm 钮应为「确认删除」(实际 ${JSON.stringify(byId['export-file-confirm-export-a.md'])})`);
+        assert(byId['export-file-cancel-export-a.md'] && byId['export-file-cancel-export-a.md'].name === '取消', `cancel 钮应为「取消」(实际 ${JSON.stringify(byId['export-file-cancel-export-a.md'])})`);
+        assert(byId['export-delete-hint'] && byId['export-delete-hint'].name === '删后不能恢复', `hint 应为「删后不能恢复」(实际 ${JSON.stringify(byId['export-delete-hint'])})`);
+        // cancel 在 confirm 右侧不重叠
+        const cRect = byId['export-file-confirm-export-a.md'];
+        const xRect = byId['export-file-cancel-export-a.md'];
+        assert(xRect.left >= cRect.left + cRect.width - 1, `cancel 应在 confirm 右侧不重叠(实际 ${JSON.stringify({ c: cRect, x: xRect })})`);
+        // 取消
+        await stClickNode('export-file-cancel-export-a.md');
+        await assertLastActionPayload('export-delete-cancel', JSON.stringify({ name: 'export-a.md' }));
+        // 确认(确认态仍在)
+        await stClickNode('export-file-confirm-export-a.md');
+        await assertLastActionPayload('export-delete-confirm', JSON.stringify({ name: 'export-a.md' }));
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ deleteTarget: '' }));
+        await t.page.waitForTimeout(120);
+        // quota-save:字段镜像 '3.5' → 实发
+        await stSetField('quota-input', '3.5');
+        await t.page.waitForTimeout(80);
+        await stClickNode('quota-save');
+        await assertLastActionPayload('quota-save', JSON.stringify({ value: '3.5' }));
+        // quota-save:'0' 值也实发
+        await stSetField('quota-input', '0');
+        await t.page.waitForTimeout(80);
+        await stClickNode('quota-save');
+        await assertLastActionPayload('quota-save', JSON.stringify({ value: '0' }));
+        // clear-book-open/confirm/cancel(bk-2)
+        await stClickNode('clear-book-bk-2');
+        await assertLastActionPayload('clear-book-open', JSON.stringify({ bookId: 'bk-2' }));
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearBook: 'bk-2' }));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('clear-book-confirm-bk-2');
+        await stClickNode('clear-book-confirm-bk-2');
+        await assertLastActionPayload('clear-book-confirm', JSON.stringify({ bookId: 'bk-2' }));
+        await stClickNode('clear-book-cancel-bk-2');
+        await assertLastActionPayload('clear-book-cancel', JSON.stringify({ bookId: 'bk-2' }));
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearBook: '' }));
+        await t.page.waitForTimeout(120);
+        // clear-all-caches open/confirm/cancel
+        await stClickNode('clear-all-caches');
+        await assertLastAction('clear-all-caches-open');
+        const evsOpen = await stEvents();
+        assert(evsOpen[evsOpen.length - 1].payload === null, `clear-all-caches-open payload 应为 null(实际 ${JSON.stringify(evsOpen[evsOpen.length - 1].payload)})`);
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearAllCachesOpen: true }));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('clear-all-caches-confirm');
+        byId = await stNodeMap();
+        assert(byId['clear-all-caches-confirm'] && byId['clear-all-caches-confirm'].name === '确认清空', `clear-all-caches-confirm 应为「确认清空」(实际 ${JSON.stringify(byId['clear-all-caches-confirm'])})`);
+        assert(byId['clear-all-caches-warn'] && String(byId['clear-all-caches-warn'].name).includes('会删掉全部文字与媒体缓存'), `clear-all-caches-warn 应为警告(实际 ${JSON.stringify(byId['clear-all-caches-warn'])})`);
+        await stClickNode('clear-all-caches-confirm');
+        await assertLastAction('clear-all-caches-confirm');
+        await stClickNode('clear-all-caches-cancel');
+        await assertLastAction('clear-all-caches-cancel');
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearAllCachesOpen: false }));
+        await t.page.waitForTimeout(120);
+        // clear-all-media open/confirm/cancel
+        await stClickNode('clear-all-media');
+        await assertLastAction('clear-all-media-open');
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearAllOpen: true }));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('clear-all-media-confirm');
+        byId = await stNodeMap();
+        assert(byId['clear-all-media-confirm'] && byId['clear-all-media-confirm'].name === '确认清空', `clear-all-media-confirm 应为「确认清空」(实际 ${JSON.stringify(byId['clear-all-media-confirm'])})`);
+        assert(byId['clear-all-media-warn'] && String(byId['clear-all-media-warn'].name).includes('会删掉全部媒体文件与索引'), `clear-all-media-warn 应为警告(实际 ${JSON.stringify(byId['clear-all-media-warn'])})`);
+        await stClickNode('clear-all-media-confirm');
+        await assertLastAction('clear-all-media-confirm');
+        await stClickNode('clear-all-media-cancel');
+        await assertLastAction('clear-all-media-cancel');
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearAllOpen: false }));
+        await t.page.waitForTimeout(120);
+        t.log('#t211e 步骤2:14 动作上抛(refresh/export 开-取消-确认/quota-save 3.5+0/clear-book 开-确认-取消/clear-all-caches 开-确认-取消/clear-all-media 开-确认-取消)');
+
+        // ===== 步骤 3:状态(禁用守卫 + message/warning) =====
+        // deleting:confirm「删除中…」disabled,点击不上抛
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ deleteTarget: 'export-a.md', deleting: 'export-a.md' }));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('export-file-confirm-export-a.md');
+        byId = await stNodeMap();
+        assert(byId['export-file-confirm-export-a.md'].name === '删除中…' && byId['export-file-confirm-export-a.md'].disabled === 'true', `deleting confirm 应「删除中…」禁用(实际 ${JSON.stringify(byId['export-file-confirm-export-a.md'])})`);
+        let evCount = (await stEvents()).length;
+        await stClickNode('export-file-confirm-export-a.md');
+        assert((await stEvents()).length === evCount, `deleting 时点击 confirm 不应上抛(事件数 ${evCount}→${(await stEvents()).length})`);
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ deleteTarget: '', deleting: '' }));
+        await t.page.waitForTimeout(120);
+        // clearBook clearing:confirm「清理中…」disabled
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearBook: 'bk-2', clearing: 'bk-2' }));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('clear-book-confirm-bk-2');
+        byId = await stNodeMap();
+        assert(byId['clear-book-confirm-bk-2'].name === '清理中…' && byId['clear-book-confirm-bk-2'].disabled === 'true', `clearing confirm 应「清理中…」禁用(实际 ${JSON.stringify(byId['clear-book-confirm-bk-2'])})`);
+        evCount = (await stEvents()).length;
+        await stClickNode('clear-book-confirm-bk-2');
+        assert((await stEvents()).length === evCount, `clearing 时点击 confirm 不应上抛`);
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearBook: '', clearing: '' }));
+        await t.page.waitForTimeout(120);
+        // caches-busy:confirm「清理中…」disabled
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearAllCachesOpen: true, clearAllCachesBusy: true }));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('clear-all-caches-confirm');
+        byId = await stNodeMap();
+        assert(byId['clear-all-caches-confirm'].name === '清理中…' && byId['clear-all-caches-confirm'].disabled === 'true', `caches-busy confirm 应「清理中…」禁用(实际 ${JSON.stringify(byId['clear-all-caches-confirm'])})`);
+        evCount = (await stEvents()).length;
+        await stClickNode('clear-all-caches-confirm');
+        assert((await stEvents()).length === evCount, `caches-busy 时点击 confirm 不应上抛`);
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ clearAllCachesOpen: false, clearAllCachesBusy: false }));
+        await t.page.waitForTimeout(120);
+        // message
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ message: '统计失败：网络错误' }));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('storage-message');
+        byId = await stNodeMap();
+        assert(byId['storage-message'] && byId['storage-message'].role === 'status' && String(byId['storage-message'].name).includes('统计失败'), `storage-message 应含「统计失败」(实际 ${JSON.stringify(byId['storage-message'])})`);
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ message: '' }));
+        await t.page.waitForTimeout(120);
+        await stWaitNode('storage-message', false);
+        // quota-warning(setVariant('warning') 触发,media/quota>=0.8)
+        await t.page.evaluate(() => window.__STORAGE__.setVariant('warning'));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('quota-warning');
+        byId = await stNodeMap();
+        assert(byId['quota-warning'] && byId['quota-warning'].role === 'status' && String(byId['quota-warning'].name).includes('媒体缓存已用'), `quota-warning 应含「媒体缓存已用」(实际 ${JSON.stringify(byId['quota-warning'])})`);
+        await t.page.evaluate(() => window.__STORAGE__.setVariant('default'));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('quota-warning', false);
+        t.log('#t211e 步骤3:禁用守卫(deleting/clearing/caches-busy confirm 禁用且点击不上抛)+message 出现/消失+quota-warning 出现/消失');
+
+        // ===== 步骤 4:几何(窄屏/宽屏无溢出 + 禁「…」+ 滚动到底) =====
+        // 320×640
+        await t.page.setViewportSize({ width: 320, height: 640 });
+        await t.page.waitForTimeout(300);
+        let nodes = await stNodes();
+        let vp = t.page.viewportSize();
+        for (const n of nodes) {
+          assert(n.left >= -1 && n.left + n.width <= vp.width + 1, `320 宽下节点 ${n.id} 横向溢出(实际 ${JSON.stringify({ l: n.left, w: n.width })})`);
+          assert(!String(n.name).includes('…'), `320 宽下节点 ${n.id} name 不得含「…」(实际 ${JSON.stringify(n.name)})`);
+        }
+        // 1280×800
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(300);
+        nodes = await stNodes();
+        vp = t.page.viewportSize();
+        for (const n of nodes) {
+          assert(n.left >= -1 && n.left + n.width <= vp.width + 1, `1280 宽下节点 ${n.id} 横向溢出(实际 ${JSON.stringify({ l: n.left, w: n.width })})`);
+        }
+        // 滚动到底:scrollTo(1e9) → scrollOffset===maxScroll
+        st = await stState();
+        assert(st.maxScroll > 0, `storage 页应有可滚动距离(实际 maxScroll=${st.maxScroll})`);
+        await t.page.evaluate(() => window.__STORAGE__.scrollTo(1e9));
+        await t.page.waitForTimeout(150);
+        st = await stState();
+        assert(st.scrollOffset === st.maxScroll, `scrollTo(1e9) 后应到底(实际 ${st.scrollOffset}/${st.maxScroll})`);
+        t.log('#t211e 步骤4:320×640/1280×800 无横向溢出+无「…」截断+scrollTo 到底(scrollOffset===maxScroll)');
+
+        // ===== 步骤 5:键盘(Tab 跳过禁用 + Enter 激活 + 滚动键 + Escape) =====
+        await stFocusCanvas();
+        await stClearEvents();
+        const seenFocus = new Set();
+        let enterChecked = false;
+        for (let i = 0; i < 80; i++) {
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(45);
+          const fid = (await stState()).focusId;
+          if (fid) seenFocus.add(fid);
+          if (fid === 'storage-refresh' && !enterChecked) {
+            enterChecked = true;
+            await t.page.keyboard.press('Enter');
+            await t.page.waitForTimeout(120);
+            await assertLastAction('storage-refresh');
+          }
+        }
+        assert(enterChecked, 'Tab 环应经过 storage-refresh');
+        assert(seenFocus.has('storage-refresh'), `Tab 环应覆盖 storage-refresh(实际 ${seenFocus.size} 个)`);
+        assert(seenFocus.has('export-file-delete-export-a.md'), 'Tab 环应覆盖可删 export-a 的删除钮');
+        assert(seenFocus.has('export-file-delete-export-c.md'), 'Tab 环应覆盖可删 export-c 的删除钮');
+        assert(!seenFocus.has('export-file-delete-export-b.md'), 'Tab 环应跳过禁用的 export-b 删除钮');
+        // Space 激活:Tab 至 quota-save 按空格
+        await stClearEvents();
+        let reachedSave = false;
+        for (let i = 0; i < 80; i++) {
+          const fid = (await stState()).focusId;
+          if (fid === 'quota-save') { reachedSave = true; break; }
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(45);
+        }
+        assert(reachedSave, 'Tab 应能到 quota-save');
+        await t.page.keyboard.press(' ');
+        await t.page.waitForTimeout(120);
+        await assertLastAction('quota-save');
+        // 滚动键:End→maxScroll,Home→0,PageDown→增大
+        st = await stState();
+        await t.page.keyboard.press('End');
+        await t.page.waitForTimeout(120);
+        st = await stState();
+        assert(st.scrollOffset === st.maxScroll, `End 应滚到底(实际 ${st.scrollOffset}/${st.maxScroll})`);
+        await t.page.keyboard.press('Home');
+        await t.page.waitForTimeout(120);
+        st = await stState();
+        assert(st.scrollOffset === 0, `Home 应滚到顶(实际 ${st.scrollOffset})`);
+        await t.page.keyboard.press('PageDown');
+        await t.page.waitForTimeout(120);
+        st = await stState();
+        assert(st.scrollOffset > 0, `PageDown 应向下滚(实际 ${st.scrollOffset})`);
+        // Escape:storage 无弹窗,不应产生动作
+        await stClearEvents();
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForTimeout(120);
+        assert((await stEvents()).length === 0, `Escape 在 storage 不应上抛动作(实际 ${JSON.stringify(await stEvents())})`);
+        t.log('#t211e 步骤5:Tab 环覆盖可删钮/跳过禁用钮+Enter 激活 refresh+Space 激活 quota-save+End/Home/PageDown 滚动+Escape 无动作');
+
+        // ===== 步骤 6:变体刷新 + 字段镜像 =====
+        // confirm-delete 变体 → confirm/hint 出现
+        await t.page.evaluate(() => window.__STORAGE__.setVariant('deleting'));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('export-file-confirm-export-a.md');
+        byId = await stNodeMap();
+        assert(byId['export-file-confirm-export-a.md'] && byId['export-delete-hint'], `confirm-delete 变体应出现 confirm/hint`);
+        // 回 default → confirm 消失
+        await t.page.evaluate(() => window.__STORAGE__.setVariant('default'));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('export-file-confirm-export-a.md', false);
+        // message 出现/消失
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ message: '已删除导出文件' }));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('storage-message');
+        byId = await stNodeMap();
+        assert(String(byId['storage-message'].name).includes('已删除导出文件'), `storage-message 应含「已删除导出文件」(实际 ${JSON.stringify(byId['storage-message'])})`);
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ message: '' }));
+        await t.page.waitForTimeout(120);
+        await stWaitNode('storage-message', false);
+        // 字段镜像:input 事件同步镜像;host draft 变才回写
+        await stSetField('quota-input', '7.25');
+        await t.page.waitForTimeout(120);
+        assert((await stField('quota-input')) === '7.25', `setFieldInput 后镜像应同步为 7.25(实际 ${JSON.stringify(await stField('quota-input'))})`);
+        // host 推 message(draft 仍 2,hostKey 不变)→ 镜像保留 7.25
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ message: 'x' }));
+        await t.page.waitForTimeout(120);
+        assert((await stField('quota-input')) === '7.25', `host draft 未变时镜像应保留 7.25(实际 ${JSON.stringify(await stField('quota-input'))})`);
+        // host 推 quotaDraft=4 → hostKey 变 → 镜像回写 4
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ quotaDraft: 4 }));
+        await t.page.waitForTimeout(120);
+        assert((await stField('quota-input')) === '4', `host draft 变 4 后镜像应回写 4(实际 ${JSON.stringify(await stField('quota-input'))})`);
+        await t.page.evaluate(() => window.__STORAGE__.updateStorage({ message: '' }));
+        // 超长变体:长名节点存在且无「…」
+        await t.page.evaluate(() => window.__STORAGE__.setVariant('long'));
+        await t.page.waitForTimeout(150);
+        await stWaitNode('storage-book-bk-long');
+        byId = await stNodeMap();
+        assert(byId['storage-book-bk-long'] && !String(byId['storage-book-bk-long'].name).includes('…'), `long 变体书籍名不得含「…」(实际 ${JSON.stringify(byId['storage-book-bk-long'])})`);
+        await t.page.evaluate(() => window.__STORAGE__.setVariant('default'));
+        await t.page.waitForTimeout(150);
+        t.log('#t211e 步骤6:confirm-delete 变体刷新+message 出现/消失+字段镜像(7.25 保留/host draft 4 回写)+long 变体无「…」');
+
+        // ===== 步骤 7:mobile + destroy 清场 =====
+        await t.page.setViewportSize({ width: 375, height: 812 });
+        await t.page.waitForTimeout(300);
+        nodes = await stNodes();
+        vp = t.page.viewportSize();
+        for (const n of nodes) {
+          assert(n.left >= -1 && n.left + n.width <= vp.width + 1, `375 宽下节点 ${n.id} 横向溢出(实际 ${JSON.stringify({ l: n.left, w: n.width })})`);
+        }
+        await t.shot('gpu-storage-gpu-mobile');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(200);
+        // destroy 清场
+        const closed = await t.page.evaluate(() => window.__STORAGE__.destroy());
+        assert(closed && closed.rootExists === true, `host 为调用方节点,destroy 后应仍在 DOM(壳层只清自己的产物)(实际 ${JSON.stringify(closed)})`);
+        const sdAfter = await t.page.evaluate(() => window.__STORAGE__.semanticDom());
+        assert(sdAfter.active === false && sdAfter.container === null, `destroy 后语义容器应移除(实际 active=${sdAfter.active}, container=${sdAfter.container === null ? 'null' : '非null'})`);
+        assert(sdAfter.canvas === null, `destroy 后 canvas 应移除(实际 ${JSON.stringify(sdAfter.canvas)})`);
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, `destroy 后全页应无 canvas`);
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t211e gpu-storage-gpu 全步骤通过(storage 落地/总览条宽/14 动作/禁用守卫/message+warning/窄宽屏几何/Tab+滚动键/变体刷新/字段镜像/mobile/destroy 清场)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

@@ -556,6 +556,47 @@ import {
   type ProfileAction,
   type ProfileHeatDay,
 } from './gpu-profile-bindings'
+import {
+  STORAGE_NODE,
+  STORAGE_ACTIONS,
+  buildStorageView,
+  storageQuotaNoteOf,
+  STORAGE_PAGE_TITLE,
+  STORAGE_PAGE_SUBTITLE,
+  STORAGE_REFRESH_LABEL,
+  STORAGE_LOADING_TEXT,
+  STORAGE_OVERVIEW_TITLE,
+  STORAGE_EXPORTS_TITLE,
+  STORAGE_EXPORTS_EMPTY,
+  STORAGE_DELETE_HINT,
+  STORAGE_QUOTA_TITLE,
+  STORAGE_QUOTA_HINT,
+  STORAGE_QUOTA_UNIT,
+  STORAGE_QUOTA_ARIA,
+  STORAGE_BOOKS_TITLE,
+  STORAGE_BOOKS_EMPTY,
+  STORAGE_PINNED_LABEL,
+  STORAGE_CLEAR_ALL_TITLE,
+  STORAGE_CLEAR_ALL_NOTE,
+  STORAGE_CLEAR_ALL_WARN,
+  STORAGE_CLEAR_ALL_LABEL,
+  STORAGE_CLEAR_MEDIA_TITLE,
+  STORAGE_CLEAR_MEDIA_NOTE,
+  STORAGE_CLEAR_MEDIA_WARN,
+  STORAGE_CLEAR_MEDIA_LABEL,
+  STORAGE_CONFIRM_EMPTY_LABEL,
+  STORAGE_CONFIRM_DELETE_LABEL,
+  STORAGE_DELETE_LABEL,
+  STORAGE_CANCEL_LABEL,
+  STORAGE_SAVE_LABEL,
+  STORAGE_CLEAR_LABEL,
+  STORAGE_CONFIRM_CLEAR_LABEL,
+  STORAGE_SAVING_LABEL,
+  STORAGE_DELETING_LABEL,
+  STORAGE_CLEANING_LABEL,
+  type GpuStorageAction,
+  type GpuStorageView,
+} from './gpu-storage-bindings'
 import { pickNativeFile } from '../render/native-input'
 import jsQR from 'jsqr'
 import {
@@ -714,7 +755,7 @@ export interface ShelfToolsGeom {
 // 契约类型(卡 §2)
 // ---------------------------------------------------------------------------
 
-export type GpuAppView = 'home' | 'shelf' | 'detail' | 'explore' | 'rss' | 'profile' | 'search' | 'sources'
+export type GpuAppView = 'home' | 'shelf' | 'detail' | 'explore' | 'rss' | 'profile' | 'search' | 'sources' | 'storage'
 export type GpuHomePhase = 'loading' | 'ready' | 'empty' | 'error'
 export type GpuHomeAction =
   | 'continue' | 'book' | 'stats' | 'all-books' | 'rss' | 'notes' | 'sources'
@@ -832,11 +873,15 @@ export interface GpuAppShellOptions {
   profile?: GpuProfileView
   /** #t211a 阅读足迹动作回调;#t211b payload 为 JSON 字符串(见 gpu-profile-bindings PROFILE_ACTIONS)。 */
   onProfileAction?(action: ProfileAction, payload?: string): void
+  /** #t211e 存储页视图;传入即启用 storage 路由(initialRoute 缺省 'home')。 */
+  storage?: GpuStorageView
+  /** #t211e 存储页动作回调;payload 见 gpu-storage-bindings STORAGE_ACTIONS(JSON {name}/{bookId}/{value})。 */
+  onStorageAction?(action: GpuStorageAction, payload?: string): void
   /** #t209b 文件选择缝(导入「选择文件」/扫码「选二维码图片」);缺省 pickNativeFile。
    *  冒烟/E2E 注入夹具 File 模拟用户选择;生产路径不变。 */
   onPickFile?(accept: string): Promise<File | null>
-  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search'/'sources'/'rss'/'profile' 不依赖 shelf 数据。 */
-  initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'
+  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search'/'sources'/'rss'/'profile'/'storage' 不依赖 shelf 数据。 */
+  initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | 'storage'
   initialScrollOffset?: number
   onNavigate(view: GpuAppView): void
   onHomeAction(action: GpuHomeAction, bookId?: string): void
@@ -945,6 +990,11 @@ export interface GpuProfileGeomView {
   contentHeight: number
 }
 
+/** #t211e 存储页几何内容高度(滚动范围=E2E 滚动回归断言口径)。 */
+export interface GpuStorageGeomView {
+  contentHeight: number
+}
+
 export interface GpuAppShellStateView {
   route: GpuAppView
   home: GpuHomeView
@@ -978,6 +1028,10 @@ export interface GpuAppShellStateView {
   profile: NormalizedProfileView | null
   /** #t211a 阅读足迹几何内容高度;仅 route==='profile' 且可布局时非 null。 */
   profileGeom: GpuProfileGeomView | null
+  /** #t211e 存储页视图(未传 storage 时 null;buildStorageView 产物,全字段必填)。 */
+  storage: GpuStorageView | null
+  /** #t211e 存储页几何内容高度;仅 route==='storage' 且可布局时非 null。 */
+  storageGeom: GpuStorageGeomView | null
   focusId: string | null
   focusRing: { id: string; x: number; y: number; width: number; height: number } | null
   scrollOffset: number
@@ -1596,6 +1650,95 @@ interface ProfileWebdavGeom {
   }
 }
 
+/** #t211e 存储页几何(单列卡;draw/rebuild 共用;rect 均 main 坐标,绘制时减 scrollOffset)。 */
+interface StorageGeomData {
+  contentHeight: number
+  /** 页头 h2「空间去哪了」。 */
+  heading: SemanticRect
+  /** 刷新钮(88×36,right)。 */
+  refresh: SemanticRect
+  /** 副标「文字缓存 · 媒体缓存 · 导出文件」。 */
+  subtitle: SemanticRect
+  /** 加载行「统计中…」(仅 loading 态)。 */
+  loading: SemanticRect | null
+  /** 消息行(storageMessage,非空才在)。 */
+  message: SemanticRect | null
+  /** 配额警告行(非空才在)。 */
+  quotaWarning: SemanticRect | null
+  /** 占用总览卡(卡头 + 三格;bar 为 track 内填充条)。 */
+  overview: {
+    card: SemanticRect
+    title: SemanticRect
+    total: SemanticRect
+    items: Array<{ card: SemanticRect; label: SemanticRect; value: SemanticRect; track: SemanticRect; bar: SemanticRect; meta: SemanticRect }>
+  }
+  /** 导出文件卡(行卡;确认态 hint+confirm+cancel,否则 delete[+reason])。 */
+  exports: {
+    card: SemanticRect
+    title: SemanticRect
+    count: SemanticRect
+    empty: SemanticRect | null
+    rows: Array<{
+      card: SemanticRect
+      name: SemanticRect
+      meta: SemanticRect
+      hint: SemanticRect | null
+      confirm: SemanticRect | null
+      cancel: SemanticRect | null
+      del: SemanticRect | null
+      reason: SemanticRect | null
+    }>
+  }
+  /** 媒体配额卡(输入框 + 单位 + 保存钮 + 提示)。 */
+  quota: {
+    card: SemanticRect
+    title: SemanticRect
+    source: SemanticRect
+    note: SemanticRect
+    input: SemanticRect
+    unit: SemanticRect
+    save: SemanticRect
+    hint: SemanticRect | null
+  }
+  /** 按书清理卡(行卡;确认态 confirm+cancel,否则清理钮)。 */
+  books: {
+    card: SemanticRect
+    title: SemanticRect
+    count: SemanticRect
+    empty: SemanticRect | null
+    rows: Array<{
+      card: SemanticRect
+      name: SemanticRect
+      pinned: SemanticRect | null
+      text: SemanticRect
+      media: SemanticRect
+      confirm: SemanticRect | null
+      cancel: SemanticRect | null
+      clear: SemanticRect | null
+    }>
+  }
+  /** 全部缓存卡(确认态 warn+confirm+cancel,否则清空全部钮)。 */
+  clearAll: {
+    card: SemanticRect
+    title: SemanticRect
+    note: SemanticRect
+    warn: SemanticRect | null
+    confirm: SemanticRect | null
+    cancel: SemanticRect | null
+    button: SemanticRect
+  }
+  /** 清空媒体卡(确认态 warn+confirm+cancel,否则清空媒体钮)。 */
+  clearMedia: {
+    card: SemanticRect
+    title: SemanticRect
+    note: SemanticRect
+    warn: SemanticRect | null
+    confirm: SemanticRect | null
+    cancel: SemanticRect | null
+    button: SemanticRect
+  }
+}
+
 /** #t211c 阅读足迹几何(单列卡;draw/rebuild 共用;rect 均 main 坐标,绘制时减 scrollOffset)。 */
 interface ProfileGeomData {
   contentHeight: number
@@ -1946,6 +2089,8 @@ export interface GpuAppShellHandle {
   updateRss(view: GpuRssView): void
   /** #t211a 更新阅读足迹视图;保留当前路由滚动(内容变短时 clamp)。 */
   updateProfile(view: GpuProfileView): void
+  /** #t211e 更新存储页视图;保留当前路由滚动(内容变短时 clamp)。 */
+  updateStorage(view: GpuStorageView): void
   /** #t207b 滚动文件 sheet(钳 [0,maxScroll];sheet 未开/未建几何时忽略)。 */
   scrollFilesTo(offset: number): void
   /** #t207d 滚动换源弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
@@ -1953,7 +2098,7 @@ export interface GpuAppShellHandle {
   /** #t207d 滚动模拟阅读弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
   scrollSimulateTo(offset: number): void
   /** 宿主直接切换路由(不回调 onNavigate)。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'): void
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | 'storage'): void
   setStatus(text: string, alert?: boolean): void
   /** 底部居中提示,约 1600ms 自动消失。 */
   showToast(text: string): void
@@ -2439,7 +2584,7 @@ class GpuAppShellScene implements RenderScene {
   private home: GpuHomeView
   /** #t206a 书库:视图/route/滚动/品牌标题/几何/封面相位(卡 §3.2)。 */
   private shelf: GpuShelfView | null
-  private route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'
+  private route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | 'storage'
   private homeScroll = 0
   private shelfScroll = 0
   /** #t207a 详情:视图/滚动/菜单与简介开合/目录分页镜像/几何/标题节点。 */
@@ -2579,6 +2724,12 @@ class GpuAppShellScene implements RenderScene {
   private profile: NormalizedProfileView | null
   private profileScroll = 0
   private profileGeomData: ProfileGeomData | null = null
+  /** #t211e 存储页:视图/滚动/几何(宿主 view 为准;quota-input 镜像与 lastStorageHost 守卫)。 */
+  private storage: GpuStorageView | null
+  private storageScroll = 0
+  private storageGeomData: StorageGeomData | null = null
+  private quotaDraftMirror = ''
+  private lastStorageHost: string | null = null
   /** #t211b 笔记编辑弹窗:被编辑笔记 id(关闭后焦点回对应触发钮);textarea 镜像;弹窗几何(视口坐标,drawNoteEditor 每帧算)。 */
   private profileEditorNoteId: string | null = null
   private noteEditTextMirror = ''
@@ -2603,7 +2754,7 @@ class GpuAppShellScene implements RenderScene {
   private backupImportMaxScroll = 0
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
-  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | null = null
+  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | 'storage' | null = null
   /** #t206b 工具菜单/工具折展开态镜像(焦点迁移用)+ 输入框本地镜像(原生输入用)。 */
   private prevShelfTools = { toolsOpen: false, toolboxOpen: false, rulesOpen: false, groupsOpen: false }
   private toolsInputs = { importUrl: '', remoteListUrl: '' }
@@ -2688,6 +2839,8 @@ class GpuAppShellScene implements RenderScene {
                   ? 'rss'
                   : options.profile && options.initialRoute === 'profile'
                     ? 'profile'
+                    : options.storage && options.initialRoute === 'storage'
+                      ? 'storage'
                     : 'home'
     this.shelf = options.shelf ?? null
     this.detail = options.detail ? normalizeDetailView(options.detail) : null
@@ -2735,9 +2888,16 @@ class GpuAppShellScene implements RenderScene {
     }
     // #t211a:'profile' 不依赖 shelf 数据(view 经 options.profile / updateProfile 传入)。
     this.profile = options.profile ? buildProfileView(options.profile) : null
+    // #t211e:'storage' 不依赖 shelf 数据(view 经 options.storage / updateStorage 传入);
+    // quota-input 镜像初值取宿主 draft,守卫记录同源(仿 sources/rss 镜像守卫)。
+    this.storage = options.storage ? buildStorageView(options.storage) : null
+    if (this.storage) {
+      this.quotaDraftMirror = String(this.storage.quota.draft)
+      this.lastStorageHost = this.storageHostKey(this.storage)
+    }
     // #t206c 初始视图若带规则/分组字段,构造期即采纳(与 setShelf 同守卫)。
     if (this.shelf) this.adoptRulesGroups(this.shelf)
-    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : this.route === 'rss' ? '订阅' : this.route === 'profile' ? '我的' : '墨读 首页'
+    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : this.route === 'rss' ? '订阅' : this.route === 'profile' ? '我的' : this.route === 'storage' ? '存储' : '墨读 首页'
     this.version = options.version ?? ''
     this.scrollOffset = clamp(options.initialScrollOffset ?? 0, 0, Number.MAX_SAFE_INTEGER)
   }
@@ -2752,7 +2912,7 @@ class GpuAppShellScene implements RenderScene {
   // #t206a 书库路由与数据
   // -------------------------------------------------------------------------
 
-  getRoute(): 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' {
+  getRoute(): 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | 'storage' {
     return this.route
   }
 
@@ -2900,7 +3060,7 @@ class GpuAppShellScene implements RenderScene {
   }
 
   /** 宿主直接切换路由(不回调 onNavigate);保留各路由滚动偏移。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'): void {
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | 'storage'): void {
     if (route === this.route) return
     if (this.route === 'home') this.homeScroll = this.scrollOffset
     else if (this.route === 'shelf') this.shelfScroll = this.scrollOffset
@@ -2909,9 +3069,10 @@ class GpuAppShellScene implements RenderScene {
     else if (this.route === 'sources') this.sourcesScroll = this.scrollOffset
     else if (this.route === 'rss') this.rssScroll = this.scrollOffset
     else if (this.route === 'profile') this.profileScroll = this.scrollOffset
+    else if (this.route === 'storage') this.storageScroll = this.scrollOffset
     else this.detailScroll = this.scrollOffset
     this.route = route
-    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : route === 'explore' ? '发现' : route === 'sources' ? '书源' : route === 'rss' ? '订阅' : route === 'profile' ? '我的' : '墨读 首页'
+    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : route === 'explore' ? '发现' : route === 'sources' ? '书源' : route === 'rss' ? '订阅' : route === 'profile' ? '我的' : route === 'storage' ? '存储' : '墨读 首页'
     this.scrollOffset =
       route === 'home'
         ? this.homeScroll
@@ -2927,6 +3088,8 @@ class GpuAppShellScene implements RenderScene {
                   ? this.rssScroll
                   : route === 'profile'
                     ? this.profileScroll
+                    : route === 'storage'
+                      ? this.storageScroll
                     : this.detailScroll
     if (route !== 'detail') this.detailMoreOpen = false
     this.geomDirty = true
@@ -3200,6 +3363,10 @@ class GpuAppShellScene implements RenderScene {
                 : 'webdav-download-password'
         this.profileAction(act, JSON.stringify({ value: v }))
       }
+    } else if (rec.fieldId === STORAGE_NODE.quotaInput) {
+      // #t211e 媒体配额输入:只落镜像(旧 v-model.number;保存钮点击才上抛
+      // quota-save,输入本身不上抛,卡 §4)。
+      this.quotaDraftMirror = v
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -3260,6 +3427,7 @@ class GpuAppShellScene implements RenderScene {
     if (fieldId === PROFILE_NODE.webdavPassword) return this.webdavPasswordMirror
     if (fieldId === PROFILE_NODE.webdavDownloadName) return this.webdavDownloadNameMirror
     if (fieldId === PROFILE_NODE.webdavDownloadPassword) return this.webdavDownloadPasswordMirror
+    if (fieldId === STORAGE_NODE.quotaInput) return this.quotaDraftMirror
     return ''
   }
 
@@ -3799,6 +3967,7 @@ class GpuAppShellScene implements RenderScene {
     if (this.route === 'rss') return this.rssFieldSpecs()
     // #t211b 阅读足迹路由:自动任务两 select;笔记编辑弹窗打开只挂该弹窗 textarea(模态门控)。
     if (this.route === 'profile') return this.profileFieldSpecs()
+    if (this.route === 'storage') return this.storageFieldSpecs()
     if (this.route !== 'shelf') return []
     // #t206d 模态展开:只挂弹窗四字段——其余原生输入被遮罩盖住,卸下避免 DOM
     // 浮在遮罩之上(值在镜像里保留,关闭后重挂恢复;旧 DOM 遮罩同遮挡口径)。
@@ -4246,6 +4415,29 @@ class GpuAppShellScene implements RenderScene {
       )
     }
     return out
+  }
+
+  /**
+   * #t211e 存储页字段:仅 quota-input(旧 DOM type=number min=0 step=1;
+   * NativeFieldSpec 无 number 类型——记 gap,kind:'input',值走壳镜像
+   * quotaDraftMirror,只认 input 派生防幽灵动作)。
+   */
+  private storageFieldSpecs(): NativeFieldSpec[] {
+    const sd = this.storageGeomData
+    if (!sd) return []
+    const off = this.scrollOffset
+    return [
+      {
+        id: STORAGE_NODE.quotaInput,
+        name: STORAGE_QUOTA_ARIA,
+        kind: 'input',
+        x: sd.quota.input.x,
+        y: sd.quota.input.y - off,
+        width: sd.quota.input.width,
+        height: sd.quota.input.height,
+        value: this.quotaDraftMirror,
+      },
+    ]
   }
 
   /** #t206b 字段集合变化时才回调 mount(key=id|x|y|w|h|value);避免每帧 setFields。 */
@@ -4791,6 +4983,10 @@ class GpuAppShellScene implements RenderScene {
       if (this.options.profile && view === 'profile') {
         this.setRoute(view)
       }
+      // #t211e:传入 storage 时存储路由本地切换(同一壳同一画布);否则仅回调宿主。
+      if (this.options.storage && view === 'storage') {
+        this.setRoute(view)
+      }
       this.options.onNavigate(view)
     } catch {
       /* 隔离 */
@@ -4833,6 +5029,7 @@ class GpuAppShellScene implements RenderScene {
     else if (this.route === 'sources') this.drawSources(env, layout)
     else if (this.route === 'rss') this.drawRss(env, layout)
     else if (this.route === 'profile') this.drawProfile(env, layout)
+    else if (this.route === 'storage') this.drawStorage(env, layout)
     else this.drawHome(env, layout)
     // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
     if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
@@ -4969,6 +5166,12 @@ class GpuAppShellScene implements RenderScene {
     // #t211a:阅读足迹路由——顶栏/导航控件已入 controls;足迹几何独立构建,不建 home 几何。
     if (this.route === 'profile') {
       this.rebuildProfileGeometry(layout, controls, measure)
+      return
+    }
+
+    // #t211e:存储路由——顶栏/导航控件已入 controls;存储几何独立构建,不建 home 几何。
+    if (this.route === 'storage') {
+      this.rebuildStorageGeometry(layout, controls, measure)
       return
     }
 
@@ -6707,6 +6910,56 @@ class GpuAppShellScene implements RenderScene {
     } catch {
       /* 隔离 */
     }
+  }
+
+  /**
+   * #t211e 存储页守卫键:宿主 draft 变化判别(仿 sourcesHostKey/rssHostKey)。
+   * 仅 quota.draft 参与——quota-input 是本页唯一输入镜像;宿主 draft 变化才采纳镜像,
+   * 用户正在输入时镜像先落、不被旧 draft 覆盖(卡 §4)。
+   */
+  private storageHostKey(v: GpuStorageView): string {
+    return String(v.quota.draft)
+  }
+
+  /** #t211e 存储页视图更新(宿主 storage 推送;quota-input 镜像随宿主 draft 变化采纳)。 */
+  setStorage(view: GpuStorageView): void {
+    const next = buildStorageView(view)
+    const key = this.storageHostKey(next)
+    if (key !== this.lastStorageHost) {
+      this.quotaDraftMirror = String(next.quota.draft)
+      this.lastStorageHost = key
+    }
+    this.storage = next
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  getStorageView(): GpuStorageView | null {
+    return this.storage
+  }
+
+  getStorageGeom(): GpuStorageGeomView | null {
+    const sd = this.storageGeomData
+    return sd ? { contentHeight: sd.contentHeight } : null
+  }
+
+  /** #t211e 存储页动作上抛(隔离:宿主回调异常不得打断壳层);payload 透传(JSON 字符串)。 */
+  private storageAction(action: GpuStorageAction, payload?: string): void {
+    try {
+      this.options.onStorageAction?.(action, payload)
+    } catch {
+      /* 隔离 */
+    }
+  }
+
+  /**
+   * #t211e 存储页动作 → Control.action 包装(禁用守卫,卡 §4):
+   * disabled 钮点击/Enter/Space 不上抛(action=null 时 activate 直接 return,
+   * 不改共享 activate/hitTest——~30 处先例不受影响)。
+   */
+  private storageControlAction(action: GpuStorageAction, disabled: boolean, payload?: string): (() => void) | null {
+    if (disabled) return null
+    return () => this.storageAction(action, payload)
   }
 
   getSourcesView(): GpuSourcesView | null {
@@ -11271,6 +11524,402 @@ class GpuAppShellScene implements RenderScene {
     this.builtRoute = this.route
   }
 
+  /**
+   * #t211e 存储页几何(单列全宽卡;口径对齐旧 App.vue @cb276c2 L11411–11630)。
+   * 段序:页头(标题+刷新)→副标→加载/消息/配额警告行→占用总览卡→导出文件卡→
+   * 媒体配额卡→按书清理卡→全部缓存卡→清空媒体卡。
+   * 语义节点只建卡 §4 列出的 id(旧 data-testid 口径);disabled 钮 action=null
+   * 不上抛(storageControlAction),不改共享 activate(卡 §4 禁用守卫)。
+   */
+  private rebuildStorageGeometry(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+  ): void {
+    const v = this.storage ?? buildStorageView(null)
+    const cx = layout.homeContent.left
+    const cw = layout.homeContent.width
+    const pad = 16
+    const cardGap = 14
+    const innerW = cw - pad * 2
+    let y = layout.main.y + (layout.navMode === 'side' ? 24 : 16)
+
+    // -- 页头:h2「空间去哪了」+ 刷新钮(旧 L11413–11421 口径) --
+    const refreshW = 88
+    const head: SemanticRect = { x: cx, y, width: Math.max(120, cw - refreshW - 12), height: 30 }
+    controls.push({ id: STORAGE_NODE.heading, role: 'heading', name: STORAGE_PAGE_TITLE, focusable: false, rect: head, region: 'home', action: null })
+    const refreshRect: SemanticRect = { x: cx + cw - refreshW, y: y - 3, width: refreshW, height: 36 }
+    controls.push({
+      id: STORAGE_NODE.refresh, role: 'button', name: STORAGE_REFRESH_LABEL, focusable: !v.busy,
+      rect: refreshRect, region: 'home', states: { disabled: v.busy },
+      action: this.storageControlAction('storage-refresh', v.busy),
+    })
+    y += 34
+
+    // -- 副标「文字缓存 · 媒体缓存 · 导出文件」 --
+    const subtitle: SemanticRect = { x: cx, y, width: cw, height: 18 }
+    controls.push({ id: STORAGE_NODE.sub, role: 'status', name: STORAGE_PAGE_SUBTITLE, focusable: false, rect: subtitle, region: 'home', action: null })
+    y += 26
+
+    // -- 状态行(非空才在,旧 v-if 链):统计中… → storage-message → quota-warning --
+    let loading: SemanticRect | null = null
+    if (v.loading) {
+      loading = { x: cx, y, width: cw, height: 22 }
+      controls.push({ id: STORAGE_NODE.loading, role: 'status', name: STORAGE_LOADING_TEXT, focusable: false, rect: loading, region: 'home', action: null })
+      y += 22 + cardGap
+    }
+    let message: SemanticRect | null = null
+    if (v.message) {
+      const msgH = wrapText(v.message, cw, 13, measure).length * 18
+      message = { x: cx, y, width: cw, height: msgH }
+      controls.push({ id: STORAGE_NODE.message, role: 'status', name: v.message, focusable: false, rect: message, region: 'home', action: null })
+      y += msgH + cardGap
+    }
+    let quotaWarning: SemanticRect | null = null
+    if (v.quotaWarning) {
+      const warnH = wrapText(v.quotaWarning, cw, 13, measure).length * 18
+      quotaWarning = { x: cx, y, width: cw, height: warnH }
+      controls.push({ id: STORAGE_NODE.quotaWarning, role: 'status', name: v.quotaWarning, focusable: false, rect: quotaWarning, region: 'home', action: null })
+      y += warnH + cardGap
+    }
+
+    // -- 卡「占用总览」(旧 L11427–11455:卡头右 totalText;三格 label/value/bar/meta) --
+    const ov = v.overview
+    const ovHeadH = 26
+    const ovItemH = 64
+    const ovCardH = pad + ovHeadH + 8 + ovItemH + pad
+    const ovCardY = y
+    const ovTitleW = Math.max(72, Math.floor(cw * 0.3))
+    let oy = y + pad
+    const ovTitle: SemanticRect = { x: cx + pad, y: oy, width: ovTitleW, height: 20 }
+    const ovTotal: SemanticRect = { x: cx + pad + ovTitleW + 12, y: oy, width: Math.max(60, innerW - ovTitleW - 12), height: 20 }
+    controls.push({ id: STORAGE_NODE.overview, role: 'status', name: STORAGE_OVERVIEW_TITLE, focusable: false, rect: ovTitle, region: 'home', action: null })
+    controls.push({ id: STORAGE_NODE.overviewTotal, role: 'status', name: ov.totalText, focusable: false, rect: ovTotal, region: 'home', action: null })
+    oy += ovHeadH
+    const ovGridGap = 10
+    const ovItemW = (innerW - ovGridGap * 2) / 3
+    const ovNodeIds = [STORAGE_NODE.overviewText, STORAGE_NODE.overviewMedia, STORAGE_NODE.overviewExports]
+    const ovItems: StorageGeomData['overview']['items'] = []
+    ov.items.forEach((item, i) => {
+      const ix = cx + pad + i * (ovItemW + ovGridGap)
+      const itemCard: SemanticRect = { x: ix, y: oy, width: ovItemW, height: ovItemH }
+      const label: SemanticRect = { x: ix, y: oy, width: ovItemW, height: 16 }
+      const value: SemanticRect = { x: ix, y: oy + 18, width: ovItemW, height: 20 }
+      const track: SemanticRect = { x: ix, y: oy + 42, width: ovItemW, height: 4 }
+      const bar: SemanticRect = { x: ix, y: oy + 42, width: clamp((ovItemW * item.percent) / 100, 0, ovItemW), height: 4 }
+      const meta: SemanticRect = { x: ix, y: oy + 50, width: ovItemW, height: 14 }
+      ovItems.push({ card: itemCard, label, value, track, bar, meta })
+      controls.push({
+        id: ovNodeIds[i] ?? `${STORAGE_NODE.overviewText}-${item.key}`, role: 'status',
+        name: `${item.label} ${item.valueText} ${item.metaText}`, focusable: false,
+        rect: itemCard, region: 'home', action: null,
+      })
+    })
+    y += ovCardH + cardGap
+
+    // -- 卡「导出文件」(旧 L11456–11500:卡头右 countText;空态/行卡) --
+    const ex = v.exports
+    const exHeadH = 26
+    const exRowH = 90
+    const exRowsH = ex.empty ? 20 : ex.rows.length * exRowH + Math.max(0, ex.rows.length - 1) * 2
+    const exCardH = pad + exHeadH + 8 + exRowsH + pad
+    const exCardY = y
+    let ey = y + pad
+    const exTitleW = Math.max(72, Math.floor(cw * 0.3))
+    const exTitle: SemanticRect = { x: cx + pad, y: ey, width: exTitleW, height: 20 }
+    const exCount: SemanticRect = { x: cx + pad + exTitleW + 12, y: ey, width: Math.max(60, innerW - exTitleW - 12), height: 20 }
+    controls.push({ id: STORAGE_NODE.exports, role: 'status', name: STORAGE_EXPORTS_TITLE, focusable: false, rect: exTitle, region: 'home', action: null })
+    controls.push({ id: STORAGE_NODE.exportsCount, role: 'status', name: ex.countText, focusable: false, rect: exCount, region: 'home', action: null })
+    ey += exHeadH
+    let exEmpty: SemanticRect | null = null
+    const exGeomRows: StorageGeomData['exports']['rows'] = []
+    if (ex.empty) {
+      exEmpty = { x: cx + pad, y: ey, width: innerW, height: 20 }
+      controls.push({ id: STORAGE_NODE.exportsEmpty, role: 'status', name: STORAGE_EXPORTS_EMPTY, focusable: false, rect: exEmpty, region: 'home', action: null })
+    } else {
+      for (const row of ex.rows) {
+        const rowCard: SemanticRect = { x: cx + pad, y: ey, width: innerW, height: exRowH }
+        const nameRect: SemanticRect = { x: cx + pad + 8, y: ey + 8, width: innerW - 16, height: 18 }
+        const metaRect: SemanticRect = { x: cx + pad + 8, y: ey + 30, width: innerW - 16, height: 16 }
+        const btnY = ey + 52
+        // rowCard 列表项先声明(容器),行内按钮后声明 → 逆序命中测试中按钮在上(与 drawStorage 先卡后钮同向)。
+        controls.push({
+          id: `${STORAGE_NODE.exportFilePrefix}${row.name}`, role: 'listitem',
+          name: `${row.displayName} ${row.metaText}`.trim(), focusable: false,
+          rect: rowCard, region: 'home', action: null,
+        })
+        let hint: SemanticRect | null = null
+        let confirm: SemanticRect | null = null
+        let cancel: SemanticRect | null = null
+        let del: SemanticRect | null = null
+        let reason: SemanticRect | null = null
+        if (row.confirming) {
+          // 确认态:hint + 确认删除(busy 删除中…) + 取消(旧 L11470–11480)。
+          const hintW = Math.min(120, Math.ceil(measure(STORAGE_DELETE_HINT, 12)) + 8)
+          hint = { x: cx + pad + 8, y: btnY + 6, width: hintW, height: 18 }
+          controls.push({ id: STORAGE_NODE.exportDeleteHint, role: 'status', name: STORAGE_DELETE_HINT, focusable: false, rect: hint, region: 'home', action: null })
+          const confirmLabel = row.deleting ? STORAGE_DELETING_LABEL : STORAGE_CONFIRM_DELETE_LABEL
+          const confirmW = Math.max(84, Math.ceil(measure(confirmLabel, 13)) + 24)
+          confirm = { x: cx + pad + 8 + hintW + 8, y: btnY, width: confirmW, height: 30 }
+          controls.push({
+            id: `${STORAGE_NODE.exportConfirmPrefix}${row.name}`, role: 'button', name: confirmLabel, focusable: !row.deleting,
+            rect: confirm, region: 'home', states: { disabled: row.deleting },
+            action: this.storageControlAction('export-delete-confirm', row.deleting, JSON.stringify({ name: row.name })),
+          })
+          const cancelW = Math.max(56, Math.ceil(measure(STORAGE_CANCEL_LABEL, 13)) + 24)
+          cancel = { x: confirm.x + confirmW + 8, y: btnY, width: cancelW, height: 30 }
+          controls.push({
+            id: `${STORAGE_NODE.exportCancelPrefix}${row.name}`, role: 'button', name: STORAGE_CANCEL_LABEL, focusable: !row.deleting,
+            rect: cancel, region: 'home', states: { disabled: row.deleting },
+            action: this.storageControlAction('export-delete-cancel', row.deleting, JSON.stringify({ name: row.name })),
+          })
+        } else {
+          const delW = Math.max(56, Math.ceil(measure(STORAGE_DELETE_LABEL, 13)) + 24)
+          del = { x: cx + pad + 8, y: btnY, width: delW, height: 30 }
+          controls.push({
+            id: `${STORAGE_NODE.exportDeletePrefix}${row.name}`, role: 'button', name: STORAGE_DELETE_LABEL, focusable: row.deletable,
+            rect: del, region: 'home', states: { disabled: !row.deletable },
+            action: this.storageControlAction('export-delete-open', !row.deletable, JSON.stringify({ name: row.name })),
+          })
+          if (!row.deletable && row.reason) {
+            reason = { x: cx + pad + 8 + delW + 8, y: btnY + 6, width: Math.max(40, innerW - 16 - delW - 8), height: 18 }
+            controls.push({ id: `${STORAGE_NODE.exportReasonPrefix}${row.name}`, role: 'status', name: row.reason, focusable: false, rect: reason, region: 'home', action: null })
+          }
+        }
+        exGeomRows.push({ card: rowCard, name: nameRect, meta: metaRect, hint, confirm, cancel, del, reason })
+        ey += exRowH + 2
+      }
+    }
+    y += exCardH + cardGap
+
+    // -- 卡「媒体配额」(旧 L11501–11525:卡头右 quota-source tag;说明/输入行/保存/提示) --
+    const qt = v.quota
+    const qtHeadH = 26
+    const qtNoteText = storageQuotaNoteOf(qt.currentText)
+    const qtNoteH = wrapText(qtNoteText, innerW, 12.5, measure).length * 18
+    const qtInputH = 36
+    const qtHintH = 18
+    const qtCardH = pad + qtHeadH + 8 + qtNoteH + 8 + qtInputH + 4 + qtHintH + pad
+    const qtCardY = y
+    let qy = y + pad
+    const qtTitleW = Math.max(72, Math.floor(cw * 0.3))
+    const qtTitle: SemanticRect = { x: cx + pad, y: qy, width: qtTitleW, height: 20 }
+    controls.push({ id: STORAGE_NODE.quota, role: 'status', name: STORAGE_QUOTA_TITLE, focusable: false, rect: qtTitle, region: 'home', action: null })
+    const qtTagW = Math.ceil(measure(qt.sourceText, 11)) + 16
+    const qtSource: SemanticRect = { x: cx + cw - pad - qtTagW, y: qy + 1, width: qtTagW, height: 18 }
+    controls.push({ id: STORAGE_NODE.quotaSource, role: 'status', name: qt.sourceText, focusable: false, rect: qtSource, region: 'home', action: null })
+    qy += qtHeadH
+    const qtNote: SemanticRect = { x: cx + pad, y: qy, width: innerW, height: qtNoteH }
+    controls.push({ id: STORAGE_NODE.quotaNote, role: 'status', name: qtNoteText, focusable: false, rect: qtNote, region: 'home', action: null })
+    qy += qtNoteH + 8
+    // 输入行:quota-input(原生字段几何)+ GB 单位 + 保存钮(payload 取点击时镜像)。
+    const qtInputW = clamp(Math.floor(innerW * 0.3), 80, 120)
+    const qtInput: SemanticRect = { x: cx + pad, y: qy, width: qtInputW, height: qtInputH }
+    const qtUnitW = Math.ceil(measure(STORAGE_QUOTA_UNIT, 13)) + 8
+    const qtUnit: SemanticRect = { x: cx + pad + qtInputW + 8, y: qy + 9, width: qtUnitW, height: 18 }
+    const qtSaveLabel = qt.saving ? STORAGE_SAVING_LABEL : STORAGE_SAVE_LABEL
+    const qtSaveW = Math.max(76, Math.ceil(measure(qtSaveLabel, 13)) + 24)
+    const qtSave: SemanticRect = { x: cx + pad + qtInputW + 8 + qtUnitW + 8, y: qy, width: qtSaveW, height: qtInputH }
+    controls.push({ id: STORAGE_NODE.quotaUnit, role: 'status', name: STORAGE_QUOTA_UNIT, focusable: false, rect: qtUnit, region: 'home', action: null })
+    controls.push({
+      id: STORAGE_NODE.quotaSave, role: 'button', name: qtSaveLabel, focusable: !qt.saving,
+      rect: qtSave, region: 'home', states: { disabled: qt.saving },
+      action: qt.saving ? null : () => this.storageAction('quota-save', JSON.stringify({ value: this.quotaDraftMirror })),
+    })
+    controls.push({ id: STORAGE_NODE.quotaInput, role: 'status', name: STORAGE_QUOTA_ARIA, focusable: false, rect: qtInput, region: 'home', action: null })
+    qy += qtInputH + 4
+    const qtHint: SemanticRect = { x: cx + pad, y: qy, width: innerW, height: qtHintH }
+    controls.push({ id: STORAGE_NODE.quotaHint, role: 'status', name: STORAGE_QUOTA_HINT, focusable: false, rect: qtHint, region: 'home', action: null })
+    y += qtCardH + cardGap
+
+    // -- 卡「按书清理」(旧 L11526–11560:卡头右 countText;空态/行卡) --
+    const bk = v.books
+    const bkHeadH = 26
+    const bkRowH = 108
+    const bkRowsH = bk.empty ? 20 : bk.rows.length * bkRowH + Math.max(0, bk.rows.length - 1) * 2
+    const bkCardH = pad + bkHeadH + 8 + bkRowsH + pad
+    const bkCardY = y
+    let by2 = y + pad
+    const bkTitleW = Math.max(72, Math.floor(cw * 0.3))
+    const bkTitle: SemanticRect = { x: cx + pad, y: by2, width: bkTitleW, height: 20 }
+    const bkCount: SemanticRect = { x: cx + pad + bkTitleW + 12, y: by2, width: Math.max(60, innerW - bkTitleW - 12), height: 20 }
+    controls.push({ id: STORAGE_NODE.books, role: 'status', name: STORAGE_BOOKS_TITLE, focusable: false, rect: bkTitle, region: 'home', action: null })
+    controls.push({ id: STORAGE_NODE.booksCount, role: 'status', name: bk.countText, focusable: false, rect: bkCount, region: 'home', action: null })
+    by2 += bkHeadH
+    let bkEmpty: SemanticRect | null = null
+    const bkGeomRows: StorageGeomData['books']['rows'] = []
+    if (bk.empty) {
+      bkEmpty = { x: cx + pad, y: by2, width: innerW, height: 20 }
+      controls.push({ id: STORAGE_NODE.booksEmpty, role: 'status', name: STORAGE_BOOKS_EMPTY, focusable: false, rect: bkEmpty, region: 'home', action: null })
+    } else {
+      for (const row of bk.rows) {
+        const rowCard: SemanticRect = { x: cx + pad, y: by2, width: innerW, height: bkRowH }
+        const tagW = row.pinned ? Math.ceil(measure(STORAGE_PINNED_LABEL, 11)) + 16 : 0
+        const nameRect: SemanticRect = { x: cx + pad + 8, y: by2 + 8, width: Math.max(60, innerW - 16 - tagW - (row.pinned ? 6 : 0)), height: 18 }
+        const pinnedRect: SemanticRect | null = row.pinned
+          ? { x: cx + cw - pad - 8 - tagW, y: by2 + 9, width: tagW, height: 16 }
+          : null
+        const textRect: SemanticRect = { x: cx + pad + 8, y: by2 + 30, width: innerW - 16, height: 16 }
+        const mediaRect: SemanticRect = { x: cx + pad + 8, y: by2 + 48, width: innerW - 16, height: 16 }
+        const btnY = by2 + 70
+        const bookName = [row.pinned ? STORAGE_PINNED_LABEL : '', row.name, row.textText, row.mediaText].filter(Boolean).join(' ')
+        // rowCard 列表项先声明(容器),行内按钮后声明 → 逆序命中测试中按钮在上。
+        controls.push({ id: `${STORAGE_NODE.bookPrefix}${row.bookId}`, role: 'listitem', name: bookName, focusable: false, rect: rowCard, region: 'home', action: null })
+        let confirm: SemanticRect | null = null
+        let cancel: SemanticRect | null = null
+        let clear: SemanticRect | null = null
+        if (row.confirming) {
+          // 确认态:确认清理(busy 清理中…)+ 取消(旧 L11544–11552)。
+          const confirmLabel = row.clearing ? STORAGE_CLEANING_LABEL : STORAGE_CONFIRM_CLEAR_LABEL
+          const confirmW = Math.max(84, Math.ceil(measure(confirmLabel, 13)) + 24)
+          confirm = { x: cx + pad + 8, y: btnY, width: confirmW, height: 30 }
+          controls.push({
+            id: `${STORAGE_NODE.clearBookConfirmPrefix}${row.bookId}`, role: 'button', name: confirmLabel, focusable: !row.clearing,
+            rect: confirm, region: 'home', states: { disabled: row.clearing },
+            action: this.storageControlAction('clear-book-confirm', row.clearing, JSON.stringify({ bookId: row.bookId })),
+          })
+          const cancelW = Math.max(56, Math.ceil(measure(STORAGE_CANCEL_LABEL, 13)) + 24)
+          cancel = { x: confirm.x + confirmW + 8, y: btnY, width: cancelW, height: 30 }
+          controls.push({
+            id: `${STORAGE_NODE.clearBookCancelPrefix}${row.bookId}`, role: 'button', name: STORAGE_CANCEL_LABEL, focusable: !row.clearing,
+            rect: cancel, region: 'home', states: { disabled: row.clearing },
+            action: this.storageControlAction('clear-book-cancel', row.clearing, JSON.stringify({ bookId: row.bookId })),
+          })
+        } else {
+          const clearW = Math.max(76, Math.ceil(measure(STORAGE_CLEAR_LABEL, 13)) + 24)
+          clear = { x: cx + pad + 8, y: btnY, width: clearW, height: 30 }
+          controls.push({
+            id: `${STORAGE_NODE.clearBookPrefix}${row.bookId}`, role: 'button', name: STORAGE_CLEAR_LABEL, focusable: true,
+            rect: clear, region: 'home',
+            action: this.storageControlAction('clear-book-open', false, JSON.stringify({ bookId: row.bookId })),
+          })
+        }
+        bkGeomRows.push({ card: rowCard, name: nameRect, pinned: pinnedRect, text: textRect, media: mediaRect, confirm, cancel, clear })
+        if (pinnedRect) {
+          controls.push({ id: `${STORAGE_NODE.bookPrefix}${row.bookId}${STORAGE_NODE.bookPinnedSuffix}`, role: 'status', name: STORAGE_PINNED_LABEL, focusable: false, rect: pinnedRect, region: 'home', action: null })
+        }
+        controls.push({ id: `${STORAGE_NODE.bookPrefix}${row.bookId}${STORAGE_NODE.bookTextSuffix}`, role: 'status', name: row.textText, focusable: false, rect: textRect, region: 'home', action: null })
+        controls.push({ id: `${STORAGE_NODE.bookPrefix}${row.bookId}${STORAGE_NODE.bookMediaSuffix}`, role: 'status', name: row.mediaText, focusable: false, rect: mediaRect, region: 'home', action: null })
+        by2 += bkRowH + 2
+      }
+    }
+    y += bkCardH + cardGap
+
+    // -- 卡「全部缓存」(旧 L11561–11580:确认态 warn+确认+取消,否则清空全部钮) --
+    const ca = v.clearAll
+    const caHeadH = 26
+    const caBtnH = 36
+    const caWarnH = ca.open ? wrapText(STORAGE_CLEAR_ALL_WARN, innerW, 12.5, measure).length * 18 : 0
+    const caCardH = pad + caHeadH + 8 + (ca.open ? caWarnH + 8 + caBtnH : caBtnH) + pad
+    const caCardY = y
+    let cy = y + pad
+    const caTitleW = Math.max(72, Math.floor(cw * 0.3))
+    const caTitle: SemanticRect = { x: cx + pad, y: cy, width: caTitleW, height: 20 }
+    const caNote: SemanticRect = { x: cx + pad + caTitleW + 12, y: cy, width: Math.max(60, innerW - caTitleW - 12), height: 20 }
+    controls.push({ id: STORAGE_NODE.clearAll, role: 'status', name: STORAGE_CLEAR_ALL_TITLE, focusable: false, rect: caTitle, region: 'home', action: null })
+    controls.push({ id: STORAGE_NODE.clearAllNote, role: 'status', name: STORAGE_CLEAR_ALL_NOTE, focusable: false, rect: caNote, region: 'home', action: null })
+    cy += caHeadH
+    let caWarn: SemanticRect | null = null
+    let caConfirm: SemanticRect | null = null
+    let caCancel: SemanticRect | null = null
+    const caBtnW = Math.max(88, Math.ceil(measure(STORAGE_CLEAR_ALL_LABEL, 13)) + 32)
+    const caBtn: SemanticRect = { x: cx + pad, y: cy + (ca.open ? caWarnH + 8 : 0), width: caBtnW, height: caBtnH }
+    if (ca.open) {
+      caWarn = { x: cx + pad, y: cy, width: innerW, height: caWarnH }
+      controls.push({ id: STORAGE_NODE.clearAllCachesWarn, role: 'status', name: STORAGE_CLEAR_ALL_WARN, focusable: false, rect: caWarn, region: 'home', action: null })
+      const caConfirmLabel = ca.busy ? STORAGE_CLEANING_LABEL : STORAGE_CONFIRM_EMPTY_LABEL
+      const caConfirmW = Math.max(88, Math.ceil(measure(caConfirmLabel, 13)) + 32)
+      caConfirm = { x: cx + pad, y: caBtn.y, width: caConfirmW, height: caBtnH }
+      controls.push({
+        id: STORAGE_NODE.clearAllCachesConfirm, role: 'button', name: caConfirmLabel, focusable: !ca.busy,
+        rect: caConfirm, region: 'home', states: { disabled: ca.busy },
+        action: this.storageControlAction('clear-all-caches-confirm', ca.busy),
+      })
+      const caCancelW = Math.max(76, Math.ceil(measure(STORAGE_CANCEL_LABEL, 13)) + 32)
+      caCancel = { x: cx + pad + caConfirmW + 10, y: caBtn.y, width: caCancelW, height: caBtnH }
+      controls.push({
+        id: STORAGE_NODE.clearAllCachesCancel, role: 'button', name: STORAGE_CANCEL_LABEL, focusable: !ca.busy,
+        rect: caCancel, region: 'home', states: { disabled: ca.busy },
+        action: this.storageControlAction('clear-all-caches-cancel', ca.busy),
+      })
+    } else {
+      controls.push({
+        id: STORAGE_NODE.clearAllCaches, role: 'button', name: STORAGE_CLEAR_ALL_LABEL, focusable: true,
+        rect: caBtn, region: 'home',
+        action: this.storageControlAction('clear-all-caches-open', false),
+      })
+    }
+    y += caCardH + cardGap
+
+    // -- 卡「清空媒体」(旧 L11581–11600:同构;确认态 clear-all-media-confirm/cancel) --
+    const cm = v.clearMedia
+    const cmHeadH = 26
+    const cmBtnH = 36
+    const cmWarnH = cm.open ? wrapText(STORAGE_CLEAR_MEDIA_WARN, innerW, 12.5, measure).length * 18 : 0
+    const cmCardH = pad + cmHeadH + 8 + (cm.open ? cmWarnH + 8 + cmBtnH : cmBtnH) + pad
+    const cmCardY = y
+    let my = y + pad
+    const cmTitleW = Math.max(72, Math.floor(cw * 0.3))
+    const cmTitle: SemanticRect = { x: cx + pad, y: my, width: cmTitleW, height: 20 }
+    const cmNote: SemanticRect = { x: cx + pad + cmTitleW + 12, y: my, width: Math.max(60, innerW - cmTitleW - 12), height: 20 }
+    controls.push({ id: STORAGE_NODE.clearMedia, role: 'status', name: STORAGE_CLEAR_MEDIA_TITLE, focusable: false, rect: cmTitle, region: 'home', action: null })
+    controls.push({ id: STORAGE_NODE.clearMediaNote, role: 'status', name: STORAGE_CLEAR_MEDIA_NOTE, focusable: false, rect: cmNote, region: 'home', action: null })
+    my += cmHeadH
+    let cmWarn: SemanticRect | null = null
+    let cmConfirm: SemanticRect | null = null
+    let cmCancel: SemanticRect | null = null
+    const cmBtnW = Math.max(88, Math.ceil(measure(STORAGE_CLEAR_MEDIA_LABEL, 13)) + 32)
+    const cmBtn: SemanticRect = { x: cx + pad, y: my + (cm.open ? cmWarnH + 8 : 0), width: cmBtnW, height: cmBtnH }
+    if (cm.open) {
+      cmWarn = { x: cx + pad, y: my, width: innerW, height: cmWarnH }
+      controls.push({ id: STORAGE_NODE.clearAllMediaWarn, role: 'status', name: STORAGE_CLEAR_MEDIA_WARN, focusable: false, rect: cmWarn, region: 'home', action: null })
+      const cmConfirmLabel = cm.busy ? STORAGE_CLEANING_LABEL : STORAGE_CONFIRM_EMPTY_LABEL
+      const cmConfirmW = Math.max(88, Math.ceil(measure(cmConfirmLabel, 13)) + 32)
+      cmConfirm = { x: cx + pad, y: cmBtn.y, width: cmConfirmW, height: cmBtnH }
+      controls.push({
+        id: STORAGE_NODE.clearAllMediaConfirm, role: 'button', name: cmConfirmLabel, focusable: !cm.busy,
+        rect: cmConfirm, region: 'home', states: { disabled: cm.busy },
+        action: this.storageControlAction('clear-all-media-confirm', cm.busy),
+      })
+      const cmCancelW = Math.max(76, Math.ceil(measure(STORAGE_CANCEL_LABEL, 13)) + 32)
+      cmCancel = { x: cx + pad + cmConfirmW + 10, y: cmBtn.y, width: cmCancelW, height: cmBtnH }
+      controls.push({
+        id: STORAGE_NODE.clearAllMediaCancel, role: 'button', name: STORAGE_CANCEL_LABEL, focusable: !cm.busy,
+        rect: cmCancel, region: 'home', states: { disabled: cm.busy },
+        action: this.storageControlAction('clear-all-media-cancel', cm.busy),
+      })
+    } else {
+      controls.push({
+        id: STORAGE_NODE.clearAllMedia, role: 'button', name: STORAGE_CLEAR_MEDIA_LABEL, focusable: true,
+        rect: cmBtn, region: 'home',
+        action: this.storageControlAction('clear-all-media-open', false),
+      })
+    }
+    y += cmCardH + cardGap
+
+    const contentHeight = Math.max(0, y - cardGap - layout.main.y + 24)
+    this.storageGeomData = {
+      contentHeight,
+      heading: head,
+      refresh: refreshRect,
+      subtitle,
+      loading,
+      message,
+      quotaWarning,
+      overview: { card: { x: cx, y: ovCardY, width: cw, height: ovCardH }, title: ovTitle, total: ovTotal, items: ovItems },
+      exports: { card: { x: cx, y: exCardY, width: cw, height: exCardH }, title: exTitle, count: exCount, empty: exEmpty, rows: exGeomRows },
+      quota: { card: { x: cx, y: qtCardY, width: cw, height: qtCardH }, title: qtTitle, source: qtSource, note: qtNote, input: qtInput, unit: qtUnit, save: qtSave, hint: qtHint },
+      books: { card: { x: cx, y: bkCardY, width: cw, height: bkCardH }, title: bkTitle, count: bkCount, empty: bkEmpty, rows: bkGeomRows },
+      clearAll: { card: { x: cx, y: caCardY, width: cw, height: caCardH }, title: caTitle, note: caNote, warn: caWarn, confirm: caConfirm, cancel: caCancel, button: caBtn },
+      clearMedia: { card: { x: cx, y: cmCardY, width: cw, height: cmCardH }, title: cmTitle, note: cmNote, warn: cmWarn, confirm: cmConfirm, cancel: cmCancel, button: cmBtn },
+    }
+    this.maxScroll = layout.maxScrollFor(contentHeight)
+    this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
+    this.controls = controls
+    if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
+    this.builtRoute = this.route
+  }
+
   /** #t210a 文章弹层当前文章:宿主经 articleSheet.article 回填(旧 article ref;
    *  点开文章时宿主把该条写入视图,壳层不自行猜测)。 */
   private rssSheetArticle(v: NormalizedRssView): GpuRssArticle | null {
@@ -14626,6 +15275,229 @@ class GpuAppShellScene implements RenderScene {
     text.flushQuads(env)
   }
 
+  /**
+   * #t211e storage 页绘制(旧 App.vue storage-pane @cb276c2 L11411–11630 口径):
+   * 单列卡,与 profile 页同绘制惯用法(paper2 卡 / line 边 / ghost 钮 / accent 进度条)。
+   * 禁用守卫由 storageControlAction(action=null)承担,这里只画禁用外观
+   * (paper2@110 底 + ink3 字),不改共享 activate(卡 §4)。
+   * quota-input 为原生字段(NativeInputLayer 自绘可见框),壳只画 GB 单位与保存钮。
+   */
+  private drawStorage(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const data = this.storageGeomData
+    if (!data) return
+    const d = env.draw
+    const text = this.text!
+    const v = this.storage ?? buildStorageView(null)
+    const off = this.scrollOffset
+    text.flushQuads(env)
+    d.pushClip(layout.main.x, layout.main.y, layout.main.width, layout.main.height)
+
+    const measure = (t: string, s: number): number => text.measure(t, s)
+    const dt = (label: string, r: SemanticRect, fs: number, color: string, align: 'left' | 'center' | 'right' = 'left'): void => {
+      if (!label) return
+      const x = align === 'center' ? r.x + r.width / 2 : align === 'right' ? r.x + r.width : r.x
+      text.drawText(env, label, x, centerY(r.y - off, r.height, fs), fs, color, { align, maxWidth: r.width })
+    }
+    const card = (r: SemanticRect, radius = 14): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, radius, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, radius, THEME.line, THEME.paper2)
+    }
+    const rowCard = (r: SemanticRect): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper)
+    }
+    // 折行段(说明/警告/消息;行高 18 与几何一致)。
+    const wrapped = (s: string, r: SemanticRect | null, fs: number, color: string): void => {
+      if (!s || !r) return
+      const y0 = r.y - off
+      wrapText(s, r.width, fs, measure).forEach((line, i) => {
+        if (!line) return
+        text.drawText(env, line, r.x, y0 + i * 18 + 2, fs, color, { maxWidth: r.width })
+      })
+    }
+    // 按钮(ghost 默认;primary=accent 底 paper 字;danger=danger 边 paper 底;dangerSolid=danger 底;disabled=paper2@110 底 ink3 字)。
+    const btn = (rect: SemanticRect, label: string, kind: 'ghost' | 'primary' | 'danger' | 'dangerSolid', disabled: boolean): void => {
+      const y0 = rect.y - off
+      if (disabled) {
+        d.roundRect(rect.x, y0, rect.width, rect.height, 10, rgba(THEME.paper2, 110), 1)
+        dt(label, rect, 13, C.ink3, 'center')
+        return
+      }
+      if (kind === 'primary') {
+        d.roundRect(rect.x, y0, rect.width, rect.height, 10, rgba(THEME.accent), 1)
+        dt(label, rect, 13, C.paper, 'center')
+        return
+      }
+      if (kind === 'dangerSolid') {
+        d.roundRect(rect.x, y0, rect.width, rect.height, 10, rgba(THEME.danger), 1)
+        dt(label, rect, 13, C.paper, 'center')
+        return
+      }
+      if (kind === 'danger') {
+        d.roundRect(rect.x, y0, rect.width, rect.height, 10, rgba(THEME.paper), 1)
+        this.strokeRoundRect(env, rect.x, y0, rect.width, rect.height, 10, THEME.danger, THEME.paper)
+        dt(label, rect, 13, C.danger, 'center')
+        return
+      }
+      d.roundRect(rect.x, y0, rect.width, rect.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, rect.x, y0, rect.width, rect.height, 10, THEME.line, THEME.paper2)
+      dt(label, rect, 13, C.ink2, 'center')
+    }
+    // tag(accentSoft 底 ink2 字)。
+    const tag = (s: string, r: SemanticRect): void => {
+      if (!s) return
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.accentSoft), 1)
+      dt(s, r, 11, C.ink2, 'center')
+    }
+
+    // -- 页头:标题 + 刷新钮(busy 禁用)+ 副标 --
+    dt(STORAGE_PAGE_TITLE, data.heading, 20, C.ink)
+    btn(data.refresh, STORAGE_REFRESH_LABEL, 'ghost', v.busy)
+    dt(STORAGE_PAGE_SUBTITLE, data.subtitle, 13, C.ink3)
+
+    // -- 状态行(非空才在,旧 v-if 链) --
+    if (data.loading) dt(STORAGE_LOADING_TEXT, data.loading, 13, C.ink3)
+    wrapped(v.message ?? '', data.message, 13, C.ink2)
+    wrapped(v.quotaWarning ?? '', data.quotaWarning, 13, C.danger)
+
+    // -- 卡「占用总览」(卡头右 totalText;三格 label/value/bar/meta) --
+    {
+      const ov = data.overview
+      card(ov.card)
+      dt(STORAGE_OVERVIEW_TITLE, ov.title, 15, C.ink)
+      dt(v.overview.totalText, ov.total, 12.5, C.ink3, 'right')
+      v.overview.items.forEach((item, i) => {
+        const g = ov.items[i]
+        if (!g) return
+        dt(item.label, g.label, 12, C.ink3)
+        dt(item.valueText, g.value, 16, C.ink)
+        // 进度条:track=line 底,fill=accent(宽度按 percent,几何已算)。
+        const ty0 = g.track.y - off
+        d.roundRect(g.track.x, ty0, g.track.width, g.track.height, 999, rgba(THEME.line), 1)
+        if (g.bar.width > 0) {
+          const by0 = g.bar.y - off
+          d.roundRect(g.bar.x, by0, g.bar.width, g.bar.height, 999, rgba(THEME.accent), 1)
+        }
+        dt(item.metaText, g.meta, 11, C.ink3)
+      })
+    }
+
+    // -- 卡「导出文件」(卡头右 countText;空态/行卡;确认态 hint+确认删除+取消) --
+    {
+      const ex = data.exports
+      const exV = v.exports
+      card(ex.card)
+      dt(STORAGE_EXPORTS_TITLE, ex.title, 15, C.ink)
+      dt(exV.countText, ex.count, 12, C.ink3, 'right')
+      if (exV.empty) {
+        if (ex.empty) dt(STORAGE_EXPORTS_EMPTY, ex.empty, 12.5, C.ink3)
+      } else {
+        exV.rows.forEach((row, i) => {
+          const g = ex.rows[i]
+          if (!g) return
+          rowCard(g.card)
+          dt(row.displayName, g.name, 13, C.ink)
+          dt(row.metaText, g.meta, 11.5, C.ink3)
+          if (row.confirming) {
+            // 确认态:hint + 确认删除(busy 删除中…,禁用)+ 取消(busy 禁用)。
+            if (g.hint) dt(STORAGE_DELETE_HINT, g.hint, 12, C.ink3)
+            const confirmLabel = row.deleting ? STORAGE_DELETING_LABEL : STORAGE_CONFIRM_DELETE_LABEL
+            if (g.confirm) btn(g.confirm, confirmLabel, 'dangerSolid', row.deleting)
+            if (g.cancel) btn(g.cancel, STORAGE_CANCEL_LABEL, 'ghost', row.deleting)
+          } else {
+            if (g.del) btn(g.del, STORAGE_DELETE_LABEL, 'danger', !row.deletable)
+            if (g.reason && row.reason) dt(row.reason, g.reason, 11.5, C.ink3)
+          }
+        })
+      }
+    }
+
+    // -- 卡「媒体配额」(卡头右 source tag;说明/输入行/GB 单位/保存钮/提示) --
+    {
+      const q = data.quota
+      const qv = v.quota
+      card(q.card)
+      dt(STORAGE_QUOTA_TITLE, q.title, 15, C.ink)
+      tag(qv.sourceText, q.source)
+      wrapped(qv.currentText, q.note, 12.5, C.ink2)
+      // 输入框为原生字段(quota-input),NativeInputLayer 自绘可见框;此处只画单位与保存。
+      dt(STORAGE_QUOTA_UNIT, q.unit, 13, C.ink2)
+      const saveLabel = qv.saving ? STORAGE_SAVING_LABEL : STORAGE_SAVE_LABEL
+      btn(q.save, saveLabel, 'primary', qv.saving)
+      wrapped(STORAGE_QUOTA_HINT, q.hint, 11.5, C.ink3)
+    }
+
+    // -- 卡「按书清理」(卡头右 countText;空态/行卡;确认态确认清理+取消) --
+    {
+      const bk = data.books
+      const bkV = v.books
+      card(bk.card)
+      dt(STORAGE_BOOKS_TITLE, bk.title, 15, C.ink)
+      dt(bkV.countText, bk.count, 12, C.ink3, 'right')
+      if (bkV.empty) {
+        if (bk.empty) dt(STORAGE_BOOKS_EMPTY, bk.empty, 12.5, C.ink3)
+      } else {
+        bkV.rows.forEach((row, i) => {
+          const g = bk.rows[i]
+          if (!g) return
+          rowCard(g.card)
+          dt(row.name, g.name, 13, C.ink)
+          if (row.pinned && g.pinned) tag(STORAGE_PINNED_LABEL, g.pinned)
+          dt(row.textText, g.text, 11.5, C.ink3)
+          dt(row.mediaText, g.media, 11.5, C.ink3)
+          if (row.confirming) {
+            const confirmLabel = row.clearing ? STORAGE_CLEANING_LABEL : STORAGE_CONFIRM_CLEAR_LABEL
+            if (g.confirm) btn(g.confirm, confirmLabel, 'dangerSolid', row.clearing)
+            if (g.cancel) btn(g.cancel, STORAGE_CANCEL_LABEL, 'ghost', row.clearing)
+          } else if (g.clear) {
+            btn(g.clear, STORAGE_CLEAR_LABEL, 'ghost', false)
+          }
+        })
+      }
+    }
+
+    // -- 卡「全部缓存」(确认态 warn+确认清空+取消,否则清空全部钮) --
+    {
+      const ca = data.clearAll
+      const caV = v.clearAll
+      card(ca.card)
+      dt(STORAGE_CLEAR_ALL_TITLE, ca.title, 15, C.ink)
+      dt(STORAGE_CLEAR_ALL_NOTE, ca.note, 12, C.ink3, 'right')
+      if (caV.open) {
+        wrapped(STORAGE_CLEAR_ALL_WARN, ca.warn, 12.5, C.ink2)
+        const confirmLabel = caV.busy ? STORAGE_CLEANING_LABEL : STORAGE_CONFIRM_EMPTY_LABEL
+        if (ca.confirm) btn(ca.confirm, confirmLabel, 'dangerSolid', caV.busy)
+        if (ca.cancel) btn(ca.cancel, STORAGE_CANCEL_LABEL, 'ghost', caV.busy)
+      } else if (ca.button) {
+        btn(ca.button, STORAGE_CLEAR_ALL_LABEL, 'danger', false)
+      }
+    }
+
+    // -- 卡「清空媒体」(同构;确认态确认清空+取消) --
+    {
+      const cm = data.clearMedia
+      const cmV = v.clearMedia
+      card(cm.card)
+      dt(STORAGE_CLEAR_MEDIA_TITLE, cm.title, 15, C.ink)
+      dt(STORAGE_CLEAR_MEDIA_NOTE, cm.note, 12, C.ink3, 'right')
+      if (cmV.open) {
+        wrapped(STORAGE_CLEAR_MEDIA_WARN, cm.warn, 12.5, C.ink2)
+        const confirmLabel = cmV.busy ? STORAGE_CLEANING_LABEL : STORAGE_CONFIRM_EMPTY_LABEL
+        if (cm.confirm) btn(cm.confirm, confirmLabel, 'dangerSolid', cmV.busy)
+        if (cm.cancel) btn(cm.cancel, STORAGE_CANCEL_LABEL, 'ghost', cmV.busy)
+      } else if (cm.button) {
+        btn(cm.button, STORAGE_CLEAR_MEDIA_LABEL, 'danger', false)
+      }
+    }
+
+    d.popClip()
+    this.drawPressedAndRing(env, 'home')
+    text.flushQuads(env)
+  }
+
   private headingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
 
   private drawTopbar(env: SceneEnv, layout: GpuAppShellLayout): void {
@@ -16338,6 +17210,9 @@ export async function mountGpuAppShell(
         // #t211a:profile/profileGeom 仅 route==='profile' 且可布局时非 null。
         profile: route === 'profile' ? scene?.getProfileView() ?? null : null,
         profileGeom: route === 'profile' ? scene?.getProfileGeom() ?? null : null,
+        // #t211e:storage/storageGeom 仅 route==='storage' 且可布局时非 null。
+        storage: route === 'storage' ? scene?.getStorageView() ?? null : null,
+        storageGeom: route === 'storage' ? scene?.getStorageGeom() ?? null : null,
       }
     },
     updateHome(view: GpuHomeView): void {
@@ -16377,6 +17252,11 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setProfile(view)
     },
+    /** #t211e 存储页视图更新(宿主 storage 推送;quota-input 镜像随宿主 draft 变化采纳)。 */
+    updateStorage(view: GpuStorageView): void {
+      if (destroyed) return
+      scene?.setStorage(view)
+    },
     /** #t207b 文件 sheet 滚动(钳 [0,maxScroll];未开忽略)。 */
     scrollFilesTo(offset: number): void {
       if (destroyed) return
@@ -16392,7 +17272,7 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setDetailSimulateScroll(offset)
     },
-    setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'): void {
+    setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | 'storage'): void {
       if (destroyed) return
       scene?.setRoute(route)
     },
