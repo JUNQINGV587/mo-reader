@@ -1,4 +1,4 @@
-# 浏览器 E2E 验收(真实浏览器验收缝与基线;#195–#200b5 各阶段验收缝;#202–#204 GPU 文字阅读、集成与生产挂载)
+# 浏览器 E2E 验收(真实浏览器验收缝与基线;#195–#200b5 各阶段验收缝;#202–#204 GPU 文字阅读、集成与生产挂载;#205–#212 GPU 壳与第二期生产页面)
 
 ## 这是什么
 
@@ -16,6 +16,8 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 ```
 
 退出码:0 = 全部通过或如实记录;1 = 出现非预期失败或基线漂移。
+
+**构建前置**:`run.mjs` 启动即检查 `dist/client/client.js`,缺失直接退出(本脚本不代建产品构建);改过 `src/` 必须先 `npm run build` 再跑 E2E,否则测的是陈旧包(t211c 教训)。
 
 ## 测试主机(test/e2e/host/)
 
@@ -50,19 +52,20 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 书源、订阅源、设置、存储用量、getPinyinMap 注音表、about 信息)见
 `test/e2e/host/mock-data.mjs`;mock 只实现验收面需要的契约,不做真实后端。
 
-## 用例与断言面(65 个)
+## 用例与断言面(84 个)
 
-当前 `test/e2e/run.mjs` 共 **65 个 CASES**;三引擎基线各 `pass=64 known-fail=1 fail=0`
-(唯一 known-fail = `reader-pdf-original`)。按功能域分组如下,每个用例一句话断言面;
-名称/数量以 `run.mjs` 与 `test/e2e/baseline/` 为准。
+当前 `test/e2e/run.mjs` 共 **84 个 CASES**(83 个单引号定义 + `reader-203-acceptance-gpu` 用双引号定义——§4.2 验收命令 grep 要求双引号字面量,`run.mjs:16860`);
+三引擎基线条目数不一(chromium **84** 条 `pass=83 known-fail=1 fail=0`、webkit **83** 条缺 `shelf-gpu`、firefox **68** 条缺 #207 起新增的 16 条;唯一 known-fail = `reader-pdf-original`)。
+webkit/firefox 基线待 `--update` 增量重录(旧条目零变化);本次全量运行(84 用例 × 3 引擎)的 pass/known-fail/fail 汇总见第二期验收报告 §3 与 `/tmp/proofs/t212c-full-e2e.log`。
+按功能域分组如下,每个用例一句话断言面;名称/数量以 `run.mjs` 与 `test/e2e/baseline/` 为准。
 
-### 产品页面与媒体阅读(仍 DOM 路径,第二/三期)
+### 产品页面与媒体阅读(产品页面第二期已壳化、断言换壳语义层;媒体阅读器仍 DOM 路径,第三期)
 
 | 用例 | 断言 |
 | --- | --- |
-| boot-shelf | 加载后书库显示种子书(《三体》/《漫画·测试》/《有声·测试》),侧栏注册「墨读」面板 |
-| nav-pages | 发现页列 mock 书源、订阅页列 mock 订阅、我的页渲染 profile-pane,书源/存储入口可导航 |
-| detail-toc | 书籍详情显示作者与章节数 |
+| boot-shelf | 加载后落地 GPU 首页,再进书库路由:三本种子书(《三体》/《漫画·测试》/《有声·测试》)在语义层(aria-label)断言(书库内容不再在 DOM 文本,旧 innerText 断言失效,口径换语义层、覆盖不削弱),侧栏注册「墨读」面板 |
+| nav-pages | 经壳路由巡览发现/订阅/我的:语义节点 `explore-card-0` aria-label 含 mock 书源名、`rss-source-main-0`(订阅段)、`nav-profile`(回「我的」)断言(旧 `[data-testid]` 在壳路由不渲染,断言意图不变) |
+| detail-toc | 详情由 GPU 壳渲染(旧详情 DOM 已删):书名 heading 语义节点 `detail-book-name`(aria-label=书名)+ 目录渲染 3 个章节行(`detail-chapter-*`);作者/「N 章」为画布绘制、无对应语义节点,口径差异在 run.mjs 内说明 |
 | reader-comic | 漫画阅读器渲染 `<img>` 且加载完成(naturalWidth>0) |
 | reader-audio | 音频阅读器渲染 `<audio>`,src 指向 mock tone.wav,播放尝试结果如实记录 |
 | reader-video | 视频阅读器渲染 `<video>`,src 指向现场录制的 clip.webm,环境录不出时如实失败 |
@@ -378,6 +381,51 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
 - 三引擎行为(如实):chromium/webkit 真实 GPU 渲染;headless firefox 无 WebGL2(环境事实,
   同前),各 GPU 用例走既有错误页 guard 如实通过,不新增 known-fail。
 
+## GPU 壳与第二期生产页面(#205–#212,现状)
+
+产品页面已全站 GPU 壳化(规格 #194 第二期):`App.vue` 的 9 条壳路由
+`home / shelf / detail / search / explore / sources / rss / profile / storage`
+(`src/web/app/gpu-app-shell.ts:884` `initialRoute` 类型联合)全部由
+`mountGpuAppShell` 壳宿主承载,页面切换在壳内切场景、不整页重建;旧应用壳
+DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`,`App.vue` −1490 行)
+删除,静态验收测试 `test/gpu-phase2.test.js`(7 断言,属单测套件)守卫「无旧壳残留、
+无『旧 DOM 默认、GPU 可选』回退开关」(口径与 grep 核对见第二期验收报告 §4)。
+
+- **用例分组(21 条 gpu-*,第二期新增 18 条)**:壳与首页 `gpu-app-shell-gpu`/
+  `gpu-home-production-gpu`(#205);书库 `gpu-shelf-gpu`(#206);详情
+  `gpu-detail-gpu`/`gpu-detail-production-gpu`(#207);搜索 `gpu-search-gpu`/
+  `gpu-search-production-gpu`(#208);发现 `gpu-explore-gpu`/`gpu-explore-production-gpu`
+  (#208);书源 `gpu-sources-gpu`/`gpu-sources-production-gpu`(#209);订阅
+  `gpu-rss-gpu`/`gpu-rss-production-gpu`(#210);我的 `gpu-profile-gpu`/
+  `gpu-profile-production-gpu`(#211);存储 `gpu-storage-gpu`/`gpu-storage-production-gpu`
+  (#211);阶段验收 `gpu-phase2-acceptance-gpu`(#212)。另有第一期阅读 3 条
+  (`gpu-reader-production-gpu`/`gpu-reader-toc-production-gpu`/`gpu-text-reader-smoke-gpu`)。
+  生产页用例走真实 `App.vue`(非冒烟页);`boot-shelf`/`nav-pages`/`detail-toc`
+  的旧 DOM 判据已随壳化换成语义节点判据(见「产品页面与媒体阅读」表)。
+- **`gpu-phase2-acceptance-gpu`(t212b,`run.mjs:24556` 起)**:第二期阶段验收缝,
+  真 `App.vue` + `mountGpuAppShell`,验五条——①九壳路由巡览全程恰 1 张 WebGL2
+  canvas 同元素(expando 身份 + `isContextLost()===false`),rAF 像素探针
+  `window.__P2REF__`(画布身份,`:24810`)/`window.__P2PROBE__`(`{frames,missingFrames,blankFrames}`,
+  `:24812`;每帧 drawImage 到 64×64 采样 canvas,采样像素全同色=空白帧)断言
+  `missingFrames/blankFrames===0`(`:24938`);②home/shelf 滚动偏移(|Δy|≤2)、搜索
+  关键词(原生字段)、sources 字典 tab 切走再切回保持;③旧 DOM 恒 0、语义节点带
+  role/aria-label、TreeWalker 扫语义/输入层外无 stray 文本;④Tab 焦点入语义层
+  (恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它,**仅 DOM 层
+  断言,真机读屏 TalkBack/VoiceOver 覆盖不含——用例内如实声明**);⑤页面级零旧 DOM。
+  收尾桌面 + 移动(375×667)截图、零 pageerror/console error。巡览路线
+  home→search→explore→sources→rss→profile→storage→shelf→detail→home(explore
+  无直达 sources 入口,经 nav-home 中转)。
+- **t212b-fix(`09de05e`)滚动保持修复**:宿主 `updateHome→setHome` 在
+  `rebuildGeometry` 前执行,其内 `clampScroll()` 会把 `setRoute` 刚恢复的 home
+  滚动偏移钳到 0;修法为 `setHome` 去掉 `clampScroll`(重建后钳制兜底不变),
+  新增单测「setHome 方法体不含 clampScroll」防 reintroduce。
+- **基线现状(webkit/firefox 不完整)**:chromium 基线 84 条齐全;webkit 缺
+  `shelf-gpu`、firefox 缺 #207 起新增的 16 条(含 `gpu-phase2-acceptance-gpu`)。
+  对比模式下缺失条目计「基线中没有此用例」→ 基线不一致(exit 1);待 webkit/
+  firefox `--update` 增量重录后复跑(旧条目零变化)。
+- 验收报告与逐票提交清单见[第二期验收报告](../acceptance/phase2-gpu-shell.md);
+  渲染决策见 [ADR-0002](../adr/0002-webgl2-only-rendering.md)。
+
 ## 基线语义
 
 - 首次运行(或 `--update`)把每个浏览器每个用例的结果写入
@@ -394,17 +442,23 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
 - **known-fail** 用例:失败 = 缺口仍在(如实记录,不算败);通过 = 缺口被填上
   (`gap-closed`),运行以 exit 1 提醒复核基线。当前唯一 known-fail 为
   `reader-pdf-original`(三引擎一致)。
+- **`--only` 的 exit=1 噪音口径**:用 `--only` 单跑用例时,基线里未运行的用例会报
+  「本次未运行(--only 过滤?)」基线差异,且全部通过仍 exit=1——这是「本次未运行」
+  的基线缺口噪音,设计如此,不是用例失败。判读 `--only` 结果看该用例自身的
+  ✓/✗ 行,不看 exit code。
 - 任何 normal 用例失败、引擎启动失败或基线漂移 → exit 1。
 
 ## 已知限制(如实)
 
 1. **无真实 DSH 服务端**:远程方法走内存 mock,验的是「插件在真实浏览器里
    加载构建产物并正确驱动 UI」这条缝,不是服务端实现。
-2. **文字阅读已迁 GPU,其余页面与媒体阅读器仍 DOM**:`App.vue` 文本阅读经
+2. **文字阅读与产品页面已迁 GPU,媒体阅读器仍 DOM**:`App.vue` 文本阅读经
    `mountGpuTextReader`(ReaderShell+ReaderScene+六桥)走共享 WebGL2 渲染层,旧 DOM
    文字阅读已由 t204d1(d896034)删除;`webgl2-render-path` 为 normal 用例(带环境守卫):
    有 WebGL2 断言 `gpu-reader-host` 内 ≥1 张 WebGL2 canvas,无 WebGL2 断言错误页且不回落。
-   书库/详情/发现/书源/订阅/我的等产品页面与漫画/PDF/音视频界面仍为 DOM,属第二、三期。
+   第二期(#206–#212,前置 #205)产品页面(书库/详情/发现/书源/订阅/我的与存储等 9 壳路由)已 GPU
+   壳化、旧壳 DOM 已删除(见「GPU 壳与第二期生产页面」节);漫画/PDF/音视频界面
+   仍为 DOM,属第三期。
 3. **PDF 原版不可达**:mock 的 `getLocalPdfStatus` 返回 `available=false`,
    PDF 回落文本模式;原版 pdfjs 渲染路径(依赖 `./pdf.worker.mjs`,宿主未服务该
    静态文件)如实记录为缺口(即当前唯一 known-fail 用例)。
@@ -416,10 +470,11 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
    (settings.ts 无 max-width/限宽字段,版心宽度由视口与页边距派生);
    `reader-settings-page-gpu` 用「左距/右距/亮度」滑块与边界禁用(左距 48 禁增、
    右距 8 禁减、亮度 20 禁减/100 禁增)覆盖最接近的现有控制,不虚构不存在的限宽断言。
-7. **控件库已接入文字阅读壳,其余页面仍 DOM**:#198 控件库(`src/web/render/ui-*.ts`)、
-   #199a 语义 DOM 层、#199b 原生输入叠层已用于阅读壳 `ReaderShell`(文字阅读);
-   验收经独立场景页(controls-smoke/reader-shell-smoke 等)。书库/详情/发现/书源/订阅/我的
-   与漫画/PDF/音视频界面的接入仍属第二、三期。
+7. **控件库/语义层/原生输入已接入 GPU 应用壳与文字阅读壳**:#198 控件库
+   (`src/web/render/ui-*.ts`)、#199a 语义 DOM 层、#199b 原生输入叠层已用于阅读壳
+   `ReaderShell`(文字阅读)与第二期 GPU 应用壳的 9 条壳路由(产品页面);
+   验收经生产页面用例、独立场景页(controls-smoke/reader-shell-smoke 等)与
+   `gpu-phase2-acceptance-gpu`(语义层/焦点/探针)。漫画/PDF/音视频界面的接入仍属第三期。
 
 ## 新增用例约定
 

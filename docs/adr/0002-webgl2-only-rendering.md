@@ -47,4 +47,8 @@
 
 ## 实施状态（2026-12-23）
 
-第一期（共享渲染底座 + 文字阅读）已落地：文字阅读经共享 WebGL2 渲染层 `src/web/render/**`（单画布、单上下文、场景切换；文字排版/命中/重排引擎、控件库、语义 DOM 层、原生输入叠层）绘制，生产经 `mountGpuTextReader` 接入 `App.vue`（ReaderShell + ReaderScene + 设置/批注/书签/搜索/词典/朗读等桥 + 目录面板）。旧 DOM 文字阅读路径（CanvasReader / ScrollReader）已删除，不留回退。第二、三期页面迁移（书库/详情/发现/书源/订阅/我的与漫画/PDF/音视频界面）尚未进行，这些界面仍为 DOM 渲染。旧阅读数据清理、发布说明与第一期验收按 #204 执行；E2E 验收缝与基线见 `docs/agents/browser-e2e.md`。
+第一期（共享渲染底座 + 文字阅读）已落地：文字阅读经共享 WebGL2 渲染层 `src/web/render/**`（单画布、单上下文、场景切换；文字排版/命中/重排引擎、控件库、语义 DOM 层、原生输入叠层）绘制，生产经 `mountGpuTextReader` 接入 `App.vue`（ReaderShell + ReaderScene + 设置/批注/书签/搜索/词典/朗读等桥 + 目录面板）。旧 DOM 文字阅读路径（CanvasReader / ScrollReader）已删除，不留回退。第二、三期页面迁移（书库/详情/发现/书源/订阅/我的与漫画/PDF/音视频界面）当时尚未进行，这些界面仍为 DOM 渲染（第二期后续状态见下节）。旧阅读数据清理、发布说明与第一期验收按 #204 执行；E2E 验收缝与基线见 `docs/agents/browser-e2e.md`。
+
+## 实施状态（2026-12-26，第二期）
+
+第二期（产品页面 GPU 壳化，#206–#212；前置 #205 应用壳与首页）已落地：9 条壳路由 `home / shelf / detail / search / explore / sources / rss / profile / storage`（`src/web/app/gpu-app-shell.ts` `initialRoute` 类型联合）全部由 `mountGpuAppShell` 壳宿主承载，页面切换在壳内切场景、不整页重建，状态与返回位置保持；旧应用壳 DOM（旧头/旧导航/旧页面容器）与死符号/死 CSS 已删除（t212a，`App.vue` −1490 行），静态测试 `test/gpu-phase2.test.js` 守卫「无旧壳残留、无『旧 DOM 默认、GPU 可选』回退开关」。旧产品页面 DOM 路径（书库/详情/发现/书源/订阅/我的/存储）随各页接线卡逐页删除，不留 DOM 回退。漫画/PDF/音视频界面仍为 DOM 渲染，属第三期。第二期验收报告见 `docs/acceptance/phase2-gpu-shell.md`；E2E 验收缝与基线见 `docs/agents/browser-e2e.md`。
