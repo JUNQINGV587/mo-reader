@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 /**
  * GPU 应用壳纯函数单测(#194/t205a,卡 §113):
@@ -392,4 +394,56 @@ test('focusScrollTarget:顶边侵入顶栏区 → 滚到顶边=main.y+8', () => 
   assert.equal(shellMod.focusScrollTarget({ rect: { x: 0, y: 100, width: 100, height: 44 } }, main, 59), 37)
   // 边界:c.y=122(= viewTop+margin)未侵入 → null。
   assert.equal(shellMod.focusScrollTarget({ rect: { x: 0, y: 122, width: 100, height: 44 } }, main, 59), null)
+})
+
+// ---------------------------------------------------------------------------
+// #194 #212 t212b-fix 静态守卫:壳内路由回家时滚动位置被旧 maxScroll 钳制。
+// 根因:到达 home 时宿主 watch(view) → loadReadingStats/loadAllNotes →
+// homeShellView watch → updateHome → setHome 在 rebuildGeometry 之前执行,
+// 此时 this.maxScroll 仍属上一路由几何(explore/search=0、detail=28),
+// setHome 内 clampScroll() 会把 setRoute 刚恢复的 homeScroll(如 189)钳到
+// 上一路由 maxScroll → home 滚存后进 explore/search/detail 再返回位置丢失。
+// 指纹:回家偏移 = min(homeScroll, 上一路由 maxScroll)。
+// 修法:setHome 去掉 clampScroll;重建后钳制兜底不变——draw 在
+// rebuildGeometry 之后调 clampScroll(),rebuildGeometry 尾部刷新 maxScroll
+// 后立即内联 clamp(注:卡片原文称「rebuildGeometry 里仍调用 clampScroll()」,
+// 实际兜底是内联 clamp 而非方法调用,本测试按真实契约断言)。
+// ---------------------------------------------------------------------------
+const APP_SHELL_TS = readFileSync(
+  fileURLToPath(new URL('../src/web/app/gpu-app-shell.ts', import.meta.url)),
+  'utf8',
+)
+
+test('#t212b-fix setHome 方法体不含 clampScroll(防重建前钳制 reintroduce)', () => {
+  const m = APP_SHELL_TS.match(/setHome\(view: GpuHomeView\): void \{([\s\S]*?)\n  \}/)
+  assert.ok(m, 'gpu-app-shell.ts 应有 setHome(view: GpuHomeView): void 方法')
+  // 剔除整行注释后再断言(方法体注释允许提及 clampScroll 解释根因)。
+  const bodyCode = m[1].split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')
+  assert.ok(
+    !bodyCode.includes('clampScroll'),
+    'setHome 不得调 clampScroll:此处 maxScroll 仍属上一路由几何,钳制会损坏 setRoute 恢复的 homeScroll(#194 #212 t212b-fix)',
+  )
+  // 其余职责保留:更新视图、标脏、请求帧。
+  assert.ok(m[1].includes('this.home = view'), 'setHome 应仍更新 this.home')
+  assert.ok(m[1].includes('this.geomDirty = true'), 'setHome 应仍标 geomDirty')
+  assert.ok(m[1].includes('this.requestFrame()'), 'setHome 应仍 requestFrame')
+})
+
+test('#t212b-fix 重建后钳制兜底仍在(draw clampScroll + rebuildGeometry 内联 clamp)', () => {
+  // draw:rebuildGeometry 之后调 clampScroll(全文件唯一 rebuildGeometry 调用点)。
+  assert.match(
+    APP_SHELL_TS,
+    /this\.rebuildGeometry\(layout\)[\s\S]{0,200}?this\.clampScroll\(\)/,
+    'draw 应在 rebuildGeometry 之后调 clampScroll(重建后兜底)',
+  )
+  // rebuildGeometry:首个 maxScrollFor 刷新( home 分支尾部)之后立即按新值 clamp。
+  const rbStart = APP_SHELL_TS.indexOf('private rebuildGeometry(')
+  assert.ok(rbStart !== -1, 'gpu-app-shell.ts 应有 private rebuildGeometry 方法')
+  const msIdx = APP_SHELL_TS.indexOf('this.maxScroll = layout.maxScrollFor(', rbStart)
+  assert.ok(msIdx !== -1, 'rebuildGeometry 应以 layout.maxScrollFor 刷新 maxScroll')
+  assert.match(
+    APP_SHELL_TS.slice(msIdx, msIdx + 200),
+    /this\.scrollOffset = clamp\(this\.scrollOffset, 0, this\.maxScroll\)/,
+    'rebuildGeometry 刷新 maxScroll 后应立即按新值钳制 scrollOffset(重建后钳制兜底)',
+  )
 })

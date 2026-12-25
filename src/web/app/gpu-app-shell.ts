@@ -4509,7 +4509,11 @@ class GpuAppShellScene implements RenderScene {
   setHome(view: GpuHomeView): void {
     this.home = view
     this.geomDirty = true
-    this.clampScroll()
+    // 不在此 clampScroll(#194 #212 t212b-fix):本方法经宿主 updateHome 在 rebuildGeometry
+    // 之前被调用,此时 this.maxScroll 仍属上一路由几何(explore/search=0、detail=28),
+    // 钳制会把 setRoute 刚恢复的 homeScroll 损坏掉(回家滚存丢失)。钳制兜底仍在:
+    // draw 在 rebuildGeometry 之后调 clampScroll(),rebuildGeometry 尾部刷新 maxScroll
+    // 后按新值钳制——两处都按当前路由的 maxScroll 生效。
     this.requestFrame()
   }
 
