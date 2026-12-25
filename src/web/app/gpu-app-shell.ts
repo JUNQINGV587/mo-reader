@@ -321,6 +321,74 @@ import {
   type GpuSourcesLogin,
   type GpuSourcesView,
 } from './gpu-sources-bindings'
+import {
+  RSS_SEARCH_FIELD,
+  RSS_SOURCE_SORT_FIELD,
+  RSS_GROUP_DRAFT_PREFIX,
+  RSS_FILTER_FIELD,
+  RSS_SORT_FIELD,
+  RSS_IMPORT_TEXT_FIELD,
+  RSS_EDIT_NAME_FIELD,
+  RSS_EDIT_GROUP_FIELD,
+  RSS_EDIT_URL_FIELD,
+  RSS_EDIT_ENABLED_FIELD,
+  RSS_SOURCE_SORT_OPTIONS,
+  RSS_FILTER_OPTIONS,
+  RSS_SORT_OPTIONS,
+  normalizeRssView,
+  normalizeRssSourceSort,
+  normalizeRssFilter,
+  normalizeRssSort,
+  rssGroupNames,
+  rssSourceUnread,
+  rssTotalUnread,
+  rssVisibleSources,
+  filterRssArticles,
+  rssFeedTitle,
+  rssSourceMark,
+  rssSourceMeta,
+  RSS_PAGE_TITLE,
+  rssSubtitle,
+  rssRefreshLabel,
+  rssPlaceholderTitle,
+  rssPlaceholderMessage,
+  rssEmptyTitle,
+  rssEmptyMessage,
+  rssGroupPanelEmptyText,
+  rssSideFilterEmptyText,
+  rssArticlesEmptyText,
+  rssArticlesFilterEmptyText,
+  rssArticleLoadingText,
+  rssArticleErrorTitle,
+  RSS_IMPORT_HINT_TEXT,
+  RSS_IMPORT_PLACEHOLDER_TEXT,
+  rssEditEnabledLabel,
+  rssToolbarLayout,
+  rssGroupsLayout,
+  rssSourceRowLayout,
+  rssArticleRowLayout,
+  rssGroupRowLayout,
+  rssImportSheetLayout,
+  rssArticleSheetLayout,
+  rssEditorSheetLayout,
+  rssValuePayload,
+  rssRowPayload,
+  rssGroupDraftPayload,
+  rssGroupRenamePayload,
+  rssGroupSelectPayload,
+  rssFieldEmitsValue,
+  rssModalFieldGate,
+  str,
+  type GpuRssAction,
+  type GpuRssSource,
+  type GpuRssArticle,
+  type GpuRssView,
+  type NormalizedRssView,
+  type RssRect,
+  type RssSourceSort,
+  type RssArticleFilter,
+  type RssArticleSort,
+} from './gpu-rss-bindings'
 import { pickNativeFile } from '../render/native-input'
 import jsQR from 'jsqr'
 import {
@@ -589,11 +657,15 @@ export interface GpuAppShellOptions {
   sources?: GpuSourcesView
   /** #t209a 书源列表动作回调;payload 见 gpu-sources-bindings GpuSourcesAction。 */
   onSourcesAction?(action: GpuSourcesAction, payload?: string): void
+  /** #t210a RSS 订阅视图;传入即启用 rss 路由(initialRoute 缺省 'home')。 */
+  rss?: GpuRssView
+  /** #t210a RSS 订阅动作回调;payload 见 gpu-rss-bindings GpuRssAction。 */
+  onRssAction?(action: GpuRssAction, payload?: string): void
   /** #t209b 文件选择缝(导入「选择文件」/扫码「选二维码图片」);缺省 pickNativeFile。
    *  冒烟/E2E 注入夹具 File 模拟用户选择;生产路径不变。 */
   onPickFile?(accept: string): Promise<File | null>
-  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search'/'sources' 不依赖 shelf 数据。 */
-  initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'
+  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search'/'sources'/'rss' 不依赖 shelf 数据。 */
+  initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'
   initialScrollOffset?: number
   onNavigate(view: GpuAppView): void
   onHomeAction(action: GpuHomeAction, bookId?: string): void
@@ -692,6 +764,11 @@ export interface GpuSourcesGeomView {
   contentHeight: number
 }
 
+/** #t210a RSS 订阅几何内容高度(滚动范围=E2E 滚动回归断言口径)。 */
+export interface GpuRssGeomView {
+  contentHeight: number
+}
+
 export interface GpuAppShellStateView {
   route: GpuAppView
   home: GpuHomeView
@@ -717,6 +794,10 @@ export interface GpuAppShellStateView {
   sources: GpuSourcesView | null
   /** #t209a 书源列表几何内容高度;仅 route==='sources' 且可布局时非 null。 */
   sourcesGeom: GpuSourcesGeomView | null
+  /** #t210a RSS 订阅视图(未传 rss 时 null;normalizeRssView 产物,全字段必填)。 */
+  rss: NormalizedRssView | null
+  /** #t210a RSS 订阅几何内容高度;仅 route==='rss' 且可布局时非 null。 */
+  rssGeom: GpuRssGeomView | null
   focusId: string | null
   focusRing: { id: string; x: number; y: number; width: number; height: number } | null
   scrollOffset: number
@@ -1076,6 +1157,169 @@ interface SourcesGeomData {
   } | null
 }
 
+/** #t210a RSS 订阅路由几何(内容坐标;弹层为视口坐标不减 off)。 */
+interface RssGeomData {
+  contentHeight: number
+  /** 页头 h2「今天读什么」(文本常量 RSS_PAGE_TITLE)。 */
+  heading: SemanticRect
+  /** 副标题(N 个源 · N 篇未读;动态文本)。 */
+  subtitle: SemanticRect
+  subtitleText: string
+  /** 页头右侧钮:刷新全部/分组/导入订阅。 */
+  headButtons: { refresh: SemanticRect; groups: SemanticRect; import: SemanticRect }
+  /** 分组 chips(全部/各组/未分组)。 */
+  groupChips: Array<{ id: string; label: string; rect: SemanticRect }>
+  /** 工具栏:搜索 input + 订阅源排序 select。 */
+  toolbar: { search: SemanticRect; sort: SemanticRect }
+  /** 分组管理面板(groupPanelOpen 才有;内容坐标)。 */
+  groupPanel: {
+    card: SemanticRect
+    emptyText: SemanticRect | null
+    emptyTextStr: string
+    rows: Array<{ group: string; row: SemanticRect; nameRect: SemanticRect; input: SemanticRect; rename: SemanticRect }>
+  } | null
+  /** 两列布局(true=单列堆叠)。 */
+  columns: { single: boolean; side: SemanticRect; main: SemanticRect }
+  /** 左栏订阅源卡(标题/计数/空态/过滤空态/行)。 */
+  side: {
+    card: SemanticRect
+    title: SemanticRect
+    titleText: string
+    count: SemanticRect
+    countText: string
+    /** 无订阅源(StatePanel 式;旧 rssSources.length===0)。 */
+    empty: {
+      card: SemanticRect
+      glyph: SemanticRect
+      title: SemanticRect
+      titleText: string
+      message: SemanticRect
+      messageText: string
+      action: SemanticRect
+    } | null
+    /** 分组/搜索过滤后为空提示(旧 visibleSources.length===0)。 */
+    filterEmpty: SemanticRect | null
+    filterEmptyText: string
+    rows: Array<{
+      source: GpuRssSource
+      id: string
+      rect: SemanticRect
+      active: boolean
+      enabledOff: boolean
+      mark: SemanticRect
+      markText: string
+      nameRect: SemanticRect
+      nameText: string
+      metaRect: SemanticRect
+      metaText: string
+      unread: SemanticRect | null
+      unreadText: string
+      buttons: { toggle: SemanticRect; refresh: SemanticRect; edit: SemanticRect; remove: SemanticRect }
+      ariaLabel: string
+    }>
+  }
+  /** 右栏主区:占位(无选中源)或文章列表(有选中源)。 */
+  mainArea: {
+    placeholder: {
+      card: SemanticRect
+      glyph: SemanticRect
+      title: SemanticRect
+      titleText: string
+      message: SemanticRect
+      messageText: string
+      action: SemanticRect
+      actionText: string
+    } | null
+    active: {
+      card: SemanticRect
+      title: SemanticRect
+      titleText: string
+      meta: SemanticRect
+      metaText: string
+      refresh: SemanticRect
+      markAllRead: SemanticRect
+      filter: SemanticRect
+      sort: SemanticRect
+      /** 加载中文案行(rssBusy;旧 p.muted「加载中…」)。 */
+      loading: SemanticRect | null
+      loadingText: string
+      /** 空态/过滤空态文案行。 */
+      emptyText: SemanticRect | null
+      emptyTextStr: string
+      rows: Array<{
+        article: GpuRssArticle
+        id: string
+        rect: SemanticRect
+        read: boolean
+        star: SemanticRect
+        titleRect: SemanticRect
+        titleText: string
+        dateRect: SemanticRect
+        dateText: string
+        ariaLabel: string
+      }>
+    } | null
+  }
+  /** 全局消息行(旧 rssMessage;main 区底部)。 */
+  message: SemanticRect | null
+  messageText: string
+  /** 导入弹层(视口坐标;open 才有)。 */
+  importSheet: {
+    mask: SemanticRect
+    panel: SemanticRect
+    header: SemanticRect
+    headerText: string
+    close: SemanticRect
+    hint: SemanticRect
+    hintStr: string
+    textarea: SemanticRect
+    file: SemanticRect
+    submit: SemanticRect
+    submitDisabled: boolean
+    message: SemanticRect | null
+    messageStr: string
+  } | null
+  /** 文章弹层(视口坐标;open 才有)。 */
+  articleSheet: {
+    mask: SemanticRect
+    panel: SemanticRect
+    header: SemanticRect
+    headerText: string
+    close: SemanticRect
+    meta: SemanticRect
+    metaStr: string
+    loading: SemanticRect | null
+    loadingStr: string
+    content: SemanticRect | null
+    contentStr: string
+    summary: SemanticRect | null
+    summaryStr: string
+    error: { card: SemanticRect; title: SemanticRect; titleStr: string; message: SemanticRect; messageStr: string; retry: SemanticRect } | null
+    favorite: SemanticRect
+    favoriteStr: string
+    link: SemanticRect | null
+  } | null
+  /** 编辑弹层(视口坐标;editor 非 null 才有)。 */
+  editor: {
+    mask: SemanticRect
+    panel: SemanticRect
+    header: SemanticRect
+    headerText: string
+    close: SemanticRect
+    labels: { name: SemanticRect; group: SemanticRect; url: SemanticRect }
+    name: SemanticRect
+    group: SemanticRect
+    url: SemanticRect
+    enabled: SemanticRect
+    enabledLabel: SemanticRect
+    enabledLabelStr: string
+    error: SemanticRect | null
+    errorStr: string
+    save: SemanticRect
+    cancel: SemanticRect
+  } | null
+}
+
 /** #t208b StatePanel 式面板几何(标题/文案/动作钮;search buildState 同口径)。 */
 interface ExplorePanelGeom {
   card: SemanticRect
@@ -1272,6 +1516,8 @@ export interface GpuAppShellHandle {
   updateExplore(view: GpuExploreView): void
   /** #t209a 更新书源列表视图;保留当前路由滚动(内容变短时 clamp)。 */
   updateSources(view: GpuSourcesView): void
+  /** #t210a 更新 RSS 订阅视图;保留当前路由滚动(内容变短时 clamp)。 */
+  updateRss(view: GpuRssView): void
   /** #t207b 滚动文件 sheet(钳 [0,maxScroll];sheet 未开/未建几何时忽略)。 */
   scrollFilesTo(offset: number): void
   /** #t207d 滚动换源弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
@@ -1279,7 +1525,7 @@ export interface GpuAppShellHandle {
   /** #t207d 滚动模拟阅读弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
   scrollSimulateTo(offset: number): void
   /** 宿主直接切换路由(不回调 onNavigate)。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'): void
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'): void
   setStatus(text: string, alert?: boolean): void
   /** 底部居中提示,约 1600ms 自动消失。 */
   showToast(text: string): void
@@ -1765,7 +2011,7 @@ class GpuAppShellScene implements RenderScene {
   private home: GpuHomeView
   /** #t206a 书库:视图/route/滚动/品牌标题/几何/封面相位(卡 §3.2)。 */
   private shelf: GpuShelfView | null
-  private route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'
+  private route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'
   private homeScroll = 0
   private shelfScroll = 0
   /** #t207a 详情:视图/滚动/菜单与简介开合/目录分页镜像/几何/标题节点。 */
@@ -1883,9 +2129,27 @@ class GpuAppShellScene implements RenderScene {
   private dictEditUrlMirror = ''
   private dictEditRuleMirror = ''
   private dictEditHeaderMirror = ''
+  /** #t210a RSS 订阅:视图/滚动/几何/标题节点/输入镜像(宿主 view 为准,场景只持草稿)。
+   *  采纳守卫:lastRssHost 记录上次采纳的宿主来源 JSON;宿主未变时不覆盖本地镜像
+   *  (防输入中被 stale view 冲掉,沿 t209a lastSourcesHost 模式)。 */
+  private rss: NormalizedRssView | null
+  private rssScroll = 0
+  private rssGeomData: RssGeomData | null = null
+  private rssHeadingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
+  private rssQueryMirror = ''
+  private rssSourceSortMirror: RssSourceSort = 'updated'
+  private rssFilterMirror: RssArticleFilter = 'all'
+  private rssSortMirror: RssArticleSort = 'newest'
+  private rssGroupDrafts: Record<string, string> = {}
+  private rssImportTextMirror = ''
+  private rssEditNameMirror = ''
+  private rssEditGroupMirror = ''
+  private rssEditUrlMirror = ''
+  private rssEditEnabledMirror = true
+  private lastRssHost: string | null = null
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
-  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | null = null
+  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | null = null
   /** #t206b 工具菜单/工具折展开态镜像(焦点迁移用)+ 输入框本地镜像(原生输入用)。 */
   private prevShelfTools = { toolsOpen: false, toolboxOpen: false, rulesOpen: false, groupsOpen: false }
   private toolsInputs = { importUrl: '', remoteListUrl: '' }
@@ -1966,7 +2230,9 @@ class GpuAppShellScene implements RenderScene {
               ? 'explore'
               : options.sources && options.initialRoute === 'sources'
                 ? 'sources'
-                : 'home'
+                : options.rss && options.initialRoute === 'rss'
+                  ? 'rss'
+                  : 'home'
     this.shelf = options.shelf ?? null
     this.detail = options.detail ? normalizeDetailView(options.detail) : null
     // #t208a:'search' 不依赖 shelf 数据(view 经 options.search / updateSearch 传入)。
@@ -1998,9 +2264,22 @@ class GpuAppShellScene implements RenderScene {
       this.adoptSourcesSheetMirrors(this.sources)
       this.lastSourcesHost = this.sourcesHostKey(this.sources)
     }
+    // #t210a:'rss' 不依赖 shelf 数据(view 经 options.rss / updateRss 传入);
+    // 输入镜像初值取宿主视图,守卫记录同源。
+    this.rss = options.rss ? normalizeRssView(options.rss) : null
+    if (this.rss) {
+      this.rssQueryMirror = this.rss.query
+      this.rssSourceSortMirror = this.rss.sourceSort
+      this.rssFilterMirror = this.rss.filter
+      this.rssSortMirror = this.rss.sort
+      this.rssGroupDrafts = { ...this.rss.groupDrafts }
+      this.rssImportTextMirror = this.rss.importSheet.text
+      this.adoptRssEditorMirrors(this.rss)
+      this.lastRssHost = this.rssHostKey(this.rss)
+    }
     // #t206c 初始视图若带规则/分组字段,构造期即采纳(与 setShelf 同守卫)。
     if (this.shelf) this.adoptRulesGroups(this.shelf)
-    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : '墨读 首页'
+    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : this.route === 'rss' ? '订阅' : '墨读 首页'
     this.version = options.version ?? ''
     this.scrollOffset = clamp(options.initialScrollOffset ?? 0, 0, Number.MAX_SAFE_INTEGER)
   }
@@ -2015,7 +2294,7 @@ class GpuAppShellScene implements RenderScene {
   // #t206a 书库路由与数据
   // -------------------------------------------------------------------------
 
-  getRoute(): 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' {
+  getRoute(): 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' {
     return this.route
   }
 
@@ -2163,16 +2442,17 @@ class GpuAppShellScene implements RenderScene {
   }
 
   /** 宿主直接切换路由(不回调 onNavigate);保留各路由滚动偏移。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'): void {
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'): void {
     if (route === this.route) return
     if (this.route === 'home') this.homeScroll = this.scrollOffset
     else if (this.route === 'shelf') this.shelfScroll = this.scrollOffset
     else if (this.route === 'search') this.searchScroll = this.scrollOffset
     else if (this.route === 'explore') this.exploreScroll = this.scrollOffset
     else if (this.route === 'sources') this.sourcesScroll = this.scrollOffset
+    else if (this.route === 'rss') this.rssScroll = this.scrollOffset
     else this.detailScroll = this.scrollOffset
     this.route = route
-    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : route === 'explore' ? '发现' : route === 'sources' ? '书源' : '墨读 首页'
+    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : route === 'explore' ? '发现' : route === 'sources' ? '书源' : route === 'rss' ? '订阅' : '墨读 首页'
     this.scrollOffset =
       route === 'home'
         ? this.homeScroll
@@ -2184,7 +2464,9 @@ class GpuAppShellScene implements RenderScene {
               ? this.exploreScroll
               : route === 'sources'
                 ? this.sourcesScroll
-                : this.detailScroll
+                : route === 'rss'
+                  ? this.rssScroll
+                  : this.detailScroll
     if (route !== 'detail') this.detailMoreOpen = false
     this.geomDirty = true
     this.requestFrame()
@@ -2375,6 +2657,45 @@ class GpuAppShellScene implements RenderScene {
       // #t209c 编辑器请求头 input:落镜像 + 上抛(旧 v-model dictEditing.header)。
       this.dictEditHeaderMirror = v
       if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('dict-edit-header', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === RSS_SEARCH_FIELD) {
+      // #t210a RSS 搜索框:落镜像 + 上抛(旧 v-model rssQuery);重建几何。
+      this.rssQueryMirror = v
+      if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-search', rssValuePayload(v))
+    } else if (rec.fieldId === RSS_SOURCE_SORT_FIELD) {
+      // #t210a 订阅源排序 select:落镜像 + 上抛(旧 v-model rssSourceSort;change only)。
+      this.rssSourceSortMirror = normalizeRssSourceSort(v)
+      if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-source-sort', rssValuePayload(v))
+    } else if (rec.fieldId === RSS_FILTER_FIELD) {
+      // #t210a 文章筛选 select:落镜像 + 上抛(旧 v-model rssFilter;change only)。
+      this.rssFilterMirror = normalizeRssFilter(v)
+      if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-filter', rssValuePayload(v))
+    } else if (rec.fieldId === RSS_SORT_FIELD) {
+      // #t210a 文章排序 select:落镜像 + 上抛(旧 v-model rssSort;change only)。
+      this.rssSortMirror = normalizeRssSort(v)
+      if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-sort', rssValuePayload(v))
+    } else if (rec.fieldId.startsWith(RSS_GROUP_DRAFT_PREFIX)) {
+      // #t210a 分组草稿 input(全 id=前缀+组名):落镜像 + 上抛(旧 rssGroupDraft)。
+      const group = rec.fieldId.slice(RSS_GROUP_DRAFT_PREFIX.length)
+      if (group) {
+        this.rssGroupDrafts[group] = v
+        if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-group-draft', rssGroupDraftPayload(group, v))
+      }
+    } else if (rec.fieldId === RSS_IMPORT_TEXT_FIELD) {
+      // #t210a 导入弹层 textarea:落镜像 + 上抛(旧 v-model rssImportText)。
+      this.rssImportTextMirror = v
+      if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-import-text', rssValuePayload(v))
+    } else if (rec.fieldId === RSS_EDIT_NAME_FIELD) {
+      // #t210a 编辑弹层名称 input:落镜像 + 上抛(旧 v-model rssEdit.sourceName)。
+      this.rssEditNameMirror = v
+      if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-edit-name', rssValuePayload(v))
+    } else if (rec.fieldId === RSS_EDIT_GROUP_FIELD) {
+      // #t210a 编辑弹层分组 input:落镜像 + 上抛(旧 v-model rssEdit.sourceGroup)。
+      this.rssEditGroupMirror = v
+      if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-edit-group', rssValuePayload(v))
+    } else if (rec.fieldId === RSS_EDIT_URL_FIELD) {
+      // #t210a 编辑弹层订阅地址 input:落镜像 + 上抛(旧 v-model rssEdit.sourceUrl)。
+      this.rssEditUrlMirror = v
+      if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-edit-url', rssValuePayload(v))
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -2414,6 +2735,16 @@ class GpuAppShellScene implements RenderScene {
     if (fieldId === DICT_EDIT_URL_FIELD) return this.dictEditUrlMirror
     if (fieldId === DICT_EDIT_RULE_FIELD) return this.dictEditRuleMirror
     if (fieldId === DICT_EDIT_HEADER_FIELD) return this.dictEditHeaderMirror
+    // #t210a RSS 订阅字段。
+    if (fieldId === RSS_SEARCH_FIELD) return this.rssQueryMirror
+    if (fieldId === RSS_SOURCE_SORT_FIELD) return this.rssSourceSortMirror
+    if (fieldId === RSS_FILTER_FIELD) return this.rssFilterMirror
+    if (fieldId === RSS_SORT_FIELD) return this.rssSortMirror
+    if (fieldId.startsWith(RSS_GROUP_DRAFT_PREFIX)) return this.rssGroupDrafts[fieldId.slice(RSS_GROUP_DRAFT_PREFIX.length)] ?? ''
+    if (fieldId === RSS_IMPORT_TEXT_FIELD) return this.rssImportTextMirror
+    if (fieldId === RSS_EDIT_NAME_FIELD) return this.rssEditNameMirror
+    if (fieldId === RSS_EDIT_GROUP_FIELD) return this.rssEditGroupMirror
+    if (fieldId === RSS_EDIT_URL_FIELD) return this.rssEditUrlMirror
     return ''
   }
 
@@ -2949,6 +3280,8 @@ class GpuAppShellScene implements RenderScene {
     // #t209a 书源路由:挂筛选/分组/域名/排序(+更多行登录/弹层草稿/新建分组名)。
     // #t209b:模态(扫码/导入/分组)打开时只挂该模态自己的字段(sourcesModalFieldGate)。
     if (this.route === 'sources') return this.sourcesFieldSpecs()
+    // #t210a RSS 路由:挂搜索/订阅源排序(+文章筛选/排序;弹层打开只挂该弹层字段)。
+    if (this.route === 'rss') return this.rssFieldSpecs()
     if (this.route !== 'shelf') return []
     // #t206d 模态展开:只挂弹窗四字段——其余原生输入被遮罩盖住,卸下避免 DOM
     // 浮在遮罩之上(值在镜像里保留,关闭后重挂恢复;旧 DOM 遮罩同遮挡口径)。
@@ -3077,6 +3410,143 @@ class GpuAppShellScene implements RenderScene {
         placeholder: '新分组名',
       })
     }
+    }
+    return specs
+  }
+
+  /**
+   * #t210a RSS 订阅字段 spec(仅 route==='rss' 且几何已建;值取本地镜像)。
+   * 工具栏:搜索 input + 订阅源排序 select;文章筛选/排序(选中源时,无弹层)。
+   * 分组面板草稿 input(内联,非弹层);弹层打开只供给该弹层自己的字段
+   * (rssModalFieldGate:editor > article > import,与 hitTestControls 逆序一致)。
+   * 弹层字段为视口固定覆盖层,几何已是视口坐标,不减 scrollOffset。
+   */
+  private rssFieldSpecs(): NativeFieldSpec[] {
+    const sd = this.rssGeomData
+    if (!sd) return []
+    const off = this.scrollOffset
+    const gate = rssModalFieldGate(sd)
+    const specs: NativeFieldSpec[] = []
+    // 工具栏字段(弹层打开时遮罩覆盖,不供给防 DOM 浮在遮罩上吞点击)。
+    if (gate === null && sd.toolbar) {
+      specs.push(
+        {
+          id: RSS_SEARCH_FIELD,
+          name: '搜索订阅源或文章',
+          kind: 'input',
+          x: sd.toolbar.search.x,
+          y: sd.toolbar.search.y - off,
+          width: sd.toolbar.search.width,
+          height: sd.toolbar.search.height,
+          value: this.rssQueryMirror,
+          placeholder: '搜索订阅源或文章',
+        },
+        {
+          id: RSS_SOURCE_SORT_FIELD,
+          name: '订阅源排序',
+          kind: 'select',
+          x: sd.toolbar.sort.x,
+          y: sd.toolbar.sort.y - off,
+          width: sd.toolbar.sort.width,
+          height: sd.toolbar.sort.height,
+          value: this.rssSourceSortMirror,
+          options: RSS_SOURCE_SORT_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+        },
+      )
+    }
+    // 文章筛选/排序(选中源且无弹层;旧 articles-head 两 select)。
+    if (gate === null && sd.mainArea?.active) {
+      specs.push(
+        {
+          id: RSS_FILTER_FIELD,
+          name: '文章筛选',
+          kind: 'select',
+          x: sd.mainArea.active.filter.x,
+          y: sd.mainArea.active.filter.y - off,
+          width: sd.mainArea.active.filter.width,
+          height: sd.mainArea.active.filter.height,
+          value: this.rssFilterMirror,
+          options: RSS_FILTER_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+        },
+        {
+          id: RSS_SORT_FIELD,
+          name: '文章排序',
+          kind: 'select',
+          x: sd.mainArea.active.sort.x,
+          y: sd.mainArea.active.sort.y - off,
+          width: sd.mainArea.active.sort.width,
+          height: sd.mainArea.active.sort.height,
+          value: this.rssSortMirror,
+          options: RSS_SORT_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+        },
+      )
+    }
+    // 分组管理面板草稿 input(内联;无弹层时供给;旧 rssGroupDraft)。
+    if (gate === null && sd.groupPanel) {
+      for (const r of sd.groupPanel.rows) {
+        specs.push({
+          id: `${RSS_GROUP_DRAFT_PREFIX}${r.group}`,
+          name: `分组名 ${r.group}`,
+          kind: 'input',
+          x: r.input.x,
+          y: r.input.y - off,
+          width: r.input.width,
+          height: r.input.height,
+          value: this.rssGroupDrafts[r.group] ?? '',
+          placeholder: r.group,
+        })
+      }
+    }
+    // 导入弹层 textarea(视口固定,不减 off)。
+    if (gate === 'import' && sd.importSheet) {
+      specs.push({
+        id: RSS_IMPORT_TEXT_FIELD,
+        name: '订阅源 JSON',
+        kind: 'textarea',
+        x: sd.importSheet.textarea.x,
+        y: sd.importSheet.textarea.y,
+        width: sd.importSheet.textarea.width,
+        height: sd.importSheet.textarea.height,
+        value: this.rssImportTextMirror,
+        placeholder: RSS_IMPORT_PLACEHOLDER_TEXT,
+      })
+    }
+    // 编辑弹层字段(名称/分组/地址 input;启用是语义钮非原生字段,
+    // NativeFieldKind 无 checkbox,按 t209b SOURCE_EDIT_ENABLED_FIELD 先例)。
+    if (gate === 'editor' && sd.editor) {
+      specs.push(
+        {
+          id: RSS_EDIT_NAME_FIELD,
+          name: '名称',
+          kind: 'input',
+          x: sd.editor.name.x,
+          y: sd.editor.name.y,
+          width: sd.editor.name.width,
+          height: sd.editor.name.height,
+          value: this.rssEditNameMirror,
+        },
+        {
+          id: RSS_EDIT_GROUP_FIELD,
+          name: '分组',
+          kind: 'input',
+          x: sd.editor.group.x,
+          y: sd.editor.group.y,
+          width: sd.editor.group.width,
+          height: sd.editor.group.height,
+          value: this.rssEditGroupMirror,
+          placeholder: '留空为未分组',
+        },
+        {
+          id: RSS_EDIT_URL_FIELD,
+          name: '订阅地址',
+          kind: 'input',
+          x: sd.editor.url.x,
+          y: sd.editor.url.y,
+          width: sd.editor.url.width,
+          height: sd.editor.url.height,
+          value: this.rssEditUrlMirror,
+        },
+      )
     }
     return specs
   }
@@ -3352,6 +3822,10 @@ class GpuAppShellScene implements RenderScene {
         // (与 detail 文件 sheet 同口径);原生字段滚轮由 mount 层转发至此,同样被拦。
         if (this.route === 'sources' && this.sourcesGeomData &&
           (this.sourcesGeomData.qrSheet || this.sourcesGeomData.importSheet || this.sourcesGeomData.groupSheet)) break
+        // #t210a RSS 弹层(导入/文章/编辑)打开:遮罩盖全屏,滚轮不进 main 滚动
+        // (与书源模态同口径);原生字段滚轮由 mount 层转发至此,同样被拦。
+        if (this.route === 'rss' && this.rssGeomData &&
+          (this.rssGeomData.importSheet || this.rssGeomData.articleSheet || this.rssGeomData.editor)) break
         const main = this.layout?.main
         if (!main) break
         if (ev.x >= main.x && ev.x <= main.x + main.width && ev.y >= main.y && ev.y <= main.y + main.height) {
@@ -3590,6 +4064,10 @@ class GpuAppShellScene implements RenderScene {
       if (this.options.sources && view === 'sources') {
         this.setRoute(view)
       }
+      // #t210a:传入 rss 时订阅路由本地切换(同一壳同一画布);否则仅回调宿主。
+      if (this.options.rss && view === 'rss') {
+        this.setRoute(view)
+      }
       this.options.onNavigate(view)
     } catch {
       /* 隔离 */
@@ -3630,6 +4108,7 @@ class GpuAppShellScene implements RenderScene {
     else if (this.route === 'search') this.drawSearch(env, layout)
     else if (this.route === 'explore') this.drawExplore(env, layout)
     else if (this.route === 'sources') this.drawSources(env, layout)
+    else if (this.route === 'rss') this.drawRss(env, layout)
     else this.drawHome(env, layout)
     // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
     if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
@@ -3663,7 +4142,7 @@ class GpuAppShellScene implements RenderScene {
       width: layout.width,
       version: this.version,
       measure,
-      title: this.route === 'shelf' ? '书库' : this.route === 'detail' ? '详情' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : undefined,
+      title: this.route === 'shelf' ? '书库' : this.route === 'detail' ? '详情' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : this.route === 'rss' ? '订阅' : undefined,
     })
     this.topbarGeom = topbar
     controls.push({
@@ -3750,6 +4229,12 @@ class GpuAppShellScene implements RenderScene {
     // #t209a:书源路由——顶栏/导航控件已入 controls;书源几何独立构建,不建 home 几何。
     if (this.route === 'sources') {
       this.rebuildSourcesGeometry(layout, controls, measure)
+      return
+    }
+
+    // #t210a:RSS 路由——顶栏/导航控件已入 controls;订阅几何独立构建,不建 home 几何。
+    if (this.route === 'rss') {
+      this.rebuildRssGeometry(layout, controls, measure)
       return
     }
 
@@ -5322,6 +5807,88 @@ class GpuAppShellScene implements RenderScene {
       v.dict?.editing?.rule ?? '',
       v.dict?.editing?.header ?? '',
     ])
+  }
+
+  /** #t210a 宿主更新 RSS 订阅视图:采纳守卫(lastRssHost 记录上次采纳的宿主来源
+   *  JSON;宿主输入值未变时不覆盖本地镜像,防输入中被 stale view 冲掉,
+   *  沿 t209a setSources 模式)。 */
+  setRss(view: GpuRssView): void {
+    const v = normalizeRssView(view)
+    this.rss = v
+    const key = this.rssHostKey(v)
+    if (key !== this.lastRssHost) {
+      this.rssQueryMirror = v.query
+      this.rssSourceSortMirror = v.sourceSort
+      this.rssFilterMirror = v.filter
+      this.rssSortMirror = v.sort
+      this.rssGroupDrafts = { ...v.groupDrafts }
+      this.rssImportTextMirror = v.importSheet.text
+      this.adoptRssEditorMirrors(v)
+      this.lastRssHost = key
+    }
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /** #t210a 宿主来源指纹:输入相关字段集合(宿主输入值变化才采纳镜像;其余变化不动镜像)。 */
+  private rssHostKey(v: NormalizedRssView): string {
+    return JSON.stringify([
+      v.query,
+      v.sourceSort,
+      v.filter,
+      v.sort,
+      Object.entries(v.groupDrafts),
+      v.importSheet.text,
+      v.editor?.sourceName ?? '',
+      v.editor?.sourceGroup ?? '',
+      v.editor?.sourceUrl ?? '',
+      v.editor?.enabled !== false,
+    ])
+  }
+
+  /** #t210a 采纳宿主编辑弹层字段值进镜像(编辑草稿;与 t209b adoptSourcesSheetMirrors 同模式)。 */
+  private adoptRssEditorMirrors(v: NormalizedRssView): void {
+    const ed = v.editor
+    this.rssEditNameMirror = ed?.sourceName ?? ''
+    this.rssEditGroupMirror = ed?.sourceGroup ?? ''
+    this.rssEditUrlMirror = ed?.sourceUrl ?? ''
+    this.rssEditEnabledMirror = ed?.enabled !== false
+  }
+
+  getRssView(): NormalizedRssView | null {
+    return this.rss
+  }
+
+  getRssGeom(): GpuRssGeomView | null {
+    const sd = this.rssGeomData
+    return sd ? { contentHeight: sd.contentHeight } : null
+  }
+
+  /** #t210a RSS 动作上抛(隔离:宿主回调异常不得打断壳层)。 */
+  private rssAction(action: GpuRssAction, payload?: string): void {
+    try {
+      this.options.onRssAction?.(action, payload)
+    } catch {
+      /* 隔离 */
+    }
+  }
+
+  /** #t210a 行级动作上抛(payload={id})。 */
+  private rssRowAction(action: GpuRssAction, id: string): void {
+    this.rssAction(action, rssRowPayload(id))
+  }
+
+  /** #t210a 导入弹层「选择文件」:原生文件选择器读文本后上抛 {name,text}(取消不抛)。 */
+  private async rssPickImportFile(): Promise<void> {
+    try {
+      const pick = this.options.onPickFile ?? pickNativeFile
+      const file = await pick('application/json,.json')
+      if (!file) return
+      const text = await file.text()
+      this.rssAction('rss-import-file', JSON.stringify({ name: file.name ?? '', text }))
+    } catch {
+      /* 隔离:读取失败不抛壳外 */
+    }
   }
 
   getSourcesView(): GpuSourcesView | null {
@@ -8180,6 +8747,606 @@ class GpuAppShellScene implements RenderScene {
   }
 
   // ---------------------------------------------------------------------------
+  // #t210a RSS 订阅:几何构建(卡 spec194/票210 t210a)
+  // ---------------------------------------------------------------------------
+
+  /** #t210a RSS 订阅几何构建(内容坐标;三弹层视口坐标,沿 sources sheet 口径)。
+   *  旧 DOM App.vue L10650–10925:页头 → 分组 chips → 工具栏 → 分组面板 →
+   *  两栏(订阅源卡 | 文章区)→ 消息行。 */
+  private rebuildRssGeometry(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+  ): void {
+    const v = this.rss ?? normalizeRssView(null)
+    const cx = layout.homeContent.left
+    const cw = layout.homeContent.width
+    const busy = v.busy === true
+    this.rssHeadingNodes = []
+    let y = layout.main.y + (layout.navMode === 'side' ? 24 : 16)
+
+    const sources = v.sources
+    const visible = rssVisibleSources(sources, { group: v.group, query: v.query, sort: v.sourceSort })
+    const activeSource = v.activeSourceId ? (sources.find((s) => s.id === v.activeSourceId) ?? null) : null
+    const articles = activeSource ? v.articles : []
+    // 旧 rssUnreadCount(App.vue L429–433):有选中源用其文章未读数,否则全源未读合计。
+    const unreadCount = activeSource
+      ? articles.filter((a) => a.read !== true).length
+      : rssTotalUnread(sources)
+    void measure
+
+    // -- 页头:h2「今天读什么」+ 副标题 + 右侧三钮(旧 L10651–10669 口径)--
+    const refreshW = 112
+    const groupsW = 76
+    const importW = 112
+    const head: SemanticRect = { x: cx, y, width: Math.max(120, cw - refreshW - groupsW - importW - 24), height: 30 }
+    this.rssHeadingNodes.push({ id: 'rss-heading', role: 'heading', name: RSS_PAGE_TITLE, rect: head })
+    controls.push({ id: 'rss-heading', role: 'heading', name: RSS_PAGE_TITLE, focusable: false, rect: head, region: 'home', action: null })
+    const refreshRect: SemanticRect = { x: cx + cw - refreshW - 8 - groupsW - 8 - importW, y: y - 3, width: refreshW, height: 36 }
+    const groupsRect: SemanticRect = { x: cx + cw - groupsW - 8 - importW, y: y - 3, width: groupsW, height: 36 }
+    const importRect: SemanticRect = { x: cx + cw - importW, y: y - 3, width: importW, height: 36 }
+    controls.push({
+      id: 'rss-refresh-all', role: 'button', name: rssRefreshLabel(busy), focusable: true,
+      rect: refreshRect, region: 'home',
+      states: { disabled: busy },
+      action: () => this.rssAction('rss-refresh-all'),
+    })
+    controls.push({
+      id: 'rss-group-manage', role: 'button', name: '分组', focusable: true,
+      rect: groupsRect, region: 'home',
+      states: { expanded: v.groupPanelOpen === true },
+      action: () => this.rssAction('rss-group-toggle'),
+    })
+    controls.push({
+      id: 'rss-open-import', role: 'button', name: '导入订阅', focusable: true,
+      rect: importRect, region: 'home',
+      action: () => this.rssAction('rss-open-import'),
+    })
+    y += 34
+    const subtitleText = rssSubtitle(sources.length, unreadCount)
+    const subtitle: SemanticRect = { x: cx, y, width: cw, height: 18 }
+    controls.push({ id: 'rss-subtitle', role: 'status', name: subtitleText, focusable: false, rect: subtitle, region: 'home', action: null })
+    y += 26
+
+    // -- 分组 chips(旧 rss-groups:全部/各组/未分组;选中态=当前 rssGroup)--
+    const groups = rssGroupNames(sources)
+    const gl = rssGroupsLayout(cx, y, cw, groups)
+    const curGroup = v.group
+    controls.push({
+      id: 'rss-groups', role: 'list', name: '分组条', focusable: false,
+      rect: { x: cx, y, width: cw, height: Math.max(0, gl.endY - y) }, region: 'home', action: null,
+    })
+    for (const chip of gl.chips) {
+      const selected = chip.id === 'all' ? curGroup === '' : chip.id === 'none' ? curGroup === '未分组' : curGroup === chip.label
+      controls.push({
+        id: chip.id === 'all' ? 'rss-group-all' : chip.id === 'none' ? 'rss-group-none' : `rss-group-${chip.label}`,
+        role: 'button', name: chip.label, focusable: true,
+        rect: chip.rect, region: 'home',
+        states: { selected },
+        action: () => this.rssAction('rss-group-select', rssGroupSelectPayload(chip.id === 'all' ? '' : chip.label)),
+      })
+    }
+    y = gl.endY + 14
+
+    // -- 工具栏:搜索 input + 订阅源排序 select(原生字段由 rssFieldSpecs 供给)--
+    const tl = rssToolbarLayout(cx, y, cw)
+    controls.push({ id: 'rss-search', role: 'status', name: '搜索订阅源或文章', focusable: false, rect: tl.search, region: 'home', action: null })
+    controls.push({ id: 'rss-source-sort', role: 'status', name: '订阅源排序', focusable: false, rect: tl.sort, region: 'home', action: null })
+    y = tl.endY + 14
+
+    // -- 分组管理面板(仅 groupPanelOpen;旧 L10700–10706:空文案或 组名+草稿输入+改名钮)--
+    let groupPanelGeom: RssGeomData['groupPanel'] = null
+    if (v.groupPanelOpen === true) {
+      const rowH = 40
+      const panelH = 12 + (groups.length === 0 ? 18 : groups.length * rowH) + 12
+      const card: SemanticRect = { x: cx, y, width: cw, height: panelH }
+      if (groups.length === 0) {
+        const emptyTextStr = rssGroupPanelEmptyText()
+        const et: SemanticRect = { x: cx + 12, y: y + 12, width: Math.max(80, cw - 24), height: 18 }
+        controls.push({ id: 'rss-group-panel-empty', role: 'status', name: emptyTextStr, focusable: false, rect: et, region: 'home', action: null })
+        groupPanelGeom = { card, emptyText: et, emptyTextStr, rows: [] }
+      } else {
+        controls.push({ id: 'rss-group-panel', role: 'list', name: '分组管理', focusable: false, rect: card, region: 'home', action: null })
+        const rowsGeomPanel: Array<{ group: string; row: SemanticRect; nameRect: SemanticRect; input: SemanticRect; rename: SemanticRect }> = []
+        groups.forEach((g, i) => {
+          const r = rssGroupRowLayout({ x: cx + 12, y: y + 12 + i * rowH, width: Math.max(160, cw - 24), group: g })
+          controls.push({ id: `rss-group-panel-row-${i}`, role: 'listitem', name: g, focusable: false, rect: r.row, region: 'home', action: null })
+          controls.push({ id: `rss-group-panel-name-${i}`, role: 'status', name: g, focusable: false, rect: r.nameRect, region: 'home', action: null })
+          controls.push({
+            id: `rss-group-rename-${i}`, role: 'button', name: `改名 ${g}`, focusable: true,
+            rect: r.rename, region: 'home',
+            action: () => this.rssAction('rss-group-rename', rssGroupRenamePayload(g)),
+          })
+          rowsGeomPanel.push({ group: g, row: r.row, nameRect: r.nameRect, input: r.input, rename: r.rename })
+        })
+        groupPanelGeom = { card, emptyText: null, emptyTextStr: '', rows: rowsGeomPanel }
+      }
+      y += panelH + 12
+    }
+
+    // -- 两栏(home homeColumns 口径:宽屏左右,窄屏上下堆叠)--
+    const cols = layout.homeColumns
+    const sideX = cx
+    const sideW = cols.single ? cw : cols.leftWidth
+    const mainX = cols.single ? cx : cx + cols.leftWidth + cols.gap
+    const mainW = cols.single ? cw : cols.rightWidth
+    const colTop = y
+
+    // ---- 左栏:订阅源卡(标题+计数 / 空态 / 过滤空 / 行)----
+    const sidePad = 12
+    const sideHeadH = 26
+    const rowGap = 6
+    const sideRowH = 78
+    let sideEmptyGeom: NonNullable<RssGeomData['side']['empty']> = {
+      card: { x: 0, y: 0, width: 0, height: 0 },
+      glyph: { x: 0, y: 0, width: 0, height: 0 },
+      title: { x: 0, y: 0, width: 0, height: 0 },
+      titleText: rssEmptyTitle(),
+      message: { x: 0, y: 0, width: 0, height: 0 },
+      messageText: rssEmptyMessage(),
+      action: { x: 0, y: 0, width: 0, height: 0 },
+    }
+    let sideFilterEmpty: SemanticRect | null = null
+    const sideRowsGeom: RssGeomData['side']['rows'] = []
+    let sideBodyH = 0
+    // #t210a 列表容器必须先于行声明:hitTestControls 后声明者在上,容器后声明会挡住
+    // 全部行钮(t209c 同根因教训);rect 先占位,sideBodyH 定稿后回填。
+    const sideCtrl: Control = { id: 'rss-side', role: 'list', name: '订阅源', focusable: false, rect: { x: sideX, y: colTop, width: sideW, height: 0 }, region: 'home', action: null }
+    controls.push(sideCtrl)
+    if (sources.length === 0) {
+      // 空态(StatePanel 式:glyph「订」+ 标题 + 文案 + 导入订阅源钮;旧 L10713–10721)。
+      sideBodyH = 12 + 44 + 10 + 22 + 6 + 36 + 10 + 40 + 12
+      const innerX = sideX + sidePad
+      const innerW = sideW - sidePad * 2
+      sideEmptyGeom = {
+        card: { x: innerX, y: colTop + sidePad + sideHeadH + 8, width: innerW, height: sideBodyH - sidePad * 2 },
+        glyph: { x: innerX + (innerW - 44) / 2, y: colTop + sidePad + sideHeadH + 8 + 12, width: 44, height: 44 },
+        title: { x: innerX, y: colTop + sidePad + sideHeadH + 8 + 12 + 44 + 10, width: innerW, height: 22 },
+        titleText: rssEmptyTitle(),
+        message: { x: innerX, y: colTop + sidePad + sideHeadH + 8 + 12 + 44 + 10 + 22 + 6, width: innerW, height: 36 },
+        messageText: rssEmptyMessage(),
+        action: { x: innerX + (innerW - 110) / 2, y: colTop + sidePad + sideHeadH + 8 + 12 + 44 + 10 + 22 + 6 + 36 + 10, width: 110, height: 40 },
+      }
+      controls.push({ id: 'rss-empty', role: 'status', name: `${rssEmptyTitle()}。${rssEmptyMessage()}`, focusable: false, rect: sideEmptyGeom.message, region: 'home', action: null })
+      controls.push({
+        id: 'rss-empty-import', role: 'button', name: '导入订阅源', focusable: true,
+        rect: sideEmptyGeom.action, region: 'home',
+        action: () => this.rssAction('rss-placeholder-import'),
+      })
+    } else if (visible.length === 0) {
+      // 过滤空(旧 L10722)。
+      sideBodyH = 24
+      sideFilterEmpty = { x: sideX + sidePad, y: colTop + sidePad + sideHeadH + 8, width: Math.max(80, sideW - sidePad * 2), height: 24 }
+      controls.push({ id: 'rss-side-filter-empty', role: 'status', name: rssSideFilterEmptyText(), focusable: false, rect: sideFilterEmpty, region: 'home', action: null })
+    } else {
+      // 行(旧 L10723–10756:li=主钮区+4 钮;主钮含标记/名/分组/未读徽标)。
+      sideBodyH = visible.length * sideRowH + (visible.length - 1) * rowGap
+      visible.forEach((s, i) => {
+        const r = rssSourceRowLayout({ x: sideX + sidePad, y: colTop + sidePad + sideHeadH + 8 + i * (sideRowH + rowGap), width: Math.max(160, sideW - sidePad * 2), name: s.sourceName, group: s.sourceGroup, unread: rssSourceUnread(s) })
+        const id = `rss-source-${i}`
+        const active = activeSource?.id != null && activeSource.id === s.id
+        const enabledOff = s.enabled === false
+        const markText = rssSourceMark(s)
+        const nameText = str(s.sourceName) || '（未命名）'
+        const metaText = rssSourceMeta(s)
+        const unreadText = rssSourceUnread(s) > 0 ? String(rssSourceUnread(s)) : ''
+        controls.push({ id, role: 'listitem', name: nameText, focusable: false, rect: r.row, region: 'home', action: null })
+        // 装饰 status 节点必须在 main 钮之前声明:hitTestControls 逆序(后声明在上)且不跳 action:null,
+        // name/meta/unread 矩形都在 main 的顶部 42 高区域内,若声明在后会遮蔽主按钮点击。
+        controls.push({ id: `rss-source-name-${i}`, role: 'status', name: nameText, focusable: false, rect: r.nameRect, region: 'home', action: null })
+        controls.push({ id: `rss-source-meta-${i}`, role: 'status', name: metaText, focusable: false, rect: r.metaRect, region: 'home', action: null })
+        if (r.unread) {
+          controls.push({ id: `rss-source-unread-${i}`, role: 'status', name: `${unreadText} 未读`, focusable: false, rect: r.unread, region: 'home', action: null })
+        }
+        controls.push({
+          id: `rss-source-main-${i}`, role: 'button', name: nameText, focusable: true,
+          rect: { x: r.row.x, y: r.row.y, width: r.row.width, height: 42 }, region: 'home',
+          states: { selected: active, disabled: enabledOff },
+          action: () => this.rssAction('rss-open-source', rssRowPayload(s.id)),
+        })
+        controls.push({
+          id: `rss-source-toggle-${i}`, role: 'button', name: enabledOff ? '启用' : '停用', focusable: true,
+          rect: r.buttons.toggle, region: 'home',
+          states: { checked: !enabledOff },
+          action: () => this.rssAction('rss-toggle-enabled', rssRowPayload(s.id)),
+        })
+        controls.push({
+          id: `rss-source-refresh-${i}`, role: 'button', name: '刷新', focusable: true,
+          rect: r.buttons.refresh, region: 'home',
+          action: () => this.rssAction('rss-open-source', rssRowPayload(s.id)),
+        })
+        controls.push({
+          id: `rss-source-edit-${i}`, role: 'button', name: '编辑', focusable: true,
+          rect: r.buttons.edit, region: 'home',
+          action: () => this.rssAction('rss-edit-open', rssRowPayload(s.id)),
+        })
+        controls.push({
+          id: `rss-source-remove-${i}`, role: 'button', name: '删除', focusable: true,
+          rect: r.buttons.remove, region: 'home',
+          action: () => this.rssAction('rss-remove', rssRowPayload(s.id)),
+        })
+        sideRowsGeom.push({
+          source: s, id, rect: r.row, active, enabledOff,
+          mark: r.mark, markText, nameRect: r.nameRect, nameText,
+          metaRect: r.metaRect, metaText,
+          unread: r.unread, unreadText,
+          buttons: r.buttons,
+          ariaLabel: `${nameText},${metaText}${enabledOff ? ',已停用' : ''}${unreadText ? `,${unreadText} 未读` : ''}`,
+        })
+      })
+    }
+    const sideH = sidePad + sideHeadH + 8 + sideBodyH + sidePad
+    const sideCard: SemanticRect = { x: sideX, y: colTop, width: sideW, height: sideH }
+    sideCtrl.rect = sideCard
+
+    // ---- 右栏:文章区(占位或文章卡)----
+    let placeholderGeom: NonNullable<RssGeomData['mainArea']['placeholder']> = {
+      card: { x: 0, y: 0, width: 0, height: 0 },
+      glyph: { x: 0, y: 0, width: 0, height: 0 },
+      title: { x: 0, y: 0, width: 0, height: 0 },
+      titleText: '',
+      message: { x: 0, y: 0, width: 0, height: 0 },
+      messageText: '',
+      action: { x: 0, y: 0, width: 0, height: 0 },
+      actionText: '',
+    }
+    let activeGeom: NonNullable<RssGeomData['mainArea']['active']> = {
+      card: { x: 0, y: 0, width: 0, height: 0 },
+      title: { x: 0, y: 0, width: 0, height: 0 },
+      titleText: '',
+      meta: { x: 0, y: 0, width: 0, height: 0 },
+      metaText: '',
+      refresh: { x: 0, y: 0, width: 0, height: 0 },
+      markAllRead: { x: 0, y: 0, width: 0, height: 0 },
+      filter: { x: 0, y: 0, width: 0, height: 0 },
+      sort: { x: 0, y: 0, width: 0, height: 0 },
+      loading: null,
+      loadingText: '',
+      emptyText: null,
+      emptyTextStr: '',
+      rows: [],
+    }
+    let mainH = 0
+    if (!activeSource) {
+      // 占位(旧 L10810–10821:图标+标题+副文案+钮「加一个源」/「导入订阅源」)。
+      const hasSources = sources.length > 0
+      const titleText = rssPlaceholderTitle(hasSources)
+      const messageText = rssPlaceholderMessage(hasSources)
+      const actionText = hasSources ? '加一个源' : '导入订阅源'
+      mainH = 16 + 48 + 10 + 24 + 6 + 40 + 10 + 40 + 16
+      const innerX = mainX + 16
+      const innerW = mainW - 32
+      let py = colTop + 16
+      placeholderGeom = {
+        card: { x: mainX, y: colTop, width: mainW, height: mainH },
+        glyph: { x: innerX + (innerW - 48) / 2, y: py, width: 48, height: 48 },
+        title: { x: innerX, y: py + 48 + 10, width: innerW, height: 24 },
+        titleText,
+        message: { x: innerX, y: py + 48 + 10 + 24 + 6, width: innerW, height: 40 },
+        messageText,
+        action: { x: innerX + (innerW - 110) / 2, y: py + 48 + 10 + 24 + 6 + 40 + 10, width: 110, height: 40 },
+        actionText,
+      }
+      controls.push({
+        id: 'rss-placeholder', role: 'status', name: `${titleText}。${messageText}`, focusable: false,
+        rect: placeholderGeom.message, region: 'home', action: null,
+      })
+      controls.push({
+        id: 'rss-placeholder-import', role: 'button', name: actionText, focusable: true,
+        rect: placeholderGeom.action, region: 'home',
+        action: () => this.rssAction('rss-placeholder-import'),
+      })
+    } else {
+      // 文章卡(旧 L10758–10808:头 标题+meta+刷新+全部已读 / 筛选排序 / 状态行 / 文章行)。
+      const titleText = rssFeedTitle(v.feedTitle, activeSource)
+      const metaText = `${articles.length} 篇 · ${unreadCount} 未读`
+      const refreshW2 = 72
+      const markAllW = 88
+      const markAllRect: SemanticRect = { x: mainX + mainW - 12 - markAllW, y: colTop + 12, width: markAllW, height: 30 }
+      const refreshRect2: SemanticRect = { x: markAllRect.x - 8 - refreshW2, y: colTop + 12, width: refreshW2, height: 30 }
+      const titleRect: SemanticRect = { x: mainX + 12, y: colTop + 12, width: Math.max(80, refreshRect2.x - (mainX + 12) - 8), height: 24 }
+      const metaRect: SemanticRect = { x: mainX + 12, y: colTop + 38, width: Math.max(80, mainW - 24), height: 16 }
+      const filterRect: SemanticRect = { x: mainX + 12, y: colTop + 60, width: 120, height: 32 }
+      const sortRect: SemanticRect = { x: filterRect.x + 120 + 12, y: colTop + 60, width: 120, height: 32 }
+      const contentTop = colTop + 60 + 32 + 10
+      let contentH = 0
+      let loadingRect: SemanticRect | null = null
+      const loadingText = ''
+      let emptyRect: SemanticRect | null = null
+      let emptyTextStr = ''
+      const rowsGeom: NonNullable<RssGeomData['mainArea']['active']>['rows'] = []
+      if (busy) {
+        // 旧 p.muted「加载中…」(rssBusy)。
+        contentH = 18
+        loadingRect = { x: mainX + 12, y: contentTop, width: Math.max(80, mainW - 24), height: 18 }
+        controls.push({ id: 'rss-articles-loading', role: 'status', name: '加载中…', focusable: false, rect: loadingRect, region: 'home', action: null })
+      } else if (articles.length === 0) {
+        contentH = 20
+        emptyTextStr = rssArticlesEmptyText()
+        emptyRect = { x: mainX + 12, y: contentTop, width: Math.max(80, mainW - 24), height: 20 }
+        controls.push({ id: 'rss-articles-empty', role: 'status', name: emptyTextStr, focusable: false, rect: emptyRect, region: 'home', action: null })
+      } else {
+        const visibleArticles = filterRssArticles(articles, { filter: v.filter, sort: v.sort, query: v.query })
+        if (visibleArticles.length === 0) {
+          contentH = 20
+          emptyTextStr = rssArticlesFilterEmptyText()
+          emptyRect = { x: mainX + 12, y: contentTop, width: Math.max(80, mainW - 24), height: 20 }
+          controls.push({ id: 'rss-articles-filter-empty', role: 'status', name: emptyTextStr, focusable: false, rect: emptyRect, region: 'home', action: null })
+        } else {
+          const artRowH = 46
+          contentH = visibleArticles.length * artRowH + (visibleArticles.length - 1) * rowGap
+          visibleArticles.forEach((a, i) => {
+            const r = rssArticleRowLayout({ x: mainX + 12, y: contentTop + i * (artRowH + rowGap), width: Math.max(160, mainW - 24), title: a.title, date: a.date, unread: a.read !== true })
+            const id = `rss-article-${i}`
+            const read = a.read === true
+            const titleStr = str(a.title) || '（无标题）'
+            const dateStr = `${str(a.date)}${read ? '' : ' · 未读'}`
+            controls.push({ id, role: 'listitem', name: titleStr, focusable: false, rect: r.row, region: 'home', action: null })
+            controls.push({
+              id: `rss-article-favorite-${i}`, role: 'button', name: a.favorite === true ? '取消收藏' : '收藏', focusable: true,
+              rect: r.star, region: 'home',
+              states: { checked: a.favorite === true },
+              action: () => this.rssAction('rss-article-favorite', rssRowPayload(a.id)),
+            })
+            controls.push({
+              id: `rss-article-title-${i}`, role: 'button', name: titleStr, focusable: true,
+              rect: r.titleRect, region: 'home',
+              action: () => this.rssAction('rss-article-open', rssRowPayload(a.id)),
+            })
+            controls.push({ id: `rss-article-date-${i}`, role: 'status', name: dateStr, focusable: false, rect: r.dateRect, region: 'home', action: null })
+            rowsGeom.push({
+              article: a, id, rect: r.row, read,
+              star: r.star, titleRect: r.titleRect, titleText: titleStr,
+              dateRect: r.dateRect, dateText: dateStr,
+              ariaLabel: `${titleStr},${dateStr}${a.favorite === true ? ',已收藏' : ''}`,
+            })
+          })
+        }
+      }
+      mainH = 12 + 24 + 2 + 16 + 6 + 32 + 10 + contentH + 12
+      controls.push({ id: 'rss-main-title', role: 'heading', name: titleText, focusable: false, rect: titleRect, region: 'home', action: null })
+      this.rssHeadingNodes.push({ id: 'rss-main-title', role: 'heading', name: titleText, rect: titleRect })
+      controls.push({ id: 'rss-main-meta', role: 'status', name: metaText, focusable: false, rect: metaRect, region: 'home', action: null })
+      controls.push({
+        id: 'rss-source-refresh', role: 'button', name: '刷新', focusable: true,
+        rect: refreshRect2, region: 'home',
+        states: { disabled: busy },
+        action: () => this.rssAction('rss-open-source', rssRowPayload(activeSource.id)),
+      })
+      controls.push({
+        id: 'rss-mark-all-read', role: 'button', name: '全部已读', focusable: true,
+        rect: markAllRect, region: 'home',
+        states: { disabled: busy || articles.length === 0 },
+        action: () => this.rssAction('rss-mark-all-read'),
+      })
+      controls.push({ id: 'rss-filter', role: 'status', name: '文章筛选', focusable: false, rect: filterRect, region: 'home', action: null })
+      controls.push({ id: 'rss-sort', role: 'status', name: '文章排序', focusable: false, rect: sortRect, region: 'home', action: null })
+      activeGeom = {
+        card: { x: mainX, y: colTop, width: mainW, height: mainH },
+        title: titleRect, titleText,
+        meta: metaRect, metaText,
+        refresh: refreshRect2, markAllRead: markAllRect,
+        filter: filterRect, sort: sortRect,
+        loading: loadingRect, loadingText: busy ? '加载中…' : '',
+        emptyText: emptyRect, emptyTextStr,
+        rows: rowsGeom,
+      }
+    }
+
+    // ---- 消息行(旧 rssMessage;两栏/堆叠底部)----
+    const columnsH = cols.single ? sideH + 16 + mainH : Math.max(sideH, mainH)
+    let messageRect: SemanticRect | null = null
+    const messageText = v.message
+    if (messageText) {
+      messageRect = { x: cx, y: y + columnsH + 12, width: cw, height: 18 }
+      controls.push({ id: 'rss-message', role: 'status', name: messageText, focusable: false, rect: messageRect, region: 'home', action: null })
+    }
+
+    const contentHeight = Math.max(0, y + columnsH + (messageRect ? 18 + 12 : 0) - layout.main.y + 24)
+
+    // ---- 三弹层(视口坐标;open 才有)----
+    const mainRect: SemanticRect = { x: layout.main.x, y: layout.main.y, width: layout.main.width, height: layout.main.height }
+    let importSheetGeom: RssGeomData['importSheet'] = null
+    if (v.importSheet.open === true) {
+      const il = rssImportSheetLayout({ main: mainRect, hasMessage: v.importSheet.message !== '' })
+      const submitDisabled = busy || v.importSheet.text.trim() === ''
+      importSheetGeom = {
+        mask: il.mask, panel: il.panel,
+        header: il.header, headerText: '导入订阅源',
+        close: il.close,
+        hint: il.hint, hintStr: RSS_IMPORT_HINT_TEXT,
+        textarea: il.textarea,
+        file: il.row.file, submit: il.row.submit,
+        submitDisabled,
+        message: il.message, messageStr: v.importSheet.message,
+      }
+      // 遮罩(点击关闭;旧 mask @click.self)。弹层控件 region:'dialog'(视口坐标,不减 off)。
+      controls.push({
+        id: 'rss-import-mask', role: 'button', name: '关闭', focusable: false,
+        rect: il.mask, region: 'dialog', action: () => this.rssAction('rss-import-close'),
+      })
+      controls.push({
+        id: 'rss-import-sheet', role: 'dialog', name: '导入订阅源', focusable: false,
+        rect: il.panel, region: 'dialog', states: { modal: true }, action: null,
+      })
+      controls.push({ id: 'rss-import-header', role: 'heading', name: '导入订阅源', focusable: false, rect: il.header, region: 'dialog', action: null })
+      controls.push({ id: 'rss-import-close', role: 'button', name: '关闭', focusable: true, rect: il.close, region: 'dialog', states: { modal: true }, action: () => this.rssAction('rss-import-close') })
+      controls.push({ id: 'rss-import-hint', role: 'status', name: RSS_IMPORT_HINT_TEXT, focusable: false, rect: il.hint, region: 'dialog', action: null })
+      controls.push({ id: 'rss-import-text', role: 'status', name: '订阅源 JSON', focusable: false, rect: il.textarea, region: 'dialog', action: null })
+      controls.push({ id: 'rss-import-file', role: 'button', name: '选择文件', focusable: true, rect: il.row.file, region: 'dialog', action: () => { void this.rssPickImportFile() } })
+      controls.push({
+        id: 'rss-import-submit', role: 'button', name: '导入', focusable: true,
+        rect: il.row.submit, region: 'dialog',
+        states: { disabled: submitDisabled },
+        action: () => this.rssAction('rss-import-submit'),
+      })
+      if (il.message) {
+        controls.push({ id: 'rss-import-message', role: 'status', name: v.importSheet.message, focusable: false, rect: il.message, region: 'dialog', action: null })
+      }
+    }
+    let articleSheetGeom: RssGeomData['articleSheet'] = null
+    const sheetArticle = v.articleSheet.open === true ? this.rssSheetArticle(v) : null
+    if (v.articleSheet.open === true) {
+      const art = sheetArticle
+      const hasLink = !!art && str(art.link) !== ''
+      const hasError = v.articleSheet.error !== ''
+      const al = rssArticleSheetLayout({ main: mainRect, hasLink, hasError })
+      const titleStr = art ? (str(art.title) || '（无标题）') : '（无标题）'
+      const authorStr = art ? str(art.author) : ''
+      const metaStr = `${art ? str(art.date) : ''}${authorStr ? ` · ${authorStr}` : ''}`
+      const loadingStr = v.articleSheet.loading === true ? rssArticleLoadingText() : ''
+      const contentStr = art && str(art.content) ? str(art.content) : ''
+      const summaryStr = art ? (str(art.summary) || '（无摘要）') : '（无摘要）'
+      const errorStr = v.articleSheet.error
+      const favoriteStr = art?.favorite === true ? '已收藏' : '收藏'
+      articleSheetGeom = {
+        mask: al.mask, panel: al.panel,
+        header: al.header, headerText: titleStr,
+        close: al.close,
+        meta: al.meta, metaStr,
+        loading: al.loading, loadingStr,
+        content: contentStr ? al.content : null, contentStr,
+        summary: contentStr || v.articleSheet.loading === true ? null : al.summary, summaryStr,
+        error: al.error ? { card: al.error.card, title: al.error.title, titleStr: rssArticleErrorTitle(), message: al.error.message, messageStr: errorStr, retry: al.error.retry } : null,
+        favorite: al.favorite, favoriteStr,
+        link: al.link,
+      }
+      controls.push({
+        id: 'rss-article-mask', role: 'button', name: '关闭', focusable: false,
+        rect: al.mask, region: 'dialog', action: () => this.rssAction('rss-article-close'),
+      })
+      controls.push({
+        id: 'rss-article-sheet', role: 'dialog', name: titleStr, focusable: false,
+        rect: al.panel, region: 'dialog', states: { modal: true }, action: null,
+      })
+      controls.push({ id: 'rss-article-header', role: 'heading', name: titleStr, focusable: false, rect: al.header, region: 'dialog', action: null })
+      controls.push({ id: 'rss-article-close', role: 'button', name: '关闭', focusable: true, rect: al.close, region: 'dialog', states: { modal: true }, action: () => this.rssAction('rss-article-close') })
+      controls.push({ id: 'rss-article-meta', role: 'status', name: metaStr, focusable: false, rect: al.meta, region: 'dialog', action: null })
+      if (loadingStr) {
+        controls.push({ id: 'rss-article-loading', role: 'status', name: loadingStr, focusable: false, rect: al.loading, region: 'dialog', action: null })
+      }
+      if (contentStr) {
+        controls.push({ id: 'rss-article-content', role: 'status', name: contentStr, focusable: false, rect: al.content, region: 'dialog', action: null })
+      } else if (v.articleSheet.loading !== true) {
+        controls.push({ id: 'rss-article-summary', role: 'status', name: summaryStr, focusable: false, rect: al.summary, region: 'dialog', action: null })
+        if (al.error) {
+          controls.push({ id: 'rss-article-error', role: 'alert', name: `${rssArticleErrorTitle()}。${errorStr}`, focusable: false, rect: al.error.card, region: 'dialog', states: { modal: true, error: true }, action: null })
+          controls.push({ id: 'rss-article-retry', role: 'button', name: '重试', focusable: true, rect: al.error.retry, region: 'dialog', states: { modal: true }, action: () => this.rssAction('rss-article-retry') })
+        }
+      }
+      controls.push({
+        id: 'rss-article-favorite', role: 'button', name: favoriteStr, focusable: true,
+        rect: al.favorite, region: 'dialog',
+        states: { checked: art?.favorite === true },
+        action: () => this.rssAction('rss-article-favorite', rssRowPayload(art?.id)),
+      })
+      if (al.link) {
+        controls.push({ id: 'rss-article-link', role: 'button', name: '原文', focusable: true, rect: al.link, region: 'dialog', action: () => this.rssOpenArticleLink(art?.link) })
+      }
+    }
+    let editorGeom: RssGeomData['editor'] = null
+    if (v.editor) {
+      const ed = v.editor
+      const hasError = str(ed.error) !== ''
+      const el = rssEditorSheetLayout({ main: mainRect, hasError })
+      editorGeom = {
+        mask: el.mask, panel: el.panel,
+        header: el.header, headerText: '编辑订阅源',
+        close: el.close,
+        labels: el.labels,
+        name: el.name, group: el.group, url: el.url,
+        enabled: el.enabled, enabledLabel: el.enabledLabel, enabledLabelStr: rssEditEnabledLabel(),
+        error: el.error, errorStr: str(ed.error),
+        save: el.save, cancel: el.cancel,
+      }
+      controls.push({
+        id: 'rss-editor-mask', role: 'button', name: '关闭', focusable: false,
+        rect: el.mask, region: 'dialog', action: () => this.rssAction('rss-edit-cancel'),
+      })
+      controls.push({
+        id: 'rss-editor-sheet', role: 'dialog', name: '编辑订阅源', focusable: false,
+        rect: el.panel, region: 'dialog', states: { modal: true }, action: null,
+      })
+      controls.push({ id: 'rss-editor-header', role: 'heading', name: '编辑订阅源', focusable: false, rect: el.header, region: 'dialog', action: null })
+      controls.push({ id: 'rss-editor-close', role: 'button', name: '关闭', focusable: true, rect: el.close, region: 'dialog', states: { modal: true }, action: () => this.rssAction('rss-edit-cancel') })
+      controls.push({ id: 'rss-edit-name-label', role: 'status', name: '名称', focusable: false, rect: el.labels.name, region: 'dialog', action: null })
+      controls.push({ id: 'rss-edit-name', role: 'status', name: '名称输入', focusable: false, rect: el.name, region: 'dialog', action: null })
+      controls.push({ id: 'rss-edit-group-label', role: 'status', name: '分组', focusable: false, rect: el.labels.group, region: 'dialog', action: null })
+      controls.push({ id: 'rss-edit-group', role: 'status', name: '分组输入', focusable: false, rect: el.group, region: 'dialog', action: null })
+      controls.push({ id: 'rss-edit-url-label', role: 'status', name: '订阅地址', focusable: false, rect: el.labels.url, region: 'dialog', action: null })
+      controls.push({ id: 'rss-edit-url', role: 'status', name: '订阅地址输入', focusable: false, rect: el.url, region: 'dialog', action: null })
+      controls.push({
+        id: 'rss-edit-enabled', role: 'button', name: rssEditEnabledLabel(), focusable: true,
+        rect: el.enabled, region: 'dialog',
+        states: { checked: ed.enabled !== false },
+        action: () => this.rssAction('rss-edit-enabled'),
+      })
+      if (hasError) {
+        controls.push({ id: 'rss-edit-error', role: 'alert', name: str(ed.error), focusable: false, rect: el.error as SemanticRect, region: 'dialog', states: { modal: true, error: true }, action: null })
+      }
+      controls.push({ id: 'rss-edit-save', role: 'button', name: '保存', focusable: true, rect: el.save, region: 'dialog', states: { modal: true }, action: () => this.rssAction('rss-edit-save') })
+      controls.push({ id: 'rss-edit-cancel', role: 'button', name: '取消', focusable: true, rect: el.cancel, region: 'dialog', states: { modal: true }, action: () => this.rssAction('rss-edit-cancel') })
+    }
+
+    this.rssGeomData = {
+      contentHeight,
+      heading: head,
+      subtitle, subtitleText,
+      headButtons: { refresh: refreshRect, groups: groupsRect, import: importRect },
+      groupChips: gl.chips.map((c) => ({ id: c.id, label: c.label, rect: c.rect })),
+      toolbar: { search: tl.search, sort: tl.sort },
+      groupPanel: groupPanelGeom,
+      columns: {
+        single: cols.single,
+        side: sideCard,
+        main: activeSource ? activeGeom.card : placeholderGeom.card,
+      },
+      side: {
+        card: sideCard,
+        title: { x: sideX + sidePad, y: colTop + sidePad, width: Math.max(60, sideW - sidePad * 2 - 60), height: 22 },
+        titleText: '订阅源',
+        count: { x: sideX + sideW - sidePad - 56, y: colTop + sidePad + 2, width: 56, height: 18 },
+        countText: String(visible.length),
+        empty: sources.length === 0 ? sideEmptyGeom : null,
+        filterEmpty: sideFilterEmpty,
+        filterEmptyText: rssSideFilterEmptyText(),
+        rows: sideRowsGeom,
+      },
+      mainArea: {
+        placeholder: activeSource ? null : placeholderGeom,
+        active: activeSource ? activeGeom : null,
+      },
+      message: messageRect,
+      messageText,
+      importSheet: importSheetGeom,
+      articleSheet: articleSheetGeom,
+      editor: editorGeom,
+    }
+    this.maxScroll = layout.maxScrollFor(contentHeight)
+    this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
+    this.controls = controls
+    if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
+    this.builtRoute = this.route
+  }
+
+  /** #t210a 文章弹层当前文章:宿主经 articleSheet.article 回填(旧 article ref;
+   *  点开文章时宿主把该条写入视图,壳层不自行猜测)。 */
+  private rssSheetArticle(v: NormalizedRssView): GpuRssArticle | null {
+    return v.articleSheet.article
+  }
+
+  /** #t210a 「原文」链接:等价旧 DOM <a target=_blank rel=noreferrer>,壳层直接 window.open。 */
+  private rssOpenArticleLink(link: unknown): void {
+    const href = str(link)
+    if (!href) return
+    try {
+      window.open(href, '_blank', 'noopener,noreferrer')
+    } catch {
+      /* 隔离 */
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // #t207b 文件 sheet(旧 DOM L10275–10602 口径;无状态机,视图驱动)
   // ---------------------------------------------------------------------------
 
@@ -10593,6 +11760,368 @@ class GpuAppShellScene implements RenderScene {
     text.flushQuads(env)
   }
 
+  /** #t210a RSS 订阅绘制(内容随滚动减 off;三弹层视口固定不减 off;
+   *  画 helper 沿 drawSources 口径;调色 C/THEME 同 ink-read 视觉)。 */
+  private drawRss(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const data = this.rssGeomData
+    if (!data) return
+    const d = env.draw
+    const text = this.text!
+    const off = this.scrollOffset
+    const v = this.rss ?? normalizeRssView(null)
+    text.flushQuads(env)
+    d.pushClip(layout.main.x, layout.main.y, layout.main.width, layout.main.height)
+
+    const drawBtn = (
+      r: SemanticRect,
+      label: string,
+      opts: { stroke?: UiRgb; color?: string; fontSize?: number; disabled?: boolean } = {},
+    ): void => {
+      const fontSize = opts.fontSize ?? 13
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, opts.stroke ?? THEME.line, THEME.paper2)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, opts.color ?? C.ink2, { align: 'center' })
+    }
+    const drawPrimary = (r: SemanticRect, label: string, opts: { disabled?: boolean; fontSize?: number } = {}): void => {
+      const fontSize = opts.fontSize ?? 13
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.accent), 1)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.paper, { align: 'center' })
+    }
+    /** 小图标钮(行内 28×28;单字 glyph)。 */
+    const drawIconBtn = (
+      r: SemanticRect,
+      glyph: string,
+      opts: { color?: string; disabled?: boolean } = {},
+    ): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 7, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 7, THEME.line, THEME.paper2)
+      text.drawText(env, glyph, r.x + r.width / 2, centerY(y0, r.height, 12), 12, opts.disabled ? C.ink3 : (opts.color ?? C.ink2), { align: 'center' })
+    }
+    /** select 叠加底(值文本 + 下箭头;原生 select 由 rssFieldSpecs 覆盖)。 */
+    const drawSelectBox = (r: SemanticRect, valueText: string): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper2)
+      text.drawText(env, valueText, r.x + 12, centerY(y0, r.height, 13), 13, C.ink2, { maxWidth: r.width - 34 })
+      const ax = r.x + r.width - 16
+      const acy = y0 + r.height / 2
+      d.line(ax - 4, acy - 3, ax, acy + 3, 2, rgba(THEME.ink3), 1)
+      d.line(ax, acy + 3, ax + 4, acy - 3, 2, rgba(THEME.ink3), 1)
+    }
+    /** 单行输入框(搜索;值或占位)。 */
+    const drawInput = (r: SemanticRect, val: string, ph: string): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper2)
+      text.drawText(env, val || ph, r.x + 12, centerY(y0, r.height, 13), 13, val ? C.ink : C.ink3, { maxWidth: r.width - 24 })
+    }
+    /** 圆形标记(首字;accent 底纸字)。 */
+    const drawMark = (r: SemanticRect, glyph: string): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, r.width / 2, rgba(THEME.accentSoft), 1)
+      text.drawText(env, glyph, r.x + r.width / 2, centerY(y0, r.height, 13), 13, C.accent, { align: 'center' })
+    }
+    const sortLabelOf = (val: string): string => {
+      const hit = RSS_SOURCE_SORT_OPTIONS.find((o) => o.value === val)
+      return hit ? hit.label : val
+    }
+    const filterLabelOf = (val: string): string => {
+      const hit = RSS_FILTER_OPTIONS.find((o) => o.value === val)
+      return hit ? hit.label : val
+    }
+    const sortArtLabelOf = (val: string): string => {
+      const hit = RSS_SORT_OPTIONS.find((o) => o.value === val)
+      return hit ? hit.label : val
+    }
+    const busy = v.busy === true
+
+    // -- 页头(标题+副标+右侧三钮)--
+    text.drawText(env, RSS_PAGE_TITLE, data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink)
+    text.drawText(env, data.subtitleText, data.subtitle.x, centerY(data.subtitle.y - off, data.subtitle.height, 13), 13, C.ink3)
+    drawBtn(data.headButtons.refresh, rssRefreshLabel(busy), { disabled: busy, fontSize: 13 })
+    drawBtn(data.headButtons.groups, '分组', { fontSize: 13 })
+    drawPrimary(data.headButtons.import, '导入订阅', { fontSize: 13 })
+
+    // -- 分组 chips(选中=当前 rssGroup)--
+    for (const chip of data.groupChips) {
+      const ctl = this.controls.find((k) => k.id === (chip.id === 'all' ? 'rss-group-all' : chip.id === 'none' ? 'rss-group-none' : `rss-group-${chip.label}`))
+      const selected = ctl?.states?.selected === true
+      const y0 = chip.rect.y - off
+      d.roundRect(chip.rect.x, y0, chip.rect.width, chip.rect.height, 999, rgba(selected ? THEME.accentSoft : THEME.paper2), 1)
+      if (!selected) this.strokeRoundRect(env, chip.rect.x, y0, chip.rect.width, chip.rect.height, 999, THEME.line, THEME.paper2)
+      text.drawText(env, chip.label, chip.rect.x + chip.rect.width / 2, centerY(y0, chip.rect.height, 13), 13, selected ? C.accent : C.ink2, { align: 'center', maxWidth: chip.rect.width - 16 })
+    }
+
+    // -- 工具栏(搜索 + 订阅源排序)--
+    drawInput(data.toolbar.search, this.rssQueryMirror, '搜索订阅源或文章')
+    drawSelectBox(data.toolbar.sort, sortLabelOf(this.rssSourceSortMirror))
+
+    // -- 分组管理面板(groupPanelOpen)--
+    if (data.groupPanel) {
+      const gp = data.groupPanel
+      const y0 = gp.card.y - off
+      d.roundRect(gp.card.x, y0, gp.card.width, gp.card.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, gp.card.x, y0, gp.card.width, gp.card.height, 12, THEME.line, THEME.paper2)
+      if (gp.emptyText) {
+        text.drawText(env, gp.emptyTextStr, gp.emptyText.x, centerY(gp.emptyText.y - off, gp.emptyText.height, 13), 13, C.ink3)
+      } else {
+        for (const r of gp.rows) {
+          const ry0 = r.row.y - off
+          d.roundRect(r.row.x, ry0, r.row.width, r.row.height, 8, rgba(THEME.paper), 1)
+          text.drawText(env, r.group, r.nameRect.x, centerY(r.nameRect.y - off, r.nameRect.height, 13), 13, C.ink, { maxWidth: r.nameRect.width })
+          const draft = this.rssGroupDrafts[r.group] ?? ''
+          d.roundRect(r.input.x, r.input.y - off, r.input.width, r.input.height, 7, rgba(THEME.paper2), 1)
+          this.strokeRoundRect(env, r.input.x, r.input.y - off, r.input.width, r.input.height, 7, THEME.line, THEME.paper2)
+          text.drawText(env, draft || r.group, r.input.x + 8, centerY(r.input.y - off, r.input.height, 12), 12, draft ? C.ink : C.ink3, { maxWidth: r.input.width - 16 })
+          drawBtn(r.rename, '改名', { fontSize: 12 })
+        }
+      }
+    }
+
+    // -- 左栏:订阅源卡 --
+    const side = data.side
+    {
+      const y0 = side.card.y - off
+      d.roundRect(side.card.x, y0, side.card.width, side.card.height, 14, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, side.card.x, y0, side.card.width, side.card.height, 14, THEME.line, THEME.paper2)
+      text.drawText(env, side.titleText, side.title.x, centerY(side.title.y - off, side.title.height, 15), 15, C.ink)
+      text.drawText(env, side.countText, side.count.x, centerY(side.count.y - off, side.count.height, 12.5), 12.5, C.ink3, { align: 'right' })
+      if (side.empty) {
+        const em = side.empty
+        d.roundRect(em.glyph.x, em.glyph.y - off, em.glyph.width, em.glyph.height, em.glyph.width / 2, rgba(THEME.accentSoft), 1)
+        text.drawText(env, '订', em.glyph.x + em.glyph.width / 2, centerY(em.glyph.y - off, em.glyph.height, 18), 18, C.accent, { align: 'center' })
+        text.drawText(env, em.titleText, em.title.x, centerY(em.title.y - off, em.title.height, 15), 15, C.ink2, { align: 'center' })
+        text.drawText(env, em.messageText, em.message.x, centerY(em.message.y - off, em.message.height, 12.5), 12.5, C.ink3, { align: 'center', maxWidth: em.message.width })
+        drawPrimary(em.action, '导入订阅源', { fontSize: 13 })
+      } else if (side.filterEmpty) {
+        text.drawText(env, side.filterEmptyText, side.filterEmpty.x, centerY(side.filterEmpty.y - off, side.filterEmpty.height, 13), 13, C.ink3)
+      } else {
+        for (const row of side.rows) {
+          const ry0 = row.rect.y - off
+          d.roundRect(row.rect.x, ry0, row.rect.width, row.rect.height, 10, rgba(row.active ? THEME.accentSoft : THEME.paper), 1)
+          if (!row.active) this.strokeRoundRect(env, row.rect.x, ry0, row.rect.width, row.rect.height, 10, THEME.line, THEME.paper)
+          drawMark(row.mark, row.markText)
+          text.drawText(env, row.nameText, row.nameRect.x, centerY(row.nameRect.y - off, row.nameRect.height, 14), 14, C.ink, { maxWidth: row.nameRect.width })
+          text.drawText(env, row.metaText, row.metaRect.x, centerY(row.metaRect.y - off, row.metaRect.height, 12), 12, C.ink3, { maxWidth: row.metaRect.width })
+          if (row.unread) {
+            d.roundRect(row.unread.x, row.unread.y - off, row.unread.width, row.unread.height, 999, rgba(THEME.accent), 1)
+            text.drawText(env, row.unreadText, row.unread.x + row.unread.width / 2, centerY(row.unread.y - off, row.unread.height, 11.5), 11.5, C.paper, { align: 'center' })
+          }
+          drawIconBtn(row.buttons.toggle, row.enabledOff ? '○' : '●', { disabled: busy })
+          drawIconBtn(row.buttons.refresh, '刷', { disabled: busy })
+          drawIconBtn(row.buttons.edit, '编', { disabled: busy })
+          drawIconBtn(row.buttons.remove, '删', { disabled: busy, color: C.danger })
+        }
+      }
+    }
+
+    // -- 右栏:文章区(占位或文章列表)--
+    const ma = data.mainArea
+    if (ma.placeholder) {
+      const ph = ma.placeholder
+      const y0 = ph.card.y - off
+      d.roundRect(ph.card.x, y0, ph.card.width, ph.card.height, 14, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, ph.card.x, y0, ph.card.width, ph.card.height, 14, THEME.line, THEME.paper2)
+      d.roundRect(ph.glyph.x, ph.glyph.y - off, ph.glyph.width, ph.glyph.height, ph.glyph.width / 2, rgba(THEME.accentSoft), 1)
+      text.drawText(env, '读', ph.glyph.x + ph.glyph.width / 2, centerY(ph.glyph.y - off, ph.glyph.height, 20), 20, C.accent, { align: 'center' })
+      text.drawText(env, ph.titleText, ph.title.x, centerY(ph.title.y - off, ph.title.height, 16), 16, C.ink2, { align: 'center' })
+      text.drawText(env, ph.messageText, ph.message.x, centerY(ph.message.y - off, ph.message.height, 12.5), 12.5, C.ink3, { align: 'center', maxWidth: ph.message.width })
+      drawPrimary(ph.action, ph.actionText, { fontSize: 13 })
+    } else if (ma.active) {
+      const ac = ma.active
+      const y0 = ac.card.y - off
+      d.roundRect(ac.card.x, y0, ac.card.width, ac.card.height, 14, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, ac.card.x, y0, ac.card.width, ac.card.height, 14, THEME.line, THEME.paper2)
+      text.drawText(env, ac.titleText, ac.title.x, centerY(ac.title.y - off, ac.title.height, 16), 16, C.ink, { maxWidth: ac.title.width })
+      text.drawText(env, ac.metaText, ac.meta.x, centerY(ac.meta.y - off, ac.meta.height, 12.5), 12.5, C.ink3)
+      drawBtn(ac.refresh, '刷新', { fontSize: 12, disabled: busy })
+      drawBtn(ac.markAllRead, '全部已读', { fontSize: 12, disabled: busy || v.articles.length === 0 })
+      drawSelectBox(ac.filter, filterLabelOf(this.rssFilterMirror))
+      drawSelectBox(ac.sort, sortArtLabelOf(this.rssSortMirror))
+      if (ac.loading) {
+        text.drawText(env, ac.loadingText, ac.loading.x, centerY(ac.loading.y - off, ac.loading.height, 13), 13, C.ink3)
+      } else if (ac.emptyText) {
+        text.drawText(env, ac.emptyTextStr, ac.emptyText.x, centerY(ac.emptyText.y - off, ac.emptyText.height, 13), 13, C.ink3)
+      } else {
+        for (const row of ac.rows) {
+          const ry0 = row.rect.y - off
+          d.roundRect(row.rect.x, ry0, row.rect.width, row.rect.height, 8, rgba(row.read ? THEME.paper : THEME.paper2), 1)
+          if (!row.read) this.strokeRoundRect(env, row.rect.x, ry0, row.rect.width, row.rect.height, 8, THEME.line, THEME.paper)
+          text.drawText(env, row.article.favorite === true ? '★' : '☆', row.star.x + row.star.width / 2, centerY(row.star.y - off, row.star.height, 15), 15, row.article.favorite === true ? C.accent : C.ink3, { align: 'center' })
+          text.drawText(env, row.titleText, row.titleRect.x, centerY(row.titleRect.y - off, row.titleRect.height, 13.5), 13.5, row.read ? C.ink3 : C.ink, { maxWidth: row.titleRect.width })
+          text.drawText(env, row.dateText, row.dateRect.x, centerY(row.dateRect.y - off, row.dateRect.height, 11.5), 11.5, C.ink3, { align: 'right', maxWidth: row.dateRect.width })
+        }
+      }
+    }
+
+    // -- 消息行 --
+    if (data.message) {
+      text.drawText(env, data.messageText, data.message.x, centerY(data.message.y - off, data.message.height, 12.5), 12.5, C.ink3, { maxWidth: data.message.width })
+    }
+
+    d.popClip()
+
+    // -- 视口空间 helper(弹层;不减 off)--
+    const sheetBtn = (
+      r: SemanticRect,
+      label: string,
+      opts: { stroke?: UiRgb; color?: string; fontSize?: number; disabled?: boolean } = {},
+    ): void => {
+      const fontSize = opts.fontSize ?? 13
+      if (opts.disabled) {
+        d.roundRect(r.x, r.y, r.width, r.height, 10, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(r.y, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, r.y, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 10, opts.stroke ?? THEME.line, THEME.paper2)
+      text.drawText(env, label, r.x + r.width / 2, centerY(r.y, r.height, fontSize), fontSize, opts.color ?? C.ink2, { align: 'center' })
+    }
+    const sheetPrimary = (r: SemanticRect, label: string, opts: { disabled?: boolean; fontSize?: number } = {}): void => {
+      const fontSize = opts.fontSize ?? 14
+      if (opts.disabled) {
+        d.roundRect(r.x, r.y, r.width, r.height, 999, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(r.y, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, r.y, r.width, r.height, 999, rgba(THEME.accent), 1)
+      text.drawText(env, label, r.x + r.width / 2, centerY(r.y, r.height, fontSize), fontSize, C.paper, { align: 'center' })
+    }
+    const sheetInput = (r: SemanticRect, val: string, ph: string): void => {
+      d.roundRect(r.x, r.y, r.width, r.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 8, THEME.line, THEME.paper2)
+      text.drawText(env, val || ph, r.x + 10, centerY(r.y, r.height, 13), 13, val ? C.ink : C.ink3, { maxWidth: r.width - 20 })
+    }
+    const sheetTextarea = (r: SemanticRect, val: string, ph: string): void => {
+      d.roundRect(r.x, r.y, r.width, r.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 8, THEME.line, THEME.paper2)
+      const shown = val || ph
+      const color = val ? C.ink : C.ink3
+      const fs = 12
+      const lh = fs * 1.5
+      let ly = r.y + 8
+      for (const ln of shown.split('\n')) {
+        if (ly + lh > r.y + r.height - 2) break
+        text.drawText(env, ln, r.x + 10, ly, fs, color, { maxWidth: r.width - 20 })
+        ly += lh
+      }
+    }
+    const sheetClose = (r: SemanticRect): void => {
+      d.roundRect(r.x, r.y, r.width, r.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 8, THEME.line, THEME.paper2)
+      const ccx = r.x + r.width / 2
+      const ccy = r.y + r.height / 2
+      d.line(ccx - 5, ccy - 5, ccx + 5, ccy + 5, 2, rgba(THEME.ink2), 1)
+      d.line(ccx + 5, ccy - 5, ccx - 5, ccy + 5, 2, rgba(THEME.ink2), 1)
+    }
+    const sheetMask = (): void => {
+      d.rect(0, 0, layout.width, layout.height, rgba(THEME.ink, 82))
+    }
+    const sheetPanel = (panel: SemanticRect): void => {
+      d.rect(panel.x + 2, panel.y + 6, panel.width, panel.height, rgba(THEME.ink, 46))
+      d.roundRect(panel.x, panel.y, panel.width, panel.height, 16, rgba(THEME.paper), 1)
+    }
+    const sheetCheck = (r: SemanticRect, checked: boolean): void => {
+      d.roundRect(r.x, r.y, r.width, r.height, 5, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 5, THEME.line, THEME.paper2)
+      if (checked) {
+        d.line(r.x + 5, r.y + 11, r.x + 9, r.y + 16, 2, rgba(THEME.accent), 1)
+        d.line(r.x + 9, r.y + 16, r.x + 17, r.y + 6, 2, rgba(THEME.accent), 1)
+      }
+    }
+
+    // -- 导入弹层 --
+    if (data.importSheet) {
+      const is = data.importSheet
+      sheetMask()
+      sheetPanel(is.panel)
+      text.drawText(env, is.headerText, is.header.x, centerY(is.header.y, is.header.height, 16), 16, C.ink)
+      sheetClose(is.close)
+      text.drawText(env, is.hintStr, is.hint.x, centerY(is.hint.y, is.hint.height, 12.5), 12.5, C.ink3, { maxWidth: is.hint.width })
+      sheetTextarea(is.textarea, this.rssImportTextMirror, RSS_IMPORT_PLACEHOLDER_TEXT)
+      sheetBtn(is.file, '选择文件', { fontSize: 13 })
+      sheetPrimary(is.submit, '导入', { disabled: is.submitDisabled, fontSize: 13 })
+      if (is.message) {
+        text.drawText(env, is.messageStr, is.message.x, centerY(is.message.y, is.message.height, 12.5), 12.5, C.ink3, { maxWidth: is.message.width })
+      }
+    }
+
+    // -- 文章弹层 --
+    if (data.articleSheet) {
+      const as = data.articleSheet
+      sheetMask()
+      sheetPanel(as.panel)
+      text.drawText(env, as.headerText, as.header.x, centerY(as.header.y, as.header.height, 16), 16, C.ink, { maxWidth: as.header.width - as.close.width - 8 })
+      sheetClose(as.close)
+      text.drawText(env, as.metaStr, as.meta.x, centerY(as.meta.y, as.meta.height, 12.5), 12.5, C.ink3)
+      if (as.loading) {
+        text.drawText(env, as.loadingStr, as.loading.x, centerY(as.loading.y, as.loading.height, 13), 13, C.ink3)
+      } else if (as.content) {
+        const cy0 = as.content.y
+        const fs = 13
+        const lh = fs * 1.6
+        let ly = cy0 + 4
+        for (const ln of as.contentStr.split('\n')) {
+          if (ly + lh > as.content.y + as.content.height) break
+          text.drawText(env, ln, as.content.x, ly, fs, C.ink2, { maxWidth: as.content.width })
+          ly += lh
+        }
+      } else if (as.summary) {
+        text.drawText(env, as.summaryStr, as.summary.x, as.summary.y + 4, 13, C.ink3, { maxWidth: as.summary.width })
+        if (as.error) {
+          const er = as.error
+          d.roundRect(er.card.x, er.card.y, er.card.width, er.card.height, 10, rgba(THEME.paper2), 1)
+          this.strokeRoundRect(env, er.card.x, er.card.y, er.card.width, er.card.height, 10, THEME.danger, THEME.paper2)
+          text.drawText(env, er.titleStr, er.title.x, centerY(er.title.y, er.title.height, 13.5), 13.5, C.danger)
+          text.drawText(env, er.messageStr, er.message.x, centerY(er.message.y, er.message.height, 12), 12, C.ink3, { maxWidth: er.message.width })
+          sheetBtn(er.retry, '重试', { fontSize: 12 })
+        }
+      }
+      sheetBtn(as.favorite, as.favoriteStr, { fontSize: 13 })
+      if (as.link) {
+        sheetBtn(as.link, '原文', { fontSize: 13 })
+      }
+    }
+
+    // -- 编辑弹层 --
+    if (data.editor) {
+      const ed = data.editor
+      sheetMask()
+      sheetPanel(ed.panel)
+      text.drawText(env, ed.headerText, ed.header.x, centerY(ed.header.y, ed.header.height, 16), 16, C.ink)
+      sheetClose(ed.close)
+      text.drawText(env, '名称', ed.labels.name.x, centerY(ed.labels.name.y, ed.labels.name.height, 12.5), 12.5, C.ink3)
+      sheetInput(ed.name, this.rssEditNameMirror, '名称')
+      text.drawText(env, '分组', ed.labels.group.x, centerY(ed.labels.group.y, ed.labels.group.height, 12.5), 12.5, C.ink3)
+      sheetInput(ed.group, this.rssEditGroupMirror, '留空为未分组')
+      text.drawText(env, '订阅地址', ed.labels.url.x, centerY(ed.labels.url.y, ed.labels.url.height, 12.5), 12.5, C.ink3)
+      sheetInput(ed.url, this.rssEditUrlMirror, 'https://…/rss.xml')
+      sheetCheck(ed.enabled, v.editor?.enabled !== false)
+      text.drawText(env, ed.enabledLabelStr, ed.enabledLabel.x, centerY(ed.enabledLabel.y, ed.enabledLabel.height, 13), 13, C.ink2)
+      if (ed.error) {
+        text.drawText(env, ed.errorStr, ed.error.x, centerY(ed.error.y, ed.error.height, 12.5), 12.5, C.danger, { maxWidth: ed.error.width })
+      }
+      sheetBtn(ed.cancel, '取消', { fontSize: 13 })
+      sheetPrimary(ed.save, '保存', { fontSize: 13 })
+    }
+
+    this.drawPressedAndRing(env, 'home')
+    text.flushQuads(env)
+  }
+
   private headingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
 
   private drawTopbar(env: SceneEnv, layout: GpuAppShellLayout): void {
@@ -11780,6 +13309,15 @@ class GpuAppShellScene implements RenderScene {
         })
       }
     }
+    // #t210a:RSS 路由——标题节点(减 off;行/工具栏/弹层控件走 controls 循环,
+    // 弹层头行为视口坐标不减 off,与 detail 弹窗同口径)。
+    if (this.route === 'rss') {
+      for (const h of this.rssHeadingNodes) {
+        add(h.id, h.role, h.name, { x: h.rect.x, y: h.rect.y - off, width: h.rect.width, height: h.rect.height }, {
+          focused: this.focusId === h.id,
+        })
+      }
+    }
     const toastRect = this.layout ? this.toastRect(this.layout) : null
     if (this.toast && toastRect) {
       add('shell-toast', 'status', this.toast.text, toastRect, {})
@@ -12002,6 +13540,9 @@ export async function mountGpuAppShell(
         // #t209a:sources/sourcesGeom 仅 route==='sources' 且可布局时非 null。
         sources: route === 'sources' ? scene?.getSourcesView() ?? null : null,
         sourcesGeom: route === 'sources' ? scene?.getSourcesGeom() ?? null : null,
+        // #t210a:rss/rssGeom 仅 route==='rss' 且可布局时非 null。
+        rss: route === 'rss' ? scene?.getRssView() ?? null : null,
+        rssGeom: route === 'rss' ? scene?.getRssGeom() ?? null : null,
       }
     },
     updateHome(view: GpuHomeView): void {
@@ -12031,6 +13572,11 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setSources(view)
     },
+    /** #t210a 订阅视图更新(宿主 rss 推送;镜像采纳宿主值)。 */
+    updateRss(view: GpuRssView): void {
+      if (destroyed) return
+      scene?.setRss(view)
+    },
     /** #t207b 文件 sheet 滚动(钳 [0,maxScroll];未开忽略)。 */
     scrollFilesTo(offset: number): void {
       if (destroyed) return
@@ -12046,7 +13592,7 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setDetailSimulateScroll(offset)
     },
-    setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'): void {
+    setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'): void {
       if (destroyed) return
       scene?.setRoute(route)
     },

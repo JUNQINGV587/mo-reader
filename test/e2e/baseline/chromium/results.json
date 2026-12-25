@@ -2283,6 +2283,35 @@
         "maxLongTaskMs": 176,
         "longTaskTotalMs": 908
       }
+    },
+    {
+      "name": "gpu-rss-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 12536,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 12462,
+        "frameCount": 569,
+        "avgFrameMs": 21.88,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 50,
+        "longTaskCount": 44,
+        "maxLongTaskMs": 226,
+        "longTaskTotalMs": 3326
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

@@ -21592,6 +21592,534 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    // #194 t210a: GPU 订阅(RSS)路由冒烟用例(冒烟夹具页,非生产 App 路径)。
+    // 覆盖:落地(页头/分组条/工具栏/源卡/文章区)/空态 StatePanel/导入弹层(文本提交/文件/关闭/禁用态)/
+    // 分组管理(草稿/改名)/分组选择/搜索/源排序/行动作(打开/启用/删除)/
+    // 文章(收藏/全部已读/筛选/排序)/文章弹层(正文/错误+重试/收藏/原文/关闭)/
+    // 编辑弹层(字段/保存/取消/错误)/窄屏零溢出/零 console+pageerror/4 截图。
+    // server.mjs 是固定路由表(本卡白名单外,不得修改),故本用例自带临时静态服务,
+    // 只服务冒烟页与 bundle;旧用例、旧 helper、旧基线条目与旧截图全部零改。
+    name: 'gpu-rss-gpu',
+    async run(t) {
+      const { createServer } = await import('node:http');
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-rss-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-rss-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-rss-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-rss-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-rss-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      const onConsole = (msg) => {
+        const text = msg.text();
+        if (msg.type() !== 'error') return;
+        consoleErrs.push(text.slice(0, 200));
+      };
+      const onPageError = (err) => {
+        pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      };
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const rssState = () => t.page.evaluate(() => window.__RSS__.state());
+      const rssEvents = () => t.page.evaluate(() => window.__RSS__.events());
+      const rssClearEvents = () => t.page.evaluate(() => window.__RSS__.clearEvents());
+      const rssWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      /** 语义节点等待(存在/消失)。 */
+      const rssWaitNode = (id, present = true) =>
+        rssWait(
+          ({ id, present }) => {
+            const sd = window.__RSS__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            return present === nodes.some((n) => n.id === id);
+          },
+          { id, present },
+        ).catch((e) => {
+          throw new Error(`rssWaitNode(${id}, present=${present}) 超时:${(e && e.message) || e}`);
+        });
+      const rssNodes = () =>
+        t.page.evaluate(() => {
+          const sd = window.__RSS__.semanticDom();
+          return sd && sd.container ? sd.container.nodes : [];
+        });
+      const rssNodeMap = async () => Object.fromEntries((await rssNodes()).map((n) => [n.id, n]));
+      /** 在屏几何断言(t208a 同根因防线):节点 rect 必须整体在视口内。 */
+      const assertOnScreen = (n, id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        assert(n.width > 0 && n.height > 0, `节点 ${id} 尺寸应为正(实际 ${JSON.stringify(n)})`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= vp.width && n.top + n.height <= vp.height,
+          `节点 ${id} 应整体在屏(视口 ${vp.width}×${vp.height},实际 rect ${JSON.stringify({ l: n.left, t: n.top, w: n.width, h: n.height })})`);
+      };
+      /** 滚轮把节点滚入可视内容带(壳顶栏是固定覆盖层,hitTest 按 main.y 裁剪);弹层节点视口固定,首查即中。 */
+      const rssScrollIntoView = async (id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        await t.page.mouse.move(vp.width / 2, Math.min(120, Math.max(60, Math.floor(vp.height / 2))));
+        const st = await rssState();
+        const bandTop = (st.layout && st.layout.main && st.layout.main.y) || 0;
+        const step = Math.max(60, Math.floor(vp.height / 3));
+        for (let i = 0; i < 12; i++) {
+          const nodes = await rssNodes();
+          const n = nodes.find((x) => x.id === id);
+          if (!n) throw new Error(`语义节点 ${id} 不存在`);
+          if (n.top >= bandTop && n.top + n.height <= vp.height) return n;
+          await t.page.mouse.wheel(0, n.top < bandTop ? -step : step);
+          await t.page.waitForTimeout(150);
+        }
+        const nodes = await rssNodes();
+        const n = nodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      const rssClickNode = async (id) => {
+        const n = await rssScrollIntoView(id);
+        assertOnScreen(n, id);
+        await t.page.mouse.click(n.left + n.width / 2, n.top + n.height / 2);
+        await t.page.waitForTimeout(120);
+      };
+      /** 节点属性等待(disabled/checked/selected/name 等)。 */
+      const rssWaitAttr = (id, attr, expected) =>
+        rssWait(
+          ({ id, attr, expected }) => {
+            const sd = window.__RSS__.semanticDom();
+            const n = ((sd && sd.container && sd.container.nodes) || []).find((x) => x.id === id);
+            return !!n && n[attr] === expected;
+          },
+          { id, attr, expected },
+          5000,
+        ).catch((e) => {
+          throw new Error(`rssWaitAttr(${id}.${attr}=${expected}) 超时:${(e && e.message) || e}`);
+        });
+      /** 最后一条上抛动作断言(payload 为 JSON 串时解析后深比)。 */
+      const assertLastAction = async (action, payload) => {
+        const evs = await rssEvents();
+        const last = evs.length ? evs[evs.length - 1] : null;
+        assert(last && last.type === 'rss-action', `最后一个事件应为 rss-action(实际 ${JSON.stringify(last)})`);
+        assert(last.action === action, `最后动作应为 ${action}(实际 ${last.action})`);
+        if (payload !== undefined) {
+          let got = last.payload;
+          if (typeof got === 'string') { try { got = JSON.parse(got); } catch { /* 保留原串比较 */ } }
+          assert(JSON.stringify(got) === JSON.stringify(payload),
+            `${action} payload 应为 ${JSON.stringify(payload)}(实际 ${JSON.stringify(got)})`);
+        }
+      };
+      /** 原生 input/textarea 字段写值(input 事件触发上抛)。 */
+      const setRssFieldInput = (fieldId, value) =>
+        t.page.evaluate(([fid, v]) => {
+          const el = document.querySelector(`[data-native-field="${fid}"]`);
+          if (!el) throw new Error(`缺少原生字段 ${fid}`);
+          // preventScroll:聚焦屏外原生字段时禁止浏览器滚动滚动容器(t209c 实测根因)。
+          el.focus({ preventScroll: true });
+          el.value = v;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }, [fieldId, value]);
+      /** 原生 select 字段写值(change 事件触发上抛)。 */
+      const setRssFieldSelect = (fieldId, value) =>
+        t.page.evaluate(([fid, v]) => {
+          const el = document.querySelector(`[data-native-field="${fid}"]`);
+          if (!el) throw new Error(`缺少原生字段 ${fid}`);
+          el.value = v;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, [fieldId, value]);
+      /** 像素断言:区域墨迹计数(与纸色 #f8f5ee 差>8 计墨迹)。 */
+      const rssRegionInk = (x, y, w, h) =>
+        t.page.evaluate(([x, y, w, h]) => window.__RSS__.regionInk(x, y, w, h), [x, y, w, h]);
+
+      try {
+        // ================= 步骤1:落地(默认列表 + 语义节点 + 像素 + 截图) =================
+        await t.page.goto(smokeUrl);
+        await t.page.waitForFunction(() => window.__RSS__ && window.__RSS__.ready, undefined, { timeout: 15000 });
+        await t.page.evaluate(() => window.__RSS__.open());
+        await t.page.waitForTimeout(300);
+        const st = await rssState();
+        assert(st.opened === true, `壳应已挂载(实际 ${st.opened})`);
+        assert(st.route === 'rss', `初始路由应为 rss(实际 ${st.route})`);
+        const rs = await t.page.evaluate(() => window.__RSS__.rendererState());
+        assert(rs && rs.webgl2 === true, `应使用 WebGL2(实际 ${JSON.stringify(rs)})`);
+        await rssWaitNode('rss-heading');
+        let byId = await rssNodeMap();
+        assert(byId['rss-heading'] && byId['rss-heading'].role === 'heading' && byId['rss-heading'].name === '今天读什么',
+          `rss-heading 应为 heading「今天读什么」(实际 ${JSON.stringify(byId['rss-heading'])})`);
+        assert(byId['rss-subtitle'] && String(byId['rss-subtitle'].name).includes('4 个源') && String(byId['rss-subtitle'].name).includes('2 篇未读'),
+          `rss-subtitle 应含「4 个源 · 2 篇未读」(实际 ${JSON.stringify(byId['rss-subtitle'])})`);
+        assert(byId['rss-refresh-all'] && byId['rss-refresh-all'].role === 'button' && byId['rss-refresh-all'].name === '刷新全部',
+          `rss-refresh-all 应为钮「刷新全部」(实际 ${JSON.stringify(byId['rss-refresh-all'])})`);
+        assert(byId['rss-group-manage'] && byId['rss-group-manage'].name === '分组',
+          `rss-group-manage 应为钮「分组」(实际 ${JSON.stringify(byId['rss-group-manage'])})`);
+        assert(byId['rss-open-import'] && byId['rss-open-import'].name === '导入订阅',
+          `rss-open-import 应为钮「导入订阅」(实际 ${JSON.stringify(byId['rss-open-import'])})`);
+        // 分组条:全部/科幻/文学/未分组。
+        for (const gid of ['rss-group-all', 'rss-group-科幻', 'rss-group-文学', 'rss-group-none']) await rssWaitNode(gid);
+        byId = await rssNodeMap();
+        assert(byId['rss-group-all'] && byId['rss-group-all'].role === 'button' && byId['rss-group-all'].name === '全部',
+          `rss-group-all 应为钮「全部」(实际 ${JSON.stringify(byId['rss-group-all'])})`);
+        assert(byId['rss-group-none'] && byId['rss-group-none'].name === '未分组',
+          `rss-group-none 应为钮「未分组」(实际 ${JSON.stringify(byId['rss-group-none'])})`);
+        // 工具栏 + 左栏源卡(4 源)+ 右栏文章区(3 篇)。
+        await rssWaitNode('rss-search');
+        await rssWaitNode('rss-source-sort');
+        await rssWaitNode('rss-side');
+        for (const i of [0, 1, 2, 3]) await rssWaitNode(`rss-source-main-${i}`);
+        byId = await rssNodeMap();
+        assert(byId['rss-source-main-0'] && byId['rss-source-main-0'].role === 'button' && String(byId['rss-source-main-0'].name).includes('科幻世界'),
+          `source-main-0 应为钮「科幻世界…」(实际 ${JSON.stringify(byId['rss-source-main-0'])})`);
+        assert(byId['rss-source-meta-0'] && String(byId['rss-source-meta-0'].name).includes('科幻'),
+          `source-meta-0 应含分组「科幻」(实际 ${JSON.stringify(byId['rss-source-meta-0'])})`);
+        assert(byId['rss-source-unread-0'] && String(byId['rss-source-unread-0'].name).includes('3 未读'),
+          `source-unread-0 应为「3 未读」(实际 ${JSON.stringify(byId['rss-source-unread-0'])})`);
+        assert(byId['rss-source-toggle-3'] && byId['rss-source-toggle-3'].name === '启用' && byId['rss-source-toggle-3'].checked !== 'true',
+          `rs-c 禁用(默认 updatedAt 排序第 4 位),toggle-3 应为「启用」且未勾选(实际 ${JSON.stringify(byId['rss-source-toggle-3'])})`);
+        assert(byId['rss-source-toggle-0'] && byId['rss-source-toggle-0'].name === '停用' && byId['rss-source-toggle-0'].checked === 'true',
+          `rs-a 启用,toggle-0 应为「停用」且勾选(实际 ${JSON.stringify(byId['rss-source-toggle-0'])})`);
+        assert(byId['rss-source-unread-3'] === undefined, 'rs-c 未读 0 不应有未读徽标(toggle 行)');
+        for (const [nid, label] of [['rss-source-refresh-0', '刷新'], ['rss-source-edit-0', '编辑'], ['rss-source-remove-0', '删除']]) {
+          assert(byId[nid] && byId[nid].role === 'button' && byId[nid].name === label,
+            `${nid} 应为钮「${label}」(实际 ${JSON.stringify(byId[nid])})`);
+        }
+        await rssWaitNode('rss-main-title');
+        assert(byId['rss-main-title'] && byId['rss-main-title'].name === '科幻世界',
+          `main-title 应为 feed 标题「科幻世界」(实际 ${JSON.stringify(byId['rss-main-title'])})`);
+        assert(byId['rss-main-meta'] && String(byId['rss-main-meta'].name).includes('3 篇') && String(byId['rss-main-meta'].name).includes('2 未读'),
+          `main-meta 应含「3 篇 · 2 未读」(实际 ${JSON.stringify(byId['rss-main-meta'])})`);
+        assert(byId['rss-mark-all-read'] && byId['rss-mark-all-read'].name === '全部已读',
+          `mark-all-read 应为钮「全部已读」(实际 ${JSON.stringify(byId['rss-mark-all-read'])})`);
+        for (const i of [0, 1, 2]) await rssWaitNode(`rss-article-title-${i}`);
+        byId = await rssNodeMap();
+        assert(byId['rss-article-title-0'] && byId['rss-article-title-0'].role === 'button' && String(byId['rss-article-title-0'].name).includes('三体与黑暗森林'),
+          `article-title-0 应为钮「三体与黑暗森林」(实际 ${JSON.stringify(byId['rss-article-title-0'])})`);
+        assert(byId['rss-article-favorite-1'] && byId['rss-article-favorite-1'].checked === 'true',
+          `ar-2 已收藏,favorite-1 应 checked=true(实际 ${JSON.stringify(byId['rss-article-favorite-1'])})`);
+        assert(byId['rss-article-date-0'] && String(byId['rss-article-date-0'].name).includes('未读'),
+          `article-date-0 未读应含「 · 未读」(实际 ${JSON.stringify(byId['rss-article-date-0'])})`);
+        assert(byId['rss-articles-empty'] === undefined && byId['rss-placeholder'] === undefined,
+          '有源有选中源时不应出现空态/占位');
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 1,
+          '订阅页应恰有 1 个 canvas');
+        // 像素断言(防 t208a 同根因):heading/row-0 区域墨迹>0。
+        for (const nid of ['rss-heading', 'rss-source-main-0']) {
+          const n = byId[nid];
+          assert(n && n.width > 0 && n.height > 0, `像素断言节点 ${nid} 应有有效 rect(实际 ${JSON.stringify(n)})`);
+          const ink = await rssRegionInk(n.left, n.top, n.width, n.height);
+          assert(ink !== null && ink >= 3, `节点 ${nid} 区域应有墨迹(实际 ${ink})—防坐标停相对0/被裁剪`);
+        }
+        await t.shot('gpu-rss-list-gpu');
+        t.log('#t210a 步骤1:路由进入 rss/落地语义节点就位(页头/分组条/工具栏/源卡/tags/文章区)/像素/桌面截图');
+
+        // ================= 步骤2:空态(无订阅源 → StatePanel + 导入钮) =================
+        await rssClearEvents();
+        await t.page.evaluate(() => window.__RSS__.updateRss({ sources: [], articles: [], activeSourceId: null, feedTitle: '' }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-empty');
+        byId = await rssNodeMap();
+        assert(byId['rss-empty'] && byId['rss-empty'].role === 'status' && String(byId['rss-empty'].name).includes('还没有订阅源'),
+          `rss-empty 应为「还没有订阅源…」(实际 ${JSON.stringify(byId['rss-empty'])})`);
+        assert(byId['rss-empty-import'] && byId['rss-empty-import'].role === 'button' && byId['rss-empty-import'].name === '导入订阅源',
+          `rss-empty-import 应为钮「导入订阅源」(实际 ${JSON.stringify(byId['rss-empty-import'])})`);
+        assert(byId['rss-placeholder'] && byId['rss-placeholder'].role === 'status' && String(byId['rss-placeholder'].name).includes('还没有订阅'),
+          `rss-placeholder 应含「还没有订阅」(实际 ${JSON.stringify(byId['rss-placeholder'])})`);
+        assert(byId['rss-placeholder-import'] && byId['rss-placeholder-import'].name === '导入订阅源',
+          `rss-placeholder-import 应为钮「导入订阅源」(实际 ${JSON.stringify(byId['rss-placeholder-import'])})`);
+        await rssClickNode('rss-empty-import');
+        await assertLastAction('rss-placeholder-import', undefined);
+        await t.shot('gpu-rss-empty-gpu');
+        t.log('#t210a 步骤2:空态 StatePanel(还没有订阅源+导入订阅源)+占位(还没有订阅)+placeholder-import 上抛');
+        // 恢复默认列表。
+        await t.page.evaluate(() => window.__RSS__.updateRss({ sources: window.__RSS__.fixtureRssSources(), articles: window.__RSS__.fixtureRssArticles(), activeSourceId: 'rs-a', feedTitle: '科幻世界' }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-source-main-0');
+
+        // ================= 步骤3:导入弹层(禁用态/文本提交/文件/关闭) =================
+        await rssClearEvents();
+        await rssClickNode('rss-open-import');
+        await assertLastAction('rss-open-import', undefined);
+        await t.page.evaluate(() => window.__RSS__.updateRss({ importSheet: { open: true, text: '', message: '' } }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-import-sheet');
+        byId = await rssNodeMap();
+        assert(byId['rss-import-sheet'] && byId['rss-import-sheet'].role === 'dialog' && byId['rss-import-sheet'].name === '导入订阅源',
+          `import-sheet 应为 dialog「导入订阅源」(实际 ${JSON.stringify(byId['rss-import-sheet'])})`);
+        assert(byId['rss-import-header'] && byId['rss-import-header'].role === 'heading',
+          `import-header 应为 heading(实际 ${JSON.stringify(byId['rss-import-header'])})`);
+        assert(byId['rss-import-hint'] && String(byId['rss-import-hint'].name).includes('RSS 2.0'),
+          `import-hint 应含说明文案(实际 ${JSON.stringify(byId['rss-import-hint'])})`);
+        assert(byId['rss-import-submit'] && byId['rss-import-submit'].disabled === 'true',
+          `text 为空时 import-submit 应 disabled(实际 ${JSON.stringify(byId['rss-import-submit'])})`);
+        await t.shot('gpu-rss-import-gpu');
+        // 文本输入 → 上抛 rss-import-text;宿主回写视图(importSheet.text 非空)后提交钮解禁
+        // (disabled 由视图派生,参照 sources dict-import 回写口径 run.mjs:21404)。
+        await rssClearEvents();
+        await setRssFieldInput('rss-import-text', '[{"sourceUrl":"https://x.example/rss.xml","sourceName":"测试源"}]');
+        await assertLastAction('rss-import-text', { value: '[{"sourceUrl":"https://x.example/rss.xml","sourceName":"测试源"}]' });
+        await t.page.evaluate(() => window.__RSS__.updateRss({ importSheet: { open: true, text: '[{"sourceUrl":"https://x.example/rss.xml","sourceName":"测试源"}]', message: '' } }));
+        await rssWaitAttr('rss-import-submit', 'disabled', null);
+        await rssClickNode('rss-import-submit');
+        await assertLastAction('rss-import-submit', undefined);
+        // 文件选择(setPickFile 夹具 → rss-import-file payload {name,text})。
+        await t.page.evaluate(() => window.__RSS__.setPickFile({ name: 'sub.json', text: '[{"sourceUrl":"https://f.example/rss.xml"}]' }));
+        await rssClickNode('rss-import-file');
+        await assertLastAction('rss-import-file', { name: 'sub.json', text: '[{"sourceUrl":"https://f.example/rss.xml"}]' });
+        // 消息行 + 关闭。
+        await t.page.evaluate(() => window.__RSS__.updateRss({ importSheet: { open: true, text: 'x', message: '已导入 1 个订阅源' } }));
+        await t.page.waitForTimeout(200);
+        await rssWaitNode('rss-import-message');
+        byId = await rssNodeMap();
+        assert(byId['rss-import-message'] && byId['rss-import-message'].name === '已导入 1 个订阅源',
+          `import-message 应为消息文案(实际 ${JSON.stringify(byId['rss-import-message'])})`);
+        await rssClearEvents();
+        await rssClickNode('rss-import-close');
+        await assertLastAction('rss-import-close', undefined);
+        await t.page.evaluate(() => window.__RSS__.updateRss({ importSheet: { open: false, text: '', message: '' } }));
+        await t.page.waitForTimeout(200);
+        await rssWaitNode('rss-import-sheet', false);
+        t.log('#t210a 步骤3:导入弹层 open/文本上抛+提交解禁/文件 {name,text}/消息行/关闭 + 截图');
+
+        // ================= 步骤4:分组管理面板(草稿/改名) =================
+        await rssClearEvents();
+        await rssClickNode('rss-group-manage');
+        await assertLastAction('rss-group-toggle', undefined);
+        await t.page.evaluate(() => window.__RSS__.updateRss({ groupPanelOpen: true }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-group-panel');
+        byId = await rssNodeMap();
+        assert(byId['rss-group-panel'] && byId['rss-group-panel'].role === 'list',
+          `group-panel 应为 list(实际 ${JSON.stringify(byId['rss-group-panel'])})`);
+        assert(byId['rss-group-panel-row-0'] && byId['rss-group-panel-row-0'].name === '科幻',
+          `group-panel-row-0 应为「科幻」(实际 ${JSON.stringify(byId['rss-group-panel-row-0'])})`);
+        // 草稿输入 → rss-group-draft {group,value}。
+        await rssClearEvents();
+        await setRssFieldInput('rss-group-draft-科幻', '科技');
+        await assertLastAction('rss-group-draft', { group: '科幻', value: '科技' });
+        // 改名 → rss-group-rename {group}。
+        await rssClickNode('rss-group-rename-0');
+        await assertLastAction('rss-group-rename', { group: '科幻' });
+        await t.page.evaluate(() => window.__RSS__.updateRss({ groupPanelOpen: false }));
+        await t.page.waitForTimeout(200);
+        await rssWaitNode('rss-group-panel', false);
+        t.log('#t210a 步骤4:分组管理面板 toggle/草稿 input 上抛/改名钮上抛/关闭');
+
+        // ================= 步骤5:分组选择/搜索/源排序/行动作 =================
+        await rssClearEvents();
+        await rssClickNode('rss-group-科幻');
+        await assertLastAction('rss-group-select', { group: '科幻' });
+        await t.page.evaluate(() => window.__RSS__.updateRss({ group: '科幻' }));
+        await t.page.waitForTimeout(200);
+        byId = await rssNodeMap();
+        assert(byId['rss-group-科幻'] && byId['rss-group-科幻'].selected === 'true',
+          `选中组 科幻 的 chip 应 selected=true(实际 ${JSON.stringify(byId['rss-group-科幻'])})`);
+        await rssClearEvents();
+        await setRssFieldInput('rss-search', '诗');
+        await assertLastAction('rss-search', { value: '诗' });
+        await setRssFieldSelect('rss-source-sort', 'name');
+        await assertLastAction('rss-source-sort', { value: 'name' });
+        await t.page.evaluate(() => window.__RSS__.updateRss({ group: '', query: '', sourceSort: 'updated' }));
+        await t.page.waitForTimeout(200);
+        // 行动作(复位 updatedAt 降序,确定性:0=rs-a,1=rs-b,2=rs-d,3=rs-c;name 排序依赖 zh locale 拼音序不稳):启用 rs-c/打开 rs-b/删除 rs-d/刷新 rs-a。
+        await rssClearEvents();
+        await rssClickNode('rss-source-toggle-3');
+        await assertLastAction('rss-toggle-enabled', { id: 'rs-c' });
+        await rssClickNode('rss-source-main-1');
+        await assertLastAction('rss-open-source', { id: 'rs-b' });
+        await rssClickNode('rss-source-remove-2');
+        await assertLastAction('rss-remove', { id: 'rs-d' });
+        await rssClickNode('rss-source-refresh-0');
+        await assertLastAction('rss-open-source', { id: 'rs-a' });
+        // busy:刷新全部钮禁用 + 文案「刷新中…」。
+        await t.page.evaluate(() => window.__RSS__.updateRss({ busy: true }));
+        await t.page.waitForTimeout(200);
+        await rssWaitAttr('rss-refresh-all', 'disabled', 'true');
+        byId = await rssNodeMap();
+        assert(byId['rss-refresh-all'] && byId['rss-refresh-all'].name === '刷新中…',
+          `busy 时刷新钮应「刷新中…」(实际 ${JSON.stringify(byId['rss-refresh-all'])})`);
+        await t.page.evaluate(() => window.__RSS__.updateRss({ busy: false }));
+        await t.page.waitForTimeout(200);
+        await rssWaitAttr('rss-refresh-all', 'disabled', null);
+        t.log('#t210a 步骤5:分组选择(选中态)/搜索 input/源排序 select/行 4 动作上抛/busy 禁用+文案');
+
+        // ================= 步骤6:文章(收藏/全部已读/筛选/排序) =================
+        await rssClearEvents();
+        await rssClickNode('rss-article-favorite-0');
+        await assertLastAction('rss-article-favorite', { id: 'ar-1' });
+        await rssClickNode('rss-mark-all-read');
+        await assertLastAction('rss-mark-all-read', undefined);
+        await rssClearEvents();
+        await setRssFieldSelect('rss-filter', 'unread');
+        await assertLastAction('rss-filter', { value: 'unread' });
+        await t.page.evaluate(() => window.__RSS__.updateRss({ filter: 'unread', articles: window.__RSS__.fixtureRssArticles().filter((a) => !a.read) }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-article-title-1');
+        byId = await rssNodeMap();
+        // 筛选 unread 后剩 2 篇(ar-1/ar-3 未读,ar-2 已读被滤除):title-0/1 存在、title-2 不存在。
+        assert(byId['rss-article-title-0'] && byId['rss-article-title-1'] && !byId['rss-article-title-2'],
+          `筛选后应剩 2 篇(实际 ${JSON.stringify(Object.keys(byId).filter((k) => k.startsWith('rss-article-title-')))})`);
+        await rssClearEvents();
+        await setRssFieldSelect('rss-sort', 'oldest');
+        await assertLastAction('rss-sort', { value: 'oldest' });
+        // 筛选空:未读优先排序 + 空结果 → rss-articles-filter-empty。
+        await t.page.evaluate(() => window.__RSS__.updateRss({ sort: 'oldest', articles: [] }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-articles-empty');
+        t.log('#t210a 步骤6:文章收藏/全部已读/筛选 unread(2 篇)/排序 oldest/空结果文案');
+
+        // ================= 步骤7:文章弹层(正文/错误+重试/收藏/原文/关闭) =================
+        // 复位 filter/sort(步骤6 遗留 sort=oldest 会把 title-0 排成 ar-3);newest 序 title-0=ar-1。
+        await t.page.evaluate(() => window.__RSS__.updateRss({ filter: 'all', sort: 'newest', articles: window.__RSS__.fixtureRssArticles() }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-article-title-0');
+        await rssClearEvents();
+        await rssClickNode('rss-article-title-0');
+        await assertLastAction('rss-article-open', { id: 'ar-1' });
+        await t.page.evaluate(() => window.__RSS__.updateRss({
+          articleSheet: { open: true, loading: false, error: '', article: { id: 'ar-1', title: '三体与黑暗森林', date: '2026-12-25', author: '作者甲', content: '那是灾难的纪年,人类决定向宇宙发出回答。', link: 'https://rss-a.example/1', favorite: false } },
+        }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-article-sheet');
+        byId = await rssNodeMap();
+        assert(byId['rss-article-sheet'] && byId['rss-article-sheet'].role === 'dialog' && byId['rss-article-sheet'].name === '三体与黑暗森林',
+          `article-sheet 应为 dialog(标题=文章题)(实际 ${JSON.stringify(byId['rss-article-sheet'])})`);
+        assert(byId['rss-article-header'] && byId['rss-article-header'].role === 'heading',
+          `article-header 应为 heading(实际 ${JSON.stringify(byId['rss-article-header'])})`);
+        assert(byId['rss-article-meta'] && String(byId['rss-article-meta'].name).includes('2026-12-25') && String(byId['rss-article-meta'].name).includes('作者甲'),
+          `article-meta 应含日期+作者(实际 ${JSON.stringify(byId['rss-article-meta'])})`);
+        assert(byId['rss-article-content'] && String(byId['rss-article-content'].name).includes('灾难的纪年'),
+          `article-content 应为正文(实际 ${JSON.stringify(byId['rss-article-content'])})`);
+        assert(byId['rss-article-link'] && byId['rss-article-link'].name === '原文',
+          `article-link 应为钮「原文」(实际 ${JSON.stringify(byId['rss-article-link'])})`);
+        assert(byId['rss-article-favorite'] && byId['rss-article-favorite'].name === '收藏',
+          `article-favorite 应为钮「收藏」(实际 ${JSON.stringify(byId['rss-article-favorite'])})`);
+        await t.shot('gpu-rss-article-gpu');
+        // 收藏上抛。
+        await rssClearEvents();
+        await rssClickNode('rss-article-favorite');
+        await assertLastAction('rss-article-favorite', { id: 'ar-1' });
+        // 原文:点击后 window.open 弹窗(headless 可能拦截;只验证不抛错+清理弹窗页)。
+        try {
+          await rssClickNode('rss-article-link');
+          await t.page.waitForTimeout(200);
+          const pages = t.page.context().pages();
+          for (const p of pages) { if (p !== t.page) await p.close().catch(() => {}); }
+        } catch { /* 弹窗被拦截不视为失败 */ }
+        // 错误态:摘要 + 错误卡 + 重试。
+        await t.page.evaluate(() => window.__RSS__.updateRss({
+          articleSheet: { open: true, loading: false, error: '抓取正文失败', article: { id: 'ar-3', title: '光帆推进:从概念到工程', date: '2026-12-23', summary: '摘要内容', link: '' } },
+        }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-article-error');
+        byId = await rssNodeMap();
+        assert(byId['rss-article-summary'] && String(byId['rss-article-summary'].name).includes('摘要内容'),
+          `错误态应显摘要(实际 ${JSON.stringify(byId['rss-article-summary'])})`);
+        assert(byId['rss-article-error'] && byId['rss-article-error'].role === 'alert' && String(byId['rss-article-error'].name).includes('抓取正文失败'),
+          `article-error 应为 alert 含错误文案(实际 ${JSON.stringify(byId['rss-article-error'])})`);
+        assert(byId['rss-article-link'] === undefined, '无 link 时不应有「原文」钮');
+        await rssClearEvents();
+        await rssClickNode('rss-article-retry');
+        await assertLastAction('rss-article-retry', undefined);
+        // 载入态。
+        await t.page.evaluate(() => window.__RSS__.updateRss({ articleSheet: { open: true, loading: true, error: '', article: { id: 'ar-2', title: '星际探索文化漫谈', date: '2026-12-24' } } }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-article-loading');
+        // 关闭。
+        await rssClearEvents();
+        await rssClickNode('rss-article-close');
+        await assertLastAction('rss-article-close', undefined);
+        await t.page.evaluate(() => window.__RSS__.updateRss({ articleSheet: { open: false, loading: false, error: '', article: null } }));
+        await t.page.waitForTimeout(200);
+        await rssWaitNode('rss-article-sheet', false);
+        t.log('#t210a 步骤7:文章弹层 正文/收藏/原文(window.open 清理)/错误+摘要+重试/载入/关闭');
+
+        // ================= 步骤8:编辑弹层(字段/保存/取消/错误) =================
+        await rssClearEvents();
+        await rssClickNode('rss-source-edit-0');
+        await assertLastAction('rss-edit-open', { id: 'rs-a' });
+        await t.page.evaluate(() => window.__RSS__.updateRss({
+          editor: { id: 'rs-a', sourceName: '科幻世界', sourceGroup: '科幻', sourceUrl: 'https://rss-a.example/feed', enabled: true, error: '' },
+        }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-editor-sheet');
+        byId = await rssNodeMap();
+        assert(byId['rss-editor-sheet'] && byId['rss-editor-sheet'].role === 'dialog',
+          `editor-sheet 应为 dialog(实际 ${JSON.stringify(byId['rss-editor-sheet'])})`);
+        assert(byId['rss-edit-enabled'] && byId['rss-edit-enabled'].role === 'button' && byId['rss-edit-enabled'].checked === 'true',
+          `edit-enabled 应 checked=true(实际 ${JSON.stringify(byId['rss-edit-enabled'])})`);
+        // 三字段 input 上抛。
+        await rssClearEvents();
+        await setRssFieldInput('rss-edit-name', '科幻世界(改)');
+        await assertLastAction('rss-edit-name', { value: '科幻世界(改)' });
+        await setRssFieldInput('rss-edit-group', '科技');
+        await assertLastAction('rss-edit-group', { value: '科技' });
+        await setRssFieldInput('rss-edit-url', 'https://new.example/rss.xml');
+        await assertLastAction('rss-edit-url', { value: 'https://new.example/rss.xml' });
+        // 启用钮上抛(checkbox 语义钮)。
+        await rssClearEvents();
+        await rssClickNode('rss-edit-enabled');
+        await assertLastAction('rss-edit-enabled', undefined);
+        // 错误文案。
+        await t.page.evaluate(() => window.__RSS__.updateRss({ editor: { id: 'rs-a', sourceName: '', sourceGroup: '科技', sourceUrl: 'https://new.example/rss.xml', enabled: true, error: '名称不能为空' } }));
+        await t.page.waitForTimeout(250);
+        await rssWaitNode('rss-edit-error');
+        byId = await rssNodeMap();
+        assert(byId['rss-edit-error'] && byId['rss-edit-error'].role === 'alert' && String(byId['rss-edit-error'].name).includes('名称不能为空'),
+          `edit-error 应为 alert 含错误文案(实际 ${JSON.stringify(byId['rss-edit-error'])})`);
+        // 保存 + 取消。
+        await rssClearEvents();
+        await rssClickNode('rss-edit-save');
+        await assertLastAction('rss-edit-save', undefined);
+        await rssClearEvents();
+        await rssClickNode('rss-edit-cancel');
+        await assertLastAction('rss-edit-cancel', undefined);
+        await t.page.evaluate(() => window.__RSS__.updateRss({ editor: null }));
+        await t.page.waitForTimeout(200);
+        await rssWaitNode('rss-editor-sheet', false);
+        t.log('#t210a 步骤8:编辑弹层 open/3 字段 input/启用钮/错误 alert/保存/取消/关闭');
+
+        // ================= 步骤9:窄屏 375 零横向溢出 =================
+        await t.page.setViewportSize({ width: 375, height: 812 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__RSS__.flush());
+        const narrowNodes = await rssNodes();
+        let narrowOverflow = 0;
+        for (const n of narrowNodes) {
+          if (n.left < -0.5 || n.left + n.width > 375.5) narrowOverflow++;
+        }
+        assert(narrowOverflow === 0, `窄屏 375 订阅节点不应横向溢出(溢出 ${narrowOverflow})`);
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__RSS__.flush());
+        t.log('#t210a 步骤9:窄屏 375 订阅节点零横向溢出(两栏变上下堆叠)');
+
+        // ================= 步骤10:destroy 清场 + 零错误 =================
+        await t.page.evaluate(() => window.__RSS__.destroy());
+        const sdEnd = await t.page.evaluate(() => window.__RSS__.semanticDom());
+        assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');
+        assert(sdEnd.canvas === null, 'destroy 后 canvas 应移除');
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页不应残留 canvas');
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t210a gpu-rss-gpu 全步骤通过(落地/空态/导入弹层/分组管理/分组搜索排序/行动作/busy/文章收藏已读筛选排序/文章弹层/编辑弹层/窄屏/destroy 清场)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
+  {
     // #194 t207c: 生产路径详情接入用例(真实 App.vue + GPU 壳 detail 路由,非 smoke 夹具)。
     // 全链:书库进详情→GPU 详情挂载(旧详情 DOM 零残留/恰 1 WebGL2 canvas)→目录跳章进阅读→
     // 退出回详情→文件 sheet→下载开始/暂停(断言 mock RPC)→导出字体选择并触发导出(断言 RPC)→
