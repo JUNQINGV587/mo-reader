@@ -392,11 +392,18 @@ import {
   type RssArticleSort,
 } from './gpu-rss-bindings'
 import {
+  BUILTIN_THEME_NAMES,
   buildProfileView,
   formatReadingDuration,
+  profileAboutLine,
+  profileAutoTaskIntervalOptions,
+  profileAutoTaskLastText,
+  profileAutoTaskRunText,
+  profileAutoTaskTargetOptions,
   profileBarPercent,
   profileBookItemName,
   profileCompactDuration,
+  profileFieldEmitsValue,
   profileHeatAria,
   profileHeatLevel,
   profileHeatTitle,
@@ -407,19 +414,39 @@ import {
   profileLast7TotalMs,
   profileMoreAriaLabel,
   profileMoreText,
+  profileNoteBody,
+  profileNoteEditorSaveDisabled,
+  profileNoteItemName,
+  profileNoteLabel,
+  profileNoteMeta,
+  profileNoteQuote,
+  profileNotesRefreshText,
   profileSessionItemName,
   profileSessionList,
   profileSessionRange,
   profileShortcutNames,
   profileShortDuration,
   profileStatDate,
+  profileStatsClearConfirmText,
   profileStatsHours,
   profileStatsHoursMax,
   profileSummaryTileName,
+  profileThemeName,
   profileVisibleBooks,
   profileWeekTrackTitle,
+  PROFILE_ABOUT_BUTTON_LABEL,
+  PROFILE_AUTO_TASK_BUTTON_LABEL,
+  PROFILE_AUTO_TASK_ENABLE_LABEL,
+  PROFILE_AUTO_TASK_INTERVAL_ARIA,
+  PROFILE_AUTO_TASK_RUN_BUSY,
+  PROFILE_AUTO_TASK_RUN_LABEL,
+  PROFILE_AUTO_TASK_SUB,
+  PROFILE_AUTO_TASK_TARGET_ARIA,
+  PROFILE_AUTO_TASK_TITLE,
   PROFILE_BOOKS_EMPTY,
   PROFILE_BOOKS_TITLE,
+  PROFILE_ENTRIES_SUB,
+  PROFILE_ENTRIES_TITLE,
   PROFILE_HEAT_TITLE,
   PROFILE_HOURS_ARIA,
   PROFILE_HOURS_EMPTY,
@@ -428,6 +455,19 @@ import {
   PROFILE_HOUR_LABEL_EVERY,
   PROFILE_LOADING_TEXT,
   PROFILE_NODE,
+  PROFILE_NOTE_CANCEL_LABEL,
+  PROFILE_NOTE_EDIT_CLOSE_ARIA,
+  PROFILE_NOTE_EDIT_LABEL,
+  PROFILE_NOTE_EDIT_PLACEHOLDER,
+  PROFILE_NOTE_EDIT_TITLE,
+  PROFILE_NOTE_JUMP_LABEL,
+  PROFILE_NOTE_REMOVE_LABEL,
+  PROFILE_NOTE_REMOVE_TITLE,
+  PROFILE_NOTE_SAVE_LABEL,
+  PROFILE_NOTES_EMPTY,
+  PROFILE_NOTES_REFRESH_BUSY,
+  PROFILE_NOTES_REFRESH_LABEL,
+  PROFILE_NOTES_TITLE,
   PROFILE_PAGE_SUBTITLE,
   PROFILE_PAGE_TITLE,
   PROFILE_REFRESH_LABEL,
@@ -436,6 +476,15 @@ import {
   PROFILE_SESSIONS_EMPTY,
   PROFILE_SESSIONS_SUB,
   PROFILE_SESSIONS_TITLE,
+  PROFILE_STATS_CLEAR_CANCEL_LABEL,
+  PROFILE_STATS_CLEAR_CONFIRM_BUSY,
+  PROFILE_STATS_CLEAR_CONFIRM_LABEL,
+  PROFILE_STATS_CLEAR_CONFIRM_TEXT,
+  PROFILE_STATS_CLEAR_OPEN_LABEL,
+  PROFILE_STATS_CLEAR_SUB,
+  PROFILE_STATS_CLEAR_TITLE,
+  PROFILE_STORAGE_LABEL,
+  PROFILE_STORAGE_LOADING,
   PROFILE_TILE_TODAY,
   PROFILE_TILE_TODAY_HINT,
   PROFILE_TILE_TOTAL,
@@ -443,6 +492,7 @@ import {
   PROFILE_WEEK_TITLE,
   type GpuProfileView,
   type NormalizedProfileView,
+  type NoteItem,
   type ProfileAction,
   type ProfileHeatDay,
 } from './gpu-profile-bindings'
@@ -720,8 +770,8 @@ export interface GpuAppShellOptions {
   onRssAction?(action: GpuRssAction, payload?: string): void
   /** #t211a 阅读足迹视图;传入即启用 profile 路由(initialRoute 缺省 'home')。 */
   profile?: GpuProfileView
-  /** #t211a 阅读足迹动作回调;payload 见 gpu-profile-bindings PROFILE_ACTIONS。 */
-  onProfileAction?(action: ProfileAction): void
+  /** #t211a 阅读足迹动作回调;#t211b payload 为 JSON 字符串(见 gpu-profile-bindings PROFILE_ACTIONS)。 */
+  onProfileAction?(action: ProfileAction, payload?: string): void
   /** #t209b 文件选择缝(导入「选择文件」/扫码「选二维码图片」);缺省 pickNativeFile。
    *  冒烟/E2E 注入夹具 File 模拟用户选择;生产路径不变。 */
   onPickFile?(accept: string): Promise<File | null>
@@ -1455,6 +1505,53 @@ interface ProfileGeomData {
     list: SemanticRect | null
     empty: SemanticRect | null
     rows: SemanticRect[]
+  } | null
+  // -- #t211b 四卡 ------------------------------------------------------------
+  /** 笔记与划线卡(行按钮在 rows[i] 内右下角;error/empty 互斥)。 */
+  notes: {
+    card: SemanticRect
+    title: SemanticRect
+    count: SemanticRect
+    refresh: SemanticRect
+    error: SemanticRect | null
+    empty: SemanticRect | null
+    list: SemanticRect | null
+    rows: SemanticRect[]
+  } | null
+  /** 设置入口卡(存储/自动任务/关于 + 三主题钮 + about 行;warning 可空)。 */
+  entries: {
+    card: SemanticRect
+    title: SemanticRect
+    sub: SemanticRect
+    summary: SemanticRect
+    warning: SemanticRect | null
+    storage: SemanticRect
+    autoTask: SemanticRect
+    aboutButton: SemanticRect
+    themes: Array<{ name: string; rect: SemanticRect }>
+    about: SemanticRect
+  } | null
+  /** 自动任务卡(启用 checkbox 钮;interval/target 为原生 select 字段几何;notice/last 互斥可空)。 */
+  autoTask: {
+    card: SemanticRect
+    title: SemanticRect
+    sub: SemanticRect
+    enable: SemanticRect
+    interval: SemanticRect
+    target: SemanticRect
+    run: SemanticRect
+    notice: SemanticRect | null
+    last: SemanticRect | null
+  } | null
+  /** 清空统计卡(未确认=open 钮;确认态=confirmText+confirm+cancel)。 */
+  statsClear: {
+    card: SemanticRect
+    title: SemanticRect
+    sub: SemanticRect
+    open: SemanticRect | null
+    confirmText: SemanticRect | null
+    confirm: SemanticRect | null
+    cancel: SemanticRect | null
   } | null
 }
 
@@ -2291,6 +2388,10 @@ class GpuAppShellScene implements RenderScene {
   private profile: NormalizedProfileView | null
   private profileScroll = 0
   private profileGeomData: ProfileGeomData | null = null
+  /** #t211b 笔记编辑弹窗:被编辑笔记 id(关闭后焦点回对应触发钮);textarea 镜像;弹窗几何(视口坐标,drawNoteEditor 每帧算)。 */
+  private profileEditorNoteId: string | null = null
+  private noteEditTextMirror = ''
+  private noteEditorGeom: { textarea: SemanticRect } | null = null
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
   private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | null = null
@@ -2847,6 +2948,21 @@ class GpuAppShellScene implements RenderScene {
       // #t210a 编辑弹层订阅地址 input:落镜像 + 上抛(旧 v-model rssEdit.sourceUrl)。
       this.rssEditUrlMirror = v
       if (rssFieldEmitsValue(rec.fieldId, rec.type)) this.rssAction('rss-edit-url', rssValuePayload(v))
+    } else if (rec.fieldId === PROFILE_NODE.noteEditText) {
+      // #t211b 笔记编辑 textarea:落镜像 + 上抛(旧 v-model noteEditText;只认 input,
+      // 失焦派生 blur/change 不上抛,防幽灵动作)。
+      this.noteEditTextMirror = v
+      if (profileFieldEmitsValue(rec.fieldId, rec.type)) this.profileAction('note-edit-text', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === PROFILE_NODE.autoTaskInterval || rec.fieldId === PROFILE_NODE.autoTaskTarget) {
+      // #t211b 自动任务 select:只认 change 上抛(值由宿主持有;旧 v-model / v-model.number)。
+      if (profileFieldEmitsValue(rec.fieldId, rec.type)) {
+        if (rec.fieldId === PROFILE_NODE.autoTaskInterval) {
+          const n = Number.parseInt(v, 10)
+          this.profileAction('auto-task-interval', JSON.stringify({ value: Number.isFinite(n) ? n : v }))
+        } else {
+          this.profileAction('auto-task-target', JSON.stringify({ value: v }))
+        }
+      }
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -2896,6 +3012,8 @@ class GpuAppShellScene implements RenderScene {
     if (fieldId === RSS_EDIT_NAME_FIELD) return this.rssEditNameMirror
     if (fieldId === RSS_EDIT_GROUP_FIELD) return this.rssEditGroupMirror
     if (fieldId === RSS_EDIT_URL_FIELD) return this.rssEditUrlMirror
+    // #t211b 笔记编辑弹窗 textarea(Enter 不提交,仅镜像读取用)。
+    if (fieldId === PROFILE_NODE.noteEditText) return this.noteEditTextMirror
     return ''
   }
 
@@ -3433,6 +3551,8 @@ class GpuAppShellScene implements RenderScene {
     if (this.route === 'sources') return this.sourcesFieldSpecs()
     // #t210a RSS 路由:挂搜索/订阅源排序(+文章筛选/排序;弹层打开只挂该弹层字段)。
     if (this.route === 'rss') return this.rssFieldSpecs()
+    // #t211b 阅读足迹路由:自动任务两 select;笔记编辑弹窗打开只挂该弹窗 textarea(模态门控)。
+    if (this.route === 'profile') return this.profileFieldSpecs()
     if (this.route !== 'shelf') return []
     // #t206d 模态展开:只挂弹窗四字段——其余原生输入被遮罩盖住,卸下避免 DOM
     // 浮在遮罩之上(值在镜像里保留,关闭后重挂恢复;旧 DOM 遮罩同遮挡口径)。
@@ -3730,6 +3850,61 @@ class GpuAppShellScene implements RenderScene {
     }))
   }
 
+  /**
+   * #t211b 阅读足迹字段 spec:自动任务 interval/target 两 select(home 区,视口坐标减 off;
+   * 值取宿主状态,change 上抛由宿主回传)。笔记编辑弹窗打开时只挂该弹窗 textarea
+   * (模态门控——其余原生输入被遮罩盖住,卸下避免 DOM 浮在遮罩之上;值在镜像里保留,
+   * 关闭后重挂恢复;bookEdit 弹窗同口径)。弹窗为视口固定覆盖层,几何不减 scrollOffset。
+   */
+  private profileFieldSpecs(): NativeFieldSpec[] {
+    if (this.noteEditorOpen()) {
+      const beg = this.noteEditorGeom
+      if (!beg) return []
+      return [
+        {
+          id: PROFILE_NODE.noteEditText,
+          name: '笔记正文',
+          kind: 'textarea',
+          x: beg.textarea.x,
+          y: beg.textarea.y,
+          width: beg.textarea.width,
+          height: beg.textarea.height,
+          value: this.noteEditTextMirror,
+          placeholder: PROFILE_NOTE_EDIT_PLACEHOLDER,
+        },
+      ]
+    }
+    const sd = this.profileGeomData
+    if (!sd?.autoTask) return []
+    const off = this.scrollOffset
+    const at = sd.autoTask
+    const v = this.profile
+    return [
+      {
+        id: PROFILE_NODE.autoTaskInterval,
+        name: PROFILE_AUTO_TASK_INTERVAL_ARIA,
+        kind: 'select',
+        x: at.interval.x,
+        y: at.interval.y - off,
+        width: at.interval.width,
+        height: at.interval.height,
+        value: v ? String(v.autoTask.intervalMinutes) : '',
+        options: profileAutoTaskIntervalOptions().map((o) => ({ value: String(o.value), label: o.label })),
+      },
+      {
+        id: PROFILE_NODE.autoTaskTarget,
+        name: PROFILE_AUTO_TASK_TARGET_ARIA,
+        kind: 'select',
+        x: at.target.x,
+        y: at.target.y - off,
+        width: at.target.width,
+        height: at.target.height,
+        value: v?.autoTask.target ?? '',
+        options: profileAutoTaskTargetOptions().map((o) => ({ value: o.value, label: o.label })),
+      },
+    ]
+  }
+
   /** #t206b 字段集合变化时才回调 mount(key=id|x|y|w|h|value);避免每帧 setFields。 */
   private lastToolFieldsKey = ''
   private syncToolFields(): void {
@@ -3918,12 +4093,13 @@ class GpuAppShellScene implements RenderScene {
         this.pressScrollable =
           !this.dialog &&
           !this.batchResolved.bookEditOpen &&
+          !this.noteEditorOpen() &&
           !(this.route === 'detail' && (this.detailFilesOpen || this.detailSwitchLayout || this.detailSimulateLayout)) &&
           !!m0 &&
           ev.x >= m0.x && ev.x <= m0.x + m0.width &&
           ev.y >= m0.y && ev.y <= m0.y + m0.height
         if (hit?.focusable) this.setFocus(hit.id)
-        else if (!this.dialog && !this.batchResolved.bookEditOpen) this.setFocus(null)
+        else if (!this.dialog && !this.batchResolved.bookEditOpen && !this.noteEditorOpen()) this.setFocus(null)
         break
       }
       case 'pointermove': {
@@ -3954,7 +4130,7 @@ class GpuAppShellScene implements RenderScene {
         break
       }
       case 'wheel': {
-        if (this.dialog || this.batchResolved.bookEditOpen) break
+        if (this.dialog || this.batchResolved.bookEditOpen || this.noteEditorOpen()) break
         // #t207d 换源/模拟阅读弹窗打开:滚轮滚弹窗(不进 main 滚动)。
         if (this.route === 'detail' && this.detailSwitchLayout) {
           this.detailSwitchScrollBy(ev.deltaY)
@@ -4009,6 +4185,22 @@ class GpuAppShellScene implements RenderScene {
         if (this.focusId) this.activate(this.focusId)
       } else if (key === 'Escape') {
         this.shelfAction(SHELF_BATCH_ACTIONS.closeBookEdit)
+      }
+      return
+    }
+    // #t211b 笔记编辑弹窗展开:焦点陷阱只在弹窗三按钮间循环;Enter/空格激活;
+    // Escape 发 note-edit-cancel(遮罩/✕/取消同路);其余键不进下层(模态)。
+    if (this.noteEditorOpen()) {
+      const order: string[] = [PROFILE_NODE.noteEditClose, PROFILE_NODE.noteEditSave, PROFILE_NODE.noteEditCancel]
+      if (key === 'Tab') {
+        const dir = this.shiftHeld ? -1 : 1
+        const idx = this.focusId ? order.indexOf(this.focusId) : -1
+        const next = order[(idx + dir + order.length * 2) % order.length]
+        this.setFocus(next)
+      } else if (key === 'Enter' || key === ' ') {
+        if (this.focusId) this.activate(this.focusId)
+      } else if (key === 'Escape') {
+        this.profileAction('note-edit-cancel')
       }
       return
     }
@@ -4274,6 +4466,8 @@ class GpuAppShellScene implements RenderScene {
     this.drawToast(env, layout)
     this.drawDialog(env, layout)
     this.drawBookEdit(env, layout)
+    // #t211b 笔记编辑弹窗(与书籍信息弹窗同层绘制;弹窗门控在方法内)。
+    this.drawNoteEditor(env, layout)
     this.syncSemantic()
     // #t206b 原生输入字段同步(工具折展开/几何变化 → mount 层 setFields;key 去抖)。
     this.syncToolFields()
@@ -6053,11 +6247,34 @@ class GpuAppShellScene implements RenderScene {
     }
   }
 
-  /** #t211a 更新阅读足迹视图(宿主 updateProfile / options.profile);统计区只读,无输入镜像。 */
+  /** #t211a 更新阅读足迹视图(宿主 updateProfile / options.profile);统计区只读,无输入镜像。
+   *  #t211b 笔记编辑弹窗焦点迁移:开→焦点进弹窗关闭钮;关→回对应笔记行的触发钮(编辑钮)。 */
   setProfile(view: GpuProfileView): void {
+    const prev = this.profile
     this.profile = buildProfileView(view)
+    if (this.route === 'profile') {
+      const wasOpen = prev?.noteEditor.open === true
+      const isOpen = this.profile.noteEditor.open === true
+      if (isOpen && !wasOpen) {
+        // 打开:记录被编辑笔记 id(关闭后焦点回触发钮),焦点进弹窗。
+        this.profileEditorNoteId = this.profile.noteEditor.noteId
+        this.noteEditTextMirror = this.profile.noteEditor.text
+        this.setFocus(PROFILE_NODE.noteEditClose)
+      } else if (!isOpen && wasOpen) {
+        // 关闭:焦点回触发钮(该行编辑钮);行已不在列表则回列表头。
+        const noteId = this.profileEditorNoteId
+        const idx = noteId !== null ? this.profile.notes.list.findIndex((n) => n.id === noteId) : -1
+        this.profileEditorNoteId = null
+        this.setFocus(idx >= 0 ? `${PROFILE_NODE.noteEditPrefix}${idx}` : null)
+      }
+    }
     this.geomDirty = true
     this.requestFrame()
+  }
+
+  /** #t211b 笔记编辑弹窗是否展开(模态门控:遮罩/滚动/焦点陷阱/字段挂载共用)。 */
+  private noteEditorOpen(): boolean {
+    return this.profile?.noteEditor.open === true
   }
 
   getProfileView(): NormalizedProfileView | null {
@@ -6069,10 +6286,10 @@ class GpuAppShellScene implements RenderScene {
     return sd ? { contentHeight: sd.contentHeight } : null
   }
 
-  /** #t211a 阅读足迹动作上抛(隔离:宿主回调异常不得打断壳层)。 */
-  private profileAction(action: ProfileAction): void {
+  /** #t211a 阅读足迹动作上抛(隔离:宿主回调异常不得打断壳层);#t211b payload 透传。 */
+  private profileAction(action: ProfileAction, payload?: string): void {
     try {
-      this.options.onProfileAction?.(action)
+      this.options.onProfileAction?.(action, payload)
     } catch {
       /* 隔离 */
     }
@@ -9782,6 +9999,179 @@ class GpuAppShellScene implements RenderScene {
       y += cardH5 + cardGap
     }
 
+    // ============ #t211b 四卡(恒定追加,不在统计 v-if 链内;旧 DOM L10973–11000 / L11346–11409 口径) ============
+
+    // -- 笔记与划线卡(error/empty/列表互斥;busy 且 0 条→仅头) --
+    const notesList = v.notes.list
+    const nHeadH = 36
+    const nRefreshW = 64
+    const nRowH = 76
+    const nRowGap = 8
+    const nListH = notesList.length > 0 ? notesList.length * nRowH + (notesList.length - 1) * nRowGap : 0
+    const nBodyH = v.notes.error ? 32 : (!v.notes.busy && notesList.length === 0 ? 32 : nListH)
+    const notesCard: SemanticRect = { x: cx, y, width: cw, height: pad + nHeadH + nBodyH + pad }
+    const nTitleRect: SemanticRect = { x: cx + pad, y: y + pad, width: Math.max(80, Math.floor(cw * 0.4)), height: 22 }
+    const nCountRect: SemanticRect = { x: cx + cw - pad - nRefreshW - 10 - 76, y: y + pad + 9, width: 76, height: 20 }
+    const nRefreshRect: SemanticRect = { x: cx + cw - pad - nRefreshW, y: y + pad + 2, width: nRefreshW, height: 32 }
+    controls.push({ id: PROFILE_NODE.notesCount, role: 'status', name: `${notesList.length} 条`, focusable: false, rect: nCountRect, region: 'home', action: null })
+    controls.push({
+      id: PROFILE_NODE.notesRefresh, role: 'button', name: profileNotesRefreshText(v.notes.busy),
+      focusable: true, rect: nRefreshRect, region: 'home', states: { disabled: v.notes.busy },
+      action: () => this.profileAction('notes-refresh'),
+    })
+    let notesErrorRect: SemanticRect | null = null
+    let notesEmptyRect: SemanticRect | null = null
+    let notesListRect: SemanticRect | null = null
+    const noteRowRects: SemanticRect[] = []
+    if (v.notes.error) {
+      notesErrorRect = { x: cx + pad, y: y + nHeadH, width: cw - pad * 2, height: 22 }
+      controls.push({ id: PROFILE_NODE.notesError, role: 'alert', name: v.notes.error, focusable: false, rect: notesErrorRect, region: 'home', action: null })
+    } else if (!v.notes.busy && notesList.length === 0) {
+      notesEmptyRect = { x: cx + pad, y: y + nHeadH, width: cw - pad * 2, height: 22 }
+      controls.push({ id: PROFILE_NODE.notesEmpty, role: 'status', name: PROFILE_NOTES_EMPTY, focusable: false, rect: notesEmptyRect, region: 'home', action: null })
+    } else if (notesList.length > 0) {
+      const listY = y + nHeadH
+      notesListRect = { x: cx + pad, y: listY, width: cw - pad * 2, height: nListH }
+      controls.push({ id: PROFILE_NODE.notes, role: 'list', name: PROFILE_NOTES_TITLE, focusable: false, rect: notesListRect, region: 'home', action: null })
+      notesList.forEach((note, i) => {
+        const r: SemanticRect = { x: cx + pad, y: listY + i * (nRowH + nRowGap), width: cw - pad * 2, height: nRowH }
+        noteRowRects.push(r)
+        controls.push({ id: `${PROFILE_NODE.noteRowPrefix}${i}`, role: 'listitem', name: profileNoteItemName(note), focusable: false, rect: r, region: 'home', action: null })
+        // 行内按钮(原文/编辑/✕;行右下,右对齐;✕ 语义名「删除」对应旧 title)。
+        const bY = r.y + nRowH - 38
+        const bRight = r.x + r.width - 12
+        const nid = note.id
+        controls.push(
+          { id: `${PROFILE_NODE.noteJumpPrefix}${i}`, role: 'button', name: PROFILE_NOTE_JUMP_LABEL, focusable: true, rect: { x: bRight - 140, y: bY, width: 48, height: 28 }, region: 'home', action: () => this.profileAction('note-jump', JSON.stringify({ id: nid })) },
+          { id: `${PROFILE_NODE.noteEditPrefix}${i}`, role: 'button', name: PROFILE_NOTE_EDIT_LABEL, focusable: true, rect: { x: bRight - 86, y: bY, width: 48, height: 28 }, region: 'home', action: () => this.profileAction('note-edit', JSON.stringify({ id: nid })) },
+          { id: `${PROFILE_NODE.noteRemovePrefix}${i}`, role: 'button', name: PROFILE_NOTE_REMOVE_TITLE, focusable: true, rect: { x: bRight - 32, y: bY, width: 32, height: 28 }, region: 'home', action: () => this.profileAction('note-remove', JSON.stringify({ id: nid })) },
+        )
+      })
+    }
+    const notes = { card: notesCard, title: nTitleRect, count: nCountRect, refresh: nRefreshRect, error: notesErrorRect, empty: notesEmptyRect, list: notesListRect, rows: noteRowRects }
+    y += notesCard.height + cardGap
+
+    // -- 设置入口卡(存储摘要/配额警告/按钮行×2/about 行) --
+    const eHeadH = 26
+    const eRowH = 22
+    const eBtnH = 36
+    const eWarn = v.settings.quotaWarning
+    const eCardH = pad + eHeadH + 8 + eRowH + (eWarn ? eRowH + 10 : 0) + 12 + eBtnH + 8 + eBtnH + 10 + eRowH + pad
+    const entriesCard: SemanticRect = { x: cx, y, width: cw, height: eCardH }
+    const eTitleRect: SemanticRect = { x: cx + pad, y: y + pad, width: Math.max(60, Math.floor(cw * 0.3)), height: 20 }
+    const eSubRect: SemanticRect = { x: cx + cw - pad - 150, y: y + pad, width: 150, height: 20 }
+    let ey = y + pad + eHeadH + 8
+    const eSummaryRect: SemanticRect = { x: cx + pad, y: ey, width: cw - pad * 2, height: eRowH }
+    // 卡片容器先声明(命中逆序=后声明在上,子控件须压在容器上;与 notes list 同惯例)。
+    controls.push({ id: PROFILE_NODE.entries, role: 'status', name: PROFILE_ENTRIES_TITLE, focusable: false, rect: entriesCard, region: 'home', action: null })
+    controls.push({ id: PROFILE_NODE.storageSummary, role: 'status', name: v.settings.storageSummary, focusable: false, rect: eSummaryRect, region: 'home', action: null })
+    ey += eRowH
+    let eWarnRect: SemanticRect | null = null
+    if (eWarn) {
+      eWarnRect = { x: cx + pad, y: ey + 10, width: cw - pad * 2, height: eRowH }
+      controls.push({ id: PROFILE_NODE.storageWarning, role: 'status', name: eWarn, focusable: false, rect: eWarnRect, region: 'home', action: null })
+      ey += eRowH + 10
+    }
+    ey += 12
+    const eBtn1Y = ey
+    const eStorageRect: SemanticRect = { x: cx + pad, y: eBtn1Y, width: 60, height: eBtnH }
+    const eAutoTaskRect: SemanticRect = { x: eStorageRect.x + 70, y: eBtn1Y, width: 92, height: eBtnH }
+    const eAboutBtnRect: SemanticRect = { x: eAutoTaskRect.x + 102, y: eBtn1Y, width: 100, height: eBtnH }
+    controls.push(
+      { id: PROFILE_NODE.profileStorage, role: 'button', name: PROFILE_STORAGE_LABEL, focusable: true, rect: eStorageRect, region: 'home', action: () => this.profileAction('profile-storage') },
+      { id: PROFILE_NODE.profileAutoTaskBtn, role: 'button', name: PROFILE_AUTO_TASK_BUTTON_LABEL, focusable: true, rect: eAutoTaskRect, region: 'home', action: () => this.profileAction('profile-auto-task') },
+      { id: PROFILE_NODE.profileAboutButton, role: 'button', name: PROFILE_ABOUT_BUTTON_LABEL, focusable: true, rect: eAboutBtnRect, region: 'home', action: () => this.profileAction('profile-about') },
+    )
+    ey = eBtn1Y + eBtnH + 8
+    const eThemeRects: Array<{ name: string; rect: SemanticRect }> = []
+    BUILTIN_THEME_NAMES.forEach((name, i) => {
+      const rect: SemanticRect = { x: cx + pad + i * 74, y: ey, width: 64, height: eBtnH }
+      eThemeRects.push({ name, rect })
+      controls.push({
+        id: `${PROFILE_NODE.profileThemePrefix}${name}`, role: 'button', name: profileThemeName(name),
+        focusable: true, rect, region: 'home', states: { checked: v.settings.theme === name },
+        action: () => this.profileAction('profile-theme', JSON.stringify({ name })),
+      })
+    })
+    ey += eBtnH + 10
+    const eAboutRect: SemanticRect = { x: cx + pad, y: ey, width: cw - pad * 2, height: eRowH }
+    controls.push({ id: PROFILE_NODE.profileAbout, role: 'status', name: profileAboutLine(v.settings.version, v.settings.dataDir), focusable: false, rect: eAboutRect, region: 'home', action: null })
+    const entries = { card: entriesCard, title: eTitleRect, sub: eSubRect, summary: eSummaryRect, warning: eWarnRect, storage: eStorageRect, autoTask: eAutoTaskRect, aboutButton: eAboutBtnRect, themes: eThemeRects, about: eAboutRect }
+    y += eCardH + cardGap
+
+    // -- 自动任务卡(启用 checkbox 钮;interval/target 原生 select;run 钮;notice/last 互斥) --
+    const atHeadH = 26
+    const atEnableH = 28
+    const atSelLabelH = 16
+    const atSelH = 36
+    const atRunH = 36
+    const atNotice = v.autoTask.notice
+    const atLast = !atNotice && v.autoTask.lastMessage ? profileAutoTaskLastText(v.autoTask) : ''
+    const atTailH = atNotice || atLast ? 10 + 20 : 0
+    const atCardH = pad + atHeadH + 8 + atEnableH + 10 + (atSelLabelH + 4 + atSelH) + 8 + (atSelLabelH + 4 + atSelH) + 12 + atRunH + atTailH + pad
+    const atCard: SemanticRect = { x: cx, y, width: cw, height: atCardH }
+    const atTitleRect: SemanticRect = { x: cx + pad, y: y + pad, width: Math.max(80, Math.floor(cw * 0.35)), height: 20 }
+    const atSubRect: SemanticRect = { x: cx + cw - pad - 190, y: y + pad, width: 190, height: 20 }
+    let ay = y + pad + atHeadH + 8
+    const atEnableRect: SemanticRect = { x: cx + pad, y: ay, width: 96, height: atEnableH }
+    controls.push({ id: PROFILE_NODE.autoTaskCard, role: 'status', name: PROFILE_AUTO_TASK_TITLE, focusable: false, rect: atCard, region: 'home', action: null })
+    controls.push({
+      id: PROFILE_NODE.autoTaskEnabled, role: 'button', name: PROFILE_AUTO_TASK_ENABLE_LABEL, focusable: true,
+      rect: atEnableRect, region: 'home', states: { checked: v.autoTask.enabled },
+      action: () => this.profileAction('auto-task-enabled', JSON.stringify({ checked: !v.autoTask.enabled })),
+    })
+    ay += atEnableH + 10
+    const atIntervalRect: SemanticRect = { x: cx + pad, y: ay + atSelLabelH + 4, width: cw - pad * 2, height: atSelH }
+    ay += atSelLabelH + 4 + atSelH + 8
+    const atTargetRect: SemanticRect = { x: cx + pad, y: ay + atSelLabelH + 4, width: cw - pad * 2, height: atSelH }
+    ay += atSelLabelH + 4 + atSelH + 12
+    const atRunRect: SemanticRect = { x: cx + cw - pad - 96, y: ay, width: 96, height: atRunH }
+    controls.push({
+      id: PROFILE_NODE.autoTaskRun, role: 'button', name: profileAutoTaskRunText(v.autoTask.busy),
+      focusable: true, rect: atRunRect, region: 'home', states: { disabled: v.autoTask.busy },
+      action: () => this.profileAction('auto-task-run'),
+    })
+    let atNoticeRect: SemanticRect | null = null
+    let atLastRect: SemanticRect | null = null
+    if (atNotice) {
+      atNoticeRect = { x: cx + pad, y: ay + atRunH + 10, width: cw - pad * 2, height: 20 }
+      controls.push({ id: PROFILE_NODE.autoTaskNotice, role: 'status', name: atNotice, focusable: false, rect: atNoticeRect, region: 'home', action: null })
+    } else if (atLast) {
+      atLastRect = { x: cx + pad, y: ay + atRunH + 10, width: cw - pad * 2, height: 20 }
+      controls.push({ id: PROFILE_NODE.autoTaskLast, role: 'status', name: atLast, focusable: false, rect: atLastRect, region: 'home', action: null })
+    }
+    const autoTask = { card: atCard, title: atTitleRect, sub: atSubRect, enable: atEnableRect, interval: atIntervalRect, target: atTargetRect, run: atRunRect, notice: atNoticeRect, last: atLastRect }
+    y += atCardH + cardGap
+
+    // -- 清空统计卡(未确认=open 钮;确认态=提示文+确认/取消) --
+    const scHeadH = 26
+    const scOpen = v.statsClear.open
+    const scCardH = pad + scHeadH + 8 + (scOpen ? 22 + 10 + 36 : 36) + pad
+    const scCard: SemanticRect = { x: cx, y, width: cw, height: scCardH }
+    const scTitleRect: SemanticRect = { x: cx + pad, y: y + pad, width: Math.max(80, Math.floor(cw * 0.35)), height: 20 }
+    const scSubRect: SemanticRect = { x: cx + cw - pad - 190, y: y + pad, width: 190, height: 20 }
+    let scOpenRect: SemanticRect | null = null
+    let scConfirmTextRect: SemanticRect | null = null
+    let scConfirmRect: SemanticRect | null = null
+    let scCancelRect: SemanticRect | null = null
+    controls.push({ id: PROFILE_NODE.statsClear, role: 'status', name: PROFILE_STATS_CLEAR_TITLE, focusable: false, rect: scCard, region: 'home', action: null })
+    if (!scOpen) {
+      scOpenRect = { x: cx + pad, y: y + pad + scHeadH + 8, width: 100, height: 36 }
+      controls.push({ id: PROFILE_NODE.statsClearOpen, role: 'button', name: PROFILE_STATS_CLEAR_OPEN_LABEL, focusable: true, rect: scOpenRect, region: 'home', action: () => this.profileAction('stats-clear-open') })
+    } else {
+      const scCy0 = y + pad + scHeadH + 8
+      scConfirmTextRect = { x: cx + pad, y: scCy0, width: cw - pad * 2, height: 22 }
+      const scCy1 = scCy0 + 22 + 10
+      scConfirmRect = { x: cx + pad, y: scCy1, width: 100, height: 36 }
+      scCancelRect = { x: cx + pad + 110, y: scCy1, width: 72, height: 36 }
+      controls.push(
+        { id: PROFILE_NODE.statsClearConfirm, role: 'button', name: profileStatsClearConfirmText(v.statsClear.busy), focusable: true, rect: scConfirmRect, region: 'home', states: { disabled: v.statsClear.busy }, action: () => this.profileAction('stats-clear-confirm') },
+        { id: PROFILE_NODE.statsClearCancel, role: 'button', name: PROFILE_STATS_CLEAR_CANCEL_LABEL, focusable: true, rect: scCancelRect, region: 'home', states: { disabled: v.statsClear.busy }, action: () => this.profileAction('stats-clear-cancel') },
+      )
+    }
+    const statsClear = { card: scCard, title: scTitleRect, sub: scSubRect, open: scOpenRect, confirmText: scConfirmTextRect, confirm: scConfirmRect, cancel: scCancelRect }
+    y += scCardH + cardGap
+
     const contentHeight = Math.max(0, y - cardGap - layout.main.y + 24)
     this.profileGeomData = {
       contentHeight,
@@ -9797,11 +10187,19 @@ class GpuAppShellScene implements RenderScene {
       hours,
       books,
       sessions,
+      notes,
+      entries,
+      autoTask,
+      statsClear,
     }
     this.maxScroll = layout.maxScrollFor(contentHeight)
     this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
     this.controls = controls
-    if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
+    // #t211b 焦点裁剪豁免:笔记编辑弹窗三钮由 drawNoteEditor 在绘制期 push,重建期尚未进 controls,
+    // 开弹窗 setFocus 与 Tab 循环焦点不得被本守卫清掉(模态开时才豁免;其余 id 照常裁剪)。
+    const modalFocusOk = this.noteEditorOpen()
+      && (this.focusId === PROFILE_NODE.noteEditClose || this.focusId === PROFILE_NODE.noteEditSave || this.focusId === PROFILE_NODE.noteEditCancel)
+    if (this.focusId && !modalFocusOk && !controls.some((c) => c.id === this.focusId)) this.focusId = null
     this.builtRoute = this.route
   }
 
@@ -12813,6 +13211,147 @@ class GpuAppShellScene implements RenderScene {
       }
     }
 
+    // ============ #t211b 四卡(与 rebuildProfileGeometry 同序追加) ============
+
+    // -- 笔记与划线卡 --
+    if (data.notes) {
+      const n = data.notes
+      card(n.card)
+      dt(PROFILE_NOTES_TITLE, n.title, 15, C.ink)
+      dt(`${v.notes.list.length} 条`, n.count, 12.5, C.ink3, 'right')
+      // 刷新钮(busy 禁用 + 「加载中…」。)
+      const nr = n.refresh
+      const ny0 = nr.y - off
+      const nBusy = v.notes.busy
+      d.roundRect(nr.x, ny0, nr.width, nr.height, 999, rgba(nBusy ? THEME.paper2 : THEME.accentSoft), 1)
+      this.strokeRoundRect(env, nr.x, ny0, nr.width, nr.height, 999, THEME.line, THEME.paper2)
+      text.drawText(env, profileNotesRefreshText(nBusy), nr.x + nr.width / 2, centerY(ny0, nr.height, 12), 12, nBusy ? C.ink3 : C.ink2, { align: 'center' })
+      if (n.error) {
+        dt(v.notes.error, n.error, 13, C.danger)
+      } else if (n.empty) {
+        dt(PROFILE_NOTES_EMPTY, n.empty, 13, C.ink3)
+      } else {
+        const noteList = v.notes.list
+        n.rows.forEach((r, i) => {
+          const note = noteList[i]
+          if (!note) return
+          const y0 = r.y - off
+          d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper), 1)
+          this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper)
+          // tag 徽标(划线/笔记)。
+          const tag = profileNoteLabel(note)
+          const tagW = Math.ceil(text.measure(tag, 11)) + 14
+          d.roundRect(r.x + 12, y0 + 10, tagW, 18, 5, rgba(THEME.accentSoft), 1)
+          text.drawText(env, tag, r.x + 12 + tagW / 2, centerY(y0 + 10, 18, 11), 11, C.ink2, { align: 'center' })
+          // 引文(无 quote/content 时助手给「(空)」,恒非空)。
+          text.drawText(env, profileNoteQuote(note), r.x + 12 + tagW + 8, y0 + 10, 13, C.ink, { maxWidth: r.width - tagW - 32 })
+          // 笔记正文(仅 type==='note' 且有 content)。
+          const body = profileNoteBody(note)
+          if (body) text.drawText(env, body, r.x + 12, y0 + 32, 12, C.ink2, { maxWidth: r.width - 170 })
+          // meta(书目 · 章 · 日期)。
+          text.drawText(env, profileNoteMeta(note), r.x + 12, y0 + 54, 11, C.ink3, { maxWidth: r.width - 170 })
+          // 行内按钮(原文/编辑/✕;几何与 rebuild 同式:行底右侧)。
+          const bY = y0 + r.height - 38
+          const bRight = r.x + r.width - 12
+          const mini = (bx: number, bw: number, label: string): void => {
+            d.roundRect(bx, bY, bw, 28, 999, rgba(THEME.paper2), 1)
+            this.strokeRoundRect(env, bx, bY, bw, 28, 999, THEME.line, THEME.paper2)
+            text.drawText(env, label, bx + bw / 2, centerY(bY, 28, 12), 12, C.ink2, { align: 'center' })
+          }
+          mini(bRight - 140, 48, PROFILE_NOTE_JUMP_LABEL)
+          mini(bRight - 86, 48, PROFILE_NOTE_EDIT_LABEL)
+          mini(bRight - 32, 32, PROFILE_NOTE_REMOVE_LABEL)
+        })
+      }
+    }
+
+    // -- 设置入口卡 --
+    if (data.entries) {
+      const e = data.entries
+      card(e.card)
+      dt(PROFILE_ENTRIES_TITLE, e.title, 15, C.ink)
+      dt(PROFILE_ENTRIES_SUB, e.sub, 12.5, C.ink3, 'right')
+      dt(v.settings.storageSummary, e.summary, 13, C.ink2)
+      if (e.warning) dt(v.settings.quotaWarning, e.warning, 12.5, C.danger)
+      const drawEntryBtn = (rect: SemanticRect, label: string): void => {
+        const y0 = rect.y - off
+        d.roundRect(rect.x, y0, rect.width, rect.height, 999, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, rect.x, y0, rect.width, rect.height, 999, THEME.line, THEME.paper2)
+        text.drawText(env, label, rect.x + rect.width / 2, centerY(y0, rect.height, 13), 13, C.ink2, { align: 'center' })
+      }
+      drawEntryBtn(e.storage, PROFILE_STORAGE_LABEL)
+      drawEntryBtn(e.autoTask, PROFILE_AUTO_TASK_BUTTON_LABEL)
+      drawEntryBtn(e.aboutButton, PROFILE_ABOUT_BUTTON_LABEL)
+      // 主题钮(选中 primary 高亮;checked 语义同旧 aria-pressed)。
+      e.themes.forEach((t) => {
+        const sel = v.settings.theme === t.name
+        const y0 = t.rect.y - off
+        d.roundRect(t.rect.x, y0, t.rect.width, t.rect.height, 999, rgba(sel ? THEME.accent : THEME.paper2), 1)
+        this.strokeRoundRect(env, t.rect.x, y0, t.rect.width, t.rect.height, 999, sel ? THEME.accent : THEME.line, sel ? THEME.accent : THEME.paper2)
+        text.drawText(env, profileThemeName(t.name), t.rect.x + t.rect.width / 2, centerY(y0, t.rect.height, 13), 13, sel ? C.paper : C.ink2, { align: 'center' })
+      })
+      dt(profileAboutLine(v.settings.version, v.settings.dataDir), e.about, 12, C.ink3)
+    }
+
+    // -- 自动任务卡 --
+    if (data.autoTask) {
+      const at = data.autoTask
+      card(at.card)
+      dt(PROFILE_AUTO_TASK_TITLE, at.title, 15, C.ink)
+      dt(PROFILE_AUTO_TASK_SUB, at.sub, 12.5, C.ink3, 'right')
+      // 启用 checkbox(按钮表示:方框+勾+label;checked 语义,点击上抛 {checked: !enabled})。
+      const er = at.enable
+      const ey0 = er.y - off
+      const checked = v.autoTask.enabled
+      const boxSize = 20
+      const boxY = ey0 + (er.height - boxSize) / 2
+      d.roundRect(er.x, boxY, boxSize, boxSize, 5, rgba(checked ? THEME.accent : THEME.paper), 1)
+      this.strokeRoundRect(env, er.x, boxY, boxSize, boxSize, 5, checked ? THEME.accent : THEME.line, THEME.paper)
+      if (checked) text.drawText(env, '✓', er.x + boxSize / 2, centerY(boxY, boxSize, 13), 13, C.paper, { align: 'center' })
+      text.drawText(env, PROFILE_AUTO_TASK_ENABLE_LABEL, er.x + boxSize + 8, centerY(ey0, er.height, 13), 13, C.ink)
+      // interval/target 标签(仅绘制;select 为原生字段,aria-label 由字段规格给)。
+      text.drawText(env, PROFILE_AUTO_TASK_INTERVAL_ARIA, at.interval.x, at.interval.y - off - 20, 11, C.ink3)
+      text.drawText(env, PROFILE_AUTO_TASK_TARGET_ARIA, at.target.x, at.target.y - off - 20, 11, C.ink3)
+      // 立即执行钮(busy 禁用 + 「执行中…」。)
+      const rr = at.run
+      const ry0 = rr.y - off
+      const rBusy = v.autoTask.busy
+      d.roundRect(rr.x, ry0, rr.width, rr.height, 999, rgba(rBusy ? THEME.paper2 : THEME.accentSoft), 1)
+      this.strokeRoundRect(env, rr.x, ry0, rr.width, rr.height, 999, THEME.line, THEME.paper2)
+      text.drawText(env, profileAutoTaskRunText(rBusy), rr.x + rr.width / 2, centerY(ry0, rr.height, 13), 13, rBusy ? C.ink3 : C.ink2, { align: 'center' })
+      if (at.notice) dt(v.autoTask.notice, at.notice, 12.5, C.ink2)
+      else if (at.last) dt(profileAutoTaskLastText(v.autoTask), at.last, 12.5, C.ink3)
+    }
+
+    // -- 清空统计卡 --
+    if (data.statsClear) {
+      const sc = data.statsClear
+      card(sc.card)
+      dt(PROFILE_STATS_CLEAR_TITLE, sc.title, 15, C.ink)
+      dt(PROFILE_STATS_CLEAR_SUB, sc.sub, 12.5, C.ink3, 'right')
+      if (sc.open) {
+        const or0 = sc.open
+        const oy0 = or0.y - off
+        // ghost danger 钮。
+        d.roundRect(or0.x, oy0, or0.width, or0.height, 999, rgba(THEME.paper), 1)
+        this.strokeRoundRect(env, or0.x, oy0, or0.width, or0.height, 999, THEME.danger, THEME.paper)
+        text.drawText(env, PROFILE_STATS_CLEAR_OPEN_LABEL, or0.x + or0.width / 2, centerY(oy0, or0.height, 13), 13, C.danger, { align: 'center' })
+      } else if (sc.confirmText && sc.confirm && sc.cancel) {
+        dt(PROFILE_STATS_CLEAR_CONFIRM_TEXT, sc.confirmText, 13, C.ink2)
+        const cr = sc.confirm
+        const cy0 = cr.y - off
+        const cBusy = v.statsClear.busy
+        d.roundRect(cr.x, cy0, cr.width, cr.height, 999, rgba(cBusy ? THEME.paper2 : THEME.danger), 1)
+        this.strokeRoundRect(env, cr.x, cy0, cr.width, cr.height, 999, cBusy ? THEME.line : THEME.danger, THEME.paper2)
+        text.drawText(env, profileStatsClearConfirmText(cBusy), cr.x + cr.width / 2, centerY(cy0, cr.height, 13), 13, cBusy ? C.ink3 : C.paper, { align: 'center' })
+        const xr = sc.cancel
+        const xy0 = xr.y - off
+        d.roundRect(xr.x, xy0, xr.width, xr.height, 999, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, xr.x, xy0, xr.width, xr.height, 999, THEME.line, THEME.paper2)
+        text.drawText(env, PROFILE_STATS_CLEAR_CANCEL_LABEL, xr.x + xr.width / 2, centerY(xy0, xr.height, 13), 13, cBusy ? C.ink3 : C.ink2, { align: 'center' })
+      }
+    }
+
     d.popClip()
     this.drawPressedAndRing(env, 'home')
     text.flushQuads(env)
@@ -13788,6 +14327,125 @@ class GpuAppShellScene implements RenderScene {
       cancel: cancelRect,
       notice: noticeRect,
     }
+    this.drawPressedAndRing(env, 'dialog')
+  }
+
+  /**
+   * #t211b 笔记编辑弹窗(模态覆盖层,旧 DOM note-edit L12835–12849 口径):
+   * 遮罩(点击取消)→ 面板(role dialog,挡面板区点击防误关丢文本)→ 标题/✕ →
+   * 引文(只读 status 节点)→ 正文 textarea(原生字段,值在镜像)→ 按钮行(保存/取消)。
+   * 几何每帧重算(视口坐标,不随列表滚动);控件每帧注册(只清 dialog 区 note-edit-
+   * 前缀,与 book-edit-* 控件及 home 区 note-edit-<idx> 行钮共存);遮罩/面板/引文
+   * 不可聚焦,三按钮可聚焦(Tab 焦点陷阱见 handleKey)。
+   * 保存按钮发 note-edit-save(无 payload;文本经 note-edit-text input 事件已上抛,
+   * 宿主持草稿,与旧 DOM saveNoteEdit 同口径);busy 时保存禁用。
+   */
+  private drawNoteEditor(env: SceneEnv, layout: GpuAppShellLayout): void {
+    // 清理模态残留控件(未展开时),保证关闭后命中/语义树无残留。
+    // 只清 dialog 区:home 区行内编辑钮 id 同为 note-edit-<idx>(noteEditPrefix),不得误删。
+    this.controls = this.controls.filter((c) => !(c.region === 'dialog' && c.id.startsWith('note-edit-')))
+    const ne = this.profile?.noteEditor
+    if (!this.noteEditorOpen() || !ne) {
+      this.noteEditorGeom = null
+      return
+    }
+    const d = env.draw
+    const text = this.text!
+    const W = layout.width
+    const H = layout.height
+    // -- 几何(视口坐标) ------------------------------------------------------
+    const pw = Math.min(520, W - 32)
+    const pad = 16
+    const innerW = pw - pad * 2
+    const headH = 44
+    const descH = 20
+    const labelH = 18
+    const textH = 160
+    const btnH = 44
+    // 引文行仅在 quote 非空时存在(旧 DOM v-if="editingNote.quote" 同口径;空则整块收起)。
+    const hasQuote = ne.quote.length > 0
+    const quoteH = hasQuote ? descH + 10 : 0
+    const h = pad + headH + 8 + quoteH + labelH + 4 + textH + 14 + btnH + pad
+    const x = (W - pw) / 2
+    const y = Math.max(16, (H - h) / 2)
+    // -- 绘制 ------------------------------------------------------------------
+    d.rect(0, 0, W, H, rgba(THEME.ink, 128)) // 遮罩
+    d.rect(x + 2, y + 6, pw, h, rgba(THEME.ink, 30)) // 投影
+    d.roundRect(x, y, pw, h, 12, rgba(THEME.paper), 1) // 面板
+    text.drawText(env, PROFILE_NOTE_EDIT_TITLE, x + pad, y + pad + (headH - 22) / 2, 16, C.ink)
+    const closeRect: SemanticRect = { x: x + pw - pad - 44, y: y + pad, width: 44, height: 44 }
+    text.drawText(env, '✕', closeRect.x + closeRect.width / 2, centerY(closeRect.y, 44, 16), 16, C.ink2, { align: 'center' })
+    // 引文(只读;超长截断单行加 ellipsis;语义节点名给全文)。quote 空 → 不绘制不挂节点。
+    let quoteRect: SemanticRect | null = null
+    if (hasQuote) {
+      const quoteFull = ne.quote
+      let quoteText = quoteFull
+      if (text.measure(quoteText, 13) > innerW) {
+        quoteText = quoteFull
+        while (quoteText.length > 0 && text.measure(quoteText + '…', 13) > innerW) quoteText = quoteText.slice(0, -1)
+        quoteText += '…'
+      }
+      quoteRect = { x: x + pad, y: y + pad + headH + 8, width: innerW, height: descH }
+      text.drawText(env, quoteText, quoteRect.x, quoteRect.y, 13, C.ink3, { maxWidth: innerW })
+    }
+    // 字段:label 在上,textarea 底在下(原生输入覆盖其上)。
+    const fy = y + pad + headH + 8 + quoteH
+    text.drawText(env, '笔记正文', x + pad, fy, 12, C.ink2)
+    const taRect: SemanticRect = { x: x + pad, y: fy + labelH + 4, width: innerW, height: textH }
+    d.roundRect(taRect.x, taRect.y, taRect.width, taRect.height, 8, rgba(THEME.paper2), 1)
+    this.strokeRoundRect(env, taRect.x, taRect.y, taRect.width, taRect.height, 8, THEME.line, THEME.paper2)
+    // 按钮行(保存=强调色,busy 禁用;取消=中性)。
+    const btnY = fy + labelH + 4 + textH + 14
+    const saveLabel = PROFILE_NOTE_SAVE_LABEL
+    const cancelLabel = PROFILE_NOTE_CANCEL_LABEL
+    const saveW = Math.max(88, Math.ceil(text.measure(saveLabel, 13)) + 32)
+    const cancelW = Math.max(88, Math.ceil(text.measure(cancelLabel, 13)) + 32)
+    const saveRect: SemanticRect = { x: x + pad, y: btnY, width: saveW, height: btnH }
+    const cancelRect: SemanticRect = { x: saveRect.x + saveW + 10, y: btnY, width: cancelW, height: btnH }
+    const saveDisabled = profileNoteEditorSaveDisabled(ne)
+    if (saveDisabled) {
+      d.roundRect(saveRect.x, saveRect.y, saveRect.width, saveRect.height, 999, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, saveRect.x, saveRect.y, saveRect.width, saveRect.height, 999, THEME.line, THEME.paper2)
+      text.drawText(env, saveLabel, saveRect.x + saveRect.width / 2, centerY(saveRect.y, btnH, 13), 13, C.ink3, { align: 'center' })
+    } else {
+      d.roundRect(saveRect.x, saveRect.y, saveRect.width, saveRect.height, 999, rgba(THEME.accent), 1)
+      text.drawText(env, saveLabel, saveRect.x + saveRect.width / 2, centerY(saveRect.y, btnH, 13), 13, C.paper, { align: 'center' })
+    }
+    d.roundRect(cancelRect.x, cancelRect.y, cancelRect.width, cancelRect.height, 999, rgba(THEME.paper2), 1)
+    this.strokeRoundRect(env, cancelRect.x, cancelRect.y, cancelRect.width, cancelRect.height, 999, THEME.line, THEME.paper2)
+    text.drawText(env, cancelLabel, cancelRect.x + cancelRect.width / 2, centerY(cancelRect.y, btnH, 13), 13, C.ink2, { align: 'center' })
+    // -- 控件注册(命中顺序=注册逆序:取消→保存→✕→引文→面板→遮罩) ----------
+    // 引文条件注册:显式 Control[] 标注,防止条件展开失去上下文类型导致 role 被拓宽为 string。
+    const quoteControls: Control[] = quoteRect
+      ? [{
+          id: PROFILE_NODE.noteEditQuote, role: 'status', name: ne.quote, focusable: false,
+          rect: quoteRect, region: 'dialog', action: null,
+        }]
+      : []
+    const cancelAction = (): void => {
+      this.profileAction('note-edit-cancel')
+    }
+    this.controls.push(
+      {
+        id: PROFILE_NODE.noteEditMask, role: 'button', name: '关闭编辑笔记', focusable: false,
+        rect: { x: 0, y: 0, width: W, height: H }, region: 'dialog', action: cancelAction,
+      },
+      {
+        id: 'note-edit-panel', role: 'dialog', name: PROFILE_NOTE_EDIT_TITLE, focusable: false,
+        rect: { x, y, width: pw, height: h }, region: 'dialog', action: null, states: { modal: true },
+      },
+      ...quoteControls,
+      { id: PROFILE_NODE.noteEditClose, role: 'button', name: '关闭', focusable: true, rect: closeRect, region: 'dialog', action: cancelAction },
+      {
+        id: PROFILE_NODE.noteEditSave, role: 'button', name: saveLabel, focusable: true, rect: saveRect, region: 'dialog',
+        action: saveDisabled ? null : (): void => {
+          this.profileAction('note-edit-save')
+        },
+        states: saveDisabled ? { disabled: true } : undefined,
+      },
+      { id: PROFILE_NODE.noteEditCancel, role: 'button', name: cancelLabel, focusable: true, rect: cancelRect, region: 'dialog', action: cancelAction },
+    )
+    this.noteEditorGeom = { textarea: taRect }
     this.drawPressedAndRing(env, 'dialog')
   }
 

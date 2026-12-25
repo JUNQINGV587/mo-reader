@@ -24398,7 +24398,38 @@ await openBookFromShelf(t.page, '三体');
       const profRegionInk = (x, y, w, h) => t.page.evaluate(([x, y, w, h]) => window.__PROFILE__.regionInk(x, y, w, h), [x, y, w, h]);
       const profFocusCanvas = () => t.page.evaluate(() => { const c = document.querySelector('canvas'); if (c) c.focus(); });
       const profWaitFocus = (id) => profWait((id) => window.__PROFILE__.state().focusId === id, id, 5000)
-        .catch((e) => { throw new Error(`profWaitFocus(${id}) 超时: ${(e && e.message) || e}`); });
+        .catch(async (e) => {
+          const dbg = await t.page.evaluate(() => { const st = window.__PROFILE__.state(); return { focusId: st.focusId, route: st.route, dialog: st.dialog }; }).catch(() => null);
+          throw new Error(`profWaitFocus(${id}) 超时: 现场=${JSON.stringify(dbg)}: ${(e && e.message) || e}`);
+        });
+      // ---------- #t211b 追加助手 ----------
+      const assertLastActionPayload = async (action, payload) => {
+        const evs = await profEvents();
+        const last = evs.length ? evs[evs.length - 1] : null;
+        assert(last && last.type === 'profile-action', `最后事件应为 profile-action(实际 ${JSON.stringify(last)})`);
+        assert(last.action === action, `最后动作应为 ${action}(实际 ${last.action})`);
+        assert(last.payload === payload, `最后动作 payload 应为 ${JSON.stringify(payload)}(实际 ${JSON.stringify(last.payload)})`);
+      };
+      const profClickModalNode = async (id) => {
+        const nodes = await profNodes();
+        const n = nodes.find((x) => x.id === id);
+        assert(n, `模态节点 ${id} 应存在`);
+        assertOnScreen(n, id);
+        await t.page.mouse.click(n.left + n.width / 2, n.top + n.height / 2);
+        await t.page.waitForTimeout(120);
+      };
+      const profOpenNoteEditor = (note) => t.page.evaluate((note) =>
+        window.__PROFILE__.updateProfile({ noteEditor: { open: true, busy: false, ...note } }), note);
+      const profCloseNoteEditor = () => t.page.evaluate(() =>
+        window.__PROFILE__.updateProfile({ noteEditor: { open: false, busy: false } }));
+      const profNativeFieldIds = () => t.page.evaluate(() => window.__PROFILE__.nativeFieldIds());
+      const profToolFieldValue = (id) => t.page.evaluate((id) => window.__PROFILE__.toolFieldValue(id), id);
+      const profDispatchField = (fieldId, value, eventName) => t.page.evaluate(([fieldId, value, eventName]) => {
+        const el = document.querySelector(`[data-native-field="${fieldId}"]`);
+        if (!el) throw new Error(`原生字段 ${fieldId} 未挂载`);
+        el.value = value;
+        el.dispatchEvent(new Event(eventName, { bubbles: true }));
+      }, [fieldId, value, eventName]);
 
       try {
         // ================= 步骤 1:落地(profile 路由 + 语义节点 + 像素 + desktop 截图) =================
@@ -24601,7 +24632,301 @@ await openBookFromShelf(t.page, '三体');
         await t.page.evaluate(() => window.__PROFILE__.flush());
         t.log('#t211a 步骤9:恢复 hasStats/窄屏 375×667+320×640 零横向溢出/mobile 截图');
 
-        // ================= 步骤 10:destroy 清场 + 零错误 =================
+        // ================= 步骤 10 (#t211b):笔记与划线卡 — 3 行渲染/刷新 busy/错误态/空态 =================
+        byId = await profNodeMap();
+        assert(byId['profile-notes'] && byId['profile-notes'].role === 'list' && byId['profile-notes'].name === '笔记与划线',
+          `profile-notes 应为 list「笔记与划线」(实际 ${JSON.stringify(byId['profile-notes'])})`);
+        assert(byId['profile-notes-count'] && byId['profile-notes-count'].name === '3 条',
+          `notesCount 应为「3 条」(实际 ${JSON.stringify(byId['profile-notes-count'])})`);
+        assert(byId['notes-refresh'] && byId['notes-refresh'].role === 'button' && byId['notes-refresh'].name === '刷新',
+          `notes-refresh 应为 button「刷新」(实际 ${JSON.stringify(byId['notes-refresh'])})`);
+        let noteRows = Object.keys(byId).filter((k) => k.startsWith('note-row-'));
+        assert(noteRows.length === 3, `笔记应 3 行(实际 ${noteRows.length})`);
+        assert(byId['note-row-0'] && byId['note-row-0'].role === 'listitem'
+          && String(byId['note-row-0'].name).includes('划线') && String(byId['note-row-0'].name).includes('夜航段落里的划线摘录') && String(byId['note-row-0'].name).includes('测试书目 1'),
+          `行 0 应为 underline 含 tag/quote/书名(实际 ${JSON.stringify(byId['note-row-0'])})`);
+        // 语义名=[tag, quote, meta](content 正文仅视觉绘制,不入名;卡片 §7 只要求 tag/（空）/meta)。
+        assert(byId['note-row-1'] && String(byId['note-row-1'].name).includes('笔记') && String(byId['note-row-1'].name).includes('另一段引文')
+          && String(byId['note-row-1'].name).includes('未知书目') && String(byId['note-row-1'].name).includes('第 5 章') && String(byId['note-row-1'].name).includes('12月23日'),
+          `行 1 应含 tag/quote/meta 回退(未知书目/第 5 章/formatStatDate)(实际 ${JSON.stringify(byId['note-row-1'])})`);
+        assert(byId['note-row-2'] && String(byId['note-row-2'].name).includes('（空）'),
+          `行 2 空 quote+content 应显示「（空）」(实际 ${JSON.stringify(byId['note-row-2'])})`);
+        for (let i = 0; i < 3; i++) {
+          assert(byId[`note-jump-${i}`] && byId[`note-jump-${i}`].role === 'button' && byId[`note-jump-${i}`].name === '原文', `行 ${i} 原文钮(实际 ${JSON.stringify(byId[`note-jump-${i}`])})`);
+          assert(byId[`note-edit-${i}`] && byId[`note-edit-${i}`].role === 'button' && byId[`note-edit-${i}`].name === '编辑', `行 ${i} 编辑钮(实际 ${JSON.stringify(byId[`note-edit-${i}`])})`);
+          assert(byId[`note-remove-${i}`] && byId[`note-remove-${i}`].role === 'button' && byId[`note-remove-${i}`].name === '删除', `行 ${i} 删除钮(实际 ${JSON.stringify(byId[`note-remove-${i}`])})`);
+        }
+        // 刷新钮 busy 态(加载中…/disabled),行仍在。
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ notes: { busy: true } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['notes-refresh'] && byId['notes-refresh'].name === '加载中…' && byId['notes-refresh'].disabled === 'true',
+          `busy 刷新钮应为「加载中…」disabled(实际 ${JSON.stringify(byId['notes-refresh'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ notes: { busy: false } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['notes-refresh'] && byId['notes-refresh'].name === '刷新' && byId['notes-refresh'].disabled !== 'true',
+          `loaded 刷新钮应恢复「刷新」(实际 ${JSON.stringify(byId['notes-refresh'])})`);
+        // 错误态:alert + 行不渲染。
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ notes: { error: '笔记读取失败：磁盘错误' } }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('notes-error');
+        byId = await profNodeMap();
+        assert(byId['notes-error'] && byId['notes-error'].role === 'alert' && String(byId['notes-error'].name).includes('笔记读取失败'),
+          `notes-error 应为 alert 含错误文案(实际 ${JSON.stringify(byId['notes-error'])})`);
+        assert(!byId['note-row-0'], `错误态不应渲染笔记行(实际存在)`);
+        // 空态:固定文案。
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ notes: { error: '', list: [] } }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('notes-empty');
+        byId = await profNodeMap();
+        assert(byId['notes-empty'] && byId['notes-empty'].role === 'status' && byId['notes-empty'].name === '还没有笔记。阅读时长按选中文字，就能划线或写笔记。',
+          `notes-empty 应为固定文案(实际 ${JSON.stringify(byId['notes-empty'])})`);
+        // 恢复 3 行(夹具真源)。
+        const fxNotes = await t.page.evaluate(() => window.__PROFILE__.fixtureNotes());
+        await t.page.evaluate((list) => window.__PROFILE__.updateProfile({ notes: { list } }), fxNotes);
+        await t.page.waitForTimeout(250);
+        await profWaitNode('note-row-2');
+        t.log('#t211b 步骤10:笔记卡 3 行(划线/笔记/meta 回退/（空）)+行内原文/编辑/删除钮+刷新 busy/错误 alert/空态固定文案');
+
+        // ================= 步骤 11 (#t211b):note-jump/edit/remove payload {id} =================
+        await profClearEvents();
+        await profClickNode('note-jump-1');
+        await assertLastActionPayload('note-jump', '{"id":"n-2"}');
+        await profClickNode('note-edit-1');
+        await assertLastActionPayload('note-edit', '{"id":"n-2"}');
+        await profClickNode('note-remove-0');
+        await assertLastActionPayload('note-remove', '{"id":"n-1"}');
+        t.log('#t211b 步骤11:note-jump/edit/remove 动作 payload {id} 与行 id 一致');
+
+        // ================= 步骤 12 (#t211b):编辑弹窗 — 打开/焦点/预填/输入/busy 保存/关闭回焦/取消三路/Tab 循环/窄屏 =================
+        await profClearEvents();
+        await profOpenNoteEditor({ noteId: 'n-2', text: '已有笔记正文', quote: '另一段引文' });
+        await profWaitNode('note-edit-close');
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['note-edit-panel'] && byId['note-edit-panel'].role === 'dialog' && byId['note-edit-panel'].name === '编辑笔记' && byId['note-edit-panel'].modal === 'true',
+          `note-edit-panel 应为 dialog「编辑笔记」modal(实际 ${JSON.stringify(byId['note-edit-panel'])})`);
+        assert(byId['note-edit-mask'] && byId['note-edit-mask'].role === 'button',
+          `note-edit-mask 应为按钮(实际 ${JSON.stringify(byId['note-edit-mask'])})`);
+        assert(byId['note-edit-quote'] && byId['note-edit-quote'].role === 'status' && byId['note-edit-quote'].name === '另一段引文',
+          `note-edit-quote 应预填引文(实际 ${JSON.stringify(byId['note-edit-quote'])})`);
+        await profWaitFocus('note-edit-close');
+        // 模态门控:弹窗只挂 note-edit-text(自动任务两 select 被门控)。
+        let fids = await profNativeFieldIds();
+        assert(fids.length === 1 && fids[0] === 'note-edit-text', `弹窗打开时只应挂 note-edit-text(实际 ${JSON.stringify(fids)})`);
+        // textarea 预填(镜像 + 真实 DOM 值)。
+        assert((await profToolFieldValue('note-edit-text')) === '已有笔记正文', `textarea 镜像应预填正文`);
+        const taVal = await t.page.evaluate(() => { const el = document.querySelector('[data-native-field="note-edit-text"]'); return el ? el.value : null; });
+        assert(taVal === '已有笔记正文', `textarea 真实 DOM 值应预填(实际 ${JSON.stringify(taVal)})`);
+        // 输入 → note-edit-text {value}。
+        await profDispatchField('note-edit-text', '新正文内容', 'input');
+        await assertLastActionPayload('note-edit-text', '{"value":"新正文内容"}');
+        // busy → 保存 disabled。
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ noteEditor: { busy: true } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['note-edit-save'] && byId['note-edit-save'].disabled === 'true',
+          `busy 保存钮应 disabled(实际 ${JSON.stringify(byId['note-edit-save'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ noteEditor: { busy: false } }));
+        await t.page.waitForTimeout(200);
+        // 点击保存 → note-edit-save。
+        await profClickModalNode('note-edit-save');
+        await assertLastAction('note-edit-save');
+        // 关闭 → 焦点回触发钮(n-2 行 idx=1 → note-edit-1)。
+        await profCloseNoteEditor();
+        await profWaitNode('note-edit-close', false);
+        await profWaitFocus('note-edit-1');
+        // 取消路 1:关闭钮。
+        await profOpenNoteEditor({ noteId: 'n-1', text: '', quote: '夜航段落里的划线摘录' });
+        await profWaitNode('note-edit-close');
+        await t.page.waitForTimeout(200);
+        await profClearEvents();
+        await profClickModalNode('note-edit-close');
+        await assertLastAction('note-edit-cancel');
+        await profCloseNoteEditor();
+        await profWaitNode('note-edit-close', false);
+        // 取消路 2:Escape(quote 空 → 不挂 quote 节点)。
+        await profOpenNoteEditor({ noteId: 'n-1', text: '', quote: '' });
+        await profWaitNode('note-edit-close');
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(!byId['note-edit-quote'], `quote 空不应挂 quote 节点(实际存在)`);
+        await profFocusCanvas();
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForTimeout(150);
+        await assertLastAction('note-edit-cancel');
+        // 取消路 3:遮罩点击(面板外角落)。
+        await profOpenNoteEditor({ noteId: 'n-1', text: '', quote: '' });
+        await profWaitNode('note-edit-close');
+        await t.page.waitForTimeout(200);
+        const maskN = (await profNodes()).find((n) => n.id === 'note-edit-mask');
+        assert(maskN, '遮罩节点应存在');
+        await t.page.mouse.click(maskN.left + 10, maskN.top + 10);
+        await t.page.waitForTimeout(150);
+        await assertLastAction('note-edit-cancel');
+        await profCloseNoteEditor();
+        await profWaitNode('note-edit-close', false);
+        // Tab 循环:close→save(Space 触发)→cancel(Enter 触发)→close(回绕)。
+        await profOpenNoteEditor({ noteId: 'n-1', text: '', quote: '' });
+        await profWaitFocus('note-edit-close');
+        await profClearEvents();
+        await t.page.keyboard.press('Tab');
+        await profWaitFocus('note-edit-save');
+        await t.page.keyboard.press(' ');
+        await t.page.waitForTimeout(150);
+        await assertLastAction('note-edit-save');
+        await t.page.keyboard.press('Tab');
+        await profWaitFocus('note-edit-cancel');
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(150);
+        await assertLastAction('note-edit-cancel');
+        await t.page.keyboard.press('Tab');
+        await profWaitFocus('note-edit-close');
+        await profCloseNoteEditor();
+        await profWaitNode('note-edit-close', false);
+        await profWaitFocus('note-edit-0');
+        // 窄屏 375×667 弹窗零横向溢出。
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(300);
+        await profOpenNoteEditor({ noteId: 'n-1', text: '', quote: '夜航' });
+        await t.page.waitForTimeout(300);
+        await t.page.evaluate(() => window.__PROFILE__.flush());
+        const modalNodes = await profNodes();
+        let modalOverflow = 0;
+        for (const n of modalNodes) { if (n.left < -0.5 || n.left + n.width > 375.5) modalOverflow++; }
+        assert(modalOverflow === 0, `窄屏弹窗节点应零横向溢出(溢出 ${modalOverflow})`);
+        await profCloseNoteEditor();
+        await profWaitNode('note-edit-close', false);
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(300);
+        t.log('#t211b 步骤12:编辑弹窗 dialog/modal/quote 预填/textarea 预填+输入 {value}/busy 保存 disabled/关闭回焦/取消(关闭钮+Escape+遮罩)/Tab 循环 Space+Enter/窄屏零溢出');
+
+        // ================= 步骤 13 (#t211b):设置入口卡 — 摘要/警告/关于/主题钮+回写/三按钮/warning 有无 =================
+        byId = await profNodeMap();
+        assert(byId['profile-entries'] && byId['profile-entries'].role === 'status' && byId['profile-entries'].name === '设置',
+          `profile-entries 应为 status「设置」(实际 ${JSON.stringify(byId['profile-entries'])})`);
+        assert(byId['profile-storage-summary'] && byId['profile-storage-summary'].role === 'status' && String(byId['profile-storage-summary'].name).includes('存储占用 1.2 GB'),
+          `storageSummary 应含摘要(实际 ${JSON.stringify(byId['profile-storage-summary'])})`);
+        assert(byId['profile-storage-warning'] && byId['profile-storage-warning'].role === 'status' && String(byId['profile-storage-warning'].name).includes('接近配额'),
+          `quotaWarning 有值应挂警告 status(实际 ${JSON.stringify(byId['profile-storage-warning'])})`);
+        assert(byId['profile-about'] && byId['profile-about'].role === 'status'
+          && String(byId['profile-about'].name).includes('墨读 v') && String(byId['profile-about'].name).includes('v0.3.0-e2e') && String(byId['profile-about'].name).includes('/data/reader-data'),
+          `about 行应为 墨读 v.. · GPL-3.0 · 数据目录 ..(实际 ${JSON.stringify(byId['profile-about'])})`);
+        const themeNames = { light: '纸白', sepia: '米黄', dark: '夜读' };
+        for (const [tid, tname] of Object.entries(themeNames)) {
+          assert(byId[`profile-theme-${tid}`] && byId[`profile-theme-${tid}`].role === 'button' && byId[`profile-theme-${tid}`].name === tname,
+            `主题钮 ${tid} 应为 button「${tname}」(实际 ${JSON.stringify(byId[`profile-theme-${tid}`])})`);
+        }
+        assert(byId['profile-theme-sepia'].checked === 'true', `fixture theme=sepia 应选中(实际 ${JSON.stringify(byId['profile-theme-sepia'])})`);
+        assert(byId['profile-theme-light'].checked !== 'true' && byId['profile-theme-dark'].checked !== 'true', `非选中主题不应 checked`);
+        await profClearEvents();
+        await profClickNode('profile-theme-dark');
+        await assertLastActionPayload('profile-theme', '{"name":"dark"}');
+        // 宿主回写 selected:theme=dark → dark checked / sepia 不 checked。
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ settings: { theme: 'dark' } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['profile-theme-dark'].checked === 'true' && byId['profile-theme-sepia'].checked !== 'true',
+          `回写后 dark 应选中 sepia 不选中(实际 dark=${JSON.stringify(byId['profile-theme-dark'])} sepia=${JSON.stringify(byId['profile-theme-sepia'])})`);
+        // 存储/自动任务/关于三按钮。
+        await profClickNode('profile-storage');
+        await assertLastAction('profile-storage');
+        await profClickNode('profile-auto-task');
+        await assertLastAction('profile-auto-task');
+        await profClickNode('profile-about-button');
+        await assertLastAction('profile-about');
+        // quotaWarning 空 → 警告节点不挂;恢复。
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ settings: { quotaWarning: '' } }));
+        await t.page.waitForTimeout(250);
+        assert(!(await profNodeMap())['profile-storage-warning'], `quotaWarning 空应不挂警告节点`);
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ settings: { quotaWarning: '媒体缓存已用 92%，接近配额，建议按书清理', theme: 'sepia' } }));
+        await t.page.waitForTimeout(250);
+        t.log('#t211b 步骤13:设置卡 摘要/警告/关于行/主题三钮(纸白/米黄/夜读)+payload {name}+回写 selected/存储·自动任务·关于钮/warning 有无切换');
+
+        // ================= 步骤 14 (#t211b):自动任务卡 — 启用钮 payload/select 镜像+选项/change {value}/run busy/notice-last 互斥 =================
+        byId = await profNodeMap();
+        assert(byId['auto-task-card'] && byId['auto-task-card'].role === 'status' && byId['auto-task-card'].name === '自动任务',
+          `auto-task-card 应为 status「自动任务」(实际 ${JSON.stringify(byId['auto-task-card'])})`);
+        assert(byId['auto-task-enabled'] && byId['auto-task-enabled'].role === 'button' && byId['auto-task-enabled'].name === '启用' && byId['auto-task-enabled'].checked === 'true',
+          `enabled 钮应 checked(实际 ${JSON.stringify(byId['auto-task-enabled'])})`);
+        fids = await profNativeFieldIds();
+        assert(fids.includes('auto-task-interval') && fids.includes('auto-task-target'), `弹窗关闭时两 select 应挂载(实际 ${JSON.stringify(fids)})`);
+        let selState = await t.page.evaluate(() => window.__PROFILE__.nativeSelectState('auto-task-interval'));
+        assert(selState && selState.value === '60' && selState.options.length === 7 && selState.options[2].label === '每 1 小时',
+          `interval select 应 value=60 且 7 项(实际 ${JSON.stringify(selState)})`);
+        selState = await t.page.evaluate(() => window.__PROFILE__.nativeSelectState('auto-task-target'));
+        assert(selState && selState.value === 'shelf' && selState.options.length === 2,
+          `target select 应 value=shelf 2 项(实际 ${JSON.stringify(selState)})`);
+        await profClearEvents();
+        await profClickNode('auto-task-enabled');
+        await assertLastActionPayload('auto-task-enabled', '{"checked":false}');
+        await profDispatchField('auto-task-interval', '180', 'change');
+        await assertLastActionPayload('auto-task-interval', '{"value":180}');
+        await profDispatchField('auto-task-target', 'sources', 'change');
+        await assertLastActionPayload('auto-task-target', '{"value":"sources"}');
+        await profClearEvents();
+        await profClickNode('auto-task-run');
+        await assertLastAction('auto-task-run');
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ autoTask: { busy: true } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['auto-task-run'] && byId['auto-task-run'].disabled === 'true' && byId['auto-task-run'].name === '执行中…',
+          `busy 执行钮应 disabled「执行中…」(实际 ${JSON.stringify(byId['auto-task-run'])})`);
+        // notice 优先于 last(互斥)。
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ autoTask: { busy: false, notice: '执行失败：网络错误' } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['auto-task-notice'] && String(byId['auto-task-notice'].name).includes('执行失败'),
+          `notice 态应挂提示(实际 ${JSON.stringify(byId['auto-task-notice'])})`);
+        assert(!byId['auto-task-last'], `notice 态不应挂 last(实际存在)`);
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ autoTask: { notice: '' } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['auto-task-last'] && byId['auto-task-last'].name === '上次 2026-12-25 12:30：书架目录已更新',
+          `last 态应为「上次 …：…」(实际 ${JSON.stringify(byId['auto-task-last'])})`);
+        t.log('#t211b 步骤14:自动任务卡 启用钮 {checked}/interval+target select 镜像与选项/change {value}/run+busy 执行中…/notice-last 互斥');
+
+        // ================= 步骤 15 (#t211b):清空统计卡 两态 + 滚动后命中(深→浅回跳) =================
+        byId = await profNodeMap();
+        assert(byId['stats-clear'] && byId['stats-clear'].role === 'status' && byId['stats-clear'].name === '清空统计',
+          `stats-clear 应为 status「清空统计」(实际 ${JSON.stringify(byId['stats-clear'])})`);
+        assert(byId['stats-clear-open'] && byId['stats-clear-open'].role === 'button' && byId['stats-clear-open'].name === '清空统计',
+          `open 钮应为「清空统计」(实际 ${JSON.stringify(byId['stats-clear-open'])})`);
+        await profClearEvents();
+        await profClickNode('stats-clear-open');
+        await assertLastAction('stats-clear-open');
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ statsClear: { open: true } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(!byId['stats-clear-open'], `确认态不应有 open 钮(实际存在)`);
+        assert(byId['stats-clear-confirm'] && byId['stats-clear-confirm'].role === 'button' && byId['stats-clear-confirm'].name === '确认清空' && byId['stats-clear-confirm'].disabled !== 'true',
+          `confirm 钮应为「确认清空」可用(实际 ${JSON.stringify(byId['stats-clear-confirm'])})`);
+        assert(byId['stats-clear-cancel'] && byId['stats-clear-cancel'].role === 'button' && byId['stats-clear-cancel'].name === '取消',
+          `cancel 钮应为「取消」(实际 ${JSON.stringify(byId['stats-clear-cancel'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ statsClear: { busy: true } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['stats-clear-confirm'] && byId['stats-clear-confirm'].disabled === 'true' && byId['stats-clear-confirm'].name === '清空中…',
+          `busy confirm 应 disabled「清空中…」(实际 ${JSON.stringify(byId['stats-clear-confirm'])})`);
+        assert(byId['stats-clear-cancel'] && byId['stats-clear-cancel'].disabled === 'true',
+          `busy cancel 应 disabled(实际 ${JSON.stringify(byId['stats-clear-cancel'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ statsClear: { busy: false } }));
+        await t.page.waitForTimeout(200);
+        await profClickNode('stats-clear-confirm');
+        await assertLastAction('stats-clear-confirm');
+        await profClickNode('stats-clear-cancel');
+        await assertLastAction('stats-clear-cancel');
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ statsClear: { open: false } }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('stats-clear-open');
+        // 滚动后命中:刚点过最深层 stats-clear-open,回跳点笔记卡 notes-refresh(浅层)。
+        await profClearEvents();
+        await profClickNode('notes-refresh');
+        await assertLastAction('notes-refresh');
+        t.log('#t211b 步骤15:清空统计卡 open 钮→确认/取消两态+busy 禁用+confirm/cancel 动作+深→浅滚动后命中');
+
+        // ================= 步骤 16:destroy 清场 + 零错误 =================
         await t.page.evaluate(() => window.__PROFILE__.destroy());
         const sdEnd = await t.page.evaluate(() => window.__PROFILE__.semanticDom());
         assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');
@@ -24609,7 +24934,7 @@ await openBookFromShelf(t.page, '三体');
         assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页应无 canvas');
         assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-        t.log('#t211a gpu-profile-gpu 全步骤通过(profile 落地/摘要+aria/50行排行+展开折叠/快捷/刷新/键盘/加载/错误重试/窄屏/destroy 清场)');
+        t.log('#t211a+#t211b gpu-profile-gpu 全步骤通过(profile 落地/摘要+aria/50行排行+展开折叠/快捷/刷新/键盘/加载/错误重试/窄屏/笔记卡+编辑弹窗/设置入口+主题回写/自动任务+select/清空统计两态/destroy 清场)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);

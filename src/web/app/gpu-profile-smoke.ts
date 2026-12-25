@@ -16,6 +16,9 @@ import type {
   ProfileBook,
   ProfileDay,
   ProfileHeatDay,
+  ProfileSettingsState,
+  ProfileAutoTaskState,
+  NoteItem,
   ProfileSession,
 } from './gpu-profile-bindings'
 import { FOCUSED_ATTR, SEMANTIC_CONTAINER_ID, SEMANTIC_ID_ATTR } from '../render/index'
@@ -118,6 +121,52 @@ function fixtureSessions(): ProfileSession[] {
   return out
 }
 
+/** #t211b 笔记 3 条:underline 带 quote;note 有 quote+content(bookName/chapterTitle
+ * 空 → meta 回退未知书目/第 N 章);note 空 quote+content → 「（空）」分支。 */
+function fixtureNotes(): NoteItem[] {
+  return [
+    {
+      id: 'n-1', type: 'underline', quote: '夜航段落里的划线摘录',
+      bookName: '测试书目 1', chapterTitle: '第 3 章 夜航', chapterIndex: 2,
+      updatedAt: '2026-12-24T21:15:00',
+    },
+    {
+      id: 'n-2', type: 'note', quote: '另一段引文', content: '已有笔记正文',
+      bookName: '', chapterTitle: '', chapterIndex: 4,
+      createdAt: '2026-12-23T08:00:00',
+    },
+    {
+      id: 'n-3', type: 'note', quote: '', content: '',
+      bookName: '测试书目 55', chapterTitle: '第 55 章', chapterIndex: 54,
+      updatedAt: '2026-12-22T19:40:00',
+    },
+  ]
+}
+
+/** #t211b 设置入口卡数据(五字段全有值;theme=sepia 验证选中态)。 */
+function fixtureSettings(): ProfileSettingsState {
+  return {
+    storageSummary: '存储占用 1.2 GB（媒体缓存 300 MB）',
+    quotaWarning: '媒体缓存已用 92%，接近配额，建议按书清理',
+    version: 'v0.3.0-e2e',
+    dataDir: '/data/reader-data',
+    theme: 'sepia',
+  }
+}
+
+/** #t211b 自动任务卡数据(enabled/60 分钟/shelf;notice 空 → last 态显示)。 */
+function fixtureAutoTask(): ProfileAutoTaskState {
+  return {
+    enabled: true,
+    intervalMinutes: 60,
+    target: 'shelf',
+    busy: false,
+    notice: '',
+    lastAt: '2026-12-25 12:30',
+    lastMessage: '书架目录已更新',
+  }
+}
+
 /** profile 视图夹具(缺省=hasStats 全卡;各态经 overrides 覆盖)。 */
 function fixtureProfile(overrides?: Partial<GpuProfileView>): GpuProfileView {
   const base: GpuProfileView = {
@@ -135,6 +184,12 @@ function fixtureProfile(overrides?: Partial<GpuProfileView>): GpuProfileView {
     booksExpanded: false,
     sessions: fixtureSessions(),
     shortcuts: { sourcesCount: 5, storageBytes: 1288490188, rssUnread: 4 },
+    // -- #t211b 四卡缺省 --
+    notes: { list: fixtureNotes(), busy: false, error: '' },
+    noteEditor: { open: false, noteId: '', text: '', quote: '', busy: false },
+    settings: fixtureSettings(),
+    autoTask: fixtureAutoTask(),
+    statsClear: { open: false, busy: false },
   }
   return { ...base, ...(overrides ?? {}) }
 }
@@ -178,7 +233,10 @@ async function open(
     onNavigate: (view) => eventLog.push({ type: 'navigate', view }),
     onHomeAction: (action, bookId) =>
       eventLog.push({ type: 'home-action', action, bookId: bookId ?? null }),
-    onProfileAction: (action) => eventLog.push({ type: 'profile-action', action }),
+    // #t211b 动作记录带 payload(note-jump/edit/remove {id}、note-edit-text {value}、
+    // profile-theme {name}、auto-task-enabled {checked}、interval/target {value})。
+    onProfileAction: (action, payload) =>
+      eventLog.push({ type: 'profile-action', action, payload: payload ?? null }),
   }
   const options: GpuAppShellOptions = { ...base, ...(rest as Partial<GpuAppShellOptions>) }
   try {
@@ -334,11 +392,49 @@ function regionInk(x: number, y: number, w: number, h: number): number | null {
   return ink
 }
 
-/** 宿主推送视图(增量合并到上一次视图,同宿主全量推送语义;显式 null 即清除)。 */
+/** 一层深合并(卡对象 notes/noteEditor/settings/autoTask/statsClear 补丁只改点名键;
+ *  数组整体替换;显式 null/undefined 跳过;其余同宿主全量推送语义)。 */
+function mergeProfilePatch(prev: GpuProfileView, patch: Partial<GpuProfileView>): GpuProfileView {
+  const isObj = (v: unknown): v is Record<string, unknown> =>
+    v != null && typeof v === 'object' && !Array.isArray(v)
+  const out: Record<string, unknown> = { ...(prev as Record<string, unknown>) }
+  for (const [k, v] of Object.entries(patch ?? {})) {
+    if (v === undefined) continue
+    out[k] = isObj(out[k]) && isObj(v)
+      ? { ...(out[k] as Record<string, unknown>), ...(v as Record<string, unknown>) }
+      : v
+  }
+  return out as GpuProfileView
+}
+
+/** 宿主推送视图(增量合并到上一次视图;显式 null 即清除)。 */
 function updateProfile(view?: Partial<GpuProfileView>): void {
   const prev = lastProfileView ?? fixtureProfile()
-  lastProfileView = { ...prev, ...(view ?? {}) }
+  lastProfileView = mergeProfilePatch(prev, view ?? {})
   handle?.updateProfile(lastProfileView)
+}
+
+/** #t211b 已挂载原生字段 id 清单(读真实 DOM data-native-field;模态门控核对用)。 */
+function nativeFieldIds(): string[] {
+  if (!handle) return []
+  return Array.from(handle.root.querySelectorAll('[data-native-field]'))
+    .map((e) => e.getAttribute('data-native-field') ?? '')
+}
+
+/** #t211b 原生字段镜像值(textarea 预填/输入回读;同 handle.getShelfFieldValue)。 */
+function toolFieldValue(fieldId: string): string {
+  return handle ? handle.getShelfFieldValue(fieldId) : ''
+}
+
+/** #t211b 原生 select 当前值与选项(读真实 DOM;change 前后核对)。 */
+function nativeSelectState(fieldId: string): { value: string | null; options: Array<{ value: string; label: string }> } | null {
+  if (!handle) return null
+  const el = handle.root.querySelector(`[data-native-field="${fieldId}"]`)
+  if (!(el instanceof HTMLSelectElement)) return null
+  return {
+    value: el.value,
+    options: Array.from(el.options).map((o) => ({ value: o.value, label: o.textContent ?? '' })),
+  }
 }
 
 function setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'): void {
@@ -375,6 +471,12 @@ const api = {
   fixtureHeat,
   fixtureBooks,
   fixtureSessions,
+  fixtureNotes,
+  fixtureSettings,
+  fixtureAutoTask,
+  nativeFieldIds,
+  nativeSelectState,
+  toolFieldValue,
   rendererState,
   samplePixel,
   regionInk,

@@ -7,18 +7,28 @@
  * src/core/reader/stats.ts 的 formatReadingDuration(纯函数模块,
  * 卡 §要求2「与共享层同源,别自己编新口径」;App.vue L149 同源导入)。
  *
- * 旧 DOM 参照(src/web/app/App.vue @c46d098 profile 段,只读):
- * - profile 段 L10817–L10971(统计区):页头/快捷入口/摘要三格/
+ * 旧 DOM 参照(src/web/app/App.vue @1e71c61,只读):
+ * - profile 段 L10817–L10971(统计区,t211a):页头/快捷入口/摘要三格/
  *   加载与错误态/热力/近 7 天/时段/按书排行/最近的阅读;
+ * - t211b 四卡:notes-library L10973–11000、note-edit 弹窗 L12835–12849、
+ *   profile-entries L11346–11368、auto-task-card L11369–11393、
+ *   stats-clear L11394–11409;
  * - 宿主计算/助手 L3596–L3671:PROFILE_RANK_LIMIT=50、visibleStatsBooks、
  *   last7TotalMs、heatWeeks(周日开头补空位)、statsHours(24 补 0)、
  *   statsHoursMax、statsSessions(slice 8)、statsStreak、heatLevel、
  *   heatTitle、hourBarHeight、sessionRange、statsBarHeight、formatStatDate;
- * - shortDuration L2235、compactDuration L3393、formatBytes L3401。
+ * - shortDuration L2235、compactDuration L3393、formatBytes L3401、
+ *   storageQuotaWarning L2350(quota=quota.bytes)、storageProfileSummary L2358、
+ *   loadAllNotes L6756、openNoteEditor L6821、saveNoteEdit L6826、
+ *   removeNote L6674、jumpAllNote L6799、clearReadingStats L3736。
  * 文案逐字对齐;数字/时间口径逐字对齐。
  */
 
 import { formatReadingDuration } from '../../core/reader/stats'
+import { BUILTIN_THEMES, BUILTIN_THEME_NAMES } from '../../core/reader/theme'
+
+/** 主题名单一真源(壳/单测/宿主共用;禁 import DOM 模块,theme.ts 为纯模块)。 */
+export { BUILTIN_THEMES, BUILTIN_THEME_NAMES }
 
 /** 时长文案与共享层同源(再导出,单测可断言同口径)。 */
 export { formatReadingDuration }
@@ -59,10 +69,54 @@ export const PROFILE_TILE_TODAY_HINT = '只算今天翻过的页'
 export const PROFILE_HOUR_LABEL_EVERY = 6
 
 // ---------------------------------------------------------------------------
-// 动作契约(卡 §要求3;payload 无)
+// #t211b 文案常量(旧 App.vue @1e71c61 四卡逐字)
+// ---------------------------------------------------------------------------
+
+/** 笔记与划线卡(旧 notes-library L10973–11000)。 */
+export const PROFILE_NOTES_TITLE = '笔记与划线'
+export const PROFILE_NOTES_EMPTY = '还没有笔记。阅读时长按选中文字，就能划线或写笔记。'
+export const PROFILE_NOTES_REFRESH_LABEL = '刷新'
+export const PROFILE_NOTES_REFRESH_BUSY = '加载中…'
+export const PROFILE_NOTE_JUMP_LABEL = '原文'
+export const PROFILE_NOTE_EDIT_LABEL = '编辑'
+export const PROFILE_NOTE_REMOVE_LABEL = '✕'
+export const PROFILE_NOTE_REMOVE_TITLE = '删除'
+/** 笔记编辑弹窗(旧 L12835–12849)。 */
+export const PROFILE_NOTE_EDIT_TITLE = '编辑笔记'
+export const PROFILE_NOTE_EDIT_CLOSE_ARIA = '关闭'
+export const PROFILE_NOTE_EDIT_PLACEHOLDER = '写点什么…'
+export const PROFILE_NOTE_SAVE_LABEL = '保存'
+export const PROFILE_NOTE_CANCEL_LABEL = '取消'
+/** 设置入口卡(旧 profile-entries L11346–11368)。 */
+export const PROFILE_ENTRIES_TITLE = '设置'
+export const PROFILE_ENTRIES_SUB = '存储 · 主题 · 关于'
+export const PROFILE_STORAGE_LOADING = '存储占用统计中…'
+export const PROFILE_STORAGE_LABEL = '存储'
+export const PROFILE_AUTO_TASK_BUTTON_LABEL = '自动任务'
+export const PROFILE_ABOUT_BUTTON_LABEL = '关于与日志'
+/** 自动任务卡(旧 auto-task-card L11369–11393)。 */
+export const PROFILE_AUTO_TASK_TITLE = '自动任务'
+export const PROFILE_AUTO_TASK_SUB = '页面打开时在前台检查，不常驻后台'
+export const PROFILE_AUTO_TASK_ENABLE_LABEL = '启用'
+export const PROFILE_AUTO_TASK_RUN_LABEL = '立即执行'
+export const PROFILE_AUTO_TASK_RUN_BUSY = '执行中…'
+export const PROFILE_AUTO_TASK_INTERVAL_ARIA = '检查间隔'
+export const PROFILE_AUTO_TASK_TARGET_ARIA = '任务目标'
+/** 清空统计卡(旧 stats-clear L11394–11409,mo-quiet-card)。 */
+export const PROFILE_STATS_CLEAR_TITLE = '清空统计'
+export const PROFILE_STATS_CLEAR_SUB = '只清空阅读时长，进度和书签都保留'
+export const PROFILE_STATS_CLEAR_CONFIRM_TEXT = '确认后会清空全部阅读时长记录。'
+export const PROFILE_STATS_CLEAR_CONFIRM_LABEL = '确认清空'
+export const PROFILE_STATS_CLEAR_CONFIRM_BUSY = '清空中…'
+export const PROFILE_STATS_CLEAR_OPEN_LABEL = '清空统计'
+export const PROFILE_STATS_CLEAR_CANCEL_LABEL = '取消'
+
+// ---------------------------------------------------------------------------
+// 动作契约(t211a 7 个 + t211b 18 个,共 25)
 // ---------------------------------------------------------------------------
 
 export const PROFILE_ACTIONS = [
+  // t211a 既有(不变)
   'profile-refresh',
   'stats-retry',
   'stats-more',
@@ -70,12 +124,36 @@ export const PROFILE_ACTIONS = [
   'profile-shortcut-storage',
   'profile-shortcut-search',
   'profile-shortcut-rss',
+  // t211b 笔记与划线
+  'notes-refresh',
+  'note-jump',
+  'note-edit',
+  'note-remove',
+  'note-edit-text',
+  'note-edit-save',
+  'note-edit-cancel',
+  // t211b 设置入口/自动任务/清空统计
+  'profile-storage',
+  'profile-auto-task',
+  'profile-about',
+  'profile-theme',
+  'auto-task-enabled',
+  'auto-task-interval',
+  'auto-task-target',
+  'auto-task-run',
+  'stats-clear-open',
+  'stats-clear-confirm',
+  'stats-clear-cancel',
 ] as const
 
 export type ProfileAction = (typeof PROFILE_ACTIONS)[number]
 
-/** 壳侧回调签名(同 onRssAction/onHomeAction 口径)。 */
-export type ProfileActionHandler = (action: ProfileAction) => void
+/**
+ * 壳侧回调签名(payload 可选:note-jump/note-edit/note-remove 带 {id},
+ * note-edit-text 带 {value},profile-theme 带 {name},auto-task-enabled 带
+ * {checked},auto-task-interval/target 带 {value};其余无 payload)。
+ */
+export type ProfileActionHandler = (action: ProfileAction, payload?: string) => void
 
 // ---------------------------------------------------------------------------
 // 语义节点 id(卡 §要求3;尽量沿用旧 testid 名)
@@ -108,6 +186,47 @@ export const PROFILE_NODE = {
   /** 会话行:`profile-session-${i}`。 */
   sessionPrefix: 'profile-session-',
   sessionsEmpty: 'profile-sessions-empty',
+  // -- #t211b 笔记与划线卡 --------------------------------------------------
+  notes: 'profile-notes',
+  notesCount: 'profile-notes-count',
+  notesRefresh: 'notes-refresh',
+  notesError: 'notes-error',
+  notesEmpty: 'notes-empty',
+  /** 笔记行:`note-row-${i}`(i 为列表序号)。 */
+  noteRowPrefix: 'note-row-',
+  noteJumpPrefix: 'note-jump-',
+  noteEditPrefix: 'note-edit-',
+  noteRemovePrefix: 'note-remove-',
+  // -- #t211b 笔记编辑弹窗 --------------------------------------------------
+  noteEditMask: 'note-edit-mask',
+  noteEditClose: 'note-edit-close',
+  noteEditQuote: 'note-edit-quote',
+  noteEditText: 'note-edit-text',
+  noteEditSave: 'note-edit-save',
+  noteEditCancel: 'note-edit-cancel',
+  // -- #t211b 设置入口卡 ----------------------------------------------------
+  entries: 'profile-entries',
+  storageSummary: 'profile-storage-summary',
+  storageWarning: 'profile-storage-warning',
+  profileStorage: 'profile-storage',
+  profileAutoTaskBtn: 'profile-auto-task',
+  profileAboutButton: 'profile-about-button',
+  /** 主题钮:`profile-theme-light/sepia/dark`。 */
+  profileThemePrefix: 'profile-theme-',
+  profileAbout: 'profile-about',
+  // -- #t211b 自动任务卡 ----------------------------------------------------
+  autoTaskCard: 'auto-task-card',
+  autoTaskEnabled: 'auto-task-enabled',
+  autoTaskInterval: 'auto-task-interval',
+  autoTaskTarget: 'auto-task-target',
+  autoTaskRun: 'auto-task-run',
+  autoTaskNotice: 'auto-task-notice',
+  autoTaskLast: 'auto-task-last',
+  // -- #t211b 清空统计卡 ----------------------------------------------------
+  statsClear: 'stats-clear',
+  statsClearOpen: 'stats-clear-open',
+  statsClearConfirm: 'stats-clear-confirm',
+  statsClearCancel: 'stats-clear-cancel',
 } as const
 
 // ---------------------------------------------------------------------------
@@ -158,6 +277,65 @@ export interface ProfileShortcuts {
   rssUnread: number
 }
 
+/**
+ * 笔记条目(旧 allNotes 元素;卡 §契约1)。已知字段归一为具体类型,
+ * 其余字段原样保留(索引签名承载);id/type 恒有(归一后)。
+ */
+export interface NoteItem {
+  id: string
+  type: 'underline' | 'note'
+  quote?: string
+  content?: string
+  bookName?: string
+  chapterTitle?: string
+  chapterIndex?: number
+  updatedAt?: string
+  createdAt?: string
+  [key: string]: unknown
+}
+
+/** 笔记与划线卡状态(宿主 notes.busy/error 口径;error 文案由宿主给)。 */
+export interface ProfileNotesState {
+  list: NoteItem[]
+  busy: boolean
+  error: string
+}
+
+/** 笔记编辑弹窗状态(旧 openNoteEditor/saveNoteEdit 口径;text 为 textarea 值)。 */
+export interface ProfileNoteEditorState {
+  open: boolean
+  noteId: string
+  text: string
+  quote: string
+  busy: boolean
+}
+
+/** 设置入口卡状态(全部由宿主给;storageSummary 缺省按旧 computed 口径算好再传)。 */
+export interface ProfileSettingsState {
+  storageSummary: string
+  quotaWarning: string
+  version: string
+  dataDir: string
+  theme: string
+}
+
+/** 自动任务卡状态(旧 autoTask ref 口径)。 */
+export interface ProfileAutoTaskState {
+  enabled: boolean
+  intervalMinutes: number
+  target: string
+  busy: boolean
+  notice: string
+  lastAt: string
+  lastMessage: string
+}
+
+/** 清空统计卡状态(旧 statsClearOpen/statsClearBusy 口径)。 */
+export interface ProfileStatsClearState {
+  open: boolean
+  busy: boolean
+}
+
 /** 宿主传入的原始视图(字段全可选,buildProfileView 归一)。 */
 export interface ProfileViewInput {
   busy?: boolean
@@ -176,6 +354,12 @@ export interface ProfileViewInput {
   booksExpanded?: boolean
   sessions?: ProfileSession[]
   shortcuts?: ProfileShortcuts
+  // -- #t211b 四卡 -----------------------------------------------------------
+  notes?: { list?: unknown; busy?: boolean; error?: string | null }
+  noteEditor?: { open?: boolean; noteId?: string; text?: string; quote?: string; busy?: boolean }
+  settings?: { storageSummary?: string; quotaWarning?: string; version?: string; dataDir?: string; theme?: string }
+  autoTask?: { enabled?: boolean; intervalMinutes?: number; target?: string; busy?: boolean; notice?: string; lastAt?: string; lastMessage?: string }
+  statsClear?: { open?: boolean; busy?: boolean }
 }
 
 /** 归一后的视图(buildProfileView 输出,字段全具体类型)。 */
@@ -195,6 +379,12 @@ export interface ProfileView {
   booksExpanded: boolean
   sessions: ProfileSession[]
   shortcuts: ProfileShortcuts
+  // -- #t211b 四卡(归一后字段全具体类型) ------------------------------------
+  notes: ProfileNotesState
+  noteEditor: ProfileNoteEditorState
+  settings: ProfileSettingsState
+  autoTask: ProfileAutoTaskState
+  statsClear: ProfileStatsClearState
 }
 
 /**
@@ -256,6 +446,52 @@ export function buildProfileView(input: ProfileViewInput | null | undefined): Pr
   const hasStats = typeof src.hasStats === 'boolean'
     ? src.hasStats
     : books.length > 0 || sessions.length > 0 || num(src.totalMs) > 0
+  // #t211b 笔记列表:已知字段归一,其余字段原样保留(展开后再覆盖)。
+  const notes: ProfileNotesState = {
+    list: (Array.isArray(src.notes?.list) ? src.notes!.list : [])
+      .filter((n) => n != null && typeof n === 'object')
+      .map((n) => ({
+        ...(n as Record<string, unknown>),
+        id: str((n as NoteItem).id),
+        type: (n as NoteItem).type === 'underline' ? 'underline' : 'note',
+        quote: str((n as NoteItem).quote),
+        content: str((n as NoteItem).content),
+        bookName: str((n as NoteItem).bookName),
+        chapterTitle: str((n as NoteItem).chapterTitle),
+        chapterIndex: (n as NoteItem).chapterIndex == null ? undefined : num((n as NoteItem).chapterIndex),
+        updatedAt: str((n as NoteItem).updatedAt),
+        createdAt: str((n as NoteItem).createdAt),
+      })) as NoteItem[],
+    busy: src.notes?.busy === true,
+    error: str(src.notes?.error),
+  }
+  const noteEditor: ProfileNoteEditorState = {
+    open: src.noteEditor?.open === true,
+    noteId: str(src.noteEditor?.noteId),
+    text: str(src.noteEditor?.text),
+    quote: str(src.noteEditor?.quote),
+    busy: src.noteEditor?.busy === true,
+  }
+  const settings: ProfileSettingsState = {
+    storageSummary: str(src.settings?.storageSummary),
+    quotaWarning: str(src.settings?.quotaWarning),
+    version: str(src.settings?.version),
+    dataDir: str(src.settings?.dataDir),
+    theme: str(src.settings?.theme),
+  }
+  const autoTask: ProfileAutoTaskState = {
+    enabled: src.autoTask?.enabled === true,
+    intervalMinutes: num(src.autoTask?.intervalMinutes),
+    target: str(src.autoTask?.target),
+    busy: src.autoTask?.busy === true,
+    notice: str(src.autoTask?.notice),
+    lastAt: str(src.autoTask?.lastAt),
+    lastMessage: str(src.autoTask?.lastMessage),
+  }
+  const statsClear: ProfileStatsClearState = {
+    open: src.statsClear?.open === true,
+    busy: src.statsClear?.busy === true,
+  }
   return {
     busy: src.busy === true,
     error: str(src.error),
@@ -275,6 +511,11 @@ export function buildProfileView(input: ProfileViewInput | null | undefined): Pr
       storageBytes: num(src.shortcuts?.storageBytes),
       rssUnread: num(src.shortcuts?.rssUnread),
     },
+    notes,
+    noteEditor,
+    settings,
+    autoTask,
+    statsClear,
   }
 }
 
@@ -502,4 +743,141 @@ export function profileSessionItemName(session: ProfileSession): string {
   const range = profileSessionRange(session)
   const chapter = str(session?.chapterTitle).trim()
   return `${name}，${duration}${range ? `，${range}` : ''}${chapter ? ` · ${chapter}` : ''}`
+}
+
+// ---------------------------------------------------------------------------
+// #t211b 纯函数助手(口径逐字对齐旧 App.vue @1e71c61)
+// ---------------------------------------------------------------------------
+
+/**
+ * 旧 storageQuotaWarning(L2350):quota 为 0 或 used/quota<0.8 → ''。
+ * 注意 quota 口径是 storageUsage.quota.bytes(不是 total.bytes)。
+ */
+export function profileStorageQuotaWarning(used: unknown, quota: unknown): string {
+  const u = Number(used) || 0
+  const q = Number(quota) || 0
+  if (!q || u / q < 0.8) return ''
+  return `媒体缓存已用 ${Math.round((u / q) * 100)}%，接近配额，建议按书清理`
+}
+
+/** 旧 storageProfileSummary(L2358):无数据 → 「存储占用统计中…」。 */
+export function profileStorageSummary(
+  usage: { total?: { bytes?: unknown }; media?: { bytes?: unknown } } | null | undefined,
+): string {
+  if (!usage) return PROFILE_STORAGE_LOADING
+  const total = profileFormatBytes(Number(usage.total?.bytes ?? 0) || 0)
+  const media = profileFormatBytes(Number(usage.media?.bytes ?? 0) || 0)
+  return `存储占用 ${total}（媒体缓存 ${media}）`
+}
+
+/** 主题钮可见文字(旧 `BUILTIN_THEMES[themeName].name`);未知主题 → ''。 */
+export function profileThemeName(name: string): string {
+  const key = BUILTIN_THEME_NAMES.find((n) => n === name)
+  return key ? BUILTIN_THEMES[key].name : ''
+}
+
+/** 旧 about 行(L11364):`墨读 v{{version}} · GPL-3.0 · 数据目录 {{dataDir||'—'}}`。 */
+export function profileAboutLine(version: unknown, dataDir: unknown): string {
+  return `墨读 v${str(version)} · GPL-3.0 · 数据目录 ${str(dataDir) || '—'}`
+}
+
+/** 笔记行 tag(旧 `{{note.type==='underline'?'划线':'笔记'}}`)。 */
+export function profileNoteLabel(note: NoteItem): string {
+  return note?.type === 'underline' ? '划线' : '笔记'
+}
+
+/** 笔记引文(旧 `{{note.quote||note.content||'（空）'}}`)。 */
+export function profileNoteQuote(note: NoteItem): string {
+  return str(note?.quote) || str(note?.content) || '（空）'
+}
+
+/** 笔记正文(旧 `v-if="note.type==='note'&&note.content"`:仅笔记且 content 非空)。 */
+export function profileNoteBody(note: NoteItem): string {
+  return note?.type === 'note' ? str(note?.content) : ''
+}
+
+/**
+ * 笔记 meta(旧 `{{note.bookName||'未知书目'}} · {{note.chapterTitle||第 N 章}} ·
+ * {{formatStatDate(note.updatedAt||note.createdAt)}}`)。
+ * 防御性偏离:chapterIndex 非法(旧 Number(undefined)=NaN 会出「第 NaN 章」)归 0。
+ */
+export function profileNoteMeta(note: NoteItem): string {
+  const book = str(note?.bookName) || '未知书目'
+  const chapter = str(note?.chapterTitle) || `第 ${profileChapterNo(note?.chapterIndex) + 1} 章`
+  const date = profileStatDate(str(note?.updatedAt) || str(note?.createdAt))
+  return `${book} · ${chapter} · ${date}`
+}
+
+const profileChapterNo = (v: unknown): number => {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : 0
+}
+
+/** 笔记行语义名:tag+quote+meta(恒非空;空 name 会使整帧语义中断)。 */
+export function profileNoteItemName(note: NoteItem): string {
+  return [profileNoteLabel(note), profileNoteQuote(note), profileNoteMeta(note)].join('，')
+}
+
+/** 自动任务间隔 7 项(旧 autoTaskIntervalOptions 逐字)。 */
+export function profileAutoTaskIntervalOptions(): Array<{ value: number; label: string }> {
+  return [
+    { value: 15, label: '每 15 分钟' },
+    { value: 30, label: '每 30 分钟' },
+    { value: 60, label: '每 1 小时' },
+    { value: 180, label: '每 3 小时' },
+    { value: 360, label: '每 6 小时' },
+    { value: 720, label: '每 12 小时' },
+    { value: 1440, label: '每天' },
+  ]
+}
+
+/** 自动任务目标 2 项(旧 autoTaskTargetOptions 逐字)。 */
+export function profileAutoTaskTargetOptions(): Array<{ value: string; label: string }> {
+  return [
+    { value: 'shelf', label: '更新书架目录' },
+    { value: 'sources', label: '刷新订阅源' },
+  ]
+}
+
+/** 间隔下拉选中值文案;未命中选项 → `N 分钟`。 */
+export function profileAutoTaskIntervalLabel(minutes: unknown): string {
+  const v = Number(minutes) || 0
+  const opt = profileAutoTaskIntervalOptions().find((o) => o.value === v)
+  return opt ? opt.label : `${v} 分钟`
+}
+
+/** 自动任务上次结果行(旧 `上次 {{lastAt}}：{{lastMessage}}`)。 */
+export function profileAutoTaskLastText(state: { lastAt?: string; lastMessage?: string } | null | undefined): string {
+  return `上次 ${str(state?.lastAt)}：${str(state?.lastMessage)}`
+}
+
+/** 笔记刷新钮文字(busy 两态)。 */
+export function profileNotesRefreshText(busy: boolean): string {
+  return busy ? PROFILE_NOTES_REFRESH_BUSY : PROFILE_NOTES_REFRESH_LABEL
+}
+
+/** 立即执行钮文字(busy 两态)。 */
+export function profileAutoTaskRunText(busy: boolean): string {
+  return busy ? PROFILE_AUTO_TASK_RUN_BUSY : PROFILE_AUTO_TASK_RUN_LABEL
+}
+
+/** 编辑弹窗保存钮 disabled 门控(busy 才禁用)。 */
+export function profileNoteEditorSaveDisabled(editor: { busy?: boolean } | null | undefined): boolean {
+  return editor?.busy === true
+}
+
+/** 确认清空钮文字(busy 两态)。 */
+export function profileStatsClearConfirmText(busy: boolean): string {
+  return busy ? PROFILE_STATS_CLEAR_CONFIRM_BUSY : PROFILE_STATS_CLEAR_CONFIRM_LABEL
+}
+
+/**
+ * #t211b 值变更事件口径(同 sourcesFieldEmitsValue L346 思路):
+ * select 字段(auto-task-interval/target)只认 change;文本字段
+ * (note-edit-text textarea)只认 input。失焦派生的 blur/change 记录不上抛,
+ * 防幽灵动作(画布点击使 textarea 失焦会派生 blur + change-on-blur)。
+ */
+export function profileFieldEmitsValue(fieldId: string, type: string): boolean {
+  if (fieldId === 'auto-task-interval' || fieldId === 'auto-task-target') return type === 'change'
+  return type === 'input'
 }

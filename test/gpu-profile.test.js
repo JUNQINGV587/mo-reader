@@ -65,6 +65,39 @@ const {
   profileBookItemName,
   profileSessionItemName,
   buildProfileView,
+  // #t211b 新增(笔记与划线/设置入口/自动任务/清空统计)
+  PROFILE_NOTES_TITLE,
+  PROFILE_NOTES_EMPTY,
+  PROFILE_NOTE_EDIT_TITLE,
+  PROFILE_NOTE_SAVE_LABEL,
+  PROFILE_NOTE_CANCEL_LABEL,
+  PROFILE_ENTRIES_TITLE,
+  PROFILE_ENTRIES_SUB,
+  PROFILE_AUTO_TASK_TITLE,
+  PROFILE_AUTO_TASK_SUB,
+  PROFILE_STATS_CLEAR_TITLE,
+  PROFILE_STATS_CLEAR_SUB,
+  PROFILE_STATS_CLEAR_CONFIRM_TEXT,
+  PROFILE_STORAGE_LOADING,
+  profileStorageQuotaWarning,
+  profileStorageSummary,
+  profileNoteLabel,
+  profileNoteQuote,
+  profileNoteBody,
+  profileNoteMeta,
+  profileNoteItemName,
+  profileAutoTaskIntervalOptions,
+  profileAutoTaskTargetOptions,
+  profileAutoTaskIntervalLabel,
+  profileAutoTaskLastText,
+  profileAboutLine,
+  profileFieldEmitsValue,
+  profileNotesRefreshText,
+  profileAutoTaskRunText,
+  profileNoteEditorSaveDisabled,
+  profileStatsClearConfirmText,
+  profileThemeName,
+  PROFILE_NODE,
 } = await import('../dist/test/gpu-profile-bindings.js')
 
 // ---------- 常量逐字(旧 App.vue @c46d098 L10817–10971) ----------
@@ -402,15 +435,300 @@ test('空 name 守卫:列表项/热力名在极小输入下恒非空', () => {
 
 // ---------- actions 穷尽 ----------
 
-test('PROFILE_ACTIONS 穷尽 7 动作且无重复', () => {
+test('PROFILE_ACTIONS 穷尽 25 动作且无重复', () => {
   const expected = [
+    // t211a 既有 7 个(不变)
     'profile-refresh', 'stats-retry', 'stats-more',
     'profile-shortcut-sources', 'profile-shortcut-storage',
     'profile-shortcut-search', 'profile-shortcut-rss',
+    // t211b 新增 18 个
+    'notes-refresh',
+    'note-jump', 'note-edit', 'note-remove',
+    'note-edit-text', 'note-edit-save', 'note-edit-cancel',
+    'profile-storage', 'profile-auto-task', 'profile-about', 'profile-theme',
+    'auto-task-enabled', 'auto-task-interval', 'auto-task-target', 'auto-task-run',
+    'stats-clear-open', 'stats-clear-confirm', 'stats-clear-cancel',
   ]
   assert.equal(PROFILE_ACTIONS.length, expected.length)
   assert.deepEqual([...PROFILE_ACTIONS].sort(), [...expected].sort())
   assert.equal(new Set(PROFILE_ACTIONS).size, PROFILE_ACTIONS.length)
+})
+
+// ---------- #t211b 笔记与划线卡(旧 L10973–11000) ----------
+
+test('笔记卡文案常量逐字对齐旧 DOM', () => {
+  assert.equal(PROFILE_NOTES_TITLE, '笔记与划线')
+  assert.equal(PROFILE_NOTES_EMPTY, '还没有笔记。阅读时长按选中文字，就能划线或写笔记。')
+  assert.equal(PROFILE_NOTE_EDIT_TITLE, '编辑笔记')
+  assert.equal(PROFILE_NOTE_SAVE_LABEL, '保存')
+  assert.equal(PROFILE_NOTE_CANCEL_LABEL, '取消')
+})
+
+test('profileNoteLabel 划线/笔记', () => {
+  assert.equal(profileNoteLabel({ id: 'a', type: 'underline' }), '划线')
+  assert.equal(profileNoteLabel({ id: 'b', type: 'note' }), '笔记')
+  assert.equal(profileNoteLabel({ id: 'c', type: 'whatever' }), '笔记')
+  assert.equal(profileNoteLabel(null), '笔记')
+})
+
+test('profileNoteQuote quote||content||（空）', () => {
+  assert.equal(profileNoteQuote({ id: 'a', type: 'note', quote: '引文', content: '正文' }), '引文')
+  assert.equal(profileNoteQuote({ id: 'a', type: 'note', content: '正文' }), '正文')
+  assert.equal(profileNoteQuote({ id: 'a', type: 'note' }), '（空）')
+  assert.equal(profileNoteQuote(null), '（空）')
+})
+
+test('profileNoteBody 仅 note 且 content 非空', () => {
+  assert.equal(profileNoteBody({ id: 'a', type: 'note', content: '正文' }), '正文')
+  assert.equal(profileNoteBody({ id: 'a', type: 'underline', content: '正文' }), '')
+  assert.equal(profileNoteBody({ id: 'a', type: 'note' }), '')
+})
+
+test('profileNoteMeta 书目 · 章节 · 日期(formatStatDate 口径)', () => {
+  const meta = profileNoteMeta({
+    id: 'a', type: 'note', bookName: '测试书 A', chapterTitle: '第一章',
+    updatedAt: '2025-12-20T08:00:00',
+  })
+  assert.ok(meta.includes('测试书 A'), meta)
+  assert.ok(meta.includes('第一章'), meta)
+  assert.ok(meta.includes('12月20日'), meta)
+  assert.ok(meta.split(' · ').length === 3, meta)
+})
+
+test('profileNoteMeta 缺省:未知书目/第 N 章/updatedAt||createdAt/—', () => {
+  const meta = profileNoteMeta({ id: 'a', type: 'note', createdAt: '2025-12-20T08:00:00' })
+  assert.ok(meta.startsWith('未知书目 · 第 1 章 · '), meta)
+  const noDate = profileNoteMeta({ id: 'a', type: 'note' })
+  assert.ok(noDate.endsWith('· —'), noDate)
+  // chapterIndex 数字 → 第 N+1 章(旧 Number(chapterIndex)+1)
+  const ch = profileNoteMeta({ id: 'a', type: 'note', chapterIndex: 3 })
+  assert.ok(ch.includes('第 4 章'), ch)
+  // 非法 chapterIndex 防御:不出 NaN
+  const bad = profileNoteMeta({ id: 'a', type: 'note', chapterIndex: 'x' })
+  assert.ok(bad.includes('第 1 章') && !bad.includes('NaN'), bad)
+})
+
+test('profileNoteItemName tag+quote+meta 恒非空', () => {
+  const name = profileNoteItemName({ id: 'a', type: 'underline', quote: '划线原文', bookName: '测试书 A', chapterTitle: '第一章', updatedAt: '2025-12-20T08:00:00' })
+  assert.ok(name.startsWith('划线，划线原文，'), name)
+  assert.ok(name.length > 0)
+  assert.ok(profileNoteItemName({ id: 'b', type: 'note' }).length > 0)
+})
+
+// ---------- #t211b 设置入口卡(旧 L11346–11368) ----------
+
+test('设置卡文案常量逐字', () => {
+  assert.equal(PROFILE_ENTRIES_TITLE, '设置')
+  assert.equal(PROFILE_ENTRIES_SUB, '存储 · 主题 · 关于')
+  assert.equal(PROFILE_STORAGE_LOADING, '存储占用统计中…')
+})
+
+test('profileStorageQuotaWarning 旧 quota.bytes 口径', () => {
+  // quota 为 0 → 空
+  assert.equal(profileStorageQuotaWarning(100, 0), '')
+  // used/quota < 0.8 → 空
+  assert.equal(profileStorageQuotaWarning(79, 100), '')
+  // ≥ 0.8 → 百分比文案
+  const warn = profileStorageQuotaWarning(85, 100)
+  assert.equal(warn, '媒体缓存已用 85%，接近配额，建议按书清理')
+  assert.equal(profileStorageQuotaWarning(950, 1000), '媒体缓存已用 95%，接近配额，建议按书清理')
+  // 非法值兜底
+  assert.equal(profileStorageQuotaWarning('x', 'y'), '')
+})
+
+test('profileStorageSummary 无数据/有数据', () => {
+  assert.equal(profileStorageSummary(null), PROFILE_STORAGE_LOADING)
+  assert.equal(profileStorageSummary(undefined), PROFILE_STORAGE_LOADING)
+  const s = profileStorageSummary({ total: { bytes: 5 * 1024 * 1024 }, media: { bytes: 1024 } })
+  assert.equal(s, '存储占用 5.0 MB（媒体缓存 1.0 KB）')
+})
+
+test('profileThemeName 三主题名(纸白/米黄/夜读)', () => {
+  assert.equal(profileThemeName('light'), '纸白')
+  assert.equal(profileThemeName('sepia'), '米黄')
+  assert.equal(profileThemeName('dark'), '夜读')
+  assert.equal(profileThemeName('unknown'), '')
+})
+
+test('profileAboutLine 墨读 v版本 · GPL-3.0 · 数据目录', () => {
+  assert.equal(profileAboutLine('0.3.0', '/data/books'), '墨读 v0.3.0 · GPL-3.0 · 数据目录 /data/books')
+  assert.equal(profileAboutLine('0.3.0', ''), '墨读 v0.3.0 · GPL-3.0 · 数据目录 —')
+})
+
+// ---------- #t211b 自动任务卡(旧 L11369–11393) ----------
+
+test('自动任务卡文案常量逐字', () => {
+  assert.equal(PROFILE_AUTO_TASK_TITLE, '自动任务')
+  assert.equal(PROFILE_AUTO_TASK_SUB, '页面打开时在前台检查，不常驻后台')
+})
+
+test('profileAutoTaskIntervalOptions 7 项逐字', () => {
+  const opts = profileAutoTaskIntervalOptions()
+  assert.deepEqual(opts, [
+    { value: 15, label: '每 15 分钟' },
+    { value: 30, label: '每 30 分钟' },
+    { value: 60, label: '每 1 小时' },
+    { value: 180, label: '每 3 小时' },
+    { value: 360, label: '每 6 小时' },
+    { value: 720, label: '每 12 小时' },
+    { value: 1440, label: '每天' },
+  ])
+})
+
+test('profileAutoTaskTargetOptions 2 项逐字', () => {
+  assert.deepEqual(profileAutoTaskTargetOptions(), [
+    { value: 'shelf', label: '更新书架目录' },
+    { value: 'sources', label: '刷新订阅源' },
+  ])
+})
+
+test('profileAutoTaskIntervalLabel 命中/未命中', () => {
+  assert.equal(profileAutoTaskIntervalLabel(60), '每 1 小时')
+  assert.equal(profileAutoTaskIntervalLabel(1440), '每天')
+  assert.equal(profileAutoTaskIntervalLabel(45), '45 分钟')
+})
+
+test('profileAutoTaskLastText 上次 时间：消息', () => {
+  assert.equal(profileAutoTaskLastText({ lastAt: '20:00', lastMessage: '完成' }), '上次 20:00：完成')
+  assert.equal(profileAutoTaskLastText(null), '上次 ：')
+})
+
+test('profileAutoTaskRunText / profileNotesRefreshText busy 两态', () => {
+  assert.equal(profileAutoTaskRunText(false), '立即执行')
+  assert.equal(profileAutoTaskRunText(true), '执行中…')
+  assert.equal(profileNotesRefreshText(false), '刷新')
+  assert.equal(profileNotesRefreshText(true), '加载中…')
+})
+
+// ---------- #t211b 清空统计卡(旧 L11394–11409) ----------
+
+test('清空统计卡文案常量逐字', () => {
+  assert.equal(PROFILE_STATS_CLEAR_TITLE, '清空统计')
+  assert.equal(PROFILE_STATS_CLEAR_SUB, '只清空阅读时长，进度和书签都保留')
+  assert.equal(PROFILE_STATS_CLEAR_CONFIRM_TEXT, '确认后会清空全部阅读时长记录。')
+})
+
+test('profileStatsClearConfirmText busy 两态', () => {
+  assert.equal(profileStatsClearConfirmText(false), '确认清空')
+  assert.equal(profileStatsClearConfirmText(true), '清空中…')
+})
+
+test('profileNoteEditorSaveDisabled busy 门控', () => {
+  assert.equal(profileNoteEditorSaveDisabled({ busy: true }), true)
+  assert.equal(profileNoteEditorSaveDisabled({ busy: false }), false)
+  assert.equal(profileNoteEditorSaveDisabled(null), false)
+})
+
+// ---------- #t211b 字段事件门控(防失焦幽灵动作) ----------
+
+test('profileFieldEmitsValue select 认 change/文本认 input', () => {
+  assert.equal(profileFieldEmitsValue('auto-task-interval', 'change'), true)
+  assert.equal(profileFieldEmitsValue('auto-task-interval', 'input'), false)
+  assert.equal(profileFieldEmitsValue('auto-task-interval', 'blur'), false)
+  assert.equal(profileFieldEmitsValue('auto-task-target', 'change'), true)
+  assert.equal(profileFieldEmitsValue('note-edit-text', 'input'), true)
+  assert.equal(profileFieldEmitsValue('note-edit-text', 'change'), false)
+  assert.equal(profileFieldEmitsValue('note-edit-text', 'blur'), false)
+  assert.equal(profileFieldEmitsValue('note-edit-text', 'focus'), false)
+})
+
+// ---------- #t211b buildProfileView 五段新状态归一 ----------
+
+test('buildProfileView 缺省:五段新状态全兜底', () => {
+  for (const input of [null, undefined, {}]) {
+    const v = buildProfileView(input)
+    assert.deepEqual(v.notes, { list: [], busy: false, error: '' })
+    assert.deepEqual(v.noteEditor, { open: false, noteId: '', text: '', quote: '', busy: false })
+    assert.deepEqual(v.settings, { storageSummary: '', quotaWarning: '', version: '', dataDir: '', theme: '' })
+    assert.deepEqual(v.autoTask, { enabled: false, intervalMinutes: 0, target: '', busy: false, notice: '', lastAt: '', lastMessage: '' })
+    assert.deepEqual(v.statsClear, { open: false, busy: false })
+  }
+})
+
+test('buildProfileView notes.list 归一:其余字段原样保留/type 非法归 note', () => {
+  const v = buildProfileView({
+    notes: {
+      list: [
+        { id: 'n1', type: 'underline', quote: '划线原文', bookName: '测试书 A', chapterTitle: '第一章', chapterIndex: 0, updatedAt: '2025-12-20T08:00:00', extraField: 42 },
+        { id: 'n2', type: 'bogus', content: '正文', createdAt: '2025-12-21T09:00:00' },
+        null, 'junk',
+      ],
+      busy: true,
+      error: 42,
+    },
+  })
+  assert.equal(v.notes.busy, true)
+  assert.equal(v.notes.error, '42')
+  assert.equal(v.notes.list.length, 2)
+  assert.equal(v.notes.list[0].type, 'underline')
+  assert.equal(v.notes.list[0].extraField, 42) // 其余字段原样保留
+  assert.equal(v.notes.list[1].type, 'note') // 非法 type 归 note
+  assert.equal(v.notes.list[1].chapterIndex, undefined)
+})
+
+test('buildProfileView noteEditor/settings/autoTask/statsClear 归一', () => {
+  const v = buildProfileView({
+    noteEditor: { open: true, noteId: 'n2', text: '正文', quote: '引文', busy: true },
+    settings: { storageSummary: '存储占用 1.0 MB（媒体缓存 1.0 KB）', quotaWarning: 'x', version: '0.3.0', dataDir: '/d', theme: 'sepia' },
+    autoTask: { enabled: true, intervalMinutes: '60', target: 'shelf', busy: false, notice: '', lastAt: '20:00', lastMessage: '完成' },
+    statsClear: { open: true, busy: false },
+  })
+  assert.deepEqual(v.noteEditor, { open: true, noteId: 'n2', text: '正文', quote: '引文', busy: true })
+  assert.equal(v.settings.theme, 'sepia')
+  assert.equal(v.autoTask.enabled, true)
+  assert.equal(v.autoTask.intervalMinutes, 60)
+  assert.deepEqual(v.statsClear, { open: true, busy: false })
+})
+
+test('buildProfileView 幂等(含五段新状态)', () => {
+  const input = {
+    notes: { list: [{ id: 'n1', type: 'underline', quote: 'q', chapterIndex: 2 }], busy: true, error: 'e' },
+    noteEditor: { open: true, noteId: 'n1', text: 't', quote: 'q', busy: true },
+    settings: { version: '0.3.0', theme: 'dark' },
+    autoTask: { enabled: true, intervalMinutes: 60, target: 'sources' },
+    statsClear: { open: true },
+  }
+  const once = buildProfileView(input)
+  const twice = buildProfileView(once)
+  assert.deepEqual(twice, once)
+})
+
+test('PROFILE_NODE 新节点 id 前缀齐全且非空', () => {
+  assert.equal(PROFILE_NODE.notes, 'profile-notes')
+  assert.equal(PROFILE_NODE.notesCount, 'profile-notes-count')
+  assert.equal(PROFILE_NODE.notesRefresh, 'notes-refresh')
+  assert.equal(PROFILE_NODE.notesError, 'notes-error')
+  assert.equal(PROFILE_NODE.notesEmpty, 'notes-empty')
+  assert.equal(PROFILE_NODE.noteRowPrefix, 'note-row-')
+  assert.equal(PROFILE_NODE.noteJumpPrefix, 'note-jump-')
+  assert.equal(PROFILE_NODE.noteEditPrefix, 'note-edit-')
+  assert.equal(PROFILE_NODE.noteRemovePrefix, 'note-remove-')
+  assert.equal(PROFILE_NODE.noteEditMask, 'note-edit-mask')
+  assert.equal(PROFILE_NODE.noteEditClose, 'note-edit-close')
+  assert.equal(PROFILE_NODE.noteEditQuote, 'note-edit-quote')
+  assert.equal(PROFILE_NODE.noteEditText, 'note-edit-text')
+  assert.equal(PROFILE_NODE.noteEditSave, 'note-edit-save')
+  assert.equal(PROFILE_NODE.noteEditCancel, 'note-edit-cancel')
+  assert.equal(PROFILE_NODE.entries, 'profile-entries')
+  assert.equal(PROFILE_NODE.storageSummary, 'profile-storage-summary')
+  assert.equal(PROFILE_NODE.storageWarning, 'profile-storage-warning')
+  assert.equal(PROFILE_NODE.profileStorage, 'profile-storage')
+  assert.equal(PROFILE_NODE.profileAutoTaskBtn, 'profile-auto-task')
+  assert.equal(PROFILE_NODE.profileAboutButton, 'profile-about-button')
+  assert.equal(PROFILE_NODE.profileThemePrefix, 'profile-theme-')
+  assert.equal(PROFILE_NODE.profileAbout, 'profile-about')
+  assert.equal(PROFILE_NODE.autoTaskCard, 'auto-task-card')
+  assert.equal(PROFILE_NODE.autoTaskEnabled, 'auto-task-enabled')
+  assert.equal(PROFILE_NODE.autoTaskInterval, 'auto-task-interval')
+  assert.equal(PROFILE_NODE.autoTaskTarget, 'auto-task-target')
+  assert.equal(PROFILE_NODE.autoTaskRun, 'auto-task-run')
+  assert.equal(PROFILE_NODE.autoTaskNotice, 'auto-task-notice')
+  assert.equal(PROFILE_NODE.autoTaskLast, 'auto-task-last')
+  assert.equal(PROFILE_NODE.statsClear, 'stats-clear')
+  assert.equal(PROFILE_NODE.statsClearOpen, 'stats-clear-open')
+  assert.equal(PROFILE_NODE.statsClearConfirm, 'stats-clear-confirm')
+  assert.equal(PROFILE_NODE.statsClearCancel, 'stats-clear-cancel')
+  for (const v of Object.values(PROFILE_NODE)) assert.ok(String(v).length > 0)
 })
 
 // ---------- buildProfileView 归一 ----------

@@ -2349,7 +2349,7 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 11877,
+      "ms": 28552,
       "consoleErrors": [],
       "snapshot": {
         "body": "",
@@ -2363,14 +2363,14 @@
         "panes": []
       },
       "perf": {
-        "elapsedMs": 11549,
-        "frameCount": 458,
-        "avgFrameMs": 25.19,
-        "p50FrameMs": 16.699999999999818,
+        "elapsedMs": 28216,
+        "frameCount": 1074,
+        "avgFrameMs": 26.26,
+        "p50FrameMs": 16.700000000000045,
         "p95FrameMs": 83.29999999999995,
-        "longTaskCount": 66,
-        "maxLongTaskMs": 301,
-        "longTaskTotalMs": 5353
+        "longTaskCount": 171,
+        "maxLongTaskMs": 356,
+        "longTaskTotalMs": 14190
       }
     }
   ],
