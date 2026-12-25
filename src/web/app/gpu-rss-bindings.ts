@@ -848,3 +848,192 @@ export function rssModalFieldGate(sd: { importSheet: unknown; articleSheet: unkn
   if (sd.importSheet) return 'import'
   return null
 }
+
+// ---------------------------------------------------------------------------
+// #t210b 宿主接线:buildRssView + payload 解码(additive;不改上方既有契约)
+// ---------------------------------------------------------------------------
+
+/**
+ * 宿主输入(App.vue rssBindingsInput() 收集;buildRssView 组装 GpuRssView)。
+ * 字段全可选;缺省安全由 normalizeRssView 兜底。
+ * sources/articles 传未过滤列表(壳内部 rssVisibleSources/filterRssArticles 自行过滤排序,宿主不重复过滤)。
+ */
+export interface RssBindingsInput {
+  /** 全部订阅源(旧 rssSources;壳自行过滤/排序)。 */
+  sources?: GpuRssSource[] | null
+  /** 当前选中源 id(旧 rssActive?.id;null=未选)。 */
+  activeSourceId?: string | null
+  /** 当前选中源的文章列表(旧 rssArticles;宿主已解析)。 */
+  articles?: GpuRssArticle[] | null
+  /** 当前源 feed 标题(旧 rssFeed?.title || rssActive?.sourceName || '')。 */
+  feedTitle?: string
+  /** 分组过滤(''=全部;'未分组'=normalizeRssGroup 为空的源)。 */
+  group?: string
+  /** 订阅源/文章搜索词。 */
+  query?: string
+  /** 订阅源排序(旧 rssSourceSort)。 */
+  sourceSort?: RssSourceSort
+  /** 文章筛选(旧 rssFilter)。 */
+  filter?: RssArticleFilter
+  /** 文章排序(旧 rssSort)。 */
+  sort?: RssArticleSort
+  /** 分组管理面板开关(旧 rssGroupPanel)。 */
+  groupPanelOpen?: boolean
+  /** 分组改名草稿(旧 rssGroupDraft;组名 → 输入值)。 */
+  groupDrafts?: Record<string, string> | null
+  /** 导入弹层(旧 rssImportOpen/rssImportText/rssMessage)。 */
+  importSheet?: GpuRssImportSheetView | null
+  /** 文章弹层(open: article != null;旧 article/rssArticleLoading/rssArticleError)。 */
+  articleSheet?: GpuRssArticleSheetView | null
+  /** 编辑弹层(null=关;旧 rssEdit + rssEditError)。 */
+  editor?: GpuRssEditorView | null
+  /** 全局消息行(旧 rssMessage)。 */
+  message?: string
+  /** 刷新中(旧 rssBusy)。 */
+  busy?: boolean
+}
+
+/**
+ * #t210b 文章口径归一:后端契约(src/core/rss/library.ts RssArticle)用 `date`;
+ * E2E mock 夹具(test/e2e/host/mock-data.mjs)用 `publishedAt`。壳语义节点以
+ * date 文本作节点名(gpu-app-shell.ts rss-article-date-N / rss-article-meta),
+ * 空 name 会中断整批 upsert(ui-semantic.ts upsert 校验),故宿主侧统一口径:
+ * date 优先、publishedAt 回退、双缺不造日期;只留 GpuRssArticle 契约字段
+ * (image/contentFetchedAt 等不进壳);read/favorite 非 true 一律 false。
+ */
+export function rssShellArticle(a: unknown): GpuRssArticle {
+  const art = (a && typeof a === 'object' ? a : {}) as Record<string, unknown>
+  return {
+    id: str(art.id),
+    title: str(art.title),
+    link: str(art.link),
+    date: str(art.date) || str(art.publishedAt),
+    summary: str(art.summary),
+    author: str(art.author),
+    read: art.read === true,
+    favorite: art.favorite === true,
+    content: str(art.content),
+  }
+}
+
+/**
+ * #t210b 宿主视图组装(纯函数):RssBindingsInput → GpuRssView(经 normalizeRssView 全字段归一)。
+ * 与 buildSourcesView/buildShelfView 同机制:App.vue rssShellView computed 每依赖变化重算 → updateRss 回声。
+ * articles/articleSheet.article 先经 rssShellArticle 归一(date/publishedAt 口径);
+ * 不做过滤/排序(壳内 rssVisibleSources/filterRssArticles 自行处理,避免二次筛选)。
+ */
+export function buildRssView(input?: RssBindingsInput | null): NormalizedRssView {
+  const i = (input && typeof input === 'object' ? input : {}) as RssBindingsInput
+  const sheet = i.articleSheet && typeof i.articleSheet === 'object' ? i.articleSheet : null
+  return normalizeRssView({
+    sources: Array.isArray(i.sources) ? i.sources : [],
+    activeSourceId: i.activeSourceId,
+    articles: Array.isArray(i.articles) ? i.articles.map(rssShellArticle) : [],
+    feedTitle: i.feedTitle,
+    group: i.group,
+    query: i.query,
+    sourceSort: i.sourceSort,
+    filter: i.filter,
+    sort: i.sort,
+    groupPanelOpen: i.groupPanelOpen,
+    groupDrafts: i.groupDrafts ?? undefined,
+    importSheet: i.importSheet ?? undefined,
+    articleSheet: sheet
+      ? { ...sheet, article: sheet.article ? rssShellArticle(sheet.article) : null }
+      : undefined,
+    editor: i.editor ?? null,
+    message: i.message,
+    busy: i.busy,
+  })
+}
+
+/**
+ * 动作 payload 形状(与 gpu-app-shell.ts 各 emit 点及 RSS_ACTION_PAYLOAD_KIND 同源)。
+ * - none:无 payload(纯动作);
+ * - value:{value}(文本/枚举字段;枚举合法值由宿主分派再校验);
+ * - row:{id}(行动作;id 为空串视为非法);
+ * - group:{group}(分组选择/改名;'' 合法=全部/未分组口径);
+ * - group-draft:{group,value}(分组改名草稿);
+ * - file:{name,text}(壳读文件内容后上抛;name 非空)。
+ */
+export type RssPayloadKind = 'none' | 'value' | 'row' | 'group' | 'group-draft' | 'file'
+
+/**
+ * 全 30 动作 → payload 形状表(Record<RssAction,…> 编译期穷尽:漏动作即类型错误)。
+ * 宿主 runRssAction 按此选择解码器;与壳 emit 点逐一对照核过(t210b)。
+ */
+export const RSS_ACTION_PAYLOAD_KIND: Record<RssAction, RssPayloadKind> = {
+  'rss-refresh-all': 'none',
+  'rss-group-toggle': 'none',
+  'rss-open-import': 'none',
+  'rss-import-close': 'none',
+  'rss-group-select': 'group',
+  'rss-search': 'value',
+  'rss-source-sort': 'value',
+  'rss-group-draft': 'group-draft',
+  'rss-group-rename': 'group',
+  'rss-open-source': 'row',
+  'rss-toggle-enabled': 'row',
+  'rss-edit-open': 'row',
+  'rss-remove': 'row',
+  'rss-mark-all-read': 'none',
+  'rss-filter': 'value',
+  'rss-sort': 'value',
+  'rss-article-open': 'row',
+  'rss-article-favorite': 'row',
+  'rss-article-close': 'none',
+  'rss-article-retry': 'none',
+  'rss-import-text': 'value',
+  'rss-import-file': 'file',
+  'rss-import-submit': 'none',
+  'rss-edit-name': 'value',
+  'rss-edit-group': 'value',
+  'rss-edit-url': 'value',
+  'rss-edit-enabled': 'none',
+  'rss-edit-save': 'none',
+  'rss-edit-cancel': 'none',
+  'rss-placeholder-import': 'none',
+}
+
+/** payload 解码:只认 JSON 对象;非法/数组/坏 JSON → {}(旧 parseActionPayload 同口径,忽略不抛)。 */
+export function parseRssPayload(payload?: string | null): Record<string, unknown> {
+  if (typeof payload !== 'string' || payload === '') return {}
+  try {
+    const v = JSON.parse(payload) as unknown
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** {value} 文本解码;非字符串 → null(忽略)。 */
+export function decodeRssValue(payload?: string | null): string | null {
+  const v = parseRssPayload(payload).value
+  return typeof v === 'string' ? v : null
+}
+
+/** {id} 行解码;只认非空字符串(与 rssRowPayload 构造器的 '' 兜底互为逆)。 */
+export function decodeRssId(payload?: string | null): string | null {
+  const v = parseRssPayload(payload).id
+  return typeof v === 'string' && v !== '' ? v : null
+}
+
+/** {group} 解码(分组选择/改名);字符串即采('' 合法=全部/未分组;与 rssGroupSelectPayload/rssGroupRenamePayload 构造器一致)。 */
+export function decodeRssGroup(payload?: string | null): string | null {
+  const v = parseRssPayload(payload).group
+  return typeof v === 'string' ? v : null
+}
+
+/** {group,value} 分组草稿解码;任一缺失/非字符串 → null。 */
+export function decodeRssGroupDraft(payload?: string | null): { group: string; value: string } | null {
+  const r = parseRssPayload(payload)
+  if (typeof r.group !== 'string' || typeof r.value !== 'string') return null
+  return { group: r.group, value: r.value }
+}
+
+/** {name,text} 文件解码(壳读文件内容后上抛);name 缺失/空串或 text 缺失/非字符串 → null。 */
+export function decodeRssFilePayload(payload?: string | null): { name: string; text: string } | null {
+  const r = parseRssPayload(payload)
+  if (typeof r.name !== 'string' || r.name === '' || typeof r.text !== 'string') return null
+  return { name: r.name, text: r.text }
+}

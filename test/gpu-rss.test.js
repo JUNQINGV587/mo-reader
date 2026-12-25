@@ -21,7 +21,9 @@ import test from 'node:test'
  * - payload 构造:rssValuePayload/rssRowPayload/rssGroupDraftPayload/
  *   rssGroupRenamePayload/rssGroupSelectPayload;
  * - rssFieldEmitsValue:select/checkbox 只认 change、input/textarea 只认 input;
- * - rssModalFieldGate:editor > article > import > null。
+ * - rssModalFieldGate:editor > article > import > null;
+ * - #t210b 宿主接线:buildRssView(缺省安全/字段映射/幂等)、parseRssPayload/decodeRss*
+ *   payload 解码、RSS_ACTION_PAYLOAD_KIND(30 动作 payload 形状表)。
  *
  * 导入自 dist/test/gpu-rss-bindings.js(build:rss-bindings 产出,ESM)。
  */
@@ -84,6 +86,15 @@ const {
   rssGroupSelectPayload,
   rssFieldEmitsValue,
   rssModalFieldGate,
+  buildRssView,
+  rssShellArticle,
+  parseRssPayload,
+  decodeRssValue,
+  decodeRssId,
+  decodeRssGroup,
+  decodeRssGroupDraft,
+  decodeRssFilePayload,
+  RSS_ACTION_PAYLOAD_KIND,
 } = await import('../dist/test/gpu-rss-bindings.js')
 
 const main = { x: 100, y: 60, width: 1100, height: 700 }
@@ -532,4 +543,194 @@ test('rssModalFieldGate:editor > article > import > null', () => {
   assert.equal(rssModalFieldGate({ ...none, importSheet: {}, articleSheet: {} }), 'article', '文章压导入')
   assert.equal(rssModalFieldGate({ ...none, importSheet: {}, articleSheet: {}, editor: {} }), 'editor', '编辑器压一切')
   assert.equal(rssModalFieldGate(null), null)
+})
+
+// ---------------------------------------------------------------------------
+// #t210b 宿主接线:buildRssView + payload 解码(App.vue rssBindingsInput/runRssAction 同源契约)
+// ---------------------------------------------------------------------------
+
+test('buildRssView:缺省安全——null/undefined/非对象入参给全缺省归一视图', () => {
+  const v = buildRssView(null)
+  assert.deepEqual(v.sources, [])
+  assert.equal(v.activeSourceId, null)
+  assert.deepEqual(v.articles, [])
+  assert.equal(v.feedTitle, '')
+  assert.equal(v.group, '')
+  assert.equal(v.query, '')
+  assert.equal(v.sourceSort, RSS_SOURCE_SORT_FALLBACK)
+  assert.equal(v.filter, RSS_FILTER_FALLBACK)
+  assert.equal(v.sort, RSS_SORT_FALLBACK)
+  assert.equal(v.groupPanelOpen, false)
+  assert.deepEqual(v.groupDrafts, {})
+  assert.deepEqual(v.importSheet, { open: false, text: '', message: '' })
+  assert.deepEqual(v.articleSheet, { open: false, loading: false, error: '', article: null })
+  assert.equal(v.editor, null)
+  assert.equal(v.message, '')
+  assert.equal(v.busy, false)
+  // 幂等:产物是 normalizeRssView 的不动点;undefined/非对象入参同结果。
+  assert.deepEqual(v, normalizeRssView(v))
+  assert.deepEqual(buildRssView(undefined), v)
+  assert.deepEqual(buildRssView('nope'), v)
+})
+
+test('buildRssView:字段映射——sources 原样透传;articles 经 rssShellArticle 归一(date 优先/publishedAt 回退)', () => {
+  const sources = sampleSources()
+  // a1=后端契约口径(RssArticle.date);a2=E2E mock 口径(publishedAt,无 date)。
+  const articles = [
+    { id: 'a1', title: '一', link: 'https://e2e.rss.test/a1', date: '2026-12-14', summary: 's1', author: '甲', read: false, favorite: false, content: 'c1' },
+    { id: 'a2', title: '二', link: 'https://e2e.rss.test/a2', publishedAt: '2026-12-13', read: true },
+  ]
+  const v = buildRssView({
+    sources,
+    activeSourceId: 's1',
+    articles,
+    feedTitle: '科幻 feed',
+    group: '科幻',
+    query: '星',
+    sourceSort: 'unread',
+    filter: 'unread',
+    sort: 'oldest',
+    groupPanelOpen: true,
+    groupDrafts: { 科幻: '草稿' },
+    importSheet: { open: true, text: 'json', message: 'm' },
+    articleSheet: { open: true, loading: true, error: 'e', article: articles[0] },
+    editor: { id: 's1', sourceName: '科幻世界', sourceGroup: '科幻', sourceUrl: 'https://a.example/rss', enabled: true },
+    message: 'msg',
+    busy: true,
+  })
+  assert.deepEqual(v.sources, sources, 'sources 不预过滤/不归一,原样透传')
+  assert.equal(v.activeSourceId, 's1')
+  assert.deepEqual(v.articles, [
+    { id: 'a1', title: '一', link: 'https://e2e.rss.test/a1', date: '2026-12-14', summary: 's1', author: '甲', read: false, favorite: false, content: 'c1' },
+    { id: 'a2', title: '二', link: 'https://e2e.rss.test/a2', date: '2026-12-13', summary: '', author: '', read: true, favorite: false, content: '' },
+  ], 'articles 归一:date 优先、publishedAt 回退、缺省字段补空;不重复过滤(两篇都在)')
+  assert.equal(v.feedTitle, '科幻 feed')
+  assert.equal(v.group, '科幻')
+  assert.equal(v.query, '星')
+  assert.equal(v.sourceSort, 'unread')
+  assert.equal(v.filter, 'unread')
+  assert.equal(v.sort, 'oldest')
+  assert.equal(v.groupPanelOpen, true)
+  assert.deepEqual(v.groupDrafts, { 科幻: '草稿' })
+  assert.deepEqual(v.importSheet, { open: true, text: 'json', message: 'm' })
+  assert.deepEqual(v.articleSheet, { open: true, loading: true, error: 'e', article: v.articles[0] }, '弹层文章同口径归一')
+  assert.deepEqual(v.editor, { id: 's1', sourceName: '科幻世界', sourceGroup: '科幻', sourceUrl: 'https://a.example/rss', enabled: true, error: '' })
+  assert.equal(v.message, 'msg')
+  assert.equal(v.busy, true)
+  assert.deepEqual(v, normalizeRssView(v))
+  // 非数组 sources/articles → [];activeSourceId 空串 → null(normalize 口径)。
+  const bad = buildRssView({ sources: 'nope', articles: 42, activeSourceId: '' })
+  assert.deepEqual(bad.sources, [])
+  assert.deepEqual(bad.articles, [])
+  assert.equal(bad.activeSourceId, null)
+})
+
+test('parseRssPayload:只认 JSON 对象;非法输入安全空对象', () => {
+  assert.deepEqual(parseRssPayload('{"a":1}'), { a: 1 })
+  assert.deepEqual(parseRssPayload(''), {})
+  assert.deepEqual(parseRssPayload(null), {})
+  assert.deepEqual(parseRssPayload(undefined), {})
+  assert.deepEqual(parseRssPayload('nope'), {})
+  assert.deepEqual(parseRssPayload('[1,2]'), {}, '数组不是对象')
+  assert.deepEqual(parseRssPayload('null'), {})
+  assert.deepEqual(parseRssPayload('"str"'), {})
+  assert.deepEqual(parseRssPayload('123'), {})
+})
+
+test('decodeRssValue/decodeRssId/decodeRssGroup:文本/id/分组解码(非法安全忽略)', () => {
+  assert.equal(decodeRssValue(rssValuePayload('星')), '星')
+  assert.equal(decodeRssValue('{"value":5}'), null, '非字符串值忽略')
+  assert.equal(decodeRssValue('{"other":1}'), null)
+  assert.equal(decodeRssValue(null), null)
+  assert.equal(decodeRssId(rssRowPayload('s1')), 's1')
+  assert.equal(decodeRssId(rssRowPayload('')), null, '空 id 忽略')
+  assert.equal(decodeRssId('{"id":5}'), null)
+  assert.equal(decodeRssId(null), null)
+  // 分组选择/改名:字符串即采('' 合法=全部/未分组口径,与 rssGroupSelectPayload 构造器一致)。
+  assert.equal(decodeRssGroup(rssGroupSelectPayload('')), '')
+  assert.equal(decodeRssGroup(rssGroupRenamePayload('科幻')), '科幻')
+  assert.equal(decodeRssGroup('{"group":5}'), null)
+  assert.equal(decodeRssGroup(null), null)
+})
+
+test('decodeRssGroupDraft/decodeRssFilePayload:双字段 payload(缺字段 → null)', () => {
+  assert.deepEqual(decodeRssGroupDraft(rssGroupDraftPayload('科幻', '草稿')), { group: '科幻', value: '草稿' })
+  assert.equal(decodeRssGroupDraft('{"group":"科幻"}'), null, '缺 value')
+  assert.equal(decodeRssGroupDraft('{"value":"草稿"}'), null, '缺 group')
+  assert.equal(decodeRssGroupDraft('{"group":5,"value":"草稿"}'), null)
+  assert.equal(decodeRssGroupDraft(null), null)
+  assert.deepEqual(decodeRssFilePayload('{"name":"sub.json","text":"[]"}'), { name: 'sub.json', text: '[]' })
+  assert.equal(decodeRssFilePayload('{"name":"","text":"[]"}'), null, '空 name 忽略')
+  assert.equal(decodeRssFilePayload('{"name":"sub.json"}'), null, '缺 text')
+  assert.equal(decodeRssFilePayload('{"text":"[]"}'), null, '缺 name')
+  assert.equal(decodeRssFilePayload(null), null)
+})
+
+test('RSS_ACTION_PAYLOAD_KIND:30 动作各就其 payload 形状(与壳 emit 点逐一对照)', () => {
+  const kinds = RSS_ACTION_PAYLOAD_KIND
+  assert.equal(Object.keys(kinds).length, 30)
+  // value 类(文本/枚举字段,合法值由宿主分派再校验)。
+  for (const a of ['rss-search', 'rss-source-sort', 'rss-filter', 'rss-sort',
+    'rss-import-text', 'rss-edit-name', 'rss-edit-group', 'rss-edit-url']) {
+    assert.equal(kinds[a], 'value', `${a} 应为 value`)
+  }
+  // group 类({group};rss-group-select 的 '' 合法)。
+  assert.equal(kinds['rss-group-select'], 'group')
+  assert.equal(kinds['rss-group-rename'], 'group')
+  // group-draft 类({group,value})。
+  assert.equal(kinds['rss-group-draft'], 'group-draft')
+  // row 类({id})。
+  for (const a of ['rss-open-source', 'rss-toggle-enabled', 'rss-edit-open',
+    'rss-remove', 'rss-article-open', 'rss-article-favorite']) {
+    assert.equal(kinds[a], 'row', `${a} 应为 row`)
+  }
+  // file 类({name,text};壳读文件内容后上抛)。
+  assert.equal(kinds['rss-import-file'], 'file')
+  // 纯动作(无 payload)。
+  for (const a of ['rss-refresh-all', 'rss-group-toggle', 'rss-open-import', 'rss-import-close',
+    'rss-mark-all-read', 'rss-article-close', 'rss-article-retry', 'rss-import-submit',
+    'rss-edit-enabled', 'rss-edit-save', 'rss-edit-cancel', 'rss-placeholder-import']) {
+    assert.equal(kinds[a], 'none', `${a} 应为 none`)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// #t210b rssShellArticle:文章口径归一(后端 date / E2E mock publishedAt)
+// 壳语义节点以 date 文本作节点名(gpu-app-shell.ts rss-article-date-* 与弹层
+// rss-article-meta);空 name 会中断整批 upsert(ui-semantic.ts 校验),故宿主
+// 侧统一口径:date 优先、publishedAt 回退、双缺不造日期。
+// ---------------------------------------------------------------------------
+
+test('rssShellArticle:date 优先、publishedAt 回退、双缺不造日期', () => {
+  assert.equal(rssShellArticle({ id: 'a', date: '2026-01-01', publishedAt: '2020-01-01' }).date, '2026-01-01', 'date 优先')
+  assert.equal(rssShellArticle({ id: 'a', publishedAt: '2026-12-13', read: true }).date, '2026-12-13', '无 date 回退 publishedAt')
+  assert.equal(rssShellArticle({ id: 'a', read: true }).date, '', '双缺不造日期(保持空,由壳侧口径处理)')
+  assert.equal(rssShellArticle({ id: 'a', date: '' , publishedAt: '' }).date, '', '空串同缺省')
+})
+
+test('rssShellArticle:缺省安全——非对象入参给全空契约字段,不抛', () => {
+  const empty = { id: '', title: '', link: '', date: '', summary: '', author: '', read: false, favorite: false, content: '' }
+  assert.deepEqual(rssShellArticle(null), empty)
+  assert.deepEqual(rssShellArticle(undefined), empty)
+  assert.deepEqual(rssShellArticle('nope'), empty)
+  assert.deepEqual(rssShellArticle(42), empty)
+})
+
+test('rssShellArticle:只留契约字段;read/favorite 严格 true;未知字段(image/contentFetchedAt)不进壳', () => {
+  const out = rssShellArticle({
+    id: 'a1', title: '一', link: 'l', date: '2026-12-14', summary: 's', author: '甲',
+    read: true, favorite: 'yes', image: 'img.png', contentFetchedAt: 'x', extra: 1,
+  })
+  assert.deepEqual(out, { id: 'a1', title: '一', link: 'l', date: '2026-12-14', summary: 's', author: '甲', read: true, favorite: false, content: '' },
+    'favorite 非 true 一律 false;契约外字段丢弃')
+  assert.equal(rssShellArticle({ read: 1 }).read, false, 'read 非 true 一律 false')
+})
+
+test('buildRssView:articleSheet.article 同口径归一;null 文章保持 null', () => {
+  const v = buildRssView({ articleSheet: { open: true, article: { id: 'a2', publishedAt: '2026-12-13' } } })
+  assert.equal(v.articleSheet.article.date, '2026-12-13')
+  const w = buildRssView({ articleSheet: { open: true, article: null } })
+  assert.equal(w.articleSheet.article, null)
+  const u = buildRssView({})
+  assert.equal(u.articleSheet.article, null)
 })

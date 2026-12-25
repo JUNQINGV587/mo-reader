@@ -33,6 +33,15 @@ import {
   decodeSourcesValue,
 } from './gpu-sources-bindings'
 import type { GpuSourcesAction, SourcesBindingsInput } from './gpu-sources-bindings'
+import {
+  buildRssView,
+  decodeRssFilePayload,
+  decodeRssGroup,
+  decodeRssGroupDraft,
+  decodeRssId,
+  decodeRssValue,
+} from './gpu-rss-bindings'
+import type { GpuRssAction, RssBindingsInput } from './gpu-rss-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
@@ -45,9 +54,7 @@ import {
 import { normalizeScrollText } from '../../core/reader/scroll-text'
 import { isScrollReading } from '../../core/reader/swipe-gesture'
 import {
-  filterRssArticles,
   normalizeRssGroup,
-  rssGroups,
   type RssArticleFilter,
   type RssArticleSort,
 } from '../../core/rss/library'
@@ -384,7 +391,6 @@ const homeSourcesCount = computed(() =>
 )
 const importText = ref('')
 const rssSources = ref<any[]>([])
-const rssImportInput = ref<HTMLTextAreaElement | null>(null)
 const rssImportText = ref('')
 const rssImportOpen = ref(false)
 const rssMessage = ref('')
@@ -404,28 +410,8 @@ const rssGroupPanel = ref(false)
 const rssGroupDraft = ref<Record<string, string>>({})
 const rssArticleLoading = ref(false)
 const rssArticleError = ref('')
-const rssGroupNames = computed(() => rssGroups(rssSources.value))
-const rssVisibleSources = computed(() => {
-  const query = rssQuery.value.trim().toLowerCase()
-  const list = rssSources.value.filter((source) => {
-    const group = normalizeRssGroup(source.sourceGroup)
-    if (rssGroup.value === '未分组' ? group !== '' : rssGroup.value && group !== rssGroup.value) return false
-    if (!query) return true
-    return `${source.sourceName} ${group} ${source.sourceUrl}`.toLowerCase().includes(query)
-  })
-  return list.sort((a, b) => {
-    if (rssSourceSort.value === 'name') return String(a.sourceName).localeCompare(String(b.sourceName), 'zh')
-    if (rssSourceSort.value === 'unread') return rssSourceUnread(b) - rssSourceUnread(a)
-    return String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))
-  })
-})
-const rssVisibleArticles = computed(() =>
-  filterRssArticles(rssArticles.value, {
-    filter: rssFilter.value,
-    sort: rssSort.value,
-    query: rssQuery.value,
-  }),
-)
+// #194 t210b:旧 rssGroupNames/rssVisibleSources/rssVisibleArticles 已随旧订阅 DOM 删除——
+// 分组过滤/搜索/排序由壳内部 rebuildRssGeometry 走 bindings 纯函数(rssVisibleSources/filterRssArticles),宿主不重复过滤。
 const rssUnreadCount = computed(() =>
   rssActive.value
     ? rssArticles.value.filter((item) => !item.read).length
@@ -8693,14 +8679,6 @@ async function loadRssSources() {
   }
 }
 
-async function onRssImportFile(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  rssImportText.value = await file.text()
-  input.value = ''
-}
-
 async function importRssSources() {
   if (!rssImportText.value.trim()) return
   rssBusy.value = true
@@ -8714,15 +8692,6 @@ async function importRssSources() {
   } finally {
     rssBusy.value = false
   }
-}
-
-/** 订阅空态里的「导入订阅源」：打开导入弹层并把焦点送到输入框。 */
-function focusRssImport() {
-  rssImportOpen.value = true
-  void nextTick(() => {
-    rssImportInput.value?.scrollIntoView({ block: 'center' })
-    rssImportInput.value?.focus()
-  })
 }
 
 function rssSourceUnread(source: any): number {
@@ -9066,9 +9035,11 @@ let savedSearchScroll = 0
 let savedExploreScroll = 0
 // #194 t209d:书源路由同样复用壳;滚存宿主自记,重挂(initialRoute='sources')时经 initialScrollOffset 还原。
 let savedSourcesScroll = 0
-/** 壳路由判定(#194 t209d:home/shelf/detail/search/explore/sources 六路由共用同一壳)。 */
-function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' {
-  return v === 'home' || v === 'shelf' || v === 'detail' || v === 'search' || v === 'explore' || v === 'sources'
+// #194 t210b:订阅路由同样复用壳;滚存宿主自记,重挂(initialRoute='rss')时经 initialScrollOffset 还原。
+let savedRssScroll = 0
+/** 壳路由判定(#194 t210b:home/shelf/detail/search/explore/sources/rss 七路由共用同一壳)。 */
+function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' {
+  return v === 'home' || v === 'shelf' || v === 'detail' || v === 'search' || v === 'explore' || v === 'sources' || v === 'rss'
 }
 // #t205b-fix2 B2：最近一次挂载/重挂载传给壳的版本标签（homeVersionLabel 口径）。
 // watch(version) 据此判断是否需要重挂：标签未变（如仅空白差异）不重挂，避免无谓销毁重建。
@@ -9414,13 +9385,14 @@ async function mountHomeShell(): Promise<void> {
   const mountedVersion = homeVersionLabel(version.value)
   let handle: GpuAppShellHandle
   try {
-    const startRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' =
+    const startRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' =
       view.value === 'shelf' ? 'shelf'
         : view.value === 'detail' ? 'detail'
           : view.value === 'search' ? 'search'
             : view.value === 'explore' ? 'explore'
               : view.value === 'sources' ? 'sources'
-                : 'home'
+                : view.value === 'rss' ? 'rss'
+                  : 'home'
     handle = await mountGpuAppShell(host, {
       home: buildHomeView(homeBindingsInput()),
       // #t206e:传入 shelf 即启用书库路由;直挂书库时滚存还原。
@@ -9432,10 +9404,13 @@ async function mountHomeShell(): Promise<void> {
       explore: buildExploreView(exploreBindingsInput()),
       // #194 t209d:传入 sources 即启用书源路由;直挂时滚存还原。
       sources: buildSourcesView(sourcesBindingsInput()),
+      // #194 t210b:传入 rss 即启用订阅路由;直挂时滚存还原。
+      rss: buildRssView(rssBindingsInput()),
       onDetailAction: (action: GpuDetailAction, payload?: string) => runDetailAction(action, payload),
       onSearchAction: (action: GpuSearchAction, payload?: string) => runSearchAction(action, payload),
       onExploreAction: (action: GpuExploreAction, payload?: string) => runExploreAction(action, payload),
       onSourcesAction: (action: GpuSourcesAction, payload?: string) => runSourcesAction(action, payload),
+      onRssAction: (action: GpuRssAction, payload?: string) => runRssAction(action, payload),
       initialRoute: startRoute,
       initialScrollOffset:
         startRoute === 'shelf' ? savedShelfScroll
@@ -9443,7 +9418,8 @@ async function mountHomeShell(): Promise<void> {
             : startRoute === 'search' ? savedSearchScroll
               : startRoute === 'explore' ? savedExploreScroll
                 : startRoute === 'sources' ? savedSourcesScroll
-                  : savedHomeScroll,
+                  : startRoute === 'rss' ? savedRssScroll
+                    : savedHomeScroll,
       version: mountedVersion,
       onNavigate: (next) => {
         // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
@@ -9474,6 +9450,7 @@ async function mountHomeShell(): Promise<void> {
   handle.updateSearch(buildSearchView(searchBindingsInput()))
   handle.updateExplore(buildExploreView(exploreBindingsInput()))
   handle.updateSources(buildSourcesView(sourcesBindingsInput()))
+  handle.updateRss(buildRssView(rssBindingsInput()))
   const state = handle.statePublic()
   homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
@@ -9486,6 +9463,7 @@ async function mountHomeShell(): Promise<void> {
     else if (view.value === 'search') savedSearchScroll = handle.scrollOffset()
     else if (view.value === 'explore') savedExploreScroll = handle.scrollOffset()
     else if (view.value === 'sources') savedSourcesScroll = handle.scrollOffset()
+    else if (view.value === 'rss') savedRssScroll = handle.scrollOffset()
     else savedHomeScroll = handle.scrollOffset()
     destroyHomeShell()
     void mountHomeShell()
@@ -10240,6 +10218,189 @@ function runSourcesAction(action: GpuSourcesAction, payload?: string): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// #194 t210b:订阅路由接入 GPU app shell(旧订阅 DOM 已删,订阅由壳渲染)。
+// 绑定收集 → buildRssView 纯函数映射 → updateRss 回声;动作分派 runRssAction。
+// ---------------------------------------------------------------------------
+
+/** 订阅绑定输入:从 refs/computed 收集(sources/articles 传全量,过滤/排序由壳内部做)。 */
+function rssBindingsInput(): RssBindingsInput {
+  return {
+    sources: rssSources.value,
+    activeSourceId: rssActive.value?.id ?? null,
+    articles: rssArticles.value,
+    // feed 标题:优先 rssFeed.title,回退选中源名(旧 DOM rssFeedTitle 同口径)。
+    feedTitle: rssFeed.value?.title || rssActive.value?.sourceName || '',
+    group: rssGroup.value,
+    query: rssQuery.value,
+    sourceSort: rssSourceSort.value,
+    filter: rssFilter.value,
+    sort: rssSort.value,
+    groupPanelOpen: rssGroupPanel.value,
+    groupDrafts: rssGroupDraft.value,
+    importSheet: { open: rssImportOpen.value, text: rssImportText.value, message: rssMessage.value },
+    articleSheet: {
+      open: article.value != null,
+      loading: rssArticleLoading.value,
+      error: rssArticleError.value,
+      article: article.value,
+    },
+    // 编辑器:rssEdit + rssEditError 合并为壳的 editor 快照(null=关)。
+    editor: rssEdit.value ? { ...rssEdit.value, error: rssEditError.value } : null,
+    message: rssMessage.value,
+    busy: rssBusy.value,
+  }
+}
+
+const rssShellView = computed(() => buildRssView(rssBindingsInput()))
+watch(rssShellView, (nextView) => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateRss(nextView)
+})
+
+/**
+ * 订阅语义动作 → 宿主既有函数(旧订阅 DOM @click/v-model 绑定的等价分派)。
+ * payload 解码用 bindings 的 decodeRss*(非法忽略,旧 parseActionPayload 同口径);
+ * 行级动作按 id 查实体(订阅源在 rssSources,文章在 rssArticles;弹层文章优先 article ref)。
+ */
+function runRssAction(action: GpuRssAction, payload?: string): void {
+  switch (action) {
+    // ---- 工具栏 / 分组面板 ----
+    case 'rss-refresh-all':
+      void refreshAllRssSources()
+      return
+    case 'rss-group-toggle':
+      rssGroupPanel.value = !rssGroupPanel.value
+      return
+    case 'rss-group-select': {
+      const g = decodeRssGroup(payload)
+      if (g !== null) selectRssGroup(g)
+      return
+    }
+    case 'rss-search': {
+      const v = decodeRssValue(payload)
+      if (v !== null) rssQuery.value = v
+      return
+    }
+    case 'rss-source-sort': {
+      const v = decodeRssValue(payload)
+      if (v === 'updated' || v === 'name' || v === 'unread') rssSourceSort.value = v
+      return
+    }
+    case 'rss-group-draft': {
+      const d = decodeRssGroupDraft(payload)
+      if (d) rssGroupDraft.value[d.group] = d.value
+      return
+    }
+    case 'rss-group-rename': {
+      const g = decodeRssGroup(payload)
+      if (g !== null) void applyRssGroupRename(g)
+      return
+    }
+    // ---- 订阅源行动作 ----
+    case 'rss-open-source':
+    case 'rss-toggle-enabled':
+    case 'rss-edit-open':
+    case 'rss-remove': {
+      const id = decodeRssId(payload)
+      if (!id) return
+      const source = rssSources.value.find((item: any) => item?.id === id)
+      if (!source) return
+      if (action === 'rss-open-source') void openRssSource(source)
+      else if (action === 'rss-toggle-enabled') void toggleRssEnabled(source)
+      else if (action === 'rss-edit-open') beginRssEdit(source)
+      else if (action === 'rss-remove') void removeRssSource(source)
+      return
+    }
+    // ---- 文章列表 ----
+    case 'rss-mark-all-read':
+      void markAllRssRead()
+      return
+    case 'rss-filter': {
+      const v = decodeRssValue(payload)
+      if (v === 'all' || v === 'unread' || v === 'read' || v === 'favorite') rssFilter.value = v
+      return
+    }
+    case 'rss-sort': {
+      const v = decodeRssValue(payload)
+      if (v === 'newest' || v === 'oldest' || v === 'unread') rssSort.value = v
+      return
+    }
+    case 'rss-article-open': {
+      const id = decodeRssId(payload)
+      if (!id) return
+      const item = rssArticles.value.find((entry: any) => entry?.id === id)
+      if (item) void openArticle(item)
+      return
+    }
+    case 'rss-article-favorite': {
+      const id = decodeRssId(payload)
+      if (!id) return
+      // 文章弹层收藏钮与列表行收藏钮共用动作:弹层打开时优先 article(旧 DOM 同口径),否则按列表行查。
+      const item = (article.value?.id === id ? article.value : null)
+        ?? rssArticles.value.find((entry: any) => entry?.id === id)
+      if (item) void toggleRssFavorite(item)
+      return
+    }
+    case 'rss-article-close':
+      article.value = null
+      return
+    case 'rss-article-retry':
+      void fetchRssArticleContent()
+      return
+    // ---- 导入弹层 ----
+    case 'rss-open-import':
+    case 'rss-placeholder-import':
+      rssImportOpen.value = true
+      return
+    case 'rss-import-close':
+      rssImportOpen.value = false
+      return
+    case 'rss-import-text': {
+      const v = decodeRssValue(payload)
+      if (v !== null) rssImportText.value = v
+      return
+    }
+    case 'rss-import-file': {
+      // 壳已读文件内容并上抛 {name,text}:填草稿(旧 DOM onRssImportFile 同口径,不提示)。
+      const f = decodeRssFilePayload(payload)
+      if (!f) return
+      rssImportText.value = f.text
+      return
+    }
+    case 'rss-import-submit':
+      void importRssSources()
+      return
+    // ---- 编辑器(表单字段直写 rssEdit,旧 v-model 语义) ----
+    case 'rss-edit-name': {
+      const v = decodeRssValue(payload)
+      if (v !== null && rssEdit.value) rssEdit.value.sourceName = v
+      return
+    }
+    case 'rss-edit-group': {
+      const v = decodeRssValue(payload)
+      if (v !== null && rssEdit.value) rssEdit.value.sourceGroup = v
+      return
+    }
+    case 'rss-edit-url': {
+      const v = decodeRssValue(payload)
+      if (v !== null && rssEdit.value) rssEdit.value.sourceUrl = v
+      return
+    }
+    case 'rss-edit-enabled':
+      // 壳视觉口径 checked=enabled!==false;点击翻转(旧 v-model checkbox,dict-edit-enabled 同口径)。
+      if (rssEdit.value) rssEdit.value.enabled = rssEdit.value.enabled === false
+      return
+    case 'rss-edit-save':
+      void saveRssEdit()
+      return
+    case 'rss-edit-cancel':
+      rssEdit.value = null
+      return
+  }
+}
+
 /** 壳语义动作 → 宿主既有函数(旧详情 DOM @click 绑定的等价分派)。 */
 function runDetailAction(action: GpuDetailAction, payload?: string): void {
   switch (action) {
@@ -10448,6 +10609,7 @@ watch(view, (next, prev) => {
     else if (prev === 'search') savedSearchScroll = homeShellHandle.scrollOffset()
     else if (prev === 'explore') savedExploreScroll = homeShellHandle.scrollOffset()
     else if (prev === 'sources') savedSourcesScroll = homeShellHandle.scrollOffset()
+    else if (prev === 'rss') savedRssScroll = homeShellHandle.scrollOffset()
     else savedHomeScroll = homeShellHandle.scrollOffset()
     destroyHomeShell()
   }
@@ -10466,6 +10628,7 @@ watch(version, () => {
   else if (view.value === 'search') savedSearchScroll = homeShellHandle.scrollOffset()
   else if (view.value === 'explore') savedExploreScroll = homeShellHandle.scrollOffset()
   else if (view.value === 'sources') savedSourcesScroll = homeShellHandle.scrollOffset()
+  else if (view.value === 'rss') savedRssScroll = homeShellHandle.scrollOffset()
   else savedHomeScroll = homeShellHandle.scrollOffset()
   destroyHomeShell()
   void mountHomeShell()
@@ -10562,8 +10725,9 @@ onMounted(async () => {
       <symbol id="mo-i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" /><path d="M14.6 9.4l-1.5 3.5-3.7 1.5 1.5-3.6z" /></symbol>
       <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
     </svg>
+    <!-- #194 t210b:订阅路由同样由 GPU 壳接管(旧订阅 DOM 已删)——homeHost 列表补 rss。 -->
     <div
-      v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore' || view === 'sources'"
+      v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore' || view === 'sources' || view === 'rss'"
       ref="homeHost"
       class="mo-gpu-home-host"
       :data-testid="view === 'detail' ? 'gpu-detail-host' : 'gpu-home-host'"
@@ -10607,7 +10771,8 @@ onMounted(async () => {
     </div>
     <!-- #194 t208c:搜索/发现路由由 GPU 壳接管(场景自带品牌/导航),旧头不再渲染。 -->
     <!-- #194 t209d:书源路由同口径——壳接管后旧头不再渲染。 -->
-    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources'">
+    <!-- #194 t210b:订阅路由同口径——壳接管后旧头不再渲染。 -->
+    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss'">
       <header class="mo-head">
         <button class="mo-brand" type="button" aria-label="回到首页" @click="navTo('home')">
           <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
@@ -10638,7 +10803,8 @@ onMounted(async () => {
 
     <!-- #194 t208c:搜索/发现路由由 GPU 壳接管,旧壳容器不再渲染。 -->
     <!-- #194 t209d:书源路由同口径——旧壳容器不再渲染。 -->
-    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
+    <!-- #194 t210b:订阅路由同口径——旧壳容器不再渲染。 -->
+    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
       <nav v-if="view !== 'reader'" class="mo-nav" aria-label="主要页面">
         <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="navTo('shelf')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书库</span></button>
         <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-compass" /></svg><span class="mo-nav-label">发现</span></button>
@@ -10647,270 +10813,6 @@ onMounted(async () => {
       </nav>
     <main class="mo-body" tabindex="-1" :class="{ 'mo-body-reader': view === 'reader' }">
 
-      <section v-if="view === 'rss'" class="mo-pane mo-rss-pane">
-        <header class="mo-page-head">
-          <div class="mo-page-title">
-            <h2>今天读什么</h2>
-            <p class="mo-page-sub">{{ rssSources.length }} 个源 · {{ rssUnreadCount }} 篇未读</p>
-          </div>
-          <div class="mo-page-actions">
-            <button class="mo-btn ghost" :disabled="rssBusy" data-testid="rss-refresh-all" @click="refreshAllRssSources">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
-              {{ rssBusy ? '刷新中…' : '刷新全部' }}
-            </button>
-            <button class="mo-btn ghost" data-testid="rss-group-manage" @click="rssGroupPanel = !rssGroupPanel">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-folder" /></svg>
-              分组
-            </button>
-            <button class="mo-btn primary" data-testid="rss-open-import" @click="rssImportOpen = true">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-plus" /></svg>
-              导入订阅
-            </button>
-          </div>
-        </header>
-
-        <div class="mo-rss-groups" data-testid="rss-groups">
-          <button :class="{ on: rssGroup === '' }" data-testid="rss-group-all" @click="selectRssGroup('')">全部</button>
-          <button
-            v-for="group in rssGroupNames"
-            :key="group"
-            :class="{ on: rssGroup === group }"
-            :data-testid="`rss-group-${group}`"
-            @click="selectRssGroup(group)"
-          >
-            {{ group }}
-          </button>
-          <button :class="{ on: rssGroup === '未分组' }" data-testid="rss-group-none" @click="selectRssGroup('未分组')">未分组</button>
-        </div>
-
-        <div class="mo-toolbar mo-rss-toolbar">
-          <label class="mo-field mo-field-search">
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
-            <input v-model="rssQuery" type="search" placeholder="搜索订阅源或文章" data-testid="rss-search" aria-label="搜索订阅源或文章" />
-          </label>
-          <select v-model="rssSourceSort" class="mo-select" data-testid="rss-source-sort" aria-label="订阅源排序">
-            <option value="updated">按更新时间</option>
-            <option value="name">按名称</option>
-            <option value="unread">按未读数</option>
-          </select>
-        </div>
-
-        <div v-if="rssGroupPanel" class="mo-card mo-rss-group-panel" data-testid="rss-group-panel">
-          <p v-if="rssGroupNames.length === 0" class="muted">还没有分组，先编辑订阅源填一个分组名。</p>
-          <div v-for="group in rssGroupNames" :key="group" class="mo-rss-group-row">
-            <strong>{{ group }}</strong>
-            <input v-model="rssGroupDraft[group]" :placeholder="group" maxlength="40" />
-            <button class="mo-btn small" @click="applyRssGroupRename(group)">改名</button>
-          </div>
-        </div>
-
-        <div class="mo-rss-layout">
-          <aside class="mo-card mo-rss-side" aria-label="订阅源">
-            <div class="mo-card-head">
-              <h3 class="mo-card-title">订阅源</h3>
-              <span class="muted">{{ rssVisibleSources.length }}</span>
-            </div>
-            <StatePanel
-              v-if="rssSources.length === 0"
-              glyph="订"
-              title="还没有订阅源"
-              message="导入「阅读」订阅源，就能在这里追更。"
-              data-testid="rss-empty"
-            >
-              <button class="mo-btn" data-testid="rss-empty-import" @click="focusRssImport">导入订阅源</button>
-            </StatePanel>
-            <p v-else-if="rssVisibleSources.length === 0" class="muted">这个分组或搜索词下没有订阅源。</p>
-            <ul v-else class="mo-rss-sources">
-              <li
-                v-for="source in rssVisibleSources"
-                :key="source.id"
-                :class="{ on: rssActive && rssActive.id === source.id, off: source.enabled === false }"
-                data-testid="rss-source"
-              >
-                <button class="mo-rss-source-main" @click="openRssSource(source)">
-                  <span class="mo-rss-source-mark" aria-hidden="true">{{ (source.sourceName || '?').slice(0, 1) }}</span>
-                  <span class="mo-rss-source-text">
-                    <span class="mo-rss-source-name">{{ source.sourceName }}</span>
-                    <span class="mo-rss-source-meta">{{ source.sourceGroup || '未分组' }}</span>
-                  </span>
-                  <span v-if="rssSourceUnread(source)" class="mo-unread" data-testid="rss-source-unread">{{ rssSourceUnread(source) }}</span>
-                </button>
-                <div class="mo-rss-source-actions">
-                  <button
-                    class="mo-icon-btn tiny"
-                    :title="source.enabled === false ? '启用' : '停用'"
-                    :aria-label="source.enabled === false ? '启用' : '停用'"
-                    @click="toggleRssEnabled(source)"
-                  >
-                    {{ source.enabled === false ? '○' : '●' }}
-                  </button>
-                  <button class="mo-icon-btn tiny" title="刷新" aria-label="刷新" @click="openRssSource(source)">
-                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
-                  </button>
-                  <button class="mo-icon-btn tiny" title="编辑" aria-label="编辑" @click="beginRssEdit(source)">
-                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-edit" /></svg>
-                  </button>
-                  <button class="mo-icon-btn tiny danger" title="删除" aria-label="删除" @click="removeRssSource(source)">
-                    <svg class="mo-i" aria-hidden="true"><use href="#mo-i-trash" /></svg>
-                  </button>
-                </div>
-              </li>
-            </ul>
-          </aside>
-
-          <div class="mo-card mo-rss-main">
-            <template v-if="rssActive">
-              <div class="mo-card-head">
-                <h3 class="mo-card-title">{{ rssFeed?.title || rssActive.sourceName }}</h3>
-                <span class="muted">{{ rssArticles.length }} 篇 · {{ rssUnreadCount }} 未读</span>
-                <button class="mo-btn ghost tiny" @click="openRssSource(rssActive)">
-                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
-                  刷新
-                </button>
-                <button class="mo-btn ghost tiny" data-testid="rss-mark-all-read" @click="markAllRssRead">全部已读</button>
-              </div>
-              <div class="mo-rss-articles-head">
-                <select v-model="rssFilter" class="mo-select small" data-testid="rss-filter" aria-label="文章筛选">
-                  <option value="all">全部</option>
-                  <option value="unread">未读</option>
-                  <option value="favorite">收藏</option>
-                  <option value="read">已读</option>
-                </select>
-                <select v-model="rssSort" class="mo-select small" data-testid="rss-sort" aria-label="文章排序">
-                  <option value="newest">最新在前</option>
-                  <option value="oldest">最早在前</option>
-                  <option value="unread">未读优先</option>
-                </select>
-              </div>
-              <p v-if="rssBusy" class="muted">加载中…</p>
-              <p v-else-if="rssArticles.length === 0" class="muted">没有解析到文章。</p>
-              <p v-else-if="rssVisibleArticles.length === 0" class="muted">这个筛选下没有文章。</p>
-              <ul v-else class="mo-articles">
-                <li v-for="item in rssVisibleArticles" :key="item.id" :class="{ read: item.read }" data-testid="rss-article">
-                  <button
-                    class="mo-star"
-                    :class="{ on: item.favorite }"
-                    :title="item.favorite ? '取消收藏' : '收藏'"
-                    :aria-label="item.favorite ? '取消收藏' : '收藏'"
-                    @click="toggleRssFavorite(item)"
-                  >
-                    {{ item.favorite ? '★' : '☆' }}
-                  </button>
-                  <button class="mo-article-title" @click="openArticle(item)">{{ item.title || '（无标题）' }}</button>
-                  <span class="muted">{{ item.date }}<span v-if="!item.read"> · 未读</span></span>
-                </li>
-              </ul>
-            </template>
-            <div v-else class="mo-rss-placeholder">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-rss" /></svg>
-              <h3>{{ rssSources.length ? '选一个订阅源' : '还没有订阅' }}</h3>
-              <p class="muted">{{ rssSources.length ? '点任意订阅源，文章会按时间排在这里。' : '从发现里挑几个源，文章就会按时间排在这里。' }}</p>
-              <button type="button" class="mo-btn" @click="rssImportOpen = true">
-                <svg class="mo-i" aria-hidden="true"><use href="#mo-i-plus" /></svg>
-                {{ rssSources.length ? '加一个源' : '导入订阅源' }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="rssImportOpen" class="mo-sheet-mask" data-testid="rss-import-mask" @click.self="rssImportOpen = false">
-          <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="导入订阅源">
-            <div class="mo-sheet-head">
-              <h3>导入订阅源</h3>
-              <button class="mo-icon-btn" aria-label="关闭" @click="rssImportOpen = false">
-                <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
-              </button>
-            </div>
-            <p class="muted">粘贴「阅读」RssSource / sourceSub JSON，或选择文件；支持 RSS 2.0 / Atom。</p>
-            <textarea
-              ref="rssImportInput"
-              v-model="rssImportText"
-              rows="5"
-              data-testid="rss-import-text"
-              placeholder='[{"sourceUrl":"https://…/rss.xml","sourceName":"…","sourceGroup":"…"}]'
-            />
-            <div class="mo-row">
-              <label class="mo-file" title="选择订阅源 JSON">
-                <input type="file" accept=".json,application/json" data-testid="rss-import-file" @change="onRssImportFile" />
-                <span class="mo-btn">选择文件</span>
-              </label>
-              <button class="mo-btn primary" :disabled="rssBusy || !rssImportText.trim()" data-testid="rss-import" @click="importRssSources">导入</button>
-              <span class="muted">{{ rssMessage }}</span>
-            </div>
-          </div>
-        </div>
-
-        <transition name="mo-fade">
-          <div v-if="article" class="mo-sheet-mask" @click.self="article = null">
-            <div class="mo-sheet mo-sheet-scroll">
-              <div class="mo-sheet-head">
-                <strong>{{ article.title || '（无标题）' }}</strong>
-                <button class="mo-icon-btn" @click="article = null">✕</button>
-              </div>
-              <p class="muted">{{ article.date }}<span v-if="article.author"> · {{ article.author }}</span></p>
-              <p v-if="rssArticleLoading" class="muted">正在抓取正文…</p>
-              <p v-else-if="article.content" class="mo-article-body" data-testid="rss-article-content">{{ article.content }}</p>
-              <template v-else>
-                <p class="mo-article-body">{{ article.summary || '（无摘要）' }}</p>
-                <StatePanel
-                  v-if="rssArticleError"
-                  kind="error"
-                  glyph="!"
-                  compact
-                  title="正文没抓到"
-                  :message="rssArticleError"
-                  data-testid="rss-article-error"
-                >
-                  <button class="mo-btn" data-testid="rss-article-retry" @click="fetchRssArticleContent">重试</button>
-                </StatePanel>
-              </template>
-              <div class="mo-row">
-                <button
-                  class="mo-btn"
-                  :class="{ primary: article.favorite }"
-                  data-testid="rss-article-favorite"
-                  @click="toggleRssFavorite(article)"
-                >
-                  {{ article.favorite ? '已收藏' : '收藏' }}
-                </button>
-                <a v-if="article.link" class="mo-btn" :href="article.link" target="_blank" rel="noreferrer">原文</a>
-              </div>
-            </div>
-          </div>
-        </transition>
-
-        <transition name="mo-fade">
-          <div v-if="rssEdit" class="mo-sheet-mask" @click.self="rssEdit = null">
-            <div class="mo-sheet mo-sheet-scroll">
-              <div class="mo-sheet-head">
-                <strong>编辑订阅源</strong>
-                <button class="mo-icon-btn" @click="rssEdit = null">✕</button>
-              </div>
-              <label class="mo-form-row">
-                <span>名称</span>
-                <input v-model="rssEdit.sourceName" maxlength="80" data-testid="rss-edit-name" />
-              </label>
-              <label class="mo-form-row">
-                <span>分组</span>
-                <input v-model="rssEdit.sourceGroup" maxlength="40" placeholder="留空为未分组" data-testid="rss-edit-group" />
-              </label>
-              <label class="mo-form-row">
-                <span>订阅地址</span>
-                <input v-model="rssEdit.sourceUrl" inputmode="url" data-testid="rss-edit-url" />
-              </label>
-              <label class="mo-switch">
-                <input v-model="rssEdit.enabled" type="checkbox" data-testid="rss-edit-enabled" />
-                <span>启用（停用后不在刷新列表里抓取）</span>
-              </label>
-              <p v-if="rssEditError" class="muted" data-testid="rss-edit-error">{{ rssEditError }}</p>
-              <div class="mo-row">
-                <button class="mo-btn primary" data-testid="rss-edit-save" @click="saveRssEdit">保存</button>
-                <button class="mo-btn" @click="rssEdit = null">取消</button>
-              </div>
-            </div>
-          </div>
-        </transition>
-      </section>
 
       <section v-if="view === 'profile'" class="mo-pane mo-profile" data-testid="profile-pane">
         <header class="mo-page-head">
@@ -13501,7 +13403,7 @@ onMounted(async () => {
   content-visibility: auto;
   contain-intrinsic-size: auto 314px;
 }
-@media (min-width: 721px) {
+@media (min-width: 721px){
   /* 桌面卡片比手机略矮，减少 content-visibility 的占位误差。 */
   .mo-shelf:not(.mo-shelf-list) .mo-cover-card {
     contain-intrinsic-size: auto 290px;
@@ -13687,7 +13589,7 @@ onMounted(async () => {
 .mo-shelf-list .mo-cover-tags {
   min-height: 0;
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo-skin-btn {
     min-height: 40px;
   }
@@ -14019,7 +13921,7 @@ onMounted(async () => {
   color: #a8402e;
   font-size: 12px;
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo-toc-jump .mo-toc-jump-input {
     min-height: var(--mo-tap);
     font-size: 16px;
@@ -14775,7 +14677,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   flex-shrink: 0;
   white-space: nowrap;
 }
-@media (max-width: 430px) {
+@media (max-width: 430px){
   .mo-chrome-top,
   .mo-chrome-bottom {
     gap: 4px;
@@ -15152,7 +15054,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   padding: 0 0 8px;
 }
 /* 平板上别把四格拉成一条横带：内容限宽居中，看起来才像一块面板。 */
-@media (min-width: 600px) {
+@media (min-width: 600px){
   .mo-sheet.mo-reader-more:not(.is-drawer) {
     width: min(100%, 640px);
     margin-inline: auto;
@@ -15339,7 +15241,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-settings-sheet .mo-switch {
   min-height: 44px;
 }
-@media (min-width: 721px) {
+@media (min-width: 721px){
   .mo-settings-mask {
     justify-content: flex-end;
     align-items: stretch;
@@ -15353,7 +15255,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     padding-bottom: 26px;
   }
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo-settings-sheet {
     max-height: 82vh;
     max-height: 82dvh;
@@ -15471,7 +15373,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   gap: 14px;
   min-height: 200px;
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo-switch-body {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -15854,7 +15756,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-fade-leave-to {
   opacity: 0;
 }
-@media (prefers-reduced-motion: reduce) {
+@media (prefers-reduced-motion: reduce){
   .mo-fade-enter-active,
   .mo-fade-leave-active,
   .mo-sheet,
@@ -15947,42 +15849,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-star.on {
   color: #d99a1b;
 }
-.mo-rss-groups {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0 0 12px;
-}
-.mo-rss-groups button {
-  border: 1px solid var(--mo-line);
-  background: transparent;
-  color: inherit;
-  border-radius: 999px;
-  padding: 4px 11px;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.mo-rss-groups button.on {
-  border-color: var(--mo-accent);
-  color: var(--mo-accent);
-  background: var(--mo-accent-soft, rgba(0, 0, 0, 0.05));
-}
-.mo-rss-tools {
-  margin: 8px 0;
-}
-.mo-rss-tools select,
-.mo-rss-tools input {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 9px;
-  border: 1px solid var(--mo-line);
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
-}
 .mo-unread {
   min-width: 20px;
   padding: 0 6px;
@@ -15992,36 +15858,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   font-size: 11px;
   line-height: 20px;
   text-align: center;
-}
-.mo-rss-group-panel {
-  margin: 8px 0;
-  padding: 8px 0;
-  border-top: 1px solid var(--mo-line);
-  border-bottom: 1px solid var(--mo-line);
-}
-.mo-rss-group-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 0;
-}
-.mo-rss-group-row strong {
-  flex: 0 0 auto;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mo-rss-group-row input {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 8px;
-  border: 1px solid var(--mo-line);
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
 }
 .mo-btn.small {
   padding: 4px 9px;
@@ -16143,7 +15979,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   margin: 6px 0;
   line-height: 1.6;
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo-profile .mo-card .mo-btn {
     min-height: 44px;
   }
@@ -16207,7 +16043,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   flex: 1 1 220px;
   min-width: 0;
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo-webdav-field input {
     min-height: 44px;
     font-size: 16px;
@@ -16372,7 +16208,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   white-space: nowrap;
   text-align: right;
 }
-@media (max-width: 520px) {
+@media (max-width: 520px){
   .mo .mo-hero-record {
     flex-direction: column;
     gap: 2px;
@@ -17134,7 +16970,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   gap: 26px 20px;
   margin-top: 4px;
 }
-@media (min-width: 721px) {
+@media (min-width: 721px){
   .mo .mo-shelf {
     grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
     gap: 24px 16px;
@@ -17700,105 +17536,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 
 /* ---------- 订阅 ---------- */
-.mo .mo-rss-pane .mo-page-head {
-  margin-bottom: 14px;
-}
-.mo .mo-rss-groups {
-  margin-bottom: 12px;
-}
-.mo .mo-rss-toolbar {
-  margin-bottom: 14px;
-}
-.mo .mo-rss-layout {
-  display: grid;
-  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-.mo .mo-rss-side {
-  padding: 0;
-  overflow: hidden;
-  position: sticky;
-  top: 12px;
-}
-.mo .mo-rss-side .mo-card-head {
-  padding: 14px 16px 10px;
-  margin: 0;
-}
-.mo .mo-rss-sources {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  max-height: min(62vh, 560px);
-  overflow: auto;
-}
-.mo .mo-rss-sources li {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 8px 4px 12px;
-  border-top: 1px solid var(--mo-line);
-}
-.mo .mo-rss-sources li.on {
-  background: var(--mo-accent-soft);
-}
-.mo .mo-rss-sources li.off {
-  opacity: 0.55;
-}
-.mo .mo-rss-source-main {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  flex: 1;
-  min-width: 0;
-  padding: 7px 4px;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  color: var(--mo-ink);
-}
-.mo .mo-rss-source-mark {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  flex: none;
-  border-radius: 8px;
-  background: var(--mo-paper-3);
-  color: var(--mo-accent-ink);
-  font: 600 12px/1 var(--mo-serif);
-}
-.mo .mo-rss-sources li.on .mo-rss-source-mark {
-  background: var(--mo-accent);
-  color: #f8f4e7;
-}
-.mo .mo-rss-source-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-.mo .mo-rss-source-name {
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mo .mo-rss-source-meta {
-  font-size: 11px;
-  color: var(--mo-ink-3);
-}
-.mo .mo-rss-source-actions {
-  display: flex;
-  gap: 0;
-  opacity: 0.4;
-}
-.mo .mo-rss-sources li:hover .mo-rss-source-actions {
-  opacity: 1;
-}
 .mo .mo-unread {
   min-width: 20px;
   padding: 0 5px;
@@ -17807,64 +17544,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: #f8f4e7;
   font: 600 10.5px/1.7 var(--mo-mono);
   text-align: center;
-}
-.mo .mo-rss-main {
-  min-height: 320px;
-}
-.mo .mo-rss-main .mo-card-head {
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--mo-line);
-}
-.mo .mo-rss-articles-head {
-  display: flex;
-  gap: 8px;
-  margin: 12px 0;
-}
-.mo .mo-rss-placeholder {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  min-height: 420px;
-  padding: 40px 24px;
-  text-align: center;
-  color: var(--mo-ink-3);
-}
-.mo .mo-rss-placeholder .mo-i {
-  width: 28px;
-  height: 28px;
-  color: var(--mo-line-strong);
-}
-.mo .mo-rss-source-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.mo .mo-rss-source-actions .mo-icon-btn {
-  width: 28px;
-  height: 28px;
-  min-height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  opacity: 0.7;
-}
-.mo .mo-rss-source-actions .mo-icon-btn:hover {
-  opacity: 1;
-}
-.mo .mo-rss-source-actions .mo-icon-btn .mo-i {
-  width: 14px;
-  height: 14px;
-}
-.mo .mo-rss-placeholder h3 {
-  margin: 4px 0 0;
-  font: 600 16px/1.4 var(--mo-serif);
-  color: var(--mo-ink-2);
-}
-.mo .mo-rss-placeholder p {
-  margin: 0;
 }
 .mo .mo-articles {
   list-style: none;
@@ -17905,15 +17584,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 .mo .mo-star.on {
   color: #b4802f;
-}
-.mo .mo-rss-group-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0;
-}
-.mo .mo-rss-group-row input {
-  flex: 1;
 }
 
 /* ---------- 我的 ---------- */
@@ -18487,7 +18157,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 
 
 /* 今日页在窄屏的节奏 */
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo-home-title {
     font-size: 27px;
     margin-bottom: 14px;
@@ -18515,7 +18185,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-home-updates {
   grid-template-columns: repeat(3, minmax(0, 150px));
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo-home-updates {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -18589,7 +18259,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-heat-week {
   grid-template-rows: repeat(7, 13px);
 }
-@media (max-width: 900px) {
+@media (max-width: 900px){
   .mo-home-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 18px;
@@ -18603,7 +18273,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo-home-stat {
     min-height: 0;
   }
@@ -18636,18 +18306,9 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-ink);
 }
 /* ---------- 响应式 ---------- */
-@media (max-width: 900px) {
+@media (max-width: 900px){
   .mo .mo-explore-grid {
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  }
-  .mo .mo-rss-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .mo .mo-rss-side {
-    position: static;
-  }
-  .mo .mo-rss-sources {
-    max-height: 260px;
   }
   .mo .mo-profile-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -18657,7 +18318,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     height: 72px;
   }
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-pane {
     padding: 18px 16px 56px;
   }
@@ -18746,10 +18407,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   }
   .mo .mo-pane {
     padding-bottom: calc(84px + env(safe-area-inset-bottom));
-  }
-  .mo .mo-rss-placeholder {
-    min-height: 220px;
-    padding: 28px 18px;
   }
   .mo .mo-page-head {
     flex-direction: column;
@@ -18861,7 +18518,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-@media (max-width: 420px) {
+@media (max-width: 420px){
   .mo .mo-nav button {
     padding: 7px 8px;
     font-size: 12.5px;
@@ -18892,7 +18549,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     padding: 0 8px;
   }
 }
-@media (prefers-reduced-motion: reduce) {
+@media (prefers-reduced-motion: reduce){
   .mo *,
   .mo *::before,
   .mo *::after {
@@ -19184,7 +18841,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   min-height: 0;
 }
 
-@media (min-width: 901px) {
+@media (min-width: 901px){
   .mo .mo-shell {
     display: grid;
     grid-template-columns: 208px minmax(0, 1fr);
@@ -19234,7 +18891,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 900px){
   .mo .mo-shell {
     display: flex;
     flex: 1;
@@ -19246,7 +18903,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   }
 }
 
-@media (min-width: 721px) and (max-width: 900px) {
+@media (min-width: 721px) and (max-width: 900px){
   .mo .mo-nav {
     position: fixed;
     left: 0;
@@ -19289,7 +18946,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-nav {
     background: rgba(251, 251, 248, 0.96);
   }
@@ -19440,12 +19097,8 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 
 /* 订阅：选中态用墨色，不用彩色胶囊。 */
-.mo .mo-rss-groups button.on {
-  background: var(--mo-ink);
-  color: var(--mo-paper);
-}
 
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-hero {
     gap: 16px;
   }
@@ -19473,7 +19126,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo .mo-heat-cell.l3 { background: #d97a68; }
 .mo .mo-heat-cell.l4 { background: #c8452d; }
 
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-shelf {
     grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
     gap: 20px 12px;
@@ -19487,7 +19140,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo .mo-heat-legend i.l4 { background: #c8452d; }
 
 /* 桌面阅读：把行宽收进 40rem，别让正文钻到右侧工具条下面。 */
-@media (min-width: 901px) {
+@media (min-width: 901px){
   .mo .mo-home-cover {
     width: 84px;
     height: 116px;
@@ -19495,7 +19148,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 
 /* 手机端整体收一档：首屏多放一行，封面略小，正文左右留白收紧。 */
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-pane {
     padding: 14px 14px calc(76px + env(safe-area-inset-bottom));
   }
@@ -19595,7 +19248,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   letter-spacing: 0.01em;
 }
 /* 书库页手机端：导入收成图标，把首屏让给继续读与全部书籍 */
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-shelf-pane .mo-page-head {
     position: relative;
     display: block;
@@ -19649,7 +19302,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   gap: 6px;
   flex-wrap: wrap;
 }
-@media (max-width: 900px) {
+@media (max-width: 900px){
   .mo.mo-selecting .mo-nav {
     display: none;
   }
@@ -19742,7 +19395,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   height: 16px;
   color: var(--mo-ink-3);
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo header.mo-head.mo-head-shelf .mo-head-side {
     gap: 6px;
   }
@@ -19764,13 +19417,13 @@ html.mo-reading button[aria-label="Open sidebar"] {
   padding-left: 28px;
   padding-right: 28px;
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo header.mo-head {
     padding-left: 14px;
     padding-right: 14px;
   }
 }
-@media (min-width: 901px) {
+@media (min-width: 901px){
   .mo header.mo-head {
     padding-left: 236px;
   }
@@ -19796,7 +19449,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo header.mo-head.mo-head-detail .mo-brand-icon {
   display: none;
 }
-@media (max-width: 900px) {
+@media (max-width: 900px){
   .mo header.mo-head.mo-head-detail {
     padding-left: 48px;
   }
@@ -19950,7 +19603,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   grid-template-columns: minmax(0, 1fr);
   column-gap: 24px;
 }
-@media (min-width: 600px) {
+@media (min-width: 600px){
   .mo .mo-detail-pane .mo-toc { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .mo .mo-detail-pane .mo-toc li.volume { grid-column: 1 / -1; }
 }
@@ -20015,7 +19668,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-ink-3);
   font-size: 12px;
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-detail-pane .mo-toc-tools { flex-direction: column; align-items: stretch; }
   .mo .mo-detail-pane .mo-toc-search-wrap { width: 100%; }
   .mo .mo-detail-pane .mo-toc-jump {
@@ -20122,7 +19775,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo .mo-files-actions .mo-btn { font-size: 12px; }
 .mo .mo-files-sheet .mo-fold-summary .mo-tag { flex: none; white-space: nowrap; }
 .mo .mo-files-sheet .mo-download:last-child { margin-bottom: 0; }
-@media (min-width: 901px) {
+@media (min-width: 901px){
   .mo .mo-detail-pane { max-width: 1040px; margin: 0 auto; }
   .mo .mo-detail-pane .mo-hero {
     display: grid;
@@ -20138,7 +19791,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     letter-spacing: 0.02em;
   }
 }
-@media (max-width: 900px) {
+@media (max-width: 900px){
   .mo .mo-detail-pane { padding-bottom: 148px; }
   .mo .mo-detail-pane .mo-hero-actions { display: none; }
   .mo .mo-detail-dock {
@@ -20192,13 +19845,13 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo .mo-hero .mo-hero-cover { grid-area: cover; }
 .mo .mo-hero .mo-hero-main { grid-area: main; }
 .mo .mo-hero .mo-detail-progress { grid-area: progress; margin-top: 10px; }
-@media (min-width: 901px) {
+@media (min-width: 901px){
   .mo .mo-detail-pane .mo-hero {
     grid-template-columns: 180px minmax(0, 1fr);
     column-gap: 30px;
   }
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-hero {
     grid-template-columns: 104px minmax(0, 1fr);
     column-gap: 16px;
@@ -20344,7 +19997,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-ink-3);
   font-size: 11.5px;
 }
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-bento {
     gap: 12px;
     margin-bottom: 16px;
@@ -20371,7 +20024,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     height: 72px;
   }
 }
-@media (min-width: 901px) {
+@media (min-width: 901px){
   .mo .mo-bento-head h2 {
     font-size: 34px;
   }
@@ -20393,14 +20046,14 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo .mo-bento-minis {
   margin-top: auto;
 }
-@media (min-width: 721px) {
+@media (min-width: 721px){
   .mo .mo-bento-mini {
     width: 120px;
     height: 160px;
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 720px){
   .mo .mo-shelf {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }

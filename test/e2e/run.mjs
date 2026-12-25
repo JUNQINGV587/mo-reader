@@ -956,6 +956,8 @@ const CASES = [
       // 用壳语义节点 nav-explore 进发现页。#194 t208c:explore 变壳路由(canvas 无 innerText)——
       // 旧 body 文本断言改壳语义节点(explore-card-0 aria-label 应含 mock 书源名,断言意图不变);
       // 旧 mo-shell 不再渲染,[data-testid="nav-rss"] 改壳语义节点 nav-rss。
+      // #194 t210b:rss 也变壳路由——订阅段 body 文本断言改壳语义节点 rss-source-main-0,
+      // 订阅段之后回「我的」改壳语义节点 nav-profile(旧 [data-testid] 在壳路由不渲染)。
       await gotoShelf(t.page);
       // 发现
       await semNodeClick(t.page, 'nav-explore');
@@ -964,13 +966,16 @@ const CASES = [
       assertIncludes(exploreCard0 || '', 'E2E 测试书源', '发现页应列出 mock 书源(语义节点 explore-card-0)');
       await t.page.waitForSelector('[data-semantic-id="explore-chip-0"]', { timeout: 10000 });
       await t.shot('nav-explore');
-      // 订阅(#194 t208c:explore 壳路由上旧 nav 不渲染,走壳语义节点 nav-rss;rss 仍为旧 DOM 路由)
+      // 订阅(#194 t210b:rss 变壳路由(canvas 无 innerText)——旧 body 文本断言改壳语义节点
+      // (rss-source-main-0 aria-label 应含 mock 订阅源名,断言意图不变);
+      // 旧 mo-shell 不再渲染,[data-testid="nav-profile"] 改壳语义节点 nav-profile。
       await semNodeClick(t.page, 'nav-rss');
-      await t.page.waitForTimeout(600);
-      assertIncludes((await t.snapshot()).body, 'E2E 测试订阅', '订阅页应列出 mock 订阅源');
+      await t.page.waitForSelector('[data-semantic-id="rss-source-main-0"]', { timeout: 10000 });
+      const rssSource0 = await t.page.getAttribute('[data-semantic-id="rss-source-main-0"]', 'aria-label');
+      assertIncludes(rssSource0 || '', 'E2E 测试订阅', '订阅页应列出 mock 订阅源(语义节点 rss-source-main-0)');
       await t.shot('nav-rss');
       // 我的
-      await t.page.locator('[data-testid="nav-profile"]').click();
+      await semNodeClick(t.page, 'nav-profile');
       await t.page.waitForTimeout(600);
       assert(await t.page.locator('[data-testid="profile-pane"]').count(), '我的页应渲染 profile-pane');
       await t.shot('nav-profile');
@@ -23761,7 +23766,11 @@ await openBookFromShelf(t.page, '三体');
         assertIncludes(exploreCard0Label || '', 'E2E 测试书源', 'nav-explore→explore:发现页应列出 mock 书源(语义节点 explore-card-0)');
         await brandHome('nav-explore→explore');
         await clickNode('nav-rss');
-        await t.page.waitForFunction(() => document.body.innerText.includes('E2E 测试订阅'), null, { timeout: 8000 });
+        // #194 t210b:rss 变壳路由后无 innerText——旧 body 文本断言改壳语义节点
+        // rss-source-main-0(断言意图不变:订阅页应列出 mock 订阅源,与 nav-pages 同口径)。
+        await t.page.waitForSelector('[data-semantic-id="rss-source-main-0"]', { timeout: 8000 });
+        const rssSource0Home = await t.page.getAttribute('[data-semantic-id="rss-source-main-0"]', 'aria-label');
+        assertIncludes(rssSource0Home || '', 'E2E 测试订阅', 'nav-rss→rss: 订阅页应列出 mock 订阅源(语义节点 rss-source-main-0)');
         await brandHome('nav-rss→rss');
         await clickNode('nav-profile');
         await t.page.waitForSelector('[data-testid="profile-pane"]', { timeout: 5000 });
@@ -24151,6 +24160,151 @@ await openBookFromShelf(t.page, '三体');
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
         assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
         t.log('#t209d gpu-sources-production-gpu 全步骤通过(home→壳书源落地/标题+双页签+工具栏+mock 行/过滤输入→空态→恢复/更多筛选开合/字典页签空态+新增字典编辑器→取消/nav-home 收尾零错误)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
+    },
+  },
+  {
+    name: 'gpu-rss-production-gpu',
+    async run(t) {
+      // #194 t210b (#210 第二张卡) 生产路径订阅页集成用例(真实 App.vue + mountGpuAppShell,非冒烟页)。
+      // 覆盖:home→壳订阅路由(rss-heading「今天读什么」/副标题「N 个源 · M 篇未读」口径/mock 源行
+      // rss-source-main-0)、原生字段 rss-search 写值→侧栏空态→清空恢复、点源→文章列表+主标题回退源名、
+      // 筛选/排序 select 写值(change only)→行过滤/排序→还原、点文章→阅读弹层(头=文章标题)→关闭、
+      // 点源编辑→编辑弹层(名称字段=源名)→取消、导入弹层开/关、nav-home 回 home。
+      // mock:listRssSources 1 源(E2E 测试订阅,unreadCount=2)、getRssArticles 2 篇
+      // (a1 验收文章一未读/a2 验收文章二已读)、getRssArticleContent 有正文——不断言真实网络。
+      // 用例级收集 pageerror/console error:全程零错误。chromium 基线(webkit 同构)。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper:语义节点视口中心点击(与 gpu-sources-production-gpu 同口径)+
+        // t207a 教训:点击前确保节点滚入视口(语义层 pointer-events:none,命中走 canvas 坐标;
+        // 节点在视口外时先滚轮滚动——壳内滚,语义节点 DOM 位置随动)。
+        const clickNode = async (id) => {
+          const vh = t.page.viewportSize()?.height ?? 800;
+          let box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
+          for (let i = 0; i < 10; i++) {
+            if (box.y >= 4 && box.y + box.height <= vh - 4) break;
+            const delta = box.y < 4 ? -(4 - box.y) : box.y + box.height - vh + 4;
+            await t.page.mouse.move(640, Math.round(vh / 2));
+            await t.page.mouse.wheel(0, Math.round(delta));
+            await t.page.waitForTimeout(120);
+            box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+            assert(box, `GPU 壳语义节点 ${id} 滚动后应有矩形`);
+          }
+          assert(box.y >= 0 && box.y + box.height <= vh, `语义节点 ${id} 应能滚入视口(y=${box.y} h=${box.height} vh=${vh})`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        const attr = async (id, name) => t.page.getAttribute(`[data-semantic-id="${id}"]`, name);
+        // 本地 helper:原生字段写值。文本 input 派发 input;select 派发 change
+        // (rssFieldEmitsValue:select 只认 change、文本只认 input;与 gpu-search-production-gpu 同口径)。
+        const setField = (fieldId, value) =>
+          t.page.evaluate(({ fid, v }) => {
+            const el = document.querySelector(`[data-native-field="${fid}"]`);
+            if (!el) throw new Error(`缺少原生字段 ${fid}`);
+            el.focus();
+            el.value = v;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }, { fid: fieldId, v: value });
+        // 从默认落地点开始:重载保证干净的 home 起点。
+        await t.page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="nav-shelf"]') || document.querySelector('[data-testid="render-error-page"]'),
+          null, { timeout: 20000 },
+        );
+        // 无 WebGL2 引擎:错误页、场景未挂载,无生产订阅路径——如实断言,不产截图。
+        if (await t.page.locator('[data-testid="render-error-page"]').count()) {
+          t.log('#t210b gpu-rss-production-gpu: 无 WebGL2,场景未挂载,跳过订阅生产路径(引擎能力差异,如实断言)');
+          return;
+        }
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 20000 });
+        // 1) home→壳订阅:nav-rss → rss 路由落地(壳语义节点 nav-rss,无旧 DOM)。
+        await clickNode('nav-rss');
+        await t.page.waitForSelector('[data-semantic-id="rss-heading"]', { timeout: 10000 });
+        const headingLabel = await attr('rss-heading', 'aria-label');
+        assert(headingLabel === '今天读什么', `rss-heading 应为「今天读什么」(实际 ${headingLabel})`);
+        // 2) 页头/副标题/mock 源行:副标题=「N 个源 · M 篇未读」(未选源=逐源 unreadCount 合计)。
+        const subtitle = await attr('rss-subtitle', 'aria-label');
+        assert(subtitle === '1 个源 · 2 篇未读', `rss-subtitle 应为「1 个源 · 2 篇未读」(实际 ${subtitle})`);
+        const row0 = await attr('rss-source-main-0', 'aria-label');
+        assert(row0 && row0.includes('E2E 测试订阅'), `rss-source-main-0 应含「E2E 测试订阅」(实际 ${row0})`);
+        await t.shot('gpu-rss-production-gpu');
+        // 3) 原生字段:rss-search 写「不存在」→ 侧栏空态;清空 → 源行恢复(宿主状态真实驱动)。
+        await setField('rss-search', '不存在');
+        await t.page.waitForSelector('[data-semantic-id="rss-side-filter-empty"]', { timeout: 5000 });
+        await setField('rss-search', '');
+        await t.page.waitForSelector('[data-semantic-id="rss-source-main-0"]', { timeout: 5000 });
+        // 4) 点源→文章列表:主标题回退源名(mock feed 无 title)、副标题转源内未读口径(1 篇)。
+        await clickNode('rss-source-main-0');
+        await t.page.waitForSelector('[data-semantic-id="rss-article-title-0"]', { timeout: 10000 });
+        const mainTitle = await attr('rss-main-title', 'aria-label');
+        assert(mainTitle === 'E2E 测试订阅', `rss-main-title 应回退源名「E2E 测试订阅」(实际 ${mainTitle})`);
+        const subtitleActive = await attr('rss-subtitle', 'aria-label');
+        assert(subtitleActive === '1 个源 · 1 篇未读', `选中源后 rss-subtitle 应为「1 个源 · 1 篇未读」(实际 ${subtitleActive})`);
+        // 5) 筛选 select:unread → 已读文章行消失;all → 恢复。
+        await setField('rss-filter', 'unread');
+        await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="rss-article-title-1"]'), null, { timeout: 5000 });
+        const unreadTitle0 = await attr('rss-article-title-0', 'aria-label');
+        assert(unreadTitle0 === '验收文章一', `unread 筛选后 rss-article-title-0 应为「验收文章一」(实际 ${unreadTitle0})`);
+        await setField('rss-filter', 'all');
+        await t.page.waitForSelector('[data-semantic-id="rss-article-title-1"]', { timeout: 5000 });
+        // 6) 排序 select:oldest → 早文在前;newest → 还原(a1 2026-12-14 新于 a2 2026-12-13)。
+        await setField('rss-sort', 'oldest');
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="rss-article-title-0"]')?.getAttribute('aria-label') === '验收文章二',
+          null, { timeout: 5000 },
+        );
+        await setField('rss-sort', 'newest');
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="rss-article-title-0"]')?.getAttribute('aria-label') === '验收文章一',
+          null, { timeout: 5000 },
+        );
+        // 7) 点文章→阅读弹层(头=文章标题;mock 无 hasContentRule,不拉正文)→关闭。
+        await clickNode('rss-article-title-0');
+        await t.page.waitForSelector('[data-semantic-id="rss-article-sheet"]', { timeout: 10000 });
+        const sheetHeader = await attr('rss-article-header', 'aria-label');
+        assert(sheetHeader === '验收文章一', `rss-article-header 应为「验收文章一」(实际 ${sheetHeader})`);
+        await t.shot('gpu-rss-production-gpu-sheet');
+        await clickNode('rss-article-close');
+        await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="rss-article-sheet"]'), null, { timeout: 5000 });
+        // 8) 点源编辑→编辑弹层(名称原生字段=源名)→取消。
+        await clickNode('rss-source-edit-0');
+        await t.page.waitForSelector('[data-semantic-id="rss-editor-sheet"]', { timeout: 10000 });
+        const editName = await t.page.evaluate(() => document.querySelector('[data-native-field="rss-edit-name"]')?.value ?? null);
+        assert(editName === 'E2E 测试订阅', `编辑弹层 rss-edit-name 应为源名「E2E 测试订阅」(实际 ${editName})`);
+        await clickNode('rss-edit-cancel');
+        await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="rss-editor-sheet"]'), null, { timeout: 5000 });
+        // 9) 导入弹层开/关。
+        await clickNode('rss-open-import');
+        await t.page.waitForSelector('[data-semantic-id="rss-import-sheet"]', { timeout: 10000 });
+        const importHeader = await attr('rss-import-sheet', 'aria-label');
+        assert(importHeader === '导入订阅源', `rss-import-sheet 应为「导入订阅源」(实际 ${importHeader})`);
+        await clickNode('rss-import-close');
+        await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="rss-import-sheet"]'), null, { timeout: 5000 });
+        // 10) 收尾:nav-home 回 home、canvas 恰 1 张 WebGL2、全程零错误。
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
+        const gl = await t.page.evaluate(() => {
+          const all = [...document.querySelectorAll('canvas')];
+          let webgl2 = 0;
+          for (const c of all) { try { if (c.getContext('webgl2')) webgl2++; } catch {} }
+          return { total: all.length, webgl2 };
+        });
+        assert(gl.total === 1 && gl.webgl2 === 1, `回 home 后应恰 1 张 WebGL2 canvas(实际 ${JSON.stringify(gl)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t210b gpu-rss-production-gpu 全步骤通过(home→壳订阅落地/标题+副标题口径+mock 源行/搜索→空态→恢复/点源→文章列表+主标题回退/筛选排序 select→过滤排序→还原/点文章→弹层→关闭/编辑弹层名称字段→取消/导入弹层开合/nav-home 收尾零错误)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);
