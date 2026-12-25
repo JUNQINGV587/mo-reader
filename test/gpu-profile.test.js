@@ -1590,10 +1590,10 @@ function appVueFunctionBody(name) {
   return APP_VUE_SOURCE.slice(start, end)
 }
 
-test('#t211f1 App.vue:isShellRoute 含 profile 且不含 storage(storage 归 t211f2)', () => {
+test('#t211f1/#t211f2 App.vue:isShellRoute 含 profile 与 storage', () => {
   const body = appVueFunctionBody('isShellRoute')
   assert.match(body, /'profile'/)
-  assert.doesNotMatch(body, /'storage'/)
+  assert.match(body, /'storage'/)
 })
 
 test('#t211f1 App.vue:滚存变量与壳挂载 profile 分支存在', () => {
@@ -1653,14 +1653,13 @@ test('#t211f1 App.vue:runProfileAction switch 覆盖全部 55 个 PROFILE_ACTION
   for (const c of cases) assert.ok(known.has(c), `runProfileAction 出现越界 case '${c}'`)
 })
 
-test('#t211f1 App.vue:旧 profile DOM/note-edit 弹窗已删,storage 段保留,t211f2 不越权', () => {
+test('#t211f1/#t211f2 App.vue:旧 profile/storage DOM 与 note-edit 弹窗已删', () => {
   assert.doesNotMatch(APP_VUE_SOURCE, /data-testid="profile-pane"/)
   assert.doesNotMatch(APP_VUE_SOURCE, /data-testid="profile-shortcuts"/)
   assert.doesNotMatch(APP_VUE_SOURCE, /data-testid="note-edit-mask"/)
   assert.doesNotMatch(APP_VUE_SOURCE, /data-testid="note-edit-text"/)
   assert.doesNotMatch(APP_VUE_SOURCE, /class="mo-pane mo-profile"/)
-  // 旧 storage 段仍在(下一张卡 t211f2 处理)。
-  assert.match(APP_VUE_SOURCE, /data-testid="storage-pane"/)
+  assert.doesNotMatch(APP_VUE_SOURCE, /data-testid="storage-pane"/)
 })
 
 test('#t211f1 App.vue:backupImportInput 保留并移到根层(profile 路由隐藏区)', () => {
