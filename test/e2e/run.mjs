@@ -24926,7 +24926,297 @@ await openBookFromShelf(t.page, '三体');
         await assertLastAction('notes-refresh');
         t.log('#t211b 步骤15:清空统计卡 open 钮→确认/取消两态+busy 禁用+confirm/cancel 动作+深→浅滚动后命中');
 
-        // ================= 步骤 16:destroy 清场 + 零错误 =================
+        // ================= 步骤 16:#t211c 备份卡渲染(标题/副标/两行说明/无字体提示切换/密码字段/按钮 disabled 联动) =================
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ job: null, busy: false, message: null, download: null, fontCount: 2 }));
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: null, busy: false, uploading: false, message: null }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('profile-backup');
+        byId = await profNodeMap();
+        assert(byId['profile-backup'] && byId['profile-backup'].role === 'status' && byId['profile-backup'].name === '备份',
+          `profile-backup 应为 status「备份」(实际 ${JSON.stringify(byId['profile-backup'])})`);
+        assert(byId['backup-sub'] && byId['backup-sub'].name === '整包导出 · 一次性下载',
+          `backup-sub 应为「整包导出 · 一次性下载」(实际 ${JSON.stringify(byId['backup-sub'])})`);
+        assert(byId['backup-note'] && String(byId['backup-note'].name).includes('打包书目'),
+          `backup-note 应含「打包书目」(实际 ${JSON.stringify(byId['backup-note'])})`);
+        assert(byId['backup-link'] && String(byId['backup-link'].name).includes('一次性下载链接'),
+          `backup-link 应含「一次性下载链接」(实际 ${JSON.stringify(byId['backup-link'])})`);
+        assert(!byId['backup-no-font'], `fontCount=2 不应有无字体提示(实际 ${JSON.stringify(byId['backup-no-font'])})`);
+        // 无字体提示有→无切换(fontCount=0 出现;回 2 消失)。
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ fontCount: 0 }));
+        await t.page.waitForTimeout(200);
+        await profWaitNode('backup-no-font');
+        byId = await profNodeMap();
+        assert(byId['backup-no-font'] && String(byId['backup-no-font'].name).includes('本机没有自定义字体'),
+          `fontCount=0 应出现无字体提示(实际 ${JSON.stringify(byId['backup-no-font'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ fontCount: 2 }));
+        await t.page.waitForTimeout(200);
+        await profWaitNode('backup-no-font', false);
+        // 密码字段(原生 input)挂载 + 输入上抛 backup-password {value}。
+        assert((await profNativeFieldIds()).includes('backup-password'), 'backup-password 原生字段应挂载');
+        await profClearEvents();
+        await profDispatchField('backup-password', 'secret123', 'input');
+        await assertLastActionPayload('backup-password', '{"value":"secret123"}');
+        // 两按钮 disabled 联动(busy → 完整「处理中…」disabled + 轻量 disabled;空闲恢复)。
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ busy: true }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['backup-start-full'] && byId['backup-start-full'].disabled === 'true' && byId['backup-start-full'].name === '处理中…',
+          `busy 完整钮应 disabled「处理中…」(实际 ${JSON.stringify(byId['backup-start-full'])})`);
+        assert(byId['backup-start-light'] && byId['backup-start-light'].disabled === 'true',
+          `busy 轻量钮应 disabled(实际 ${JSON.stringify(byId['backup-start-light'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ busy: false }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['backup-start-full'] && byId['backup-start-full'].disabled !== 'true' && byId['backup-start-full'].name === '完整备份',
+          `空闲完整钮应可用「完整备份」(实际 ${JSON.stringify(byId['backup-start-full'])})`);
+        assert(byId['backup-start-light'] && byId['backup-start-light'].disabled !== 'true' && byId['backup-start-light'].name === '轻量备份',
+          `空闲轻量钮应可用「轻量备份」(实际 ${JSON.stringify(byId['backup-start-light'])})`);
+        t.log('#t211c 步骤16:备份卡 标题/副标/打包说明/链接说明/无字体提示有→无切换/密码字段 input 上抛 {value}/完整+轻量 disabled 联动');
+
+        // ================= 步骤 17:备份生命周期 running→取消→cancelled→重试→failed→done(有/无 download) =================
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ job: null, busy: false, message: null, download: null }));
+        await t.page.waitForTimeout(200);
+        await profClearEvents();
+        await profClickNode('backup-start-full');
+        await assertLastAction('backup-start-full');
+        // running 进度:状态/阶段/%/skipped/取消钮;开始钮 disabled。
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ job: { status: 'running', stage: 'packing', stageText: '压缩文件', total: 100, completed: 60, light: false, skippedCovers: 2 }, busy: true }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-progress');
+        byId = await profNodeMap();
+        assert(byId['backup-progress'] && byId['backup-progress'].role === 'status' && byId['backup-progress'].name === '备份中',
+          `backup-progress 应为 status「备份中」(实际 ${JSON.stringify(byId['backup-progress'])})`);
+        assert(byId['backup-status'] && byId['backup-status'].name === '备份中',
+          `backup-status 应为「备份中」(实际 ${JSON.stringify(byId['backup-status'])})`);
+        assert(byId['backup-stage'] && byId['backup-stage'].name === '压缩文件',
+          `backup-stage 应为「压缩文件」(实际 ${JSON.stringify(byId['backup-stage'])})`);
+        assert(byId['backup-skipped-covers'] && String(byId['backup-skipped-covers'].name).includes('有 2 张封面'),
+          `backup-skipped-covers 应含「有 2 张封面」(实际 ${JSON.stringify(byId['backup-skipped-covers'])})`);
+        assert(byId['backup-cancel'] && byId['backup-cancel'].role === 'button' && byId['backup-cancel'].name === '取消',
+          `running 应有取消钮(实际 ${JSON.stringify(byId['backup-cancel'])})`);
+        assert(byId['backup-start-full'] && byId['backup-start-full'].disabled === 'true',
+          `running 完整钮应 disabled(实际 ${JSON.stringify(byId['backup-start-full'])})`);
+        // 取消 → cancelled(retry 钮)。
+        await profClearEvents();
+        await profClickNode('backup-cancel');
+        await assertLastAction('backup-cancel');
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ job: { status: 'cancelled', light: false }, busy: false }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-retry');
+        byId = await profNodeMap();
+        assert(byId['backup-retry'] && byId['backup-retry'].role === 'button' && byId['backup-retry'].name === '重试',
+          `cancelled 应有重试钮(实际 ${JSON.stringify(byId['backup-retry'])})`);
+        assert(!byId['backup-cancel'], `cancelled 不应有取消钮(实际 ${JSON.stringify(byId['backup-cancel'])})`);
+        // 重试 → failed(error alert + 重试钮)。
+        await profClearEvents();
+        await profClickNode('backup-retry');
+        await assertLastAction('backup-retry');
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ job: { status: 'failed', error: '磁盘满', light: false }, busy: false }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-error');
+        byId = await profNodeMap();
+        assert(byId['backup-error'] && byId['backup-error'].role === 'alert' && byId['backup-error'].name === '磁盘满',
+          `failed 应有 error alert「磁盘满」(实际 ${JSON.stringify(byId['backup-error'])})`);
+        assert(byId['backup-retry'], `failed 应有重试钮(实际缺失)`);
+        // done 有 download:下载备份 + 文件名。
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ job: { status: 'done', fileName: 'backup-2026.zip', light: false }, busy: false, download: { url: 'https://x/y.zip', fileName: 'backup-2026.zip', expiresAt: 123 } }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-download');
+        byId = await profNodeMap();
+        assert(byId['backup-download'] && byId['backup-download'].role === 'button' && byId['backup-download'].name === '下载备份',
+          `done 有 download 应有「下载备份」(实际 ${JSON.stringify(byId['backup-download'])})`);
+        assert(byId['backup-file-name'] && byId['backup-file-name'].name === 'backup-2026.zip',
+          `done 应有文件名 backup-2026.zip(实际 ${JSON.stringify(byId['backup-file-name'])})`);
+        await profClearEvents();
+        await profClickNode('backup-download');
+        await assertLastAction('backup-download');
+        // done 无 download:重新生成下载链接(无「下载备份」)。
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ job: { status: 'done', fileName: 'b2.zip', light: false }, busy: false, download: null }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-download-retry');
+        byId = await profNodeMap();
+        assert(byId['backup-download-retry'] && byId['backup-download-retry'].name === '重新生成下载链接',
+          `done 无 download 应有「重新生成下载链接」(实际 ${JSON.stringify(byId['backup-download-retry'])})`);
+        assert(!byId['backup-download'], `无 download 不应有「下载备份」(实际 ${JSON.stringify(byId['backup-download'])})`);
+        await profClearEvents();
+        await profClickNode('backup-download-retry');
+        await assertLastAction('backup-download-retry');
+        t.log('#t211c 步骤17:备份 start-full→running(状态/阶段/skipped/取消)→取消→cancelled 重试→failed error+重试→done 下载备份/文件名→无 download 重新生成链接');
+
+        // ================= 步骤 18:轻量备份动作 + message 显示 =================
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ job: null, busy: false, message: null, download: null }));
+        await t.page.waitForTimeout(200);
+        await profClearEvents();
+        await profClickNode('backup-start-light');
+        await assertLastAction('backup-start-light');
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ message: '已开始轻量备份' }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-message');
+        byId = await profNodeMap();
+        assert(byId['backup-message'] && byId['backup-message'].role === 'status' && byId['backup-message'].name === '已开始轻量备份',
+          `backup-message 应显示 message(实际 ${JSON.stringify(byId['backup-message'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setBackup({ message: null }));
+        await t.page.waitForTimeout(200);
+        t.log('#t211c 步骤18:轻量备份动作 backup-start-light + backup-message 显示/清除');
+
+        // ================= 步骤 19:导入 uploading→paused 预览弹窗(全字段断言+模态门控+焦点陷阱)→dismiss/confirm/failed =================
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: null, busy: false, uploading: false, message: null }));
+        await t.page.waitForTimeout(200);
+        await profClearEvents();
+        await profClickNode('backup-import-start');
+        await assertLastAction('backup-import-start');
+        // uploading 分块进度:状态「上传中」+ 取消钮。
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: { status: 'running', stage: 'upload', total: 100, completed: 40 }, busy: true, uploading: true }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-import-progress');
+        byId = await profNodeMap();
+        assert(byId['backup-import-progress'] && byId['backup-import-progress'].role === 'status' && byId['backup-import-progress'].name === '上传中',
+          `importing 进度应为 status「上传中」(实际 ${JSON.stringify(byId['backup-import-progress'])})`);
+        assert(byId['backup-import-status'] && byId['backup-import-status'].name === '上传中',
+          `backup-import-status 应为「上传中」(实际 ${JSON.stringify(byId['backup-import-status'])})`);
+        assert(byId['backup-import-cancel'] && byId['backup-import-cancel'].role === 'button',
+          `uploading 应有取消钮(实际 ${JSON.stringify(byId['backup-import-cancel'])})`);
+        assert(byId['backup-import-start'] && byId['backup-import-start'].disabled === 'true',
+          `running 导入钮应 disabled(实际 ${JSON.stringify(byId['backup-import-start'])})`);
+        // paused 预览弹窗:全字段断言。
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({
+          job: { status: 'paused', fileName: 'backup.zip', preview: { books: { added: 10, updated: 2, skipped: 1, total: 13 }, themes: { total: 3, added: 2, skipped: 1 }, covers: 5, fonts: 2, settings: { added: ['theme', 'fontSize', 'mystery'] }, notIncluded: ['书签', '分组'], warnings: ['有 1 个书源不可用'] } },
+          busy: false, uploading: false,
+        }));
+        await t.page.waitForTimeout(300);
+        await profWaitNode('backup-import-preview');
+        byId = await profNodeMap();
+        assert(byId['backup-import-mask'] && byId['backup-import-mask'].role === 'dialog' && byId['backup-import-mask'].name === '导入备份预览',
+          `遮罩应为 dialog「导入备份预览」(实际 ${JSON.stringify(byId['backup-import-mask'])})`);
+        assert(byId['backup-import-preview'] && byId['backup-import-preview'].role === 'dialog' && byId['backup-import-preview'].modal === 'true',
+          `预览面板应为 dialog aria-modal(实际 ${JSON.stringify(byId['backup-import-preview'])})`);
+        assert(byId['backup-import-close'] && byId['backup-import-close'].role === 'button' && byId['backup-import-close'].name === '取消',
+          `✕ 应为按钮「取消」(实际 ${JSON.stringify(byId['backup-import-close'])})`);
+        assert(byId['backup-file-name'] && byId['backup-file-name'].name === 'backup.zip',
+          `弹窗应显示 fileName backup.zip(实际 ${JSON.stringify(byId['backup-file-name'])})`);
+        assert(byId['backup-import-row-books'] && byId['backup-import-row-books'].role === 'listitem' && String(byId['backup-import-row-books'].name).includes('书目') && String(byId['backup-import-row-books'].name).includes('新增 10'),
+          `books 行应含「书目」「新增 10」(实际 ${JSON.stringify(byId['backup-import-row-books'])})`);
+        assert(byId['backup-import-theme'] && String(byId['backup-import-theme'].name).includes('自定义主题') && String(byId['backup-import-theme'].name).includes('新增 2'),
+          `主题行应含「自定义主题」「新增 2」(实际 ${JSON.stringify(byId['backup-import-theme'])})`);
+        assert(byId['backup-import-cover'] && byId['backup-import-cover'].name === '封面 5 张',
+          `封面行应为「封面 5 张」(实际 ${JSON.stringify(byId['backup-import-cover'])})`);
+        assert(byId['backup-import-font'] && byId['backup-import-font'].name === '自定义字体 2 个',
+          `字体行应为「自定义字体 2 个」(实际 ${JSON.stringify(byId['backup-import-font'])})`);
+        assert(byId['backup-import-settings'] && String(byId['backup-import-settings'].name).includes('主题') && String(byId['backup-import-settings'].name).includes('字号') && String(byId['backup-import-settings'].name).includes('mystery'),
+          `补齐设置应含 主题/字号/mystery(实际 ${JSON.stringify(byId['backup-import-settings'])})`);
+        assert(byId['backup-not-included'] && byId['backup-not-included'].name === '未包含：书签、分组',
+          `未包含应为「未包含：书签、分组」(实际 ${JSON.stringify(byId['backup-not-included'])})`);
+        assert(byId['backup-import-warning-0'] && byId['backup-import-warning-0'].name === '· 有 1 个书源不可用',
+          `warning 行应「· 有 1 个书源不可用」(实际 ${JSON.stringify(byId['backup-import-warning-0'])})`);
+        assert(byId['backup-import-dismiss'] && byId['backup-import-dismiss'].role === 'button' && byId['backup-import-dismiss'].name === '取消',
+          `dismiss 应为按钮「取消」(实际 ${JSON.stringify(byId['backup-import-dismiss'])})`);
+        assert(byId['backup-import-confirm'] && byId['backup-import-confirm'].role === 'button' && byId['backup-import-confirm'].name === '开始导入',
+          `confirm 应为按钮「开始导入」(实际 ${JSON.stringify(byId['backup-import-confirm'])})`);
+        // 模态门控:背景原生字段一律不挂。
+        const bgFields = await profNativeFieldIds();
+        assert(!bgFields.includes('backup-password') && !bgFields.includes('backup-import-password') && !bgFields.includes('auto-task-interval'),
+          `弹窗开时背景字段不应挂载(实际 ${JSON.stringify(bgFields)})`);
+        // 焦点在弹窗(关闭钮);Tab 循环 close→dismiss→confirm→close(回绕)。
+        await profWaitFocus('backup-import-close');
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(120);
+        await profWaitFocus('backup-import-dismiss');
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(120);
+        await profWaitFocus('backup-import-confirm');
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(120);
+        await profWaitFocus('backup-import-close');
+        t.log('#t211c 步骤19a:导入 start→uploading(上传中/取消)→paused 弹窗 行/主题/封面/字体/补齐设置/未包含/warnings/fileName 全断言+背景字段不挂+焦点陷阱 Tab 循环');
+
+        // dismiss 三同路(Esc/遮罩/✕/取消)→ backup-import-dismiss;宿主清 job 后弹窗关。
+        await profClearEvents();
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForTimeout(120);
+        await assertLastAction('backup-import-dismiss');
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: null }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-import-preview', false);
+        // 重开弹窗,测 ✕ 与取消按钮同路。
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({
+          job: { status: 'paused', fileName: 'backup.zip', preview: { books: { added: 1, updated: 0, skipped: 0, total: 1 }, covers: 0, fonts: 0, settings: { added: [] }, notIncluded: [], warnings: [] } },
+          busy: false, uploading: false,
+        }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-import-preview');
+        await profClearEvents();
+        await profClickModalNode('backup-import-close');
+        await assertLastAction('backup-import-dismiss');
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: null }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-import-preview', false);
+        // 重开,测 confirm busy 禁用 → done 消息关闭。
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({
+          job: { status: 'paused', fileName: 'backup.zip', preview: { books: { added: 1, updated: 0, skipped: 0, total: 1 }, covers: 0, fonts: 0, settings: { added: [] }, notIncluded: [], warnings: [] } },
+          busy: false, uploading: false,
+        }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-import-preview');
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ busy: true }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['backup-import-confirm'] && byId['backup-import-confirm'].disabled === 'true' && byId['backup-import-confirm'].name === '导入中…',
+          `confirm busy 应 disabled「导入中…」(实际 ${JSON.stringify(byId['backup-import-confirm'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ busy: false }));
+        await t.page.waitForTimeout(200);
+        await profClearEvents();
+        await profClickModalNode('backup-import-confirm');
+        await assertLastAction('backup-import-confirm');
+        // 导入失败 → error alert + 重试。
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: { status: 'failed', error: '文件损坏' }, busy: false }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-import-error');
+        byId = await profNodeMap();
+        assert(byId['backup-import-error'] && byId['backup-import-error'].role === 'alert' && byId['backup-import-error'].name === '文件损坏',
+          `import failed 应有 error alert(实际 ${JSON.stringify(byId['backup-import-error'])})`);
+        assert(byId['backup-import-retry'] && byId['backup-import-retry'].role === 'button',
+          `import failed 应有重试钮(实际 ${JSON.stringify(byId['backup-import-retry'])})`);
+        await profClearEvents();
+        await profClickNode('backup-import-retry');
+        await assertLastAction('backup-import-retry');
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: null }));
+        await t.page.waitForTimeout(200);
+        t.log('#t211c 步骤19b:dismiss 三同路(Esc/✕)+confirm busy 禁用→confirm 动作→import failed error+重试');
+
+        // ================= 步骤 20:#t211c 窄屏 320/375 零横向溢出 + 弹窗 375 内不溢出 + 键盘 Enter/Space =================
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(300);
+        const ovf375c = await t.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        assert(ovf375c <= 1, `375 宽不应横向溢出(实际 ${ovf375c})`);
+        // 弹窗 375 内不溢出。
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: { status: 'paused', fileName: 'backup.zip', preview: { books: { added: 10, updated: 2, skipped: 1, total: 13 }, themes: { total: 3, added: 2, skipped: 1 }, covers: 5, fonts: 2, settings: { added: ['theme', 'fontSize', 'mystery'] }, notIncluded: ['书签', '分组'], warnings: ['有 1 个书源不可用'] } }, busy: false, uploading: false }));
+        await t.page.waitForTimeout(300);
+        await profWaitNode('backup-import-preview');
+        const modalNode = (await profNodes()).find((n) => n.id === 'backup-import-preview');
+        assert(modalNode && modalNode.width <= 375 && modalNode.left >= 0, `弹窗 375 内不应溢出(实际 ${JSON.stringify(modalNode)})`);
+        // 弹窗内键盘:Tab×2→confirm,Enter 激活;Esc 关闭(遮罩/✕/取消同路)。
+        await profWaitFocus('backup-import-close');
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(100);
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(100);
+        await profWaitFocus('backup-import-confirm');
+        await profClearEvents();
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(120);
+        await assertLastAction('backup-import-confirm');
+        await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: null }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('backup-import-preview', false);
+        await t.page.setViewportSize({ width: 320, height: 640 });
+        await t.page.waitForTimeout(300);
+        const ovf320c = await t.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        assert(ovf320c <= 1, `320 宽不应横向溢出(实际 ${ovf320c})`);
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(200);
+        t.log('#t211c 步骤20:375/320 零横向溢出 + 弹窗 375 内不溢出 + 弹窗内 Enter/Escape');
+
+        // ================= 步骤 21:destroy 清场 + 零错误 =================
         await t.page.evaluate(() => window.__PROFILE__.destroy());
         const sdEnd = await t.page.evaluate(() => window.__PROFILE__.semanticDom());
         assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');

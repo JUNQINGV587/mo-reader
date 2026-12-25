@@ -190,6 +190,9 @@ function fixtureProfile(overrides?: Partial<GpuProfileView>): GpuProfileView {
     settings: fixtureSettings(),
     autoTask: fixtureAutoTask(),
     statsClear: { open: false, busy: false },
+    // -- #t211c 备份卡 + 导入预览缺省(空闲:无 job/无下载;fontCount=2 有自定义字体) --
+    backup: { job: null, busy: false, message: null, password: null, download: null, fontCount: 2 },
+    backupImport: { job: null, busy: false, uploading: false, message: null, password: null },
   }
   return { ...base, ...(overrides ?? {}) }
 }
@@ -414,6 +417,16 @@ function updateProfile(view?: Partial<GpuProfileView>): void {
   handle?.updateProfile(lastProfileView)
 }
 
+/** #t211c 设置备份卡状态(增量合并进当前 backup;job:null 清 job,download:null 清下载链接)。 */
+function setBackup(backup: Partial<NonNullable<GpuProfileView['backup']>>): void {
+  updateProfile({ backup })
+}
+
+/** #t211c 设置导入状态(增量合并进当前 backupImport;uploading 分块进度、previewOpen 随 job.status+preview)。 */
+function setBackupImport(backupImport: Partial<NonNullable<GpuProfileView['backupImport']>>): void {
+  updateProfile({ backupImport })
+}
+
 /** #t211b 已挂载原生字段 id 清单(读真实 DOM data-native-field;模态门控核对用)。 */
 function nativeFieldIds(): string[] {
   if (!handle) return []
@@ -463,6 +476,8 @@ const api = {
   events,
   clearEvents,
   updateProfile,
+  setBackup,
+  setBackupImport,
   setRoute,
   setStatus,
   scrollTo,

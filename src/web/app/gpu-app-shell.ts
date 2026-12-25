@@ -443,6 +443,33 @@ import {
   PROFILE_AUTO_TASK_SUB,
   PROFILE_AUTO_TASK_TARGET_ARIA,
   PROFILE_AUTO_TASK_TITLE,
+  PROFILE_BACKUP_DOWNLOAD_LABEL,
+  PROFILE_BACKUP_DOWNLOAD_RETRY_LABEL,
+  PROFILE_BACKUP_ERROR_FALLBACK,
+  PROFILE_BACKUP_FULL_BUSY,
+  PROFILE_BACKUP_FULL_LABEL,
+  PROFILE_BACKUP_IMPORT_CANCEL_LABEL,
+  PROFILE_BACKUP_IMPORT_CLOSE_TITLE,
+  PROFILE_BACKUP_IMPORT_CONFIRM_BUSY,
+  PROFILE_BACKUP_IMPORT_CONFIRM_LABEL,
+  PROFILE_BACKUP_IMPORT_ERROR_FALLBACK,
+  PROFILE_BACKUP_IMPORT_HINT,
+  PROFILE_BACKUP_IMPORT_LABEL,
+  PROFILE_BACKUP_IMPORT_NOT_INCLUDED_PREFIX,
+  PROFILE_BACKUP_IMPORT_PASSWORD_PLACEHOLDER,
+  PROFILE_BACKUP_IMPORT_PREVIEW_HEAD,
+  PROFILE_BACKUP_IMPORT_PREVIEW_NOTE,
+  PROFILE_BACKUP_IMPORT_PREVIEW_TITLE,
+  PROFILE_BACKUP_LIGHT_HINT,
+  PROFILE_BACKUP_LIGHT_LABEL,
+  PROFILE_BACKUP_LINK_NOTE,
+  PROFILE_BACKUP_NO_FONT,
+  PROFILE_BACKUP_NOTE,
+  PROFILE_BACKUP_PASSWORD_HINT,
+  PROFILE_BACKUP_PASSWORD_PLACEHOLDER,
+  PROFILE_BACKUP_RETRY_LABEL,
+  PROFILE_BACKUP_SUB,
+  PROFILE_BACKUP_TITLE,
   PROFILE_BOOKS_EMPTY,
   PROFILE_BOOKS_TITLE,
   PROFILE_ENTRIES_SUB,
@@ -1440,7 +1467,33 @@ interface RssGeomData {
   } | null
 }
 
-/** #t211a 阅读足迹几何(单列卡;draw/rebuild 共用;rect 均 main 坐标,绘制时减 scrollOffset)。 */
+/** #t211c 导入进度块几何(backup-import-progress;failed=error+retry,running=cancel)。 */
+interface ProfileBackupImportProgGeom {
+  box: SemanticRect
+  status: SemanticRect
+  stage: SemanticRect | null
+  bar: SemanticRect
+  error: SemanticRect | null
+  retry: SemanticRect | null
+  cancel: SemanticRect | null
+}
+
+/** #t211c 备份进度块几何(backup-progress;kind/percent 只画不挂;动作行按状态分)。 */
+interface ProfileBackupProgGeom {
+  box: SemanticRect
+  status: SemanticRect
+  stage: SemanticRect | null
+  bar: SemanticRect
+  skipped: SemanticRect | null
+  error: SemanticRect | null
+  retry: SemanticRect | null
+  cancel: SemanticRect | null
+  download: SemanticRect | null
+  downloadRetry: SemanticRect | null
+  fileName: SemanticRect | null
+}
+
+/** #t211c 阅读足迹几何(单列卡;draw/rebuild 共用;rect 均 main 坐标,绘制时减 scrollOffset)。 */
 interface ProfileGeomData {
   contentHeight: number
   /** 页头 h2「阅读足迹」。 */
@@ -1552,6 +1605,39 @@ interface ProfileGeomData {
     confirmText: SemanticRect | null
     confirm: SemanticRect | null
     cancel: SemanticRect | null
+  } | null
+  /**
+   * #t211c 备份卡(备份 + 导入行;追加在 t211b 四卡之后)。
+   * 进度/错误/下载/导入进度节点按状态可空;弹窗几何绘制期另算(drawBackupImportPreview)。
+   */
+  backup: {
+    card: SemanticRect
+    title: SemanticRect
+    sub: SemanticRect
+    /** backup-note(打包内容说明;恒在)。 */
+    note: SemanticRect
+    /** backup-no-font(fontCount===0 才在)。 */
+    noFont: SemanticRect | null
+    /** 固定下载链接说明(无 testid 的 muted 行;恒在)。 */
+    linkNote: SemanticRect
+    /** backup-password 原生字段 rect(kind text;值走壳镜像)。 */
+    password: SemanticRect
+    passwordHint: SemanticRect
+    startFull: SemanticRect
+    startLight: SemanticRect
+    lightHint: SemanticRect
+    /** backup-message(backupMessage 非空才在)。 */
+    message: SemanticRect | null
+    importStart: SemanticRect
+    importHint: SemanticRect
+    /** backup-import-password 原生字段 rect。 */
+    importPassword: SemanticRect
+    /** backup-import-message(非空才在)。 */
+    importMessage: SemanticRect | null
+    /** backup-import-progress(backupImportJob 非 null 才在;failed=error+retry,running=cancel)。 */
+    importProgress: ProfileBackupImportProgGeom | null
+    /** backup-progress(backupJob 非 null 才在;kind/percent 只画不挂节点)。 */
+    progress: ProfileBackupProgGeom | null
   } | null
 }
 
@@ -2392,6 +2478,18 @@ class GpuAppShellScene implements RenderScene {
   private profileEditorNoteId: string | null = null
   private noteEditTextMirror = ''
   private noteEditorGeom: { textarea: SemanticRect } | null = null
+  // #t211c 备份密码镜像(值只存壳,不进语义 DOM;宿主回写 v.backup.password / v.backupImport.password)。
+  private backupPasswordMirror = ''
+  private backupImportPasswordMirror = ''
+  // #t211c 备份导入预览弹窗几何(绘制期由 drawBackupImportPreview 回填;开/关随 backupImport.previewOpen)。
+  private backupImportGeom: {
+    mask: SemanticRect
+    panel: SemanticRect
+    scroll: { y: number; height: number; contentHeight: number }
+  } | null = null
+  // #t211c 备份导入预览弹窗内滚动(内容超高时;钳 [0,maxScroll])。
+  private backupImportScroll = 0
+  private backupImportMaxScroll = 0
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
   private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | null = null
@@ -2963,6 +3061,15 @@ class GpuAppShellScene implements RenderScene {
           this.profileAction('auto-task-target', JSON.stringify({ value: v }))
         }
       }
+    } else if (rec.fieldId === PROFILE_NODE.backupPassword || rec.fieldId === PROFILE_NODE.backupImportPassword) {
+      // #t211c 备份密码 input:落镜像 + 上抛(旧 v-model backupPassword/backupImportPassword;
+      // 只认 input,失焦派生 blur/change 不上抛,防幽灵动作)。
+      if (rec.fieldId === PROFILE_NODE.backupPassword) this.backupPasswordMirror = v
+      else this.backupImportPasswordMirror = v
+      if (profileFieldEmitsValue(rec.fieldId, rec.type)) {
+        const act = rec.fieldId === PROFILE_NODE.backupPassword ? 'backup-password' : 'backup-import-password'
+        this.profileAction(act, JSON.stringify({ value: v }))
+      }
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -3014,6 +3121,9 @@ class GpuAppShellScene implements RenderScene {
     if (fieldId === RSS_EDIT_URL_FIELD) return this.rssEditUrlMirror
     // #t211b 笔记编辑弹窗 textarea(Enter 不提交,仅镜像读取用)。
     if (fieldId === PROFILE_NODE.noteEditText) return this.noteEditTextMirror
+    // #t211c 备份密码字段(镜像读取)。
+    if (fieldId === PROFILE_NODE.backupPassword) return this.backupPasswordMirror
+    if (fieldId === PROFILE_NODE.backupImportPassword) return this.backupImportPasswordMirror
     return ''
   }
 
@@ -3874,35 +3984,69 @@ class GpuAppShellScene implements RenderScene {
         },
       ]
     }
+    // #t211c 备份导入预览弹窗开时只挂弹窗字段(预览弹窗无字段;背景字段一律不挂)。
+    if (this.backupImportPreviewOpen()) return []
     const sd = this.profileGeomData
-    if (!sd?.autoTask) return []
+    if (!sd) return []
     const off = this.scrollOffset
-    const at = sd.autoTask
-    const v = this.profile
-    return [
-      {
-        id: PROFILE_NODE.autoTaskInterval,
-        name: PROFILE_AUTO_TASK_INTERVAL_ARIA,
-        kind: 'select',
-        x: at.interval.x,
-        y: at.interval.y - off,
-        width: at.interval.width,
-        height: at.interval.height,
-        value: v ? String(v.autoTask.intervalMinutes) : '',
-        options: profileAutoTaskIntervalOptions().map((o) => ({ value: String(o.value), label: o.label })),
-      },
-      {
-        id: PROFILE_NODE.autoTaskTarget,
-        name: PROFILE_AUTO_TASK_TARGET_ARIA,
-        kind: 'select',
-        x: at.target.x,
-        y: at.target.y - off,
-        width: at.target.width,
-        height: at.target.height,
-        value: v?.autoTask.target ?? '',
-        options: profileAutoTaskTargetOptions().map((o) => ({ value: o.value, label: o.label })),
-      },
-    ]
+    const out: NativeFieldSpec[] = []
+    if (sd.autoTask) {
+      const at = sd.autoTask
+      const v = this.profile
+      out.push(
+        {
+          id: PROFILE_NODE.autoTaskInterval,
+          name: PROFILE_AUTO_TASK_INTERVAL_ARIA,
+          kind: 'select',
+          x: at.interval.x,
+          y: at.interval.y - off,
+          width: at.interval.width,
+          height: at.interval.height,
+          value: v ? String(v.autoTask.intervalMinutes) : '',
+          options: profileAutoTaskIntervalOptions().map((o) => ({ value: String(o.value), label: o.label })),
+        },
+        {
+          id: PROFILE_NODE.autoTaskTarget,
+          name: PROFILE_AUTO_TASK_TARGET_ARIA,
+          kind: 'select',
+          x: at.target.x,
+          y: at.target.y - off,
+          width: at.target.width,
+          height: at.target.height,
+          value: v?.autoTask.target ?? '',
+          options: profileAutoTaskTargetOptions().map((o) => ({ value: o.value, label: o.label })),
+        },
+      )
+    }
+    // #t211c 备份卡密码字段(kind input;值走壳镜像,只认 input 派生,防 blur 派生幽灵动作)。
+    if (sd.backup) {
+      const bk = sd.backup
+      out.push(
+        {
+          id: PROFILE_NODE.backupPassword,
+          name: PROFILE_BACKUP_PASSWORD_PLACEHOLDER,
+          kind: 'input',
+          x: bk.password.x,
+          y: bk.password.y - off,
+          width: bk.password.width,
+          height: bk.password.height,
+          value: this.backupPasswordMirror,
+          placeholder: PROFILE_BACKUP_PASSWORD_PLACEHOLDER,
+        },
+        {
+          id: PROFILE_NODE.backupImportPassword,
+          name: PROFILE_BACKUP_IMPORT_PASSWORD_PLACEHOLDER,
+          kind: 'input',
+          x: bk.importPassword.x,
+          y: bk.importPassword.y - off,
+          width: bk.importPassword.width,
+          height: bk.importPassword.height,
+          value: this.backupImportPasswordMirror,
+          placeholder: PROFILE_BACKUP_IMPORT_PASSWORD_PLACEHOLDER,
+        },
+      )
+    }
+    return out
   }
 
   /** #t206b 字段集合变化时才回调 mount(key=id|x|y|w|h|value);避免每帧 setFields。 */
@@ -4131,6 +4275,11 @@ class GpuAppShellScene implements RenderScene {
       }
       case 'wheel': {
         if (this.dialog || this.batchResolved.bookEditOpen || this.noteEditorOpen()) break
+        // #t211c 备份导入预览弹窗打开:滚轮滚弹窗(不进 main 滚动;内容超高才可滚)。
+        if (this.backupImportPreviewOpen()) {
+          this.backupImportScrollBy(ev.deltaY)
+          break
+        }
         // #t207d 换源/模拟阅读弹窗打开:滚轮滚弹窗(不进 main 滚动)。
         if (this.route === 'detail' && this.detailSwitchLayout) {
           this.detailSwitchScrollBy(ev.deltaY)
@@ -4201,6 +4350,34 @@ class GpuAppShellScene implements RenderScene {
         if (this.focusId) this.activate(this.focusId)
       } else if (key === 'Escape') {
         this.profileAction('note-edit-cancel')
+      }
+      return
+    }
+    // #t211c 备份导入预览弹窗展开:焦点陷阱只在弹窗三按钮间循环;Enter/空格激活;
+    // Escape 发 backup-import-dismiss(遮罩/✕/取消同路);方向键/PageUp/PageDown/Home/End 滚弹窗;其余键不进下层。
+    if (this.backupImportPreviewOpen()) {
+      const order: string[] = [PROFILE_NODE.backupImportClose, PROFILE_NODE.backupImportDismiss, PROFILE_NODE.backupImportConfirm]
+      if (key === 'Tab') {
+        const dir = this.shiftHeld ? -1 : 1
+        const idx = this.focusId ? order.indexOf(this.focusId) : -1
+        const next = order[(idx + dir + order.length * 2) % order.length]
+        this.setFocus(next)
+      } else if (key === 'Enter' || key === ' ') {
+        if (this.focusId) this.activate(this.focusId)
+      } else if (key === 'Escape') {
+        this.profileAction('backup-import-dismiss')
+      } else if (key === 'ArrowDown') {
+        this.backupImportScrollBy(48)
+      } else if (key === 'ArrowUp') {
+        this.backupImportScrollBy(-48)
+      } else if (key === 'PageDown') {
+        this.backupImportScrollBy((this.backupImportGeom?.panel.height ?? 320) * 0.8)
+      } else if (key === 'PageUp') {
+        this.backupImportScrollBy(-(this.backupImportGeom?.panel.height ?? 320) * 0.8)
+      } else if (key === 'Home') {
+        this.backupImportScrollBy(-1e9)
+      } else if (key === 'End') {
+        this.backupImportScrollBy(1e9)
       }
       return
     }
@@ -4468,6 +4645,8 @@ class GpuAppShellScene implements RenderScene {
     this.drawBookEdit(env, layout)
     // #t211b 笔记编辑弹窗(与书籍信息弹窗同层绘制;弹窗门控在方法内)。
     this.drawNoteEditor(env, layout)
+    // #t211c 备份导入预览弹窗(与笔记编辑弹窗同层绘制;弹窗门控在方法内)。
+    this.drawBackupImportPreview(env, layout)
     this.syncSemantic()
     // #t206b 原生输入字段同步(工具折展开/几何变化 → mount 层 setFields;key 去抖)。
     this.syncToolFields()
@@ -6252,6 +6431,10 @@ class GpuAppShellScene implements RenderScene {
   setProfile(view: GpuProfileView): void {
     const prev = this.profile
     this.profile = buildProfileView(view)
+    // #t211c 备份密码镜像无条件随视图同步(宿主回写 v.backup.password / v.backupImport.password;
+    // 用户输入时镜像先落,宿主回填后覆盖,保证显示与宿主一致)。
+    this.backupPasswordMirror = this.profile.backup.password
+    this.backupImportPasswordMirror = this.profile.backupImport.password
     if (this.route === 'profile') {
       const wasOpen = prev?.noteEditor.open === true
       const isOpen = this.profile.noteEditor.open === true
@@ -6267,6 +6450,18 @@ class GpuAppShellScene implements RenderScene {
         this.profileEditorNoteId = null
         this.setFocus(idx >= 0 ? `${PROFILE_NODE.noteEditPrefix}${idx}` : null)
       }
+      // #t211c 备份导入预览弹窗:开→焦点进弹窗(关闭钮)+滚动回顶;关→焦点回触发钮(导入备份)。
+      const bWasOpen = prev?.backupImport.previewOpen === true
+      const bIsOpen = this.profile.backupImport.previewOpen === true
+      if (bIsOpen && !bWasOpen) {
+        this.backupImportScroll = 0
+        this.backupImportMaxScroll = 0
+        this.setFocus(PROFILE_NODE.backupImportClose)
+      } else if (!bIsOpen && bWasOpen) {
+        this.backupImportScroll = 0
+        this.backupImportMaxScroll = 0
+        this.setFocus(PROFILE_NODE.backupImportStart)
+      }
     }
     this.geomDirty = true
     this.requestFrame()
@@ -6275,6 +6470,19 @@ class GpuAppShellScene implements RenderScene {
   /** #t211b 笔记编辑弹窗是否展开(模态门控:遮罩/滚动/焦点陷阱/字段挂载共用)。 */
   private noteEditorOpen(): boolean {
     return this.profile?.noteEditor.open === true
+  }
+
+  /** #t211c 备份导入预览弹窗开(随 backupImport.previewOpen;暂停且预览非空时宿主置 true)。 */
+  private backupImportPreviewOpen(): boolean {
+    return this.profile?.backupImport.previewOpen === true
+  }
+
+  /** #t211c 备份导入预览弹窗内滚动(滚轮/键盘);钳 [0,maxScroll];未开/未建几何时忽略。 */
+  private backupImportScrollBy(delta: number): void {
+    if (!this.backupImportPreviewOpen() || this.backupImportMaxScroll <= 0) return
+    this.backupImportScroll = clamp(this.backupImportScroll + delta, 0, this.backupImportMaxScroll)
+    this.geomDirty = true
+    this.requestFrame()
   }
 
   getProfileView(): NormalizedProfileView | null {
@@ -10172,6 +10380,257 @@ class GpuAppShellScene implements RenderScene {
     const statsClear = { card: scCard, title: scTitleRect, sub: scSubRect, open: scOpenRect, confirmText: scConfirmTextRect, confirm: scConfirmRect, cancel: scCancelRect }
     y += scCardH + cardGap
 
+    // -- #t211c 备份卡(备份 + 导入;追加在 t211b 四卡之后,旧 DOM App.vue L11002–11121) --
+    // 段序:head→note→no-font→固定链接说明→密码行→按钮行→message→导入行→导入密码行→
+    // 导入 message→导入进度→备份进度(+动作行)。弹窗几何绘制期另算(drawBackupImportPreview)。
+    let backupGeom: ProfileGeomData['backup'] = null
+    {
+      const bk = v.backup
+      const bki = v.backupImport
+      const bkInnerW = cw - pad * 2
+      const bkHeadH = 26
+      const bkLineH = 18
+      // 文本折行高度(12.5px,行高 18;无内容 → 0)。
+      const bkNoteH = wrapText(PROFILE_BACKUP_NOTE, bkInnerW, 12.5, measure).length * bkLineH
+      const bkNoFontH = bk.fontCount === 0 ? wrapText(PROFILE_BACKUP_NO_FONT, bkInnerW, 12.5, measure).length * bkLineH : 0
+      const bkLinkH = wrapText(PROFILE_BACKUP_LINK_NOTE, bkInnerW, 12.5, measure).length * bkLineH
+      const bkMsgH = bk.message ? wrapText(bk.message, bkInnerW, 12.5, measure).length * bkLineH : 0
+      const bkImpMsgH = bki.message ? wrapText(bki.message, bkInnerW, 12.5, measure).length * bkLineH : 0
+      const bkPwdH = 36
+      const bkPwdHintH = bkLineH
+      // 按钮宽按文案量出(最小 88,左右各 16 内边距)。
+      const bkFullLabel = bk.busy ? PROFILE_BACKUP_FULL_BUSY : PROFILE_BACKUP_FULL_LABEL
+      const bkFullW = Math.max(88, Math.ceil(measure(bkFullLabel, 13)) + 32)
+      const bkLightW = Math.max(88, Math.ceil(measure(PROFILE_BACKUP_LIGHT_LABEL, 13)) + 32)
+      const bkBtnH = 36
+      const bkLightHintH = bkLineH
+      const bkImportW = Math.max(88, Math.ceil(measure(PROFILE_BACKUP_IMPORT_LABEL, 13)) + 32)
+      const bkImportHintH = bkLineH
+      const bkImpPwdH = 36
+      // 导入进度(含 tag 行/bar/failed 错误+重试|running 取消);备份进度(含 skipped/动作行)。
+      const bkImpErrH = bki.status === 'failed' && bki.error ? wrapText(bki.error, bkInnerW, 12.5, measure).length * bkLineH : 0
+      const bkImpProgH = bki.hasJob ? 22 + 6 + 8 + (bki.status === 'failed' ? 8 + bkImpErrH + 8 + bkBtnH : bki.running ? 8 + bkBtnH : 0) : 0
+      const bkErrH = bk.status === 'failed' && bk.error ? wrapText(bk.error, bkInnerW, 12.5, measure).length * bkLineH : 0
+      const bkSkipH = bk.skippedNote ? wrapText(bk.skippedNote, bkInnerW, 12.5, measure).length * bkLineH : 0
+      const bkFnH = bk.status === 'done' && bk.fileName ? wrapText(bk.fileName, bkInnerW, 12.5, measure).length * bkLineH : 0
+      const bkActH = !bk.hasJob ? 0
+        : bk.status === 'failed' ? 8 + bkErrH + 8 + bkBtnH
+          : bk.status === 'cancelled' || bk.running ? 8 + bkBtnH
+            : bk.status === 'done' ? 8 + bkBtnH + (bkFnH ? 8 + bkFnH : 0) : 0
+      const bkProgH = bk.hasJob ? 22 + 6 + 8 + (bkSkipH ? 8 + bkSkipH : 0) + bkActH : 0
+
+      let by = y + pad
+      // 标题 + 副题(右对齐一行)。
+      const bkTitleRect: SemanticRect = { x: cx + pad, y: by, width: Math.max(80, Math.floor(cw * 0.35)), height: 20 }
+      const bkSubRect: SemanticRect = { x: cx + cw - pad - 200, y: by, width: 200, height: 20 }
+      by += bkHeadH + 8
+      // 打包说明 / 无字体提示 / 固定链接说明(muted 段,恒在;no-font 仅 fontCount===0)。
+      const bkNoteRect: SemanticRect = { x: cx + pad, y: by, width: bkInnerW, height: bkNoteH }
+      by += bkNoteH
+      let bkNoFontRect: SemanticRect | null = null
+      if (bk.fontCount === 0) {
+        by += 8
+        bkNoFontRect = { x: cx + pad, y: by, width: bkInnerW, height: bkNoFontH }
+        by += bkNoFontH
+      }
+      by += 8
+      const bkLinkRect: SemanticRect = { x: cx + pad, y: by, width: bkInnerW, height: bkLinkH }
+      by += bkLinkH
+      // 密码行(原生字段只占几何,值走壳镜像)+ 提示。
+      by += 10
+      const bkPwdRect: SemanticRect = { x: cx + pad, y: by, width: bkInnerW, height: bkPwdH }
+      by += bkPwdH + 4
+      const bkPwdHintRect: SemanticRect = { x: cx + pad, y: by, width: bkInnerW, height: bkPwdHintH }
+      by += bkPwdHintH
+      // 按钮行(完整/轻量)+ 轻量提示。
+      by += 10
+      const bkFullRect: SemanticRect = { x: cx + pad, y: by, width: bkFullW, height: bkBtnH }
+      const bkLightRect: SemanticRect = { x: cx + pad + bkFullW + 10, y: by, width: bkLightW, height: bkBtnH }
+      by += bkBtnH + 4
+      const bkLightHintRect: SemanticRect = { x: cx + pad, y: by, width: bkInnerW, height: bkLightHintH }
+      by += bkLightHintH
+      // backup-message(非空才在)。
+      let bkMsgRect: SemanticRect | null = null
+      if (bkMsgH) {
+        by += 10
+        bkMsgRect = { x: cx + pad, y: by, width: bkInnerW, height: bkMsgH }
+        by += bkMsgH
+      }
+      // 导入行(按钮 + 提示)+ 导入密码行 + 导入 message。
+      by += 10
+      const bkImportStartRect: SemanticRect = { x: cx + pad, y: by, width: bkImportW, height: bkBtnH }
+      by += bkBtnH + 4
+      const bkImportHintRect: SemanticRect = { x: cx + pad, y: by, width: bkInnerW, height: bkImportHintH }
+      by += bkImportHintH
+      by += 10
+      const bkImpPwdRect: SemanticRect = { x: cx + pad, y: by, width: bkInnerW, height: bkImpPwdH }
+      by += bkImpPwdH
+      let bkImpMsgRect: SemanticRect | null = null
+      if (bkImpMsgH) {
+        by += 10
+        bkImpMsgRect = { x: cx + pad, y: by, width: bkInnerW, height: bkImpMsgH }
+        by += bkImpMsgH
+      }
+      // 导入进度(backup-import-progress;容器=整块,tag/stage/bar/错误/重试/取消)。
+      let bkImpProg: ProfileBackupImportProgGeom | null = null
+      if (bki.hasJob) {
+        by += 10
+        const impTagW = Math.ceil(measure(bki.statusText, 11.5)) + 16
+        const impStatusRect: SemanticRect = { x: cx + pad, y: by, width: impTagW, height: 22 }
+        let impStageRect: SemanticRect | null = null
+        if (bki.stageText) {
+          impStageRect = { x: cx + pad + impTagW + 10, y: by, width: Math.ceil(measure(bki.stageText, 12.5)), height: 22 }
+        }
+        const impBoxH = 22 + 6 + 8 + (bki.status === 'failed' ? 8 + bkImpErrH + 8 + bkBtnH : bki.running ? 8 + bkBtnH : 0)
+        const impBoxRect: SemanticRect = { x: cx + pad, y: by, width: bkInnerW, height: impBoxH }
+        const impBarRect: SemanticRect = { x: cx + pad, y: by + 22 + 6, width: bkInnerW, height: 8 }
+        let impErrRect: SemanticRect | null = null
+        let impRetryRect: SemanticRect | null = null
+        let impCancelRect: SemanticRect | null = null
+        let iay = by + 22 + 6 + 8
+        if (bki.status === 'failed') {
+          iay += 8
+          impErrRect = { x: cx + pad, y: iay, width: bkInnerW, height: bkImpErrH }
+          iay += bkImpErrH + 8
+          impRetryRect = { x: cx + pad, y: iay, width: 88, height: bkBtnH }
+        } else if (bki.running) {
+          iay += 8
+          impCancelRect = { x: cx + pad, y: iay, width: 88, height: bkBtnH }
+        }
+        bkImpProg = { box: impBoxRect, status: impStatusRect, stage: impStageRect, bar: impBarRect, error: impErrRect, retry: impRetryRect, cancel: impCancelRect }
+        by += impBoxH
+      }
+      // 备份进度(backup-progress;kind/percent 只画不挂节点)。
+      let bkProg: ProfileBackupProgGeom | null = null
+      if (bk.hasJob) {
+        by += 10
+        const bkTagW = Math.ceil(measure(bk.statusText, 11.5)) + 16
+        const bkStatusRect: SemanticRect = { x: cx + pad, y: by, width: bkTagW, height: 22 }
+        let bkStageRect: SemanticRect | null = null
+        if (bk.stageText) {
+          // stage 跟在 kind 文案后(kind 只画不挂节点;kind 宽按 12.5px 估)。
+          const kindW = Math.ceil(measure(bk.light ? PROFILE_BACKUP_LIGHT_LABEL : PROFILE_BACKUP_FULL_LABEL, 12.5))
+          bkStageRect = { x: cx + pad + bkTagW + 10 + kindW + 10, y: by, width: Math.ceil(measure(bk.stageText, 12.5)), height: 22 }
+        }
+        const bkBoxH = 22 + 6 + 8 + (bkSkipH ? 8 + bkSkipH : 0) + bkActH
+        const bkBoxRect: SemanticRect = { x: cx + pad, y: by, width: bkInnerW, height: bkBoxH }
+        const bkBarRect: SemanticRect = { x: cx + pad, y: by + 22 + 6, width: bkInnerW, height: 8 }
+        let bkSkipRect: SemanticRect | null = null
+        let bya = by + 22 + 6 + 8
+        if (bkSkipH) {
+          bya += 8
+          bkSkipRect = { x: cx + pad, y: bya, width: bkInnerW, height: bkSkipH }
+          bya += bkSkipH
+        }
+        let bkErrRect: SemanticRect | null = null
+        let bkRetryRect: SemanticRect | null = null
+        let bkCancelRect: SemanticRect | null = null
+        let bkDownloadRect: SemanticRect | null = null
+        let bkDownloadRetryRect: SemanticRect | null = null
+        let bkFileNameRect: SemanticRect | null = null
+        bya += 8
+        if (bk.status === 'failed') {
+          bkErrRect = { x: cx + pad, y: bya, width: bkInnerW, height: bkErrH }
+          bya += bkErrH + 8
+          bkRetryRect = { x: cx + pad, y: bya, width: 88, height: bkBtnH }
+        } else if (bk.status === 'cancelled' || bk.running) {
+          // cancelled:取消语义已过,动作行=retry(重跑);running:cancel(中止)。
+          if (bk.status === 'cancelled') {
+            bkRetryRect = { x: cx + pad, y: bya, width: 88, height: bkBtnH }
+          } else {
+            bkCancelRect = { x: cx + pad, y: bya, width: 88, height: bkBtnH }
+          }
+        } else if (bk.status === 'done') {
+          if (bk.download) {
+            bkDownloadRect = { x: cx + pad, y: bya, width: 108, height: bkBtnH }
+          } else {
+            bkDownloadRetryRect = { x: cx + pad, y: bya, width: Math.max(88, Math.ceil(measure(PROFILE_BACKUP_DOWNLOAD_RETRY_LABEL, 13)) + 32), height: bkBtnH }
+          }
+          if (bkFnH) {
+            bkFileNameRect = { x: cx + pad, y: bya + bkBtnH + 8, width: bkInnerW, height: bkFnH }
+          }
+        }
+        bkProg = { box: bkBoxRect, status: bkStatusRect, stage: bkStageRect, bar: bkBarRect, skipped: bkSkipRect, error: bkErrRect, retry: bkRetryRect, cancel: bkCancelRect, download: bkDownloadRect, downloadRetry: bkDownloadRetryRect, fileName: bkFileNameRect }
+        by += bkBoxH
+      }
+
+      // 控件注册(DOM 序:容器先于子控件,命中取逆序最先注册的后代)。
+      const bkCard: SemanticRect = { x: cx, y, width: cw, height: by + pad - y }
+      controls.push({ id: PROFILE_NODE.backup, role: 'status', name: PROFILE_BACKUP_TITLE, focusable: false, rect: bkCard, region: 'home', action: null })
+      controls.push({ id: PROFILE_NODE.backupSub, role: 'status', name: PROFILE_BACKUP_SUB, focusable: false, rect: bkSubRect, region: 'home', action: null })
+      controls.push({ id: PROFILE_NODE.backupNote, role: 'status', name: PROFILE_BACKUP_NOTE, focusable: false, rect: bkNoteRect, region: 'home', action: null })
+      controls.push({ id: PROFILE_NODE.backupLink, role: 'status', name: PROFILE_BACKUP_LINK_NOTE, focusable: false, rect: bkLinkRect, region: 'home', action: null })
+      if (bkNoFontRect) {
+        controls.push({ id: PROFILE_NODE.backupNoFont, role: 'status', name: PROFILE_BACKUP_NO_FONT, focusable: false, rect: bkNoFontRect, region: 'home', action: null })
+      }
+      controls.push(
+        { id: PROFILE_NODE.backupStartFull, role: 'button', name: bk.busy ? PROFILE_BACKUP_FULL_BUSY : PROFILE_BACKUP_FULL_LABEL, focusable: true, rect: bkFullRect, region: 'home', states: { disabled: bk.busy || bk.running }, action: () => this.profileAction('backup-start-full') },
+        { id: PROFILE_NODE.backupStartLight, role: 'button', name: PROFILE_BACKUP_LIGHT_LABEL, focusable: true, rect: bkLightRect, region: 'home', states: { disabled: bk.busy || bk.running }, action: () => this.profileAction('backup-start-light') },
+      )
+      if (bkMsgRect) {
+        controls.push({ id: PROFILE_NODE.backupMessage, role: 'status', name: bk.message ?? '', focusable: false, rect: bkMsgRect, region: 'home', action: null })
+      }
+      controls.push(
+        { id: PROFILE_NODE.backupImportStart, role: 'button', name: PROFILE_BACKUP_IMPORT_LABEL, focusable: true, rect: bkImportStartRect, region: 'home', states: { disabled: bki.busy || bki.running }, action: () => this.profileAction('backup-import-start') },
+      )
+      if (bkImpMsgRect) {
+        controls.push({ id: PROFILE_NODE.backupImportMessage, role: 'status', name: bki.message ?? '', focusable: false, rect: bkImpMsgRect, region: 'home', action: null })
+      }
+      if (bkImpProg) {
+        controls.push({ id: PROFILE_NODE.backupImportProgress, role: 'status', name: bki.statusText, focusable: false, rect: bkImpProg.box, region: 'home', action: null })
+        controls.push({ id: PROFILE_NODE.backupImportStatus, role: 'status', name: bki.statusText, focusable: false, rect: bkImpProg.status, region: 'home', action: null })
+        if (bkImpProg.stage && bki.stageText) {
+          controls.push({ id: PROFILE_NODE.backupImportStage, role: 'status', name: bki.stageText, focusable: false, rect: bkImpProg.stage, region: 'home', action: null })
+        }
+        if (bkImpProg.error) {
+          controls.push({ id: PROFILE_NODE.backupImportError, role: 'alert', name: bki.error ?? '', focusable: false, rect: bkImpProg.error, region: 'home', action: null })
+        }
+        if (bkImpProg.retry) {
+          controls.push({ id: PROFILE_NODE.backupImportRetry, role: 'button', name: PROFILE_BACKUP_RETRY_LABEL, focusable: true, rect: bkImpProg.retry, region: 'home', states: { disabled: bki.busy }, action: () => this.profileAction('backup-import-retry') })
+        }
+        if (bkImpProg.cancel) {
+          controls.push({ id: PROFILE_NODE.backupImportCancel, role: 'button', name: PROFILE_BACKUP_IMPORT_CANCEL_LABEL, focusable: true, rect: bkImpProg.cancel, region: 'home', states: { disabled: bki.busy && !bki.uploading }, action: () => this.profileAction('backup-import-cancel') })
+        }
+      }
+      if (bkProg) {
+        controls.push({ id: PROFILE_NODE.backupProgress, role: 'status', name: bk.statusText, focusable: false, rect: bkProg.box, region: 'home', action: null })
+        controls.push({ id: PROFILE_NODE.backupStatus, role: 'status', name: bk.statusText, focusable: false, rect: bkProg.status, region: 'home', action: null })
+        if (bkProg.stage && bk.stageText) {
+          controls.push({ id: PROFILE_NODE.backupStage, role: 'status', name: bk.stageText, focusable: false, rect: bkProg.stage, region: 'home', action: null })
+        }
+        if (bkProg.skipped && bk.skippedNote) {
+          controls.push({ id: PROFILE_NODE.backupSkippedCovers, role: 'status', name: bk.skippedNote, focusable: false, rect: bkProg.skipped, region: 'home', action: null })
+        }
+        if (bkProg.error) {
+          controls.push({ id: PROFILE_NODE.backupError, role: 'alert', name: bk.error ?? '', focusable: false, rect: bkProg.error, region: 'home', action: null })
+        }
+        if (bkProg.retry) {
+          controls.push({ id: PROFILE_NODE.backupRetry, role: 'button', name: PROFILE_BACKUP_RETRY_LABEL, focusable: true, rect: bkProg.retry, region: 'home', states: { disabled: bk.busy }, action: () => this.profileAction('backup-retry') })
+        }
+        if (bkProg.cancel) {
+          controls.push({ id: PROFILE_NODE.backupCancel, role: 'button', name: PROFILE_BACKUP_IMPORT_CANCEL_LABEL, focusable: true, rect: bkProg.cancel, region: 'home', states: { disabled: bk.busy }, action: () => this.profileAction('backup-cancel') })
+        }
+        if (bkProg.download) {
+          controls.push({ id: PROFILE_NODE.backupDownload, role: 'button', name: PROFILE_BACKUP_DOWNLOAD_LABEL, focusable: true, rect: bkProg.download, region: 'home', states: { disabled: bk.busy }, action: () => this.profileAction('backup-download') })
+        }
+        if (bkProg.downloadRetry) {
+          controls.push({ id: PROFILE_NODE.backupDownloadRetry, role: 'button', name: PROFILE_BACKUP_DOWNLOAD_RETRY_LABEL, focusable: true, rect: bkProg.downloadRetry, region: 'home', states: { disabled: bk.busy }, action: () => this.profileAction('backup-download-retry') })
+        }
+        if (bkProg.fileName && bk.fileName) {
+          controls.push({ id: PROFILE_NODE.backupFileName, role: 'status', name: bk.fileName, focusable: false, rect: bkProg.fileName, region: 'home', action: null })
+        }
+      }
+
+      backupGeom = {
+        card: bkCard, title: bkTitleRect, sub: bkSubRect, note: bkNoteRect, noFont: bkNoFontRect,
+        linkNote: bkLinkRect, password: bkPwdRect, passwordHint: bkPwdHintRect,
+        startFull: bkFullRect, startLight: bkLightRect, lightHint: bkLightHintRect, message: bkMsgRect,
+        importStart: bkImportStartRect, importHint: bkImportHintRect, importPassword: bkImpPwdRect, importMessage: bkImpMsgRect,
+        importProgress: bkImpProg, progress: bkProg,
+      }
+      y += bkCard.height + cardGap
+    }
+
     const contentHeight = Math.max(0, y - cardGap - layout.main.y + 24)
     this.profileGeomData = {
       contentHeight,
@@ -10191,14 +10650,18 @@ class GpuAppShellScene implements RenderScene {
       entries,
       autoTask,
       statsClear,
+      backup: backupGeom,
     }
     this.maxScroll = layout.maxScrollFor(contentHeight)
     this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
     this.controls = controls
     // #t211b 焦点裁剪豁免:笔记编辑弹窗三钮由 drawNoteEditor 在绘制期 push,重建期尚未进 controls,
     // 开弹窗 setFocus 与 Tab 循环焦点不得被本守卫清掉(模态开时才豁免;其余 id 照常裁剪)。
-    const modalFocusOk = this.noteEditorOpen()
-      && (this.focusId === PROFILE_NODE.noteEditClose || this.focusId === PROFILE_NODE.noteEditSave || this.focusId === PROFILE_NODE.noteEditCancel)
+    // #t211c 同豁免:备份导入预览弹窗三钮(close/dismiss/confirm)绘制期 push。
+    const modalFocusOk = (this.noteEditorOpen()
+      && (this.focusId === PROFILE_NODE.noteEditClose || this.focusId === PROFILE_NODE.noteEditSave || this.focusId === PROFILE_NODE.noteEditCancel))
+      || (this.backupImportPreviewOpen()
+        && (this.focusId === PROFILE_NODE.backupImportClose || this.focusId === PROFILE_NODE.backupImportDismiss || this.focusId === PROFILE_NODE.backupImportConfirm))
     if (this.focusId && !modalFocusOk && !controls.some((c) => c.id === this.focusId)) this.focusId = null
     this.builtRoute = this.route
   }
@@ -13352,6 +13815,90 @@ class GpuAppShellScene implements RenderScene {
       }
     }
 
+    // -- #t211c 备份卡(备份 + 导入;追加在 t211b 四卡之后) --
+    if (data.backup) {
+      const bk = data.backup
+      const bkV = v.backup
+      const bkIV = v.backupImport
+      const bkMeasure = (t: string, s: number): number => text.measure(t, s)
+      // 折行段(muted 说明/错误/跳过;行高 18 与几何一致)。
+      const bkDrawWrapped = (s: string, r: SemanticRect, fs: number, color: string): void => {
+        if (!s) return
+        const lines = wrapText(s, r.width, fs, bkMeasure)
+        const y0 = r.y - off
+        lines.forEach((line, i) => {
+          text.drawText(env, line, r.x, y0 + i * 18 + 2, fs, color, { maxWidth: r.width })
+        })
+      }
+      // 状态 tag(软样式=非 running;running=accent 实底)。
+      const bkDrawTag = (s: string, r: SemanticRect, running: boolean): void => {
+        const y0 = r.y - off
+        d.roundRect(r.x, y0, r.width, r.height, 999, rgba(running ? THEME.accent : THEME.accentSoft), 1)
+        text.drawText(env, s, r.x + r.width / 2, centerY(y0, r.height, 11.5), 11.5, running ? C.paper : C.ink2, { align: 'center' })
+      }
+      // 进度条(mo-download-bar 风格;fill=pct>0 才画)。
+      const bkDrawBar = (r: SemanticRect, pct: number): void => {
+        const y0 = r.y - off
+        d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.line), 1)
+        if (pct > 0) {
+          const fw = Math.max(5, Math.round(r.width * pct / 100))
+          d.roundRect(r.x, y0, fw, r.height, 999, rgba(THEME.accent), 1)
+        }
+      }
+      // 按钮(ghost 默认;primary=accent 边 paper 字;disabled=paper2 边 ink3 字)。
+      const bkDrawBtn = (rect: SemanticRect, label: string, primary: boolean, disabled: boolean): void => {
+        const y0 = rect.y - off
+        d.roundRect(rect.x, y0, rect.width, rect.height, 999, rgba(disabled ? THEME.paper2 : primary ? THEME.accent : THEME.paper2), 1)
+        this.strokeRoundRect(env, rect.x, y0, rect.width, rect.height, 999, disabled ? THEME.line : primary ? THEME.accent : THEME.line, disabled ? THEME.paper2 : primary ? THEME.accent : THEME.paper2)
+        text.drawText(env, label, rect.x + rect.width / 2, centerY(y0, rect.height, 13), 13, disabled ? C.ink3 : primary ? C.paper : C.ink2, { align: 'center' })
+      }
+      card(bk.card)
+      dt(PROFILE_BACKUP_TITLE, bk.title, 15, C.ink)
+      dt(PROFILE_BACKUP_SUB, bk.sub, 12.5, C.ink3, 'right')
+      bkDrawWrapped(PROFILE_BACKUP_NOTE, bk.note, 12.5, C.ink2)
+      if (bk.noFont) bkDrawWrapped(PROFILE_BACKUP_NO_FONT, bk.noFont, 12.5, C.ink3)
+      bkDrawWrapped(PROFILE_BACKUP_LINK_NOTE, bk.linkNote, 12.5, C.ink3)
+      // 密码行(字段为原生字段自绘可见框;此处只画 hint)。
+      dt(PROFILE_BACKUP_PASSWORD_HINT, bk.passwordHint, 12.5, C.ink3)
+      // 按钮行:完整(primary,busy 文案)/轻量(ghost)。
+      const bkFullDisabled = bkV.busy || bkV.running
+      bkDrawBtn(bk.startFull, bkV.busy ? PROFILE_BACKUP_FULL_BUSY : PROFILE_BACKUP_FULL_LABEL, true, bkFullDisabled)
+      bkDrawBtn(bk.startLight, PROFILE_BACKUP_LIGHT_LABEL, false, bkFullDisabled)
+      dt(PROFILE_BACKUP_LIGHT_HINT, bk.lightHint, 12.5, C.ink3)
+      if (bk.message) bkDrawWrapped(bkV.message ?? '', bk.message, 12.5, C.ink2)
+      // 导入行(ghost)+ hint;导入密码行(原生字段);导入 message。
+      bkDrawBtn(bk.importStart, PROFILE_BACKUP_IMPORT_LABEL, false, bkIV.busy || bkIV.running)
+      dt(PROFILE_BACKUP_IMPORT_HINT, bk.importHint, 12.5, C.ink3)
+      if (bk.importMessage) bkDrawWrapped(bkIV.message ?? '', bk.importMessage, 12.5, C.ink2)
+      // 导入进度(backup-import-progress)。
+      if (bk.importProgress) {
+        const ip = bk.importProgress
+        dt(`${bkIV.percent}%`, { x: bk.importProgress.bar.x, y: ip.bar.y - 24, width: 60, height: 18 }, 12.5, C.ink3, 'right')
+        bkDrawTag(bkIV.statusText, ip.status, bkIV.running)
+        if (ip.stage && bkIV.stageText) text.drawText(env, bkIV.stageText, ip.stage.x, centerY(ip.stage.y - off, ip.stage.height, 12.5), 12.5, C.ink3)
+        bkDrawBar(ip.bar, bkIV.percent)
+        if (ip.error) bkDrawWrapped(bkIV.error ?? PROFILE_BACKUP_IMPORT_ERROR_FALLBACK, ip.error, 12.5, C.danger)
+        if (ip.retry) bkDrawBtn(ip.retry, PROFILE_BACKUP_RETRY_LABEL, false, bkIV.busy)
+        if (ip.cancel) bkDrawBtn(ip.cancel, PROFILE_BACKUP_IMPORT_CANCEL_LABEL, false, bkIV.busy && !bkIV.uploading)
+      }
+      // 备份进度(backup-progress;kind 文案只画不挂节点,percent 右侧)。
+      if (bk.progress) {
+        const bp = bk.progress
+        dt(`${bkV.percent}%`, { x: bk.progress.bar.x, y: bp.bar.y - 24, width: 60, height: 18 }, 12.5, C.ink3, 'right')
+        bkDrawTag(bkV.statusText, bp.status, bkV.running)
+        text.drawText(env, bkV.light ? PROFILE_BACKUP_LIGHT_LABEL : PROFILE_BACKUP_FULL_LABEL, bp.status.x + bp.status.width + 10, centerY(bp.status.y - off, bp.status.height, 12.5), 12.5, C.ink3)
+        if (bp.stage && bkV.stageText) text.drawText(env, bkV.stageText, bp.stage.x, centerY(bp.stage.y - off, bp.stage.height, 12.5), 12.5, C.ink3)
+        bkDrawBar(bp.bar, bkV.percent)
+        if (bp.skipped) bkDrawWrapped(bkV.skippedNote ?? '', bp.skipped, 12.5, C.ink3)
+        if (bp.error) bkDrawWrapped(bkV.error ?? PROFILE_BACKUP_ERROR_FALLBACK, bp.error, 12.5, C.danger)
+        if (bp.retry) bkDrawBtn(bp.retry, PROFILE_BACKUP_RETRY_LABEL, false, bkV.busy)
+        if (bp.cancel) bkDrawBtn(bp.cancel, PROFILE_BACKUP_IMPORT_CANCEL_LABEL, false, bkV.busy)
+        if (bp.download) bkDrawBtn(bp.download, PROFILE_BACKUP_DOWNLOAD_LABEL, true, bkV.busy)
+        if (bp.downloadRetry) bkDrawBtn(bp.downloadRetry, PROFILE_BACKUP_DOWNLOAD_RETRY_LABEL, false, bkV.busy)
+        if (bp.fileName) bkDrawWrapped(bkV.fileName ?? '', bp.fileName, 12.5, C.ink3)
+      }
+    }
+
     d.popClip()
     this.drawPressedAndRing(env, 'home')
     text.flushQuads(env)
@@ -14446,6 +14993,175 @@ class GpuAppShellScene implements RenderScene {
       { id: PROFILE_NODE.noteEditCancel, role: 'button', name: cancelLabel, focusable: true, rect: cancelRect, region: 'dialog', action: cancelAction },
     )
     this.noteEditorGeom = { textarea: taRect }
+    this.drawPressedAndRing(env, 'dialog')
+  }
+
+  /**
+   * #t211c 备份导入预览弹窗(旧 DOM backup-import-mask/backup-import-preview,paused+preview 才开)。
+   * 遮罩 ink128;面板居中、内容超高裁剪滚动(backupImportScroll);头部固定(导入预览+✕);
+   * 内容:提示→fileName→列表行(rows/themes/covers/fonts/补齐设置)→未包含→warnings→按钮行。
+   * 关闭(遮罩/✕/取消/Escape)同路 backup-import-dismiss;开始导入 backup-import-confirm。
+   */
+  private drawBackupImportPreview(env: SceneEnv, layout: GpuAppShellLayout): void {
+    // 清理模态残留控件(未展开时),保证关闭后命中/语义树无残留。只清 dialog 区备份预览节点。
+    this.controls = this.controls.filter((c) => !(c.region === 'dialog' && c.id.startsWith('backup-import-')))
+    const biv = this.profile?.backupImport
+    if (!this.backupImportPreviewOpen() || !biv) {
+      this.backupImportGeom = null
+      return
+    }
+    const d = env.draw
+    const text = this.text!
+    const W = layout.width
+    const H = layout.height
+    // -- 内容行列表(旧 backupImportRows + themes/covers/fonts/补齐设置 顺序) --
+    const rowDefs: { id: string; label: string; detail: string }[] = []
+    for (const r of biv.rows) {
+      rowDefs.push({ id: `${PROFILE_NODE.backupImportRowPrefix}${r.key}`, label: r.label, detail: `新增 ${r.added} · 更新 ${r.updated} · 跳过 ${r.skipped}` })
+    }
+    if (biv.themeRow && biv.themeRow.total > 0) {
+      rowDefs.push({ id: PROFILE_NODE.backupImportTheme, label: '自定义主题', detail: `新增 ${biv.themeRow.added} · 同名跳过 ${biv.themeRow.skipped}` })
+    }
+    if (biv.coverCount) rowDefs.push({ id: PROFILE_NODE.backupImportCover, label: '封面', detail: `${biv.coverCount} 张` })
+    if (biv.fontCount) rowDefs.push({ id: PROFILE_NODE.backupImportFont, label: '自定义字体', detail: `${biv.fontCount} 个` })
+    rowDefs.push({ id: PROFILE_NODE.backupImportSettings, label: '补齐设置', detail: biv.settingLabels.length ? biv.settingLabels.join('、') : '没有缺项' })
+    const notIncludedText = biv.notIncluded.length ? `${PROFILE_BACKUP_IMPORT_NOT_INCLUDED_PREFIX}${biv.notIncluded.join('、')}` : ''
+    const warningTexts = biv.warnings.map((w) => `· ${w}`)
+    // -- 几何(内容空间 y 从 0 起;绘制时 +panel.y+headH-scroll) --
+    const pw = Math.min(520, W - 32)
+    const pad = 16
+    const innerW = pw - pad * 2
+    const headH = 44
+    const lineH = 18
+    const rowH = 40
+    const measure = (t: string, s: number): number => text.measure(t, s)
+    const wrapLines = (s: string, fs: number): string[] => wrapText(s, innerW, fs, measure)
+    const noteLines = wrapLines(PROFILE_BACKUP_IMPORT_PREVIEW_NOTE, 12.5)
+    const fnLines = biv.fileName ? wrapLines(biv.fileName, 12.5) : []
+    const niLines = notIncludedText ? wrapLines(notIncludedText, 12.5) : []
+    const warnLineSets = warningTexts.map((w) => wrapLines(w, 12.5))
+    const confirmLabel = biv.busy ? PROFILE_BACKUP_IMPORT_CONFIRM_BUSY : PROFILE_BACKUP_IMPORT_CONFIRM_LABEL
+    const confirmW = Math.max(88, Math.ceil(measure(confirmLabel, 13)) + 32)
+    const dismissW = Math.max(88, Math.ceil(measure(PROFILE_BACKUP_IMPORT_CANCEL_LABEL, 13)) + 32)
+    // 内容总高(提示→fileName→行→未包含→warnings→按钮行)。
+    let contentH = noteLines.length * lineH + 8
+    if (fnLines.length) contentH += fnLines.length * lineH + 8
+    contentH += rowDefs.length * rowH
+    if (niLines.length) contentH += niLines.length * lineH + 8
+    for (const ws of warnLineSets) contentH += ws.length * lineH + 4
+    contentH += 12 + 44
+    // -- 面板定位(居中,内容超高则裁剪滚动) --
+    const availH = H - 32
+    const contentAvail = Math.max(120, availH - headH)
+    const shownH = Math.min(contentH, contentAvail)
+    const panelH = headH + shownH
+    const maxScroll = Math.max(0, contentH - contentAvail)
+    this.backupImportScroll = clamp(this.backupImportScroll, 0, maxScroll)
+    const px = (W - pw) / 2
+    const py = Math.max(16, (H - panelH) / 2)
+    // -- 绘制 --
+    d.rect(0, 0, W, H, rgba(THEME.ink, 128)) // 遮罩
+    d.rect(px + 2, py + 6, pw, panelH, rgba(THEME.ink, 30)) // 投影
+    d.roundRect(px, py, pw, panelH, 12, rgba(THEME.paper), 1) // 面板
+    // 头部(固定,不随内容滚动)。
+    text.drawText(env, PROFILE_BACKUP_IMPORT_PREVIEW_HEAD, px + pad, py + pad + (headH - 22) / 2, 16, C.ink)
+    const closeRect: SemanticRect = { x: px + pw - pad - 44, y: py + pad, width: 44, height: 44 }
+    text.drawText(env, '✕', closeRect.x + closeRect.width / 2, centerY(closeRect.y, 44, 16), 16, C.ink2, { align: 'center' })
+    // 内容区(裁剪 + 滚动平移)。
+    const scroll = this.backupImportScroll
+    d.pushClip(px, py + headH, pw, shownH)
+    let ccy = py + headH - scroll // 内容空间 y=0 映射到绘制坐标
+    const drawWrapped = (s: string, fs: number, color: string): SemanticRect | null => {
+      const lines = wrapLines(s, fs)
+      if (!lines.length) return null
+      const r: SemanticRect = { x: px + pad, y: ccy, width: innerW, height: lines.length * lineH }
+      lines.forEach((line, i) => {
+        text.drawText(env, line, r.x, centerY(ccy + i * lineH, lineH, fs), fs, color, { maxWidth: innerW })
+      })
+      ccy += r.height
+      return r
+    }
+    drawWrapped(PROFILE_BACKUP_IMPORT_PREVIEW_NOTE, 12.5, C.ink3)
+    ccy += 8
+    let fnRect: SemanticRect | null = null
+    if (fnLines.length) {
+      fnRect = drawWrapped(biv.fileName ?? '', 12.5, C.ink3)
+      ccy += 8
+    }
+    // 列表行(label 上 / detail 下,两行块)。
+    const rowRects: { id: string; name: string; rect: SemanticRect }[] = []
+    for (const rd of rowDefs) {
+      const rect: SemanticRect = { x: px + pad, y: ccy, width: innerW, height: rowH }
+      text.drawText(env, rd.label, rect.x, centerY(ccy, 18, 13), 13, C.ink)
+      text.drawText(env, rd.detail, rect.x, centerY(ccy + 18, 18, 12.5), 12.5, C.ink3, { maxWidth: innerW })
+      rowRects.push({ id: rd.id, name: `${rd.label} ${rd.detail}`, rect })
+      ccy += rowH
+    }
+    let niRect: SemanticRect | null = null
+    if (niLines.length) {
+      niRect = drawWrapped(notIncludedText, 12.5, C.ink3)
+      ccy += 8
+    }
+    const warnRects: { id: string; name: string; rect: SemanticRect }[] = []
+    for (let i = 0; i < warnLineSets.length; i++) {
+      const rect = drawWrapped(warningTexts[i] ?? '', 12.5, C.ink3)
+      if (rect) warnRects.push({ id: `${PROFILE_NODE.backupImportWarningPrefix}${i}`, name: warningTexts[i] ?? '', rect })
+      ccy += 4
+    }
+    ccy += 12
+    // 按钮行(dismiss 取消 / confirm 开始导入)。
+    const btnY = ccy
+    const dismissRect: SemanticRect = { x: px + pad, y: btnY, width: dismissW, height: 44 }
+    const confirmRect: SemanticRect = { x: dismissRect.x + dismissW + 10, y: btnY, width: confirmW, height: 44 }
+    d.roundRect(dismissRect.x, dismissRect.y, dismissRect.width, dismissRect.height, 999, rgba(THEME.paper2), 1)
+    this.strokeRoundRect(env, dismissRect.x, dismissRect.y, dismissRect.width, dismissRect.height, 999, THEME.line, THEME.paper2)
+    text.drawText(env, PROFILE_BACKUP_IMPORT_CANCEL_LABEL, dismissRect.x + dismissRect.width / 2, centerY(dismissRect.y, 44, 13), 13, biv.busy ? C.ink3 : C.ink2, { align: 'center' })
+    if (biv.busy) {
+      d.roundRect(confirmRect.x, confirmRect.y, confirmRect.width, confirmRect.height, 999, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, confirmRect.x, confirmRect.y, confirmRect.width, confirmRect.height, 999, THEME.line, THEME.paper2)
+      text.drawText(env, confirmLabel, confirmRect.x + confirmRect.width / 2, centerY(confirmRect.y, 44, 13), 13, C.ink3, { align: 'center' })
+    } else {
+      d.roundRect(confirmRect.x, confirmRect.y, confirmRect.width, confirmRect.height, 999, rgba(THEME.accent), 1)
+      text.drawText(env, confirmLabel, confirmRect.x + confirmRect.width / 2, centerY(confirmRect.y, 44, 13), 13, C.paper, { align: 'center' })
+    }
+    d.popClip()
+    // -- 控件注册(命中顺序=注册逆序:confirm→dismiss→warnings→not-included→rows→行→✕→面板→遮罩) --
+    const dismissAction = (): void => { this.profileAction('backup-import-dismiss') }
+    const rowControls: Control[] = rowRects.map((rr) => ({ id: rr.id, role: 'listitem', name: rr.name, focusable: false, rect: rr.rect, region: 'dialog', action: null }))
+    const warnControls: Control[] = warnRects.map((wr) => ({ id: wr.id, role: 'status', name: wr.name, focusable: false, rect: wr.rect, region: 'dialog', action: null }))
+    const niControl: Control[] = niRect && notIncludedText
+      ? [{ id: PROFILE_NODE.backupNotIncluded, role: 'status', name: notIncludedText, focusable: false, rect: niRect, region: 'dialog', action: null }]
+      : []
+    const fnControl: Control[] = fnRect && biv.fileName
+      ? [{ id: PROFILE_NODE.backupFileName, role: 'status', name: biv.fileName, focusable: false, rect: fnRect, region: 'dialog', action: null }]
+      : []
+    this.controls.push(
+      {
+        id: PROFILE_NODE.backupImportMask, role: 'dialog', name: PROFILE_BACKUP_IMPORT_PREVIEW_TITLE, focusable: false,
+        rect: { x: 0, y: 0, width: W, height: H }, region: 'dialog', action: dismissAction,
+      },
+      {
+        id: PROFILE_NODE.backupImportPreview, role: 'dialog', name: PROFILE_BACKUP_IMPORT_PREVIEW_TITLE, focusable: false,
+        rect: { x: px, y: py, width: pw, height: panelH }, region: 'dialog', action: null, states: { modal: true },
+      },
+      { id: PROFILE_NODE.backupImportClose, role: 'button', name: PROFILE_BACKUP_IMPORT_CLOSE_TITLE, focusable: true, rect: closeRect, region: 'dialog', action: dismissAction, states: biv.busy ? { disabled: true } : undefined },
+      ...fnControl,
+      ...rowControls,
+      ...niControl,
+      ...warnControls,
+      { id: PROFILE_NODE.backupImportDismiss, role: 'button', name: PROFILE_BACKUP_IMPORT_CANCEL_LABEL, focusable: true, rect: dismissRect, region: 'dialog', action: dismissAction, states: biv.busy ? { disabled: true } : undefined },
+      {
+        id: PROFILE_NODE.backupImportConfirm, role: 'button', name: confirmLabel, focusable: true, rect: confirmRect, region: 'dialog',
+        action: biv.busy ? null : (): void => { this.profileAction('backup-import-confirm') },
+        states: biv.busy ? { disabled: true } : undefined,
+      },
+    )
+    this.backupImportGeom = {
+      mask: { x: 0, y: 0, width: W, height: H },
+      panel: { x: px, y: py, width: pw, height: panelH },
+      scroll: { y: py + headH, height: shownH, contentHeight: contentH },
+    }
+    this.backupImportMaxScroll = maxScroll
     this.drawPressedAndRing(env, 'dialog')
   }
 

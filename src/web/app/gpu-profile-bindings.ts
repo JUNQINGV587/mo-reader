@@ -111,8 +111,105 @@ export const PROFILE_STATS_CLEAR_CONFIRM_BUSY = '清空中…'
 export const PROFILE_STATS_CLEAR_OPEN_LABEL = '清空统计'
 export const PROFILE_STATS_CLEAR_CANCEL_LABEL = '取消'
 
+// -- #t211c 备份卡(旧 App.vue @ed34732 L11002–11120 逐字) ------------------
+/** 备份卡标题。 */
+export const PROFILE_BACKUP_TITLE = '备份'
+/** 备份卡副题。 */
+export const PROFILE_BACKUP_SUB = '整包导出 · 一次性下载'
+/** 备份内容说明(backup-note)。 */
+export const PROFILE_BACKUP_NOTE = '打包书目、进度、书签、笔记、书源、订阅历史与收藏、分组、设置（含朗读与 TXT 目录规则）、主题、替换规则、字典规则、封面和自定义字体。'
+/** 无自定义字体提示(backup-no-font;旧 v-if="!customFonts.length")。 */
+export const PROFILE_BACKUP_NO_FONT = '本机没有自定义字体，这次备份不会包含字体文件。'
+/** 固定下载链接说明(旧 DOM 无 testid 的 muted 行)。 */
+export const PROFILE_BACKUP_LINK_NOTE = '备份生成后提供一次性下载链接，10 分钟内有效，只能下载一次。'
+/** 备份加密密码输入 placeholder。 */
+export const PROFILE_BACKUP_PASSWORD_PLACEHOLDER = '加密密码（留空不加密）'
+/** 备份加密密码提示。 */
+export const PROFILE_BACKUP_PASSWORD_HINT = '书源含登录 Cookie 时必须设密码'
+/** 完整备份钮文案。 */
+export const PROFILE_BACKUP_FULL_LABEL = '完整备份'
+/** 完整备份钮 busy 文案(旧 backupBusy 两态)。 */
+export const PROFILE_BACKUP_FULL_BUSY = '处理中…'
+/** 轻量备份钮文案。 */
+export const PROFILE_BACKUP_LIGHT_LABEL = '轻量备份'
+/** 轻量备份说明。 */
+export const PROFILE_BACKUP_LIGHT_HINT = '轻量备份只含书目与阅读进度'
+/** 重试钮文案(备份/导入共用,旧两处同文)。 */
+export const PROFILE_BACKUP_RETRY_LABEL = '重试'
+/** 下载备份钮文案。 */
+export const PROFILE_BACKUP_DOWNLOAD_LABEL = '下载备份'
+/** 重新生成下载链接钮文案。 */
+export const PROFILE_BACKUP_DOWNLOAD_RETRY_LABEL = '重新生成下载链接'
+/** 备份失败错误兜底(旧 `{{ backupJob.error || '备份失败，请重试' }}`)。 */
+export const PROFILE_BACKUP_ERROR_FALLBACK = '备份失败，请重试'
+/** 导入备份钮文案。 */
+export const PROFILE_BACKUP_IMPORT_LABEL = '导入备份'
+/** 导入备份支持格式说明。 */
+export const PROFILE_BACKUP_IMPORT_HINT = '支持墨读备份、阅读备份与旧书架 JSON'
+/** 导入密码输入 placeholder。 */
+export const PROFILE_BACKUP_IMPORT_PASSWORD_PLACEHOLDER = '加密备份密码（未加密留空）'
+/** 导入失败错误兜底(旧 `{{ backupImportJob.error || '导入失败' }}`)。 */
+export const PROFILE_BACKUP_IMPORT_ERROR_FALLBACK = '导入失败'
+/** 导入预览弹窗 aria-label。 */
+export const PROFILE_BACKUP_IMPORT_PREVIEW_TITLE = '导入备份预览'
+/** 导入预览弹窗头部标题。 */
+export const PROFILE_BACKUP_IMPORT_PREVIEW_HEAD = '导入预览'
+/** 导入预览弹窗提示行。 */
+export const PROFILE_BACKUP_IMPORT_PREVIEW_NOTE = '先核对账目，点「开始导入」才会写进本机；取消不会改动任何数据。'
+/** 开始导入钮文案。 */
+export const PROFILE_BACKUP_IMPORT_CONFIRM_LABEL = '开始导入'
+/** 开始导入钮 busy 文案(旧 backupImportBusy 两态)。 */
+export const PROFILE_BACKUP_IMPORT_CONFIRM_BUSY = '导入中…'
+/** 导入预览取消钮文案(dismiss)。 */
+export const PROFILE_BACKUP_IMPORT_CANCEL_LABEL = '取消'
+/** 导入预览关闭钮 title(✕;旧 title="取消")。 */
+export const PROFILE_BACKUP_IMPORT_CLOSE_TITLE = '取消'
+/** 未包含前缀(旧 `未包含：{{join('、')}}`)。 */
+export const PROFILE_BACKUP_IMPORT_NOT_INCLUDED_PREFIX = '未包含：'
+
+/**
+ * 导入预览「补齐设置」键 → 中文标签(旧 BACKUP_IMPORT_SETTING_LABELS @ed34732 L2716–2751 逐字,34 键)。
+ * 未知键回退键名本身(旧 backupImportSettingLabel:`LABELS[key] ?? key`)。
+ */
+export const BACKUP_IMPORT_SETTING_LABELS: Record<string, string> = {
+  theme: '主题',
+  customThemes: '自定义主题',
+  fontId: '字体',
+  fontFamily: '字体族',
+  fontSize: '字号',
+  letterSpacing: '字距',
+  lineSpacing: '行距',
+  paragraphSpacing: '段距',
+  indent: '首行缩进',
+  bold: '加粗',
+  titleMode: '标题样式',
+  titleSize: '标题字号',
+  align: '对齐方式',
+  compressPunctuation: '标点压缩',
+  kinsoku: '避头尾',
+  padding: '页边距',
+  headerMode: '页眉',
+  footerMode: '页脚',
+  showHeaderLine: '页眉线',
+  showFooterLine: '页脚线',
+  dualColumn: '双栏',
+  inkMode: '墨水屏',
+  pageAnimation: '阅读方式',
+  tapZones: '点击区域',
+  menuItems: '菜单项',
+  autoPageSeconds: '自动滚动',
+  ttsVoice: '朗读音色',
+  ttsRate: '朗读语速',
+  ttsContinuous: '连续朗读',
+  replaceRules: '替换规则',
+  mediaQuotaBytes: '缓存上限',
+  webdavUrl: 'WebDAV 地址',
+  webdavUsername: 'WebDAV 用户',
+  webdavAllowPrivate: '允许内网地址',
+}
+
 // ---------------------------------------------------------------------------
-// 动作契约(t211a 7 个 + t211b 18 个,共 25)
+// 动作契约(t211a 7 个 + t211b 18 个 + t211c 13 个,共 38)
 // ---------------------------------------------------------------------------
 
 export const PROFILE_ACTIONS = [
@@ -144,6 +241,22 @@ export const PROFILE_ACTIONS = [
   'stats-clear-open',
   'stats-clear-confirm',
   'stats-clear-cancel',
+  // t211c 备份卡(旧备份卡动作口径)
+  'backup-start-full',
+  'backup-start-light',
+  'backup-cancel',
+  'backup-retry',
+  'backup-download',
+  'backup-download-retry',
+  'backup-import-start',
+  'backup-import-retry',
+  'backup-import-cancel',
+  // t211c 导入预览弹窗
+  'backup-import-confirm',
+  'backup-import-dismiss',
+  // t211c 密码字段(镜像值经 payload {value} 上抛)
+  'backup-password',
+  'backup-import-password',
 ] as const
 
 export type ProfileAction = (typeof PROFILE_ACTIONS)[number]
@@ -151,7 +264,8 @@ export type ProfileAction = (typeof PROFILE_ACTIONS)[number]
 /**
  * 壳侧回调签名(payload 可选:note-jump/note-edit/note-remove 带 {id},
  * note-edit-text 带 {value},profile-theme 带 {name},auto-task-enabled 带
- * {checked},auto-task-interval/target 带 {value};其余无 payload)。
+ * {checked},auto-task-interval/target 带 {value},backup-password/
+ * backup-import-password 带 {value};其余无 payload)。
  */
 export type ProfileActionHandler = (action: ProfileAction, payload?: string) => void
 
@@ -227,6 +341,50 @@ export const PROFILE_NODE = {
   statsClearOpen: 'stats-clear-open',
   statsClearConfirm: 'stats-clear-confirm',
   statsClearCancel: 'stats-clear-cancel',
+  // -- #t211c 备份卡 --------------------------------------------------------
+  backup: 'profile-backup',
+  backupSub: 'backup-sub',
+  backupNote: 'backup-note',
+  backupLink: 'backup-link',
+  backupNoFont: 'backup-no-font',
+  backupPassword: 'backup-password',
+  backupStartFull: 'backup-start-full',
+  backupStartLight: 'backup-start-light',
+  backupMessage: 'backup-message',
+  backupProgress: 'backup-progress',
+  backupStatus: 'backup-status',
+  backupStage: 'backup-stage',
+  backupSkippedCovers: 'backup-skipped-covers',
+  backupError: 'backup-error',
+  backupRetry: 'backup-retry',
+  backupCancel: 'backup-cancel',
+  backupDownload: 'backup-download',
+  backupDownloadRetry: 'backup-download-retry',
+  backupFileName: 'backup-file-name',
+  backupImportStart: 'backup-import-start',
+  backupImportPassword: 'backup-import-password',
+  backupImportMessage: 'backup-import-message',
+  backupImportProgress: 'backup-import-progress',
+  backupImportStatus: 'backup-import-status',
+  backupImportStage: 'backup-import-stage',
+  backupImportError: 'backup-import-error',
+  backupImportRetry: 'backup-import-retry',
+  backupImportCancel: 'backup-import-cancel',
+  // -- #t211c 导入预览弹窗 --------------------------------------------------
+  backupImportMask: 'backup-import-mask',
+  backupImportPreview: 'backup-import-preview',
+  backupImportClose: 'backup-import-close',
+  /** 预览列表行:`backup-import-row-${key}`(key 为 books/sources/… 数据键)。 */
+  backupImportRowPrefix: 'backup-import-row-',
+  backupImportTheme: 'backup-import-theme',
+  backupImportCover: 'backup-import-cover',
+  backupImportFont: 'backup-import-font',
+  backupImportSettings: 'backup-import-settings',
+  backupNotIncluded: 'backup-not-included',
+  /** 警告行:`backup-import-warning-${i}`(i 为序号)。 */
+  backupImportWarningPrefix: 'backup-import-warning-',
+  backupImportDismiss: 'backup-import-dismiss',
+  backupImportConfirm: 'backup-import-confirm',
 } as const
 
 // ---------------------------------------------------------------------------
@@ -336,6 +494,98 @@ export interface ProfileStatsClearState {
   busy: boolean
 }
 
+/**
+ * #t211c 备份下载链接(旧 backupDownload ref 口径;宿主生成后回传)。
+ * 壳层只判有无(downloadAvailable),url/fileName 由宿主自用。
+ */
+export interface ProfileBackupDownload {
+  url: string
+  fileName: string
+  expiresAt: number
+}
+
+/**
+ * #t211c 备份卡状态(旧 backupJob/backupBusy/backupMessage/backupPassword/
+ * backupDownload/customFonts 口径)。job 为宿主原始 job 对象引用(非对象归
+ * null,保 buildProfileView 幂等);展示文案(running/statusText/stageText/
+ * percent/skippedNote/error/fileName/light)全部在 buildProfileView 算好。
+ */
+export interface ProfileBackupState {
+  /** 宿主原始 job(归一后;非对象/缺省 → null)。 */
+  job: Record<string, unknown> | null
+  busy: boolean
+  message: string
+  password: string
+  download: ProfileBackupDownload | null
+  /** 自定义字体数(旧 customFonts.length;0 → 显示无字体提示)。 */
+  fontCount: number
+  // -- 派生展示(旧 backupStatusText/isBackupRunning/backupStageText/backupPercent/backupCoverNote 口径) --
+  hasJob: boolean
+  running: boolean
+  statusText: string
+  stageText: string
+  percent: number
+  skippedNote: string
+  /** failed 态错误文案(job.error 兜底 PROFILE_BACKUP_ERROR_FALLBACK;非 failed 为 '')。 */
+  error: string
+  fileName: string
+  light: boolean
+  /** 原始 status 字符串(缺省 '';壳层分支判定用)。 */
+  status: string
+}
+
+/** #t211c 导入预览列表行(旧 backupImportRows 元素;数值已归一)。 */
+export interface ProfileBackupImportRow {
+  key: string
+  label: string
+  added: number
+  updated: number
+  skipped: number
+  total: number
+}
+
+/**
+ * #t211c 导入备份状态(旧 backupImportJob/backupImportBusy/backupImportUploading/
+ * backupImportMessage/backupImportPassword 口径)。previewOpen=paused 且有 preview;
+ * 预览内容(rows/themeRow/coverCount/fontCount/settingLabels/notIncluded/warnings)
+ * 全部在 buildProfileView 算好,壳层只读。
+ */
+export interface ProfileBackupImportState {
+  job: Record<string, unknown> | null
+  busy: boolean
+  uploading: boolean
+  message: string
+  password: string
+  // -- 派生展示 --------------------------------------------------------------
+  hasJob: boolean
+  running: boolean
+  statusText: string
+  stageText: string
+  percent: number
+  /** failed 态错误文案(job.error 兜底 PROFILE_BACKUP_IMPORT_ERROR_FALLBACK)。 */
+  error: string
+  fileName: string
+  status: string
+  /** preview 对象(非对象/缺省 → null)。 */
+  preview: Record<string, unknown> | null
+  /** 预览弹窗是否展开(status==='paused' && preview 非 null)。 */
+  previewOpen: boolean
+  /** 数据行(固定 10 键序;total>0 才保留;数值归一)。 */
+  rows: ProfileBackupImportRow[]
+  /** 主题行(preview.themes.total>0 才有;否则 null)。 */
+  themeRow: { total: number; added: number; skipped: number } | null
+  /** 封面数(preview.covers;0 不显示)。 */
+  coverCount: number
+  /** 字体数(preview.fonts;0 不显示)。 */
+  fontCount: number
+  /** 补齐设置标签(已知映射,未知回退键名)。 */
+  settingLabels: string[]
+  /** 未包含项(空串已滤)。 */
+  notIncluded: string[]
+  /** 警告(空串已滤)。 */
+  warnings: string[]
+}
+
 /** 宿主传入的原始视图(字段全可选,buildProfileView 归一)。 */
 export interface ProfileViewInput {
   busy?: boolean
@@ -360,6 +610,22 @@ export interface ProfileViewInput {
   settings?: { storageSummary?: string; quotaWarning?: string; version?: string; dataDir?: string; theme?: string }
   autoTask?: { enabled?: boolean; intervalMinutes?: number; target?: string; busy?: boolean; notice?: string; lastAt?: string; lastMessage?: string }
   statsClear?: { open?: boolean; busy?: boolean }
+  // -- #t211c 备份卡 + 导入预览 ----------------------------------------------
+  backup?: {
+    job?: unknown
+    busy?: boolean
+    message?: string | null
+    password?: string | null
+    download?: { url?: string | null; fileName?: string | null; expiresAt?: number | string | null } | null
+    fontCount?: number
+  }
+  backupImport?: {
+    job?: unknown
+    busy?: boolean
+    uploading?: boolean
+    message?: string | null
+    password?: string | null
+  }
 }
 
 /** 归一后的视图(buildProfileView 输出,字段全具体类型)。 */
@@ -385,6 +651,9 @@ export interface ProfileView {
   settings: ProfileSettingsState
   autoTask: ProfileAutoTaskState
   statsClear: ProfileStatsClearState
+  // -- #t211c 备份卡 + 导入预览(归一后字段全具体类型) ------------------------
+  backup: ProfileBackupState
+  backupImport: ProfileBackupImportState
 }
 
 /**
@@ -406,6 +675,13 @@ const num = (v: unknown): number => {
 }
 
 const str = (v: unknown): string => (v == null ? '' : String(v))
+
+/** 非对象(含 null/数组以外的原始值)→ null;对象保留原引用。 */
+const asRecord = (v: unknown): Record<string, unknown> | null =>
+  v != null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+
+/** 文本镜像字段(宿主 v-model 推回,实际恒为字符串):非字符串 → ''(防御怪值)。 */
+const textOf = (v: unknown): string => (typeof v === 'string' ? v : '')
 
 /**
  * 宿主原始视图 → 归一视图。缺省安全:无 stats 时 hasStats=false;
@@ -492,6 +768,58 @@ export function buildProfileView(input: ProfileViewInput | null | undefined): Pr
     open: src.statsClear?.open === true,
     busy: src.statsClear?.busy === true,
   }
+  // #t211c 备份 job 归一:非对象 → null;对象保留原引用(幂等锚)。
+  const backupJob = asRecord(src.backup?.job)
+  const backup: ProfileBackupState = {
+    job: backupJob,
+    busy: src.backup?.busy === true,
+    message: textOf(src.backup?.message),
+    password: textOf(src.backup?.password),
+    download: normalizeBackupDownload(src.backup?.download),
+    fontCount: num(src.backup?.fontCount),
+    hasJob: backupJob !== null,
+    running: profileIsBackupRunning(backupJob),
+    statusText: profileBackupStatusText(backupJob),
+    stageText: profileBackupStageText(backupJob),
+    percent: profileBackupPercent(backupJob),
+    skippedNote: profileBackupCoverNote(backupJob),
+    error: backupJob !== null && backupJob.status === 'failed'
+      ? str(backupJob.error) || PROFILE_BACKUP_ERROR_FALLBACK
+      : '',
+    fileName: backupJob !== null ? str(backupJob.fileName) : '',
+    light: backupJob !== null && Boolean(backupJob.light),
+    status: backupJob !== null ? str(backupJob.status) : '',
+  }
+  // #t211c 导入 job 归一:preview 非对象 → null(预览弹窗不展开)。
+  const importJob = asRecord(src.backupImport?.job)
+  const importPreview = importJob !== null ? asRecord(importJob.preview) : null
+  const importStatus = importJob !== null ? str(importJob.status) : ''
+  const backupImport: ProfileBackupImportState = {
+    job: importJob,
+    busy: src.backupImport?.busy === true,
+    uploading: src.backupImport?.uploading === true,
+    message: textOf(src.backupImport?.message),
+    password: textOf(src.backupImport?.password),
+    hasJob: importJob !== null,
+    running: profileIsBackupImportRunning(importJob),
+    statusText: profileBackupImportStatusText(importJob),
+    stageText: profileBackupImportStageText(importJob),
+    percent: profileBackupImportPercent(importJob),
+    error: importJob !== null && importJob.status === 'failed'
+      ? str(importJob.error) || PROFILE_BACKUP_IMPORT_ERROR_FALLBACK
+      : '',
+    fileName: importJob !== null ? str(importJob.fileName) : '',
+    status: importStatus,
+    preview: importPreview,
+    previewOpen: importStatus === 'paused' && importPreview !== null,
+    rows: profileBackupImportRows(importJob),
+    themeRow: normalizeBackupThemeRow(importPreview),
+    coverCount: importPreview !== null ? num(importPreview.covers) : 0,
+    fontCount: importPreview !== null ? num(importPreview.fonts) : 0,
+    settingLabels: profileBackupImportSettingLabels(importJob),
+    notIncluded: normalizeBackupStringList(importPreview?.notIncluded),
+    warnings: normalizeBackupStringList(importPreview?.warnings),
+  }
   return {
     busy: src.busy === true,
     error: str(src.error),
@@ -516,6 +844,8 @@ export function buildProfileView(input: ProfileViewInput | null | undefined): Pr
     settings,
     autoTask,
     statsClear,
+    backup,
+    backupImport,
   }
 }
 
@@ -880,4 +1210,168 @@ export function profileStatsClearConfirmText(busy: boolean): string {
 export function profileFieldEmitsValue(fieldId: string, type: string): boolean {
   if (fieldId === 'auto-task-interval' || fieldId === 'auto-task-target') return type === 'change'
   return type === 'input'
+}
+
+// ---------------------------------------------------------------------------
+// #t211c 备份卡/导入预览纯助手(口径逐字镜像 App.vue@ed34732 L2542–2575、
+// L2757–2830、L3064)。全部接受 unknown:非对象归 null(与旧 job?. 可选链
+// 语义等价),不因怪值抛错。
+// ---------------------------------------------------------------------------
+
+/** 旧 isBackupRunning(L2542):status 为 running 或 queued。 */
+export function profileIsBackupRunning(job: unknown): boolean {
+  const j = asRecord(job)
+  return j !== null && (j.status === 'running' || j.status === 'queued')
+}
+
+/** 旧 backupStatusText(L2546):全枚举;未知 status 兜底 String(status ?? '')。 */
+export function profileBackupStatusText(job: unknown): string {
+  const j = asRecord(job)
+  if (j === null) return ''
+  if (j.status === 'queued') return '排队中'
+  if (j.status === 'running') return '备份中'
+  if (j.status === 'done') return '已完成'
+  if (j.status === 'cancelled') return '已取消'
+  return j.status === 'failed' ? '失败' : str(j.status)
+}
+
+/** 旧 backupStageText(L2556):stageText 优先;stage 兜底枚举;其它 ''。 */
+export function profileBackupStageText(job: unknown): string {
+  const j = asRecord(job)
+  if (j === null) return ''
+  if (j.stageText) return str(j.stageText)
+  const stage = str(j.stage)
+  if (stage === 'collecting') return '整理数据'
+  if (stage === 'covers') return '打包封面'
+  if (stage === 'manifest') return '写入清单'
+  if (stage === 'packing') return '压缩文件'
+  return ''
+}
+
+/** 旧 backupPercent(L2567):total 假值 → 0;否则 clamp(round(completed/total*100),0,100)。 */
+export function profileBackupPercent(job: unknown): number {
+  const j = asRecord(job)
+  const total = j !== null ? num(j.total) : 0
+  if (!total) return 0
+  const done = j !== null ? num(j.completed) : 0
+  return Math.max(0, Math.min(100, Math.round((done / total) * 100)))
+}
+
+/** 旧 backupCoverNote(L3064):skippedCovers>0 → 提示文案;否则 ''。 */
+export function profileBackupCoverNote(job: unknown): string {
+  const j = asRecord(job)
+  const skipped = j !== null ? num(j.skippedCovers) : 0
+  if (!skipped) return ''
+  return `有 ${skipped} 张封面因超过 2MB 或取不到未打包`
+}
+
+/** 旧 isBackupImportRunning(L2757):status 为 running 或 queued。 */
+export function profileIsBackupImportRunning(job: unknown): boolean {
+  const j = asRecord(job)
+  return j !== null && (j.status === 'running' || j.status === 'queued')
+}
+
+/** 旧 backupImportStatusText(L2776):running 按 stage 三分支(upload/preview/其它)。 */
+export function profileBackupImportStatusText(job: unknown): string {
+  const j = asRecord(job)
+  if (j === null) return ''
+  if (j.status === 'queued') return '排队中'
+  if (j.status === 'running') {
+    if (j.stage === 'upload') return '上传中'
+    return j.stage === 'preview' ? '校验中' : '导入中'
+  }
+  if (j.status === 'paused') return '待确认'
+  if (j.status === 'done') return '已完成'
+  if (j.status === 'cancelled') return '已取消'
+  return j.status === 'failed' ? '失败' : str(j.status)
+}
+
+/** 旧 backupImportStageText(L2790):stageText 优先;preview/apply 兜底;其它 ''。 */
+export function profileBackupImportStageText(job: unknown): string {
+  const j = asRecord(job)
+  if (j === null) return ''
+  if (j.stageText) return str(j.stageText)
+  if (j.stage === 'preview') return '正在校验备份'
+  if (j.stage === 'apply') return '正在写入数据'
+  return ''
+}
+
+/** 旧 backupImportPercent(L2797):与 backupPercent 同式。 */
+export function profileBackupImportPercent(job: unknown): number {
+  const j = asRecord(job)
+  const total = j !== null ? num(j.total) : 0
+  if (!total) return 0
+  const done = j !== null ? num(j.completed) : 0
+  return Math.max(0, Math.min(100, Math.round((done / total) * 100)))
+}
+
+/** 旧 backupImportRows 的固定 10 键序(L2804)。 */
+const PROFILE_BACKUP_IMPORT_ROW_LABELS: Array<[string, string]> = [
+  ['books', '书目'],
+  ['sources', '书源'],
+  ['bookmarks', '书签'],
+  ['notes', '笔记'],
+  ['progress', '阅读进度'],
+  ['groups', '分组'],
+  ['dictRules', '字典规则'],
+  ['subscriptions', '订阅'],
+  ['replaceRules', '替换规则'],
+  ['readConfigs', '单书设置'],
+]
+
+/**
+ * 旧 backupImportRows(L2804):固定 10 键序;行 = {key,label,...preview[key]},
+ * 仅保留 total>0。数值归一(旧模板渲染原值,展示等价);key/label 固定为
+ * 数据键(不被 preview[key] 展开覆盖,弹窗行节点 id 需要)。
+ */
+export function profileBackupImportRows(job: unknown): ProfileBackupImportRow[] {
+  const j = asRecord(job)
+  const preview = j !== null ? asRecord(j.preview) : null
+  if (preview === null) return []
+  return PROFILE_BACKUP_IMPORT_ROW_LABELS
+    .map(([key, label]) => {
+      const cell = asRecord(preview[key])
+      return {
+        key,
+        label,
+        added: cell !== null ? num(cell.added) : 0,
+        updated: cell !== null ? num(cell.updated) : 0,
+        skipped: cell !== null ? num(cell.skipped) : 0,
+        total: cell !== null ? num(cell.total) : 0,
+      }
+    })
+    .filter((row) => row.total > 0)
+}
+
+/** 旧 backupImportSettingLabels(L2824):preview.settings.added 键映射中文标签,未知回退键名。 */
+export function profileBackupImportSettingLabels(job: unknown): string[] {
+  const j = asRecord(job)
+  const preview = j !== null ? asRecord(j.preview) : null
+  const settings = preview !== null ? asRecord(preview.settings) : null
+  const added = settings !== null && Array.isArray(settings.added) ? settings.added : []
+  return added.map((key) => BACKUP_IMPORT_SETTING_LABELS[str(key)] ?? str(key))
+}
+
+/** download 块归一:非对象 → null;字段 str/num 归一(幂等)。 */
+function normalizeBackupDownload(d: unknown): ProfileBackupDownload | null {
+  const o = asRecord(d)
+  if (o === null) return null
+  return { url: str(o.url), fileName: str(o.fileName), expiresAt: num(o.expiresAt) }
+}
+
+/** 主题行归一:preview.themes.total>0 → {total,added,skipped};否则 null(旧 v-if themes?.total)。 */
+function normalizeBackupThemeRow(
+  preview: Record<string, unknown> | null,
+): { total: number; added: number; skipped: number } | null {
+  const themes = preview !== null ? asRecord(preview.themes) : null
+  if (themes === null) return null
+  const total = num(themes.total)
+  if (total <= 0) return null
+  return { total, added: num(themes.added), skipped: num(themes.skipped) }
+}
+
+/** 字符串列表归一:非数组 → [];空串滤掉(防御;旧 v-if ?.length / v-for 渲染)。 */
+function normalizeBackupStringList(v: unknown): string[] {
+  if (!Array.isArray(v)) return []
+  return v.map(str).filter((s) => s.length > 0)
 }

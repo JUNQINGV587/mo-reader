@@ -97,6 +97,46 @@ const {
   profileNoteEditorSaveDisabled,
   profileStatsClearConfirmText,
   profileThemeName,
+  // #t211c 新增(备份卡/导入预览弹窗)
+  PROFILE_BACKUP_TITLE,
+  PROFILE_BACKUP_SUB,
+  PROFILE_BACKUP_NOTE,
+  PROFILE_BACKUP_NO_FONT,
+  PROFILE_BACKUP_LINK_NOTE,
+  PROFILE_BACKUP_PASSWORD_PLACEHOLDER,
+  PROFILE_BACKUP_PASSWORD_HINT,
+  PROFILE_BACKUP_FULL_LABEL,
+  PROFILE_BACKUP_FULL_BUSY,
+  PROFILE_BACKUP_LIGHT_LABEL,
+  PROFILE_BACKUP_LIGHT_HINT,
+  PROFILE_BACKUP_RETRY_LABEL,
+  PROFILE_BACKUP_DOWNLOAD_LABEL,
+  PROFILE_BACKUP_DOWNLOAD_RETRY_LABEL,
+  PROFILE_BACKUP_ERROR_FALLBACK,
+  PROFILE_BACKUP_IMPORT_LABEL,
+  PROFILE_BACKUP_IMPORT_HINT,
+  PROFILE_BACKUP_IMPORT_PASSWORD_PLACEHOLDER,
+  PROFILE_BACKUP_IMPORT_ERROR_FALLBACK,
+  PROFILE_BACKUP_IMPORT_PREVIEW_TITLE,
+  PROFILE_BACKUP_IMPORT_PREVIEW_HEAD,
+  PROFILE_BACKUP_IMPORT_PREVIEW_NOTE,
+  PROFILE_BACKUP_IMPORT_CONFIRM_LABEL,
+  PROFILE_BACKUP_IMPORT_CONFIRM_BUSY,
+  PROFILE_BACKUP_IMPORT_CANCEL_LABEL,
+  PROFILE_BACKUP_IMPORT_CLOSE_TITLE,
+  PROFILE_BACKUP_IMPORT_NOT_INCLUDED_PREFIX,
+  BACKUP_IMPORT_SETTING_LABELS,
+  profileIsBackupRunning,
+  profileBackupStatusText,
+  profileBackupStageText,
+  profileBackupPercent,
+  profileIsBackupImportRunning,
+  profileBackupImportStatusText,
+  profileBackupImportStageText,
+  profileBackupImportPercent,
+  profileBackupImportRows,
+  profileBackupImportSettingLabels,
+  profileBackupCoverNote,
   PROFILE_NODE,
 } = await import('../dist/test/gpu-profile-bindings.js')
 
@@ -435,7 +475,7 @@ test('空 name 守卫:列表项/热力名在极小输入下恒非空', () => {
 
 // ---------- actions 穷尽 ----------
 
-test('PROFILE_ACTIONS 穷尽 25 动作且无重复', () => {
+test('PROFILE_ACTIONS 穷尽 38 动作且无重复', () => {
   const expected = [
     // t211a 既有 7 个(不变)
     'profile-refresh', 'stats-retry', 'stats-more',
@@ -448,6 +488,12 @@ test('PROFILE_ACTIONS 穷尽 25 动作且无重复', () => {
     'profile-storage', 'profile-auto-task', 'profile-about', 'profile-theme',
     'auto-task-enabled', 'auto-task-interval', 'auto-task-target', 'auto-task-run',
     'stats-clear-open', 'stats-clear-confirm', 'stats-clear-cancel',
+    // t211c 新增 13 个(备份卡 + 导入预览弹窗)
+    'backup-start-full', 'backup-start-light', 'backup-cancel', 'backup-retry',
+    'backup-download', 'backup-download-retry',
+    'backup-import-start', 'backup-import-retry', 'backup-import-cancel',
+    'backup-import-confirm', 'backup-import-dismiss',
+    'backup-password', 'backup-import-password',
   ]
   assert.equal(PROFILE_ACTIONS.length, expected.length)
   assert.deepEqual([...PROFILE_ACTIONS].sort(), [...expected].sort())
@@ -728,6 +774,46 @@ test('PROFILE_NODE 新节点 id 前缀齐全且非空', () => {
   assert.equal(PROFILE_NODE.statsClearOpen, 'stats-clear-open')
   assert.equal(PROFILE_NODE.statsClearConfirm, 'stats-clear-confirm')
   assert.equal(PROFILE_NODE.statsClearCancel, 'stats-clear-cancel')
+  // #t211c 备份卡节点
+  assert.equal(PROFILE_NODE.backup, 'profile-backup')
+  assert.equal(PROFILE_NODE.backupNote, 'backup-note')
+  assert.equal(PROFILE_NODE.backupNoFont, 'backup-no-font')
+  assert.equal(PROFILE_NODE.backupPassword, 'backup-password')
+  assert.equal(PROFILE_NODE.backupStartFull, 'backup-start-full')
+  assert.equal(PROFILE_NODE.backupStartLight, 'backup-start-light')
+  assert.equal(PROFILE_NODE.backupMessage, 'backup-message')
+  assert.equal(PROFILE_NODE.backupProgress, 'backup-progress')
+  assert.equal(PROFILE_NODE.backupStatus, 'backup-status')
+  assert.equal(PROFILE_NODE.backupStage, 'backup-stage')
+  assert.equal(PROFILE_NODE.backupSkippedCovers, 'backup-skipped-covers')
+  assert.equal(PROFILE_NODE.backupError, 'backup-error')
+  assert.equal(PROFILE_NODE.backupRetry, 'backup-retry')
+  assert.equal(PROFILE_NODE.backupCancel, 'backup-cancel')
+  assert.equal(PROFILE_NODE.backupDownload, 'backup-download')
+  assert.equal(PROFILE_NODE.backupDownloadRetry, 'backup-download-retry')
+  assert.equal(PROFILE_NODE.backupFileName, 'backup-file-name')
+  assert.equal(PROFILE_NODE.backupImportStart, 'backup-import-start')
+  assert.equal(PROFILE_NODE.backupImportPassword, 'backup-import-password')
+  assert.equal(PROFILE_NODE.backupImportMessage, 'backup-import-message')
+  assert.equal(PROFILE_NODE.backupImportProgress, 'backup-import-progress')
+  assert.equal(PROFILE_NODE.backupImportStatus, 'backup-import-status')
+  assert.equal(PROFILE_NODE.backupImportStage, 'backup-import-stage')
+  assert.equal(PROFILE_NODE.backupImportError, 'backup-import-error')
+  assert.equal(PROFILE_NODE.backupImportRetry, 'backup-import-retry')
+  assert.equal(PROFILE_NODE.backupImportCancel, 'backup-import-cancel')
+  // #t211c 导入预览弹窗节点
+  assert.equal(PROFILE_NODE.backupImportMask, 'backup-import-mask')
+  assert.equal(PROFILE_NODE.backupImportPreview, 'backup-import-preview')
+  assert.equal(PROFILE_NODE.backupImportClose, 'backup-import-close')
+  assert.equal(PROFILE_NODE.backupImportRowPrefix, 'backup-import-row-')
+  assert.equal(PROFILE_NODE.backupImportTheme, 'backup-import-theme')
+  assert.equal(PROFILE_NODE.backupImportCover, 'backup-import-cover')
+  assert.equal(PROFILE_NODE.backupImportFont, 'backup-import-font')
+  assert.equal(PROFILE_NODE.backupImportSettings, 'backup-import-settings')
+  assert.equal(PROFILE_NODE.backupNotIncluded, 'backup-not-included')
+  assert.equal(PROFILE_NODE.backupImportWarningPrefix, 'backup-import-warning-')
+  assert.equal(PROFILE_NODE.backupImportDismiss, 'backup-import-dismiss')
+  assert.equal(PROFILE_NODE.backupImportConfirm, 'backup-import-confirm')
   for (const v of Object.values(PROFILE_NODE)) assert.ok(String(v).length > 0)
 })
 
@@ -824,6 +910,330 @@ test('buildProfileView 幂等', () => {
     heat: [{ date: '2026-06-15', ms: 10 }], books: mkBooks(3), booksExpanded: false,
     sessions: [{ bookId: 'b1', bookName: '书', start: '2026-06-15T08:30:00', end: '2026-06-15T09:00:00', ms: 5, chapterTitle: 'x' }],
     shortcuts: { sourcesCount: 2, storageBytes: 1024, rssUnread: 1 },
+  }
+  const once = buildProfileView(input)
+  const twice = buildProfileView(once)
+  assert.deepEqual(twice, once)
+})
+
+// ---------- #t211c 备份卡(旧 DOM @ed34732 L11002–11163 逐字) ----------
+
+test('备份卡文案常量逐字对齐旧 DOM', () => {
+  assert.equal(PROFILE_BACKUP_TITLE, '备份')
+  assert.equal(PROFILE_BACKUP_SUB, '整包导出 · 一次性下载')
+  assert.equal(PROFILE_BACKUP_NOTE, '打包书目、进度、书签、笔记、书源、订阅历史与收藏、分组、设置（含朗读与 TXT 目录规则）、主题、替换规则、字典规则、封面和自定义字体。')
+  assert.equal(PROFILE_BACKUP_NO_FONT, '本机没有自定义字体，这次备份不会包含字体文件。')
+  assert.equal(PROFILE_BACKUP_LINK_NOTE, '备份生成后提供一次性下载链接，10 分钟内有效，只能下载一次。')
+  assert.equal(PROFILE_BACKUP_PASSWORD_PLACEHOLDER, '加密密码（留空不加密）')
+  assert.equal(PROFILE_BACKUP_PASSWORD_HINT, '书源含登录 Cookie 时必须设密码')
+  assert.equal(PROFILE_BACKUP_FULL_LABEL, '完整备份')
+  assert.equal(PROFILE_BACKUP_FULL_BUSY, '处理中…')
+  assert.equal(PROFILE_BACKUP_LIGHT_LABEL, '轻量备份')
+  assert.equal(PROFILE_BACKUP_LIGHT_HINT, '轻量备份只含书目与阅读进度')
+  assert.equal(PROFILE_BACKUP_RETRY_LABEL, '重试')
+  assert.equal(PROFILE_BACKUP_DOWNLOAD_LABEL, '下载备份')
+  assert.equal(PROFILE_BACKUP_DOWNLOAD_RETRY_LABEL, '重新生成下载链接')
+  assert.equal(PROFILE_BACKUP_ERROR_FALLBACK, '备份失败，请重试')
+  assert.equal(PROFILE_BACKUP_IMPORT_LABEL, '导入备份')
+  assert.equal(PROFILE_BACKUP_IMPORT_HINT, '支持墨读备份、阅读备份与旧书架 JSON')
+  assert.equal(PROFILE_BACKUP_IMPORT_PASSWORD_PLACEHOLDER, '加密备份密码（未加密留空）')
+  assert.equal(PROFILE_BACKUP_IMPORT_ERROR_FALLBACK, '导入失败')
+  assert.equal(PROFILE_BACKUP_IMPORT_PREVIEW_TITLE, '导入备份预览')
+  assert.equal(PROFILE_BACKUP_IMPORT_PREVIEW_HEAD, '导入预览')
+  assert.equal(PROFILE_BACKUP_IMPORT_PREVIEW_NOTE, '先核对账目，点「开始导入」才会写进本机；取消不会改动任何数据。')
+  assert.equal(PROFILE_BACKUP_IMPORT_CONFIRM_LABEL, '开始导入')
+  assert.equal(PROFILE_BACKUP_IMPORT_CONFIRM_BUSY, '导入中…')
+  assert.equal(PROFILE_BACKUP_IMPORT_CANCEL_LABEL, '取消')
+  assert.equal(PROFILE_BACKUP_IMPORT_CLOSE_TITLE, '取消')
+  assert.equal(PROFILE_BACKUP_IMPORT_NOT_INCLUDED_PREFIX, '未包含：')
+})
+
+test('BACKUP_IMPORT_SETTING_LABELS 34 键逐字对齐旧 DOM', () => {
+  const keys = Object.keys(BACKUP_IMPORT_SETTING_LABELS)
+  assert.equal(keys.length, 34)
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.theme, '主题')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.customThemes, '自定义主题')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.fontId, '字体')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.fontSize, '字号')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.lineSpacing, '行距')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.indent, '首行缩进')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.kinsoku, '避头尾')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.padding, '页边距')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.dualColumn, '双栏')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.inkMode, '墨水屏')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.pageAnimation, '阅读方式')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.autoPageSeconds, '自动滚动')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.ttsVoice, '朗读音色')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.replaceRules, '替换规则')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.mediaQuotaBytes, '缓存上限')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.webdavUrl, 'WebDAV 地址')
+  assert.equal(BACKUP_IMPORT_SETTING_LABELS.webdavAllowPrivate, '允许内网地址')
+})
+
+test('profileIsBackupRunning 仅 running/queued', () => {
+  assert.equal(profileIsBackupRunning({ status: 'running' }), true)
+  assert.equal(profileIsBackupRunning({ status: 'queued' }), true)
+  assert.equal(profileIsBackupRunning({ status: 'done' }), false)
+  assert.equal(profileIsBackupRunning({ status: 'failed' }), false)
+  assert.equal(profileIsBackupRunning({ status: 'cancelled' }), false)
+  assert.equal(profileIsBackupRunning(null), false)
+  assert.equal(profileIsBackupRunning(undefined), false)
+  assert.equal(profileIsBackupRunning('x'), false)
+})
+
+test('profileBackupStatusText 全枚举与兜底', () => {
+  assert.equal(profileBackupStatusText(null), '')
+  assert.equal(profileBackupStatusText(undefined), '')
+  assert.equal(profileBackupStatusText({}), '')
+  assert.equal(profileBackupStatusText({ status: 'queued' }), '排队中')
+  assert.equal(profileBackupStatusText({ status: 'running' }), '备份中')
+  assert.equal(profileBackupStatusText({ status: 'done' }), '已完成')
+  assert.equal(profileBackupStatusText({ status: 'cancelled' }), '已取消')
+  assert.equal(profileBackupStatusText({ status: 'failed' }), '失败')
+  assert.equal(profileBackupStatusText({ status: 'weird' }), 'weird')
+  assert.equal(profileBackupStatusText({ status: null }), '')
+})
+
+test('profileBackupStageText stageText 优先/stage 兜底/空', () => {
+  assert.equal(profileBackupStageText(null), '')
+  assert.equal(profileBackupStageText({}), '')
+  assert.equal(profileBackupStageText({ stageText: '自定义阶段', stage: 'collecting' }), '自定义阶段')
+  assert.equal(profileBackupStageText({ stage: 'collecting' }), '整理数据')
+  assert.equal(profileBackupStageText({ stage: 'covers' }), '打包封面')
+  assert.equal(profileBackupStageText({ stage: 'manifest' }), '写入清单')
+  assert.equal(profileBackupStageText({ stage: 'packing' }), '压缩文件')
+  assert.equal(profileBackupStageText({ stage: 'unknown' }), '')
+  assert.equal(profileBackupStageText({ stage: '' }), '')
+})
+
+test('profileBackupPercent 边界(0/负/NaN/超量)', () => {
+  assert.equal(profileBackupPercent(null), 0)
+  assert.equal(profileBackupPercent({}), 0)
+  assert.equal(profileBackupPercent({ total: 0, completed: 5 }), 0)
+  assert.equal(profileBackupPercent({ total: 'x', completed: 5 }), 0)
+  assert.equal(profileBackupPercent({ total: -10, completed: 5 }), 0)
+  assert.equal(profileBackupPercent({ total: 100, completed: 30 }), 30)
+  assert.equal(profileBackupPercent({ total: 100, completed: '40' }), 40)
+  assert.equal(profileBackupPercent({ total: 3, completed: 1 }), 33)
+  assert.equal(profileBackupPercent({ total: 100, completed: 150 }), 100)
+  assert.equal(profileBackupPercent({ total: 100 }), 0)
+})
+
+test('profileIsBackupImportRunning 与导入状态文案全枚举', () => {
+  assert.equal(profileIsBackupImportRunning({ status: 'running' }), true)
+  assert.equal(profileIsBackupImportRunning({ status: 'queued' }), true)
+  assert.equal(profileIsBackupImportRunning({ status: 'paused' }), false)
+  assert.equal(profileIsBackupImportRunning(null), false)
+  assert.equal(profileBackupImportStatusText(null), '')
+  assert.equal(profileBackupImportStatusText({}), '')
+  assert.equal(profileBackupImportStatusText({ status: 'queued' }), '排队中')
+  assert.equal(profileBackupImportStatusText({ status: 'running', stage: 'upload' }), '上传中')
+  assert.equal(profileBackupImportStatusText({ status: 'running', stage: 'preview' }), '校验中')
+  assert.equal(profileBackupImportStatusText({ status: 'running', stage: 'apply' }), '导入中')
+  assert.equal(profileBackupImportStatusText({ status: 'running' }), '导入中')
+  assert.equal(profileBackupImportStatusText({ status: 'paused' }), '待确认')
+  assert.equal(profileBackupImportStatusText({ status: 'done' }), '已完成')
+  assert.equal(profileBackupImportStatusText({ status: 'cancelled' }), '已取消')
+  assert.equal(profileBackupImportStatusText({ status: 'failed' }), '失败')
+  assert.equal(profileBackupImportStatusText({ status: 'weird' }), 'weird')
+})
+
+test('profileBackupImportStageText 与导入 percent', () => {
+  assert.equal(profileBackupImportStageText(null), '')
+  assert.equal(profileBackupImportStageText({}), '')
+  assert.equal(profileBackupImportStageText({ stageText: '服务端文案', stage: 'preview' }), '服务端文案')
+  assert.equal(profileBackupImportStageText({ stage: 'preview' }), '正在校验备份')
+  assert.equal(profileBackupImportStageText({ stage: 'apply' }), '正在写入数据')
+  assert.equal(profileBackupImportStageText({ stage: 'upload' }), '')
+  assert.equal(profileBackupImportPercent(null), 0)
+  assert.equal(profileBackupImportPercent({ total: 0 }), 0)
+  assert.equal(profileBackupImportPercent({ total: 200, completed: 50 }), 25)
+  assert.equal(profileBackupImportPercent({ total: 200, completed: 260 }), 100)
+})
+
+test('profileBackupImportRows 顺序/total>0 过滤/缺键归零/怪 preview', () => {
+  assert.deepEqual(profileBackupImportRows(null), [])
+  assert.deepEqual(profileBackupImportRows({}), [])
+  assert.deepEqual(profileBackupImportRows({ preview: null }), [])
+  assert.deepEqual(profileBackupImportRows({ preview: 'x' }), [])
+  const rows = profileBackupImportRows({
+    preview: {
+      notes: { added: 1, updated: 2, skipped: 3, total: 6 },
+      books: { added: 5, updated: 0, skipped: 0, total: 5 },
+      sources: { added: '1', updated: 0, skipped: 0, total: '1' },
+      groups: { added: 0, updated: 0, skipped: 0, total: 0 },
+      bookmarks: { total: 2 },
+    },
+  })
+  assert.deepEqual(rows.map((r) => r.key), ['books', 'sources', 'bookmarks', 'notes'])
+  assert.deepEqual(rows.map((r) => r.label), ['书目', '书源', '书签', '笔记'])
+  assert.deepEqual(rows[0], { key: 'books', label: '书目', added: 5, updated: 0, skipped: 0, total: 5 })
+  assert.deepEqual(rows[1], { key: 'sources', label: '书源', added: 1, updated: 0, skipped: 0, total: 1 })
+  assert.deepEqual(rows[2], { key: 'bookmarks', label: '书签', added: 0, updated: 0, skipped: 0, total: 2 })
+  assert.deepEqual(rows[3], { key: 'notes', label: '笔记', added: 1, updated: 2, skipped: 3, total: 6 })
+})
+
+test('profileBackupImportSettingLabels 已知映射/未知回退键/空', () => {
+  assert.deepEqual(profileBackupImportSettingLabels(null), [])
+  assert.deepEqual(profileBackupImportSettingLabels({}), [])
+  assert.deepEqual(profileBackupImportSettingLabels({ preview: { settings: { added: ['theme', 'unknownKey'] } } }), ['主题', 'unknownKey'])
+  assert.deepEqual(profileBackupImportSettingLabels({ preview: { settings: { added: [] } } }), [])
+  assert.deepEqual(profileBackupImportSettingLabels({ preview: { settings: {} } }), [])
+})
+
+test('profileBackupCoverNote 逐字与 0 值', () => {
+  assert.equal(profileBackupCoverNote(null), '')
+  assert.equal(profileBackupCoverNote({}), '')
+  assert.equal(profileBackupCoverNote({ skippedCovers: 0 }), '')
+  assert.equal(profileBackupCoverNote({ skippedCovers: 'x' }), '')
+  assert.equal(profileBackupCoverNote({ skippedCovers: 3 }), '有 3 张封面因超过 2MB 或取不到未打包')
+})
+
+// ---------- buildProfileView 备份归一(#t211c) ----------
+
+test('buildProfileView 备份缺省安全', () => {
+  for (const input of [null, undefined, {}]) {
+    const v = buildProfileView(input)
+    assert.equal(v.backup.hasJob, false)
+    assert.equal(v.backup.job, null)
+    assert.equal(v.backup.busy, false)
+    assert.equal(v.backup.message, '')
+    assert.equal(v.backup.password, '')
+    assert.equal(v.backup.download, null)
+    assert.equal(v.backup.fontCount, 0)
+    assert.equal(v.backup.running, false)
+    assert.equal(v.backup.statusText, '')
+    assert.equal(v.backup.stageText, '')
+    assert.equal(v.backup.percent, 0)
+    assert.equal(v.backup.skippedNote, '')
+    assert.equal(v.backup.error, '')
+    assert.equal(v.backup.fileName, '')
+    assert.equal(v.backup.light, false)
+    assert.equal(v.backupImport.hasJob, false)
+    assert.equal(v.backupImport.job, null)
+    assert.equal(v.backupImport.preview, null)
+    assert.equal(v.backupImport.previewOpen, false)
+    assert.deepEqual(v.backupImport.rows, [])
+    assert.equal(v.backupImport.themeRow, null)
+    assert.equal(v.backupImport.coverCount, 0)
+    assert.equal(v.backupImport.fontCount, 0)
+    assert.deepEqual(v.backupImport.settingLabels, [])
+    assert.deepEqual(v.backupImport.notIncluded, [])
+    assert.deepEqual(v.backupImport.warnings, [])
+  }
+})
+
+test('buildProfileView 备份 job 归一与派生文案', () => {
+  const v = buildProfileView({
+    backup: {
+      job: { status: 'running', stage: 'packing', stageText: '压缩中', total: 100, completed: 60, light: true, skippedCovers: 2 },
+      busy: true,
+      message: '已开始备份',
+      password: 'secret',
+      fontCount: 0,
+    },
+  })
+  assert.equal(v.backup.hasJob, true)
+  assert.equal(v.backup.running, true)
+  assert.equal(v.backup.statusText, '备份中')
+  assert.equal(v.backup.stageText, '压缩中')
+  assert.equal(v.backup.percent, 60)
+  assert.equal(v.backup.skippedNote, '有 2 张封面因超过 2MB 或取不到未打包')
+  assert.equal(v.backup.error, '')
+  assert.equal(v.backup.light, true)
+  assert.equal(v.backup.busy, true)
+  assert.equal(v.backup.message, '已开始备份')
+  assert.equal(v.backup.password, 'secret')
+  assert.equal(v.backup.fontCount, 0)
+  // failed 态错误文案兜底。
+  const f = buildProfileView({ backup: { job: { status: 'failed' } } })
+  assert.equal(f.backup.error, PROFILE_BACKUP_ERROR_FALLBACK)
+  const f2 = buildProfileView({ backup: { job: { status: 'failed', error: '磁盘满' } } })
+  assert.equal(f2.backup.error, '磁盘满')
+  // done 态下载链接。
+  const dl = { url: 'https://x/y.zip', fileName: 'b.zip', expiresAt: 123 }
+  const dv = buildProfileView({ backup: { job: { status: 'done', fileName: 'b.zip' }, download: dl } })
+  assert.equal(dv.backup.download.url, 'https://x/y.zip')
+  assert.equal(dv.backup.fileName, 'b.zip')
+})
+
+test('buildProfileView 备份怪值防御(非对象 job/非布尔 busy/字符串 password)', () => {
+  const v = buildProfileView({
+    backup: {
+      job: 'not-an-object', busy: 'yes', message: 42, password: null, download: { url: 7 }, fontCount: '3',
+    },
+    backupImport: { job: 12, busy: undefined, password: { x: 1 } },
+  })
+  assert.equal(v.backup.hasJob, false)
+  assert.equal(v.backup.job, null)
+  assert.equal(v.backup.busy, false)
+  assert.equal(v.backup.message, '')
+  assert.equal(v.backup.password, '')
+  assert.deepEqual(v.backup.download, { url: '7', fileName: '', expiresAt: 0 })
+  assert.equal(v.backup.fontCount, 3)
+  assert.equal(v.backupImport.hasJob, false)
+  assert.equal(v.backupImport.job, null)
+  assert.equal(v.backupImport.password, '')
+})
+
+test('buildProfileView 导入预览归一(rows/themes/covers/fonts/settings/notIncluded/warnings/previewOpen)', () => {
+  const v = buildProfileView({
+    backupImport: {
+      job: {
+        status: 'paused',
+        fileName: 'backup.zip',
+        preview: {
+          books: { added: 10, updated: 2, skipped: 1, total: 13 },
+          notes: { added: 0, updated: 0, skipped: 0, total: 0 },
+          themes: { total: 3, added: 2, skipped: 1 },
+          covers: 5,
+          fonts: 2,
+          settings: { added: ['theme', 'fontSize', 'mystery'] },
+          notIncluded: ['书签', '分组'],
+          warnings: ['有 1 个书源不可用', ''],
+        },
+      },
+      busy: false,
+      password: 'pw',
+    },
+  })
+  const bi = v.backupImport
+  assert.equal(bi.hasJob, true)
+  assert.equal(bi.status, 'paused')
+  assert.equal(bi.previewOpen, true)
+  assert.equal(bi.fileName, 'backup.zip')
+  assert.equal(bi.password, 'pw')
+  assert.deepEqual(bi.rows.map((r) => r.key), ['books'])
+  assert.deepEqual(bi.themeRow, { total: 3, added: 2, skipped: 1 })
+  assert.equal(bi.coverCount, 5)
+  assert.equal(bi.fontCount, 2)
+  assert.deepEqual(bi.settingLabels, ['主题', '字号', 'mystery'])
+  assert.deepEqual(bi.notIncluded, ['书签', '分组'])
+  assert.deepEqual(bi.warnings, ['有 1 个书源不可用'])
+  // running 态不弹预览(status 非 paused)。
+  const r = buildProfileView({ backupImport: { job: { status: 'running', preview: { covers: 1 } } } })
+  assert.equal(r.backupImport.previewOpen, false)
+  // paused 但无 preview 不弹。
+  const p = buildProfileView({ backupImport: { job: { status: 'paused' } } })
+  assert.equal(p.backupImport.previewOpen, false)
+  assert.equal(p.backupImport.preview, null)
+  // themes.total=0 不成行;covers=0 不计。
+  const z = buildProfileView({ backupImport: { job: { status: 'paused', preview: { themes: { total: 0, added: 0, skipped: 0 }, covers: 0 } } } })
+  assert.equal(z.backupImport.themeRow, null)
+  assert.equal(z.backupImport.coverCount, 0)
+})
+
+test('buildProfileView 备份归一幂等', () => {
+  const input = {
+    hasStats: true,
+    backup: {
+      job: { status: 'done', total: 10, completed: 10, fileName: 'b.zip', light: false, skippedCovers: 1 },
+      busy: false, message: '好了', password: '', download: { url: 'u', fileName: 'b.zip', expiresAt: 5 }, fontCount: 2,
+    },
+    backupImport: {
+      job: { status: 'paused', preview: { books: { added: 1, updated: 0, skipped: 0, total: 1 }, settings: { added: ['theme'] }, covers: 3 } },
+      busy: false, uploading: false, message: '', password: 'p',
+    },
   }
   const once = buildProfileView(input)
   const twice = buildProfileView(once)
