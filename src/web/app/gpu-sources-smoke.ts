@@ -10,7 +10,7 @@ import {
   type GpuAppShellOptions,
   type GpuHomeView,
 } from './gpu-app-shell'
-import type { GpuSourcesView } from './gpu-sources-bindings'
+import type { GpuDictView, GpuSourcesView } from './gpu-sources-bindings'
 import { FOCUSED_ATTR, SEMANTIC_CONTAINER_ID, SEMANTIC_ID_ATTR } from '../render/index'
 
 const hostEl = document.getElementById('gpu-sources-host')
@@ -71,6 +71,32 @@ function fixtureSources(overrides?: Partial<GpuSourcesView>): GpuSourcesView {
     onlineCheckReport: null,
     groupManager: null,
     moreOpen: false,
+    busy: false,
+  }
+  return { ...base, ...(overrides ?? {}) }
+}
+
+/** #t209c 字典视图夹具(缺省=3 规则/启用 2/试查 query 态;各态经 overrides 覆盖)。
+ *  状态机支持:规则列表、开关、上移/下移、编辑、导入(text/file)、试查结果(ok/err)、
+ *  编辑器开/字段改/保存/取消、导出 message、删除;动作经 onSourcesAction 回显 events()。 */
+function fixtureDict(overrides?: Partial<GpuDictView>): GpuDictView {
+  const base: GpuDictView = {
+    rules: [
+      { id: 'd1', name: '站内典 A', group: '科幻', url: 'https://dict-a.example/{{key}}', rule: 'class.a@text', header: '{}', enabled: true },
+      { id: 'd2', name: '站内典 B', group: '文学', url: 'https://dict-b.example/{{key}}', rule: 'class.b@text', enabled: false },
+      { id: 'd3', name: '', url: 'https://dict-c.example/{{key}}', rule: 'class.c@text', enabled: true },
+    ],
+    enabledCount: 2,
+    message: '',
+    importText: '',
+    importEnabled: true,
+    query: '',
+    trialBusy: false,
+    lookupDisabled: false,
+    results: [],
+    activeTab: '',
+    activeResult: null,
+    editing: null,
     busy: false,
   }
   return { ...base, ...(overrides ?? {}) }
@@ -351,6 +377,7 @@ const api = {
   probePickFile,
   fixtureSources,
   fixtureRows,
+  fixtureDict,
   rendererState,
   samplePixel,
   regionInk,

@@ -20558,10 +20558,13 @@ await openBookFromShelf(t.page, '三体');
       const consoleErrs = [];
       const pageErrors = [];
       const onConsole = (msg) => {
+        const text = msg.text();
         if (msg.type() !== 'error') return;
-        consoleErrs.push(msg.text().slice(0, 200));
+        consoleErrs.push(text.slice(0, 200));
       };
-      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      const onPageError = (err) => {
+        pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      };
       t.page.on('console', onConsole);
       t.page.on('pageerror', onPageError);
       const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
@@ -20600,16 +20603,22 @@ await openBookFromShelf(t.page, '三体');
         assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= vp.width && n.top + n.height <= vp.height,
           `节点 ${id} 应整体在屏(视口 ${vp.width}×${vp.height},实际 rect ${JSON.stringify({ l: n.left, t: n.top, w: n.width, h: n.height })})`);
       };
-      /** 滚轮把节点滚入视口(壳内容滚动走 wheel;弹层节点视口固定,首查即中)。 */
+      /** 滚轮把节点滚入可视内容带(壳顶栏是固定覆盖层,hitTest 按 main.y 裁剪:节点滚进
+       * 视口但贴上顶栏(top < main.y)时点击必失配——t209c 12c-8 dict-empty-add 实测 top=3
+       * 贴顶栏、pointerdown 命不中)。故以 main 带为界检查:带上方向上滚、带下方向下滚;
+       * 弹层节点视口固定,首查即中。 */
       const sourcesScrollIntoView = async (id) => {
         const vp = t.page.viewportSize() || { width: 1280, height: 800 };
         await t.page.mouse.move(vp.width / 2, Math.min(120, Math.max(60, Math.floor(vp.height / 2))));
+        const st = await sourcesState();
+        const bandTop = (st.layout && st.layout.main && st.layout.main.y) || 0;
+        const step = Math.max(60, Math.floor(vp.height / 3));
         for (let i = 0; i < 12; i++) {
           const nodes = await sourcesNodes();
           const n = nodes.find((x) => x.id === id);
           if (!n) throw new Error(`语义节点 ${id} 不存在`);
-          if (n.top >= 0 && n.top + n.height <= vp.height) return n;
-          await t.page.mouse.wheel(0, Math.max(60, Math.floor(vp.height / 3)));
+          if (n.top >= bandTop && n.top + n.height <= vp.height) return n;
+          await t.page.mouse.wheel(0, n.top < bandTop ? -step : step);
           await t.page.waitForTimeout(150);
         }
         const nodes = await sourcesNodes();
@@ -20654,7 +20663,9 @@ await openBookFromShelf(t.page, '三体');
         t.page.evaluate(([fid, v]) => {
           const el = document.querySelector(`[data-native-field="${fid}"]`);
           if (!el) throw new Error(`缺少原生字段 ${fid}`);
-          el.focus();
+          // preventScroll:聚焦屏外原生字段时禁止浏览器滚动滚动容器(含 overflow:hidden
+          // 宿主),否则宿主被滚走后画布/原生层/语义节点整体错位(t209c 实测根因)。
+          el.focus({ preventScroll: true });
           el.value = v;
           el.dispatchEvent(new Event('input', { bubbles: true }));
         }, [fieldId, value]);
@@ -21317,6 +21328,250 @@ await openBookFromShelf(t.page, '三体');
         await sourcesClickNode('sources-edit-close');
         await assertLastAction('sources-edit-close', undefined);
         t.log('#t209b 步骤12b-5:调试区 busy/输入 + 报告 头/请求/请求体/错误/栈/日志/结果/原始 + 默认折叠口径(仅结果展开)+ 切原始折叠(本地态)+ 截图 + 收起');
+
+        // ================= 步骤12c:#t209c 字典分区(tab=dict)=================
+        // 渲染字典页签(3 条规则/启用 2):页头/页签/提示/列表/试查/导入/编辑器全语义节点 + 22 个 dict-* 动作。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ tab: 'dict', dictCount: 3, dict: window.__SOURCES__.fixtureDict() }));
+        await t.page.waitForTimeout(200);
+        await sourcesWaitNode('sources-tablist');
+        byId = await sourcesNodeMap();
+        // 页签:dict 选中、sources 未选。
+        assert(byId['sources-tablist'] && byId['sources-tablist'].role === 'tablist', 'sources-tablist 应为 tablist');
+        assert(byId['sources-tab-dict'] && byId['sources-tab-dict'].role === 'tab' && byId['sources-tab-dict'].selected === 'true' && byId['sources-tab-dict'].name === '字典 3',
+          `sources-tab-dict 应选中且名「字典 3」(实际 ${JSON.stringify(byId['sources-tab-dict'])})`);
+        assert(byId['sources-tab-sources'] && byId['sources-tab-sources'].selected === null, 'sources-tab-sources 在字典页应未选(selected=null)');
+        // 页头:标题/副标题/主按钮。
+        assert(byId['sources-heading'] && byId['sources-heading'].name === '字典规则', `sources-heading 应「字典规则」(实际 ${JSON.stringify(byId['sources-heading'])})`);
+        assert(byId['sources-subtitle'] && byId['sources-subtitle'].name === '3 条 · 启用 2', `sources-subtitle 应「3 条 · 启用 2」(实际 ${JSON.stringify(byId['sources-subtitle'])})`);
+        assert(byId['sources-open-import'] && byId['sources-open-import'].role === 'button' && byId['sources-open-import'].name === '新增字典',
+          `sources-open-import 应钮「新增字典」(实际 ${JSON.stringify(byId['sources-open-import'])})`);
+        // 页签钮上抛 sources-tab。
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-tab-dict');
+        await assertLastAction('sources-tab', { tab: 'dict' });
+        // 提示。
+        await sourcesWaitNode('dict-hint');
+        byId = await sourcesNodeMap();
+        assert(byId['dict-hint'] && byId['dict-hint'].role === 'status' && String(byId['dict-hint'].name).includes('{{key}}'),
+          `dict-hint 应含 {{key}} 占位说明(实际 ${JSON.stringify(byId['dict-hint'])})`);
+        // 列表 3 行。
+        await sourcesWaitNode('dict-list');
+        byId = await sourcesNodeMap();
+        assert(byId['dict-list'] && byId['dict-list'].role === 'list' && byId['dict-list'].name === '字典列表 3 项',
+          `dict-list 应 list「字典列表 3 项」(实际 ${JSON.stringify(byId['dict-list'])})`);
+        for (let i = 0; i < 3; i++) {
+          assert(byId[`dict-row-${i}`] && byId[`dict-row-${i}`].role === 'listitem', `第 ${i} 行 dict-row-${i} 应为 listitem`);
+        }
+        // 行 0:d1 启用(checked=true)、名「站内典 A」、分组「科幻」、url、上移禁用、下移/编辑/删除可用。
+        assert(byId['dict-toggle-0'] && byId['dict-toggle-0'].checked === 'true' && byId['dict-toggle-0'].name === '站内典 A',
+          `dict-toggle-0 应勾选且名「站内典 A」(实际 ${JSON.stringify(byId['dict-toggle-0'])})`);
+        assert(byId['dict-group-0'] && byId['dict-group-0'].name === '科幻', `dict-group-0 应「科幻」(实际 ${JSON.stringify(byId['dict-group-0'])})`);
+        assert(byId['dict-url-0'] && byId['dict-url-0'].name === 'https://dict-a.example/{{key}}', `dict-url-0 应 url(实际 ${JSON.stringify(byId['dict-url-0'])})`);
+        assert(byId['dict-up-0'] && byId['dict-up-0'].disabled === 'true', 'dict-up-0 首行应禁用');
+        assert(byId['dict-down-0'] && byId['dict-down-0'].disabled === null, 'dict-down-0 应可用');
+        assert(byId['dict-edit-0'] && byId['dict-edit-0'].disabled === null && byId['dict-delete-0'] && byId['dict-delete-0'].disabled === null, '行 0 编辑/删除应可用');
+        // 行 1:d2 未启用(checked=null)、分组「文学」。
+        assert(byId['dict-toggle-1'] && byId['dict-toggle-1'].checked === null && byId['dict-toggle-1'].name === '站内典 B',
+          `dict-toggle-1 应未勾且名「站内典 B」(实际 ${JSON.stringify(byId['dict-toggle-1'])})`);
+        assert(byId['dict-group-1'] && byId['dict-group-1'].name === '文学', `dict-group-1 应「文学」(实际 ${JSON.stringify(byId['dict-group-1'])})`);
+        // 行 2:d3 无名→「未命名字典」、无分组、下移禁用(末行)。
+        assert(byId['dict-toggle-2'] && byId['dict-toggle-2'].name === '未命名字典', `dict-toggle-2 应回退「未命名字典」(实际 ${JSON.stringify(byId['dict-toggle-2'])})`);
+        assert(!byId['dict-group-2'], 'd3 无分组,dict-group-2 不应存在');
+        assert(byId['dict-down-2'] && byId['dict-down-2'].disabled === 'true', 'dict-down-2 末行应禁用');
+        await sourcesScrollIntoView('dict-list');
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        await t.shot('gpu-sources-dict-list-gpu');
+        t.log('#t209c 步骤12c-1:页头(字典规则/3 条 · 启用 2/新增字典)+ 页签(dict 选中/sources 未选)+ 提示 + 列表 3 行(启用 checkbox/名/分组/url/上移下移/编辑删除)+ 截图');
+        // 行钮上抛(toggle/move/edit/delete 带 payload)。
+        await sourcesClearEvents();
+        await sourcesClickNode('dict-toggle-0');
+        await assertLastAction('dict-toggle', { index: 0, id: 'd1' });
+        await sourcesClickNode('dict-up-1');
+        await assertLastAction('dict-move', { index: 1, delta: -1 });
+        await sourcesClickNode('dict-down-1');
+        await assertLastAction('dict-move', { index: 1, delta: 1 });
+        await sourcesClickNode('dict-edit-1');
+        await assertLastAction('dict-edit', { index: 1, id: 'd2' });
+        await sourcesClickNode('dict-delete-2');
+        await assertLastAction('dict-delete', { index: 2, id: 'd3' });
+        t.log('#t209c 步骤12c-2:行钮上抛 dict-toggle/move(±1)/edit/delete(payload index+id)');
+        // 导出钮。
+        await sourcesClearEvents();
+        await sourcesClickNode('dict-export');
+        await assertLastAction('dict-export', undefined);
+        // 导入:texta 字段上抛 dict-import-text;视图 importText 非空 → 导入钮可用 → dict-import-submit。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ dict: window.__SOURCES__.fixtureDict({ importText: '[{"name":"典","url":"https://d/{{key}}"}]' }) }));
+        await t.page.waitForTimeout(200);
+        await sourcesWaitNode('dict-import-text');
+        await setSourcesFieldInput('dict-import-text', '[{"name":"典","url":"https://d/{{key}}"}]');
+        await assertLastAction('dict-import-text', { value: '[{"name":"典","url":"https://d/{{key}}"}]' });
+        byId = await sourcesNodeMap();
+        assert(byId['dict-import-submit'] && byId['dict-import-submit'].disabled === null, 'importText 非空时导入钮应可用');
+        await sourcesClearEvents();
+        await sourcesClickNode('dict-import-submit');
+        await assertLastAction('dict-import-submit', undefined);
+        // 导入:选文件(异步读文本)→ dict-import-file {name,text}。
+        await t.page.evaluate(() => window.__SOURCES__.setPickFile({ name: 'dict.json', text: '[{"name":"文件典","url":"https://f/{{key}}"}]', type: 'application/json' }));
+        await sourcesClearEvents();
+        await sourcesClickNode('dict-import-file');
+        await t.page.waitForFunction(() => window.__SOURCES__.events().some((e) => e.type === 'sources-action' && e.action === 'dict-import-file'), undefined, { timeout: 5000 });
+        await assertLastAction('dict-import-file', { name: 'dict.json', text: '[{"name":"文件典","url":"https://f/{{key}}"}]' });
+        t.log('#t209c 步骤12c-3:导出 dict-export + 导入 dict-import-text(字段)/dict-import-submit(可用)/dict-import-file(选文件异步 {name,text})');
+        // 试查:query 字段上抛 dict-query;Enter 提交 dict-lookup;视图 query 非空 → 试查钮可用 → dict-lookup。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ dict: window.__SOURCES__.fixtureDict() }));
+        await t.page.waitForTimeout(200);
+        await sourcesWaitNode('dict-query');
+        byId = await sourcesNodeMap();
+        assert(byId['dict-lookup'] && byId['dict-lookup'].name === '试查' && byId['dict-lookup'].disabled === 'true', 'query 空时试查钮应禁用且名「试查」');
+        assert(byId['dict-lookup-hint'] && byId['dict-lookup-hint'].name === '同时查询 2 本字典', `dict-lookup-hint 应「同时查询 2 本字典」(实际 ${JSON.stringify(byId['dict-lookup-hint'])})`);
+        await setSourcesFieldInput('dict-query', '灯');
+        await assertLastAction('dict-query', { value: '灯' });
+        // Enter 提交(镜像已同步;KeyboardEvent dispatch 到字段,bubbles 到 nativeLayer.root)。
+        await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="dict-query"]');
+          if (!el) throw new Error('缺少 dict-query 字段');
+          el.focus();
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        });
+        await t.page.waitForTimeout(120);
+        await assertLastAction('dict-lookup', undefined);
+        // 视图 query 非空 → 试查钮可用 → 点击 dict-lookup。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ dict: window.__SOURCES__.fixtureDict({ query: '灯' }) }));
+        await t.page.waitForTimeout(200);
+        byId = await sourcesNodeMap();
+        assert(byId['dict-lookup'] && byId['dict-lookup'].disabled === null, 'query 非空时试查钮应可用');
+        await sourcesClearEvents();
+        await sourcesClickNode('dict-lookup');
+        await assertLastAction('dict-lookup', undefined);
+        t.log('#t209c 步骤12c-4:试查 dict-query(字段)/Enter 提交/试查钮 dict-lookup(禁用→可用)+ hint「同时查询 2 本字典」');
+        // 试查结果态(ok):tabs/text/copy/open/url。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ dict: window.__SOURCES__.fixtureDict({
+          query: '灯',
+          results: [
+            { id: 'd1', name: '站内典 A', ok: true, text: '释义A', url: 'https://dict-a.example/灯' },
+            { id: 'd2', name: '站内典 B', ok: false, error: '超时' },
+          ],
+          activeTab: 'd1',
+          activeResult: { id: 'd1', name: '站内典 A', ok: true, text: '释义A', url: 'https://dict-a.example/灯' },
+        }) }));
+        await t.page.waitForTimeout(200);
+        await sourcesWaitNode('dict-result-tabs');
+        byId = await sourcesNodeMap();
+        assert(byId['dict-result-tabs'] && byId['dict-result-tabs'].role === 'tablist', 'dict-result-tabs 应 tablist');
+        assert(byId['dict-result-tab-0'] && byId['dict-result-tab-0'].role === 'tab' && byId['dict-result-tab-0'].name === '站内典 A' && byId['dict-result-tab-0'].selected === 'true',
+          `dict-result-tab-0 应选中且名「站内典 A」(实际 ${JSON.stringify(byId['dict-result-tab-0'])})`);
+        assert(byId['dict-result-tab-1'] && byId['dict-result-tab-1'].name === '站内典 B 失败' && byId['dict-result-tab-1'].selected === null,
+          `dict-result-tab-1 应名「站内典 B 失败」且未选(实际 ${JSON.stringify(byId['dict-result-tab-1'])})`);
+        assert(byId['dict-result-text'] && byId['dict-result-text'].name === '释义A', `dict-result-text 应「释义A」(实际 ${JSON.stringify(byId['dict-result-text'])})`);
+        assert(byId['dict-result-url'] && byId['dict-result-url'].name === 'https://dict-a.example/灯', `dict-result-url 应 url(实际 ${JSON.stringify(byId['dict-result-url'])})`);
+        assert(byId['dict-result-open'] && byId['dict-result-open'].disabled === null, '有 url 时打开钮应可用');
+        await sourcesClearEvents();
+        await sourcesClickNode('dict-result-tab-1');
+        await assertLastAction('dict-result-tab', { id: 'd2' });
+        await sourcesClickNode('dict-result-copy');
+        await assertLastAction('dict-result-copy', { id: 'd1' });
+        await sourcesClickNode('dict-result-open');
+        await assertLastAction('dict-result-open', { id: 'd1' });
+        await sourcesScrollIntoView('dict-result-tabs');
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        await t.shot('gpu-sources-dict-trial-gpu');
+        t.log('#t209c 步骤12c-5:试查结果态(ok)tabs 2/释义/url/复制/打开 + 上抛 dict-result-tab/copy/open + 截图');
+        // 失败态:切 activeResult 到 d2(err)→ 仅 error(失败结果不渲染 text/copy/open/url,口径见卡 L17)。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ dict: window.__SOURCES__.fixtureDict({
+          query: '灯',
+          results: [
+            { id: 'd1', name: '站内典 A', ok: true, text: '释义A', url: 'https://dict-a.example/灯' },
+            { id: 'd2', name: '站内典 B', ok: false, error: '超时' },
+          ],
+          activeTab: 'd2',
+          activeResult: { id: 'd2', name: '站内典 B', ok: false, error: '超时' },
+        }) }));
+        await t.page.waitForTimeout(200);
+        await sourcesWaitNode('dict-result-error');
+        byId = await sourcesNodeMap();
+        assert(byId['dict-result-error'] && byId['dict-result-error'].name === '查询失败：超时', `dict-result-error 应「查询失败：超时」(实际 ${JSON.stringify(byId['dict-result-error'])})`);
+        assert(byId['dict-result-tab-1'] && byId['dict-result-tab-1'].selected === 'true', '切到 d2 后 tab-1 应选中');
+        assert(!byId['dict-result-open'] && !byId['dict-result-copy'] && !byId['dict-result-text'] && !byId['dict-result-url'], 'd2 为失败结果(!ok),按口径仅渲染 error、无 text/copy/open/url');
+        t.log('#t209c 步骤12c-6:试查失败态 error「查询失败：超时」(失败结果仅 error、不渲染 text/copy/open/url)');
+        // 试查空态(enabledCount=0):dict-trial-empty + add。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ dict: window.__SOURCES__.fixtureDict({ enabledCount: 0 }) }));
+        await t.page.waitForTimeout(200);
+        await sourcesWaitNode('dict-trial-empty');
+        byId = await sourcesNodeMap();
+        assert(byId['dict-trial-empty'] && byId['dict-trial-empty'].name.includes('还没有启用的字典'), `dict-trial-empty 应含「还没有启用的字典」(实际 ${JSON.stringify(byId['dict-trial-empty'])})`);
+        assert(byId['dict-trial-empty-add'] && byId['dict-trial-empty-add'].name === '新增字典', 'dict-trial-empty-add 应「新增字典」');
+        await sourcesClearEvents();
+        await sourcesClickNode('dict-trial-empty-add');
+        await assertLastAction('dict-add', undefined);
+        t.log('#t209c 步骤12c-7:试查空态 dict-trial-empty + add→dict-add');
+        // 列表空态(rules=[]):dict-empty + add(dict-list 消失)。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ dict: window.__SOURCES__.fixtureDict({ rules: [], enabledCount: 0 }) }));
+        await t.page.waitForTimeout(200);
+        await sourcesWaitNode('dict-empty');
+        byId = await sourcesNodeMap();
+        assert(byId['dict-empty'] && byId['dict-empty'].name.includes('还没有字典规则'), `dict-empty 应含「还没有字典规则」(实际 ${JSON.stringify(byId['dict-empty'])})`);
+        assert(byId['dict-empty-add'] && byId['dict-empty-add'].name === '新增字典', 'dict-empty-add 应「新增字典」');
+        assert(!byId['dict-list'], 'rules=[] 时 dict-list 不应存在');
+        await sourcesClearEvents();
+        await sourcesClickNode('dict-empty-add');
+        await assertLastAction('dict-add', undefined);
+        t.log('#t209c 步骤12c-8:列表空态 dict-empty + add→dict-add(dict-list 消失)');
+        // 编辑器卡:editing.open → 字段/启用/保存/取消 + 字段上抛。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ dict: window.__SOURCES__.fixtureDict({
+          editing: { open: true, name: '站内典 A', group: '科幻', enabled: true, url: 'https://dict-a.example/{{key}}', rule: 'class.a@text', header: '{}' },
+        }) }));
+        await t.page.waitForTimeout(200);
+        await sourcesWaitNode('dict-editor');
+        byId = await sourcesNodeMap();
+        assert(byId['dict-editor-title'] && byId['dict-editor-title'].name === '编辑字典：站内典 A', `dict-editor-title 应「编辑字典：站内典 A」(实际 ${JSON.stringify(byId['dict-editor-title'])})`);
+        assert(byId['dict-edit-name'] && byId['dict-edit-name'].name === '名称', 'dict-edit-name 应「名称」');
+        assert(byId['dict-edit-group'] && byId['dict-edit-group'].name === '分组', 'dict-edit-group 应「分组」');
+        assert(byId['dict-edit-url'] && byId['dict-edit-url'].name === '地址', 'dict-edit-url 应「地址」');
+        assert(byId['dict-edit-rule'] && byId['dict-edit-rule'].name === '规则', 'dict-edit-rule 应「规则」');
+        assert(byId['dict-edit-header'] && byId['dict-edit-header'].name === '请求头', 'dict-edit-header 应「请求头」');
+        assert(byId['dict-edit-enabled'] && byId['dict-edit-enabled'].role === 'button' && byId['dict-edit-enabled'].checked === 'true', 'dict-edit-enabled 应启用(checked=true)');
+        assert(byId['dict-save'] && byId['dict-save'].name === '保存', 'dict-save 应「保存」');
+        assert(byId['dict-cancel'] && byId['dict-cancel'].name === '取消', 'dict-cancel 应「取消」');
+        // 编辑器 5 字段上抛(原生字段 input)。
+        await setSourcesFieldInput('dict-edit-name', '新名');
+        await assertLastAction('dict-edit-name', { value: '新名' });
+        await setSourcesFieldInput('dict-edit-group', '新组');
+        await assertLastAction('dict-edit-group', { value: '新组' });
+        await setSourcesFieldInput('dict-edit-url', 'https://new/{{key}}');
+        await assertLastAction('dict-edit-url', { value: 'https://new/{{key}}' });
+        await setSourcesFieldInput('dict-edit-rule', 'class.new@text');
+        await assertLastAction('dict-edit-rule', { value: 'class.new@text' });
+        await setSourcesFieldInput('dict-edit-header', '{"X":"1"}');
+        await assertLastAction('dict-edit-header', { value: '{"X":"1"}' });
+        // 启用/保存/取消钮。
+        await sourcesClearEvents();
+        await sourcesClickNode('dict-edit-enabled');
+        await assertLastAction('dict-edit-enabled', undefined);
+        await sourcesClickNode('dict-save');
+        await assertLastAction('dict-edit-save', undefined);
+        await sourcesClickNode('dict-cancel');
+        await assertLastAction('dict-edit-cancel', undefined);
+        await sourcesScrollIntoView('dict-editor');
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        await t.shot('gpu-sources-dict-editor-gpu');
+        t.log('#t209c 步骤12c-9:编辑器卡 名称/分组/地址/规则/请求头/启用/保存/取消 + 5 字段上抛 + dict-edit-enabled/save/cancel + 截图');
+        // 恢复常规字典 + 窄屏折行(375,行钮 2×2 折行零溢出)。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ dict: window.__SOURCES__.fixtureDict() }));
+        await t.page.waitForTimeout(200);
+        await sourcesWaitNode('dict-list');
+        await t.page.setViewportSize({ width: 375, height: 812 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        const narrowNodes = await sourcesNodes();
+        let narrowOverflow = 0;
+        for (const n of narrowNodes) {
+          if (n.left < -0.5 || n.left + n.width > 375.5) narrowOverflow++;
+        }
+        assert(narrowOverflow === 0, `窄屏 375 字典节点不应横向溢出(溢出 ${narrowOverflow})`);
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        t.log('#t209c 步骤12c-10:窄屏 375 字典节点零横向溢出(行钮 2×2 折行,DICT_NARROW_WIDTH=560)');
 
         // ================= 步骤13:destroy 清场 + 零错误 =================
         await t.page.evaluate(() => window.__SOURCES__.destroy());

@@ -213,6 +213,7 @@ import {
   sourcesRowAriaLabel,
   sourcesRowLayout,
   sourcesToolbarLayout,
+  type SourcesToolbarLayoutResult,
   sourcesBatchLayout,
   sourcesPaginationLayout,
   sourcesFooterLayout,
@@ -261,6 +262,54 @@ import {
   sourcesEditorLayout,
   sourcesModalFieldGate,
   sourcesFieldEmitsValue,
+  DICT_QUERY_FIELD,
+  DICT_IMPORT_TEXT_FIELD,
+  DICT_EDIT_NAME_FIELD,
+  DICT_EDIT_GROUP_FIELD,
+  DICT_EDIT_URL_FIELD,
+  DICT_EDIT_RULE_FIELD,
+  DICT_EDIT_HEADER_FIELD,
+  DICT_EDIT_ENABLED_FIELD,
+  DICT_HINT_TEXT,
+  DICT_EMPTY_TITLE_TEXT,
+  DICT_EMPTY_DESC_TEXT,
+  DICT_TRIAL_EMPTY_TITLE_TEXT,
+  DICT_TRIAL_EMPTY_DESC_TEXT,
+  DICT_ADD_LABEL,
+  DICT_EXPORT_LABEL,
+  DICT_IMPORT_FILE_LABEL,
+  DICT_IMPORT_SUBMIT_LABEL,
+  DICT_IMPORT_TEXTAREA_PLACEHOLDER,
+  DICT_QUERY_PLACEHOLDER,
+  DICT_SAVE_LABEL,
+  DICT_CANCEL_LABEL,
+  sourcesDictSubtitle,
+  dictLookupLabel,
+  dictTrialHintText,
+  dictRuleName,
+  dictRowAriaLabel,
+  dictResultTabLabel,
+  dictResultText,
+  dictResultErrorText,
+  dictEditorTitle,
+  dictImportFilePayload,
+  dictRulePayload,
+  dictMovePayload,
+  dictIdPayload,
+  dictRowLayout,
+  dictEmptyLayout,
+  dictImportLayout,
+  dictTrialLayout,
+  dictEditorLayout,
+  type GpuDictView,
+  type GpuDictRule,
+  type GpuDictResult,
+  type GpuDictEditing,
+  type SourcesDictRowLayoutResult,
+  type SourcesDictEmptyLayout,
+  type SourcesDictImportLayout,
+  type SourcesDictTrialLayout,
+  type SourcesDictEditorLayout,
   type GpuDebugResult,
   type GpuSourcesDebug,
   type GpuSourcesEditor,
@@ -855,12 +904,30 @@ interface SearchGeomData {
   } | null
 }
 
+/** #t209c 字典分区几何(仅 dict 页签;书源页签 null)。 */
+interface SourcesDictGeom {
+  /** 提示行 rect(「网址里用 {{key}} 占位…」)。 */
+  hint: SemanticRect
+  /** 规则列表(行几何+容器;无行时 rows=[]、list=null)。 */
+  rows: SourcesDictRowLayoutResult
+  /** 规则区空态(有行 → null)。 */
+  empty: SourcesDictEmptyLayout | null
+  /** 导出钮 rect。 */
+  exportRect: SemanticRect
+  /** 导入区(textarea+钮+消息行)。 */
+  importGeom: SourcesDictImportLayout
+  /** 试查区(query+钮+hint+空态/结果)。 */
+  trial: SourcesDictTrialLayout
+  /** 编辑器卡(editing.open 才有)。 */
+  editor: SourcesDictEditorLayout | null
+}
+
 /** #t209a 书源列表几何数据(重建产物;绘制/字段/语义共用)。 */
 interface SourcesGeomData {
   contentHeight: number
   /** 页头标题 rect(「我的书源」/「字典规则」)。 */
   heading: SemanticRect
-  /** 页头副标题 rect(「N 个书源 · 启用 M」;dict 页签为「字典规则(待实现)」)。 */
+  /** 页头副标题 rect(「N 个书源 · 启用 M」;dict 页签为「N 条 · 启用 M」)。 */
   subtitle: SemanticRect
   /** 页签条(书源/字典规则两 tab)。 */
   tabs: { sources: SemanticRect; dict: SemanticRect }
@@ -871,7 +938,9 @@ interface SourcesGeomData {
     moreLabel: string
     selects: { group: SemanticRect; domain: SemanticRect; sort: SemanticRect }
     moreRow: { login: SemanticRect; explore: SemanticRect; check: SemanticRect } | null
-  }
+  } | null
+  /** #t209c 字典分区几何(仅 dict 页签;书源页签 null)。 */
+  dict: SourcesDictGeom | null
   /** 批量条(selectedCount>0 才有)。 */
   batch: {
     count: SemanticRect
@@ -880,8 +949,8 @@ interface SourcesGeomData {
     message: SemanticRect | null
     messageText: string | null
   } | null
-  /** 列表卡头计数行(「N 个 · 启用 M」+分组管理钮)。 */
-  listHeader: { count: SemanticRect; countText: string; manage: SemanticRect }
+  /** 列表卡头计数行(「N 个 · 启用 M」+分组管理钮;dict 页签 null)。 */
+  listHeader: { count: SemanticRect; countText: string; manage: SemanticRect } | null
   /** 书源行(堆叠;含子矩形与 4 钮)。 */
   rows: Array<{
     row: GpuSourcesRow
@@ -898,14 +967,14 @@ interface SourcesGeomData {
   }>
   /** 分页(pageCount>1 才有)。 */
   pagination: { prev: SemanticRect; info: SemanticRect; infoText: string; next: SemanticRect } | null
-  /** 页脚(本页全选+范围+在线检查)。 */
+  /** 页脚(本页全选+范围+在线检查;dict 页签 null)。 */
   footer: {
     selectPage: SemanticRect
     scope: SemanticRect
     scopeText: string
     onlineCheck: SemanticRect
     onlineCheckLabel: string
-  }
+  } | null
   /** 空态(无行时;文案+可选动作)。 */
   empty: { text: SemanticRect; action: SemanticRect | null } | null
   /** 检查报告块(checkReport 才有)。 */
@@ -1806,6 +1875,14 @@ class GpuAppShellScene implements RenderScene {
   private sourcesDebugInputMirror = ''
   /** #t209b 调试报告折叠状态(壳本地;默认仅解析结果展开,对齐旧 details open)。 */
   private sourcesDebugFolds: SourcesDebugFolds = sourcesDebugFoldsDefault()
+  /** #t209c 字典区镜像(宿主 view.dict 为准,壳持草稿;同 t209a/t209b 采纳守卫)。 */
+  private dictQueryMirror = ''
+  private dictImportTextMirror = ''
+  private dictEditNameMirror = ''
+  private dictEditGroupMirror = ''
+  private dictEditUrlMirror = ''
+  private dictEditRuleMirror = ''
+  private dictEditHeaderMirror = ''
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
   private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | null = null
@@ -2270,6 +2347,34 @@ class GpuAppShellScene implements RenderScene {
       // #t209b 调试输入 input:落镜像 + 上抛(旧 v-model debugInput)。
       this.sourcesDebugInputMirror = v
       if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-debug-input', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === DICT_QUERY_FIELD) {
+      // #t209c 试查词 input:落镜像 + 上抛(旧 v-model dictQuery);Enter 另走 submitDictQuery。
+      this.dictQueryMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('dict-query', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === DICT_IMPORT_TEXT_FIELD) {
+      // #t209c 导入 textarea:落镜像 + 上抛(旧 v-model dictImportText)。
+      this.dictImportTextMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('dict-import-text', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === DICT_EDIT_NAME_FIELD) {
+      // #t209c 编辑器名称 input:落镜像 + 上抛(旧 v-model dictEditing.name)。
+      this.dictEditNameMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('dict-edit-name', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === DICT_EDIT_GROUP_FIELD) {
+      // #t209c 编辑器分组 input:落镜像 + 上抛(旧 v-model dictEditing.group)。
+      this.dictEditGroupMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('dict-edit-group', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === DICT_EDIT_URL_FIELD) {
+      // #t209c 编辑器地址 input:落镜像 + 上抛(旧 v-model dictEditing.url)。
+      this.dictEditUrlMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('dict-edit-url', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === DICT_EDIT_RULE_FIELD) {
+      // #t209c 编辑器规则 input:落镜像 + 上抛(旧 v-model dictEditing.rule)。
+      this.dictEditRuleMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('dict-edit-rule', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === DICT_EDIT_HEADER_FIELD) {
+      // #t209c 编辑器请求头 input:落镜像 + 上抛(旧 v-model dictEditing.header)。
+      this.dictEditHeaderMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('dict-edit-header', JSON.stringify({ value: v }))
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -2301,6 +2406,14 @@ class GpuAppShellScene implements RenderScene {
     if (fieldId === SOURCE_EDIT_JSON_FIELD) return this.sourcesEditJsonMirror
     if (fieldId === SOURCE_DEBUG_TYPE_FIELD) return this.sourcesDebugTypeMirror
     if (fieldId === SOURCE_DEBUG_INPUT_FIELD) return this.sourcesDebugInputMirror
+    // #t209c 字典区字段。
+    if (fieldId === DICT_QUERY_FIELD) return this.dictQueryMirror
+    if (fieldId === DICT_IMPORT_TEXT_FIELD) return this.dictImportTextMirror
+    if (fieldId === DICT_EDIT_NAME_FIELD) return this.dictEditNameMirror
+    if (fieldId === DICT_EDIT_GROUP_FIELD) return this.dictEditGroupMirror
+    if (fieldId === DICT_EDIT_URL_FIELD) return this.dictEditUrlMirror
+    if (fieldId === DICT_EDIT_RULE_FIELD) return this.dictEditRuleMirror
+    if (fieldId === DICT_EDIT_HEADER_FIELD) return this.dictEditHeaderMirror
     return ''
   }
 
@@ -2341,6 +2454,21 @@ class GpuAppShellScene implements RenderScene {
     if (!name) return false
     this.sourcesNewGroupMirror = ''
     this.sourcesAction('sources-group-create')
+    this.geomDirty = true
+    this.requestFrame()
+    return true
+  }
+
+  /**
+   * #t209c 试查词 Enter 提交:trim 非空且试查未禁用 → dict-lookup(payload={value});
+   * 镜像不清(旧 DOM 输入框提交后保留值)。返回是否实际提交。
+   */
+  submitDictQuery(): boolean {
+    const value = this.dictQueryMirror.trim()
+    if (!value) return false
+    const dv = this.sources?.dict
+    if (dv?.trialBusy === true || dv?.lookupDisabled === true) return false
+    this.sourcesAction('dict-lookup')
     this.geomDirty = true
     this.requestFrame()
     return true
@@ -2513,53 +2641,85 @@ class GpuAppShellScene implements RenderScene {
     // 的 dialog 逆序(后声明在上)一致:扫码 > 导入 > 分组。
     const gate = sourcesModalFieldGate(sd)
     if (gate === 'qr') return []
-    const specs: NativeFieldSpec[] = gate === null ? [
-      {
-        id: SOURCE_FILTER_FIELD,
-        name: '筛选书源',
-        kind: 'input',
-        x: sd.toolbar.filter.x,
-        y: sd.toolbar.filter.y - off,
-        width: sd.toolbar.filter.width,
-        height: sd.toolbar.filter.height,
-        value: this.sourcesFilterMirror,
-        placeholder: '筛选名称 / 地址 / 分组',
-      },
-      {
-        id: SOURCE_GROUP_FILTER_FIELD,
-        name: '分组筛选',
-        kind: 'select',
-        x: sd.toolbar.selects.group.x,
-        y: sd.toolbar.selects.group.y - off,
-        width: sd.toolbar.selects.group.width,
-        height: sd.toolbar.selects.group.height,
-        value: this.sourcesGroupFilterMirror,
-        options: sourcesGroupFilterOptions(v?.groups),
-      },
-      {
-        id: SOURCE_DOMAIN_FILTER_FIELD,
-        name: '域名筛选',
-        kind: 'select',
-        x: sd.toolbar.selects.domain.x,
-        y: sd.toolbar.selects.domain.y - off,
-        width: sd.toolbar.selects.domain.width,
-        height: sd.toolbar.selects.domain.height,
-        value: this.sourcesDomainFilterMirror,
-        options: sourcesDomainFilterOptions(v?.domains),
-      },
-      {
-        id: SOURCE_SORT_FIELD,
-        name: '排序',
-        kind: 'select',
-        x: sd.toolbar.selects.sort.x,
-        y: sd.toolbar.selects.sort.y - off,
-        width: sd.toolbar.selects.sort.width,
-        height: sd.toolbar.selects.sort.height,
-        value: this.sourcesSortMirror,
-        options: (v?.sortOptions ?? SOURCES_SORT_OPTIONS).map((o) => ({ value: o.value, label: o.label })),
-      },
-    ] : []
-    if (gate === null && sd.toolbar.moreRow) {
+    // #t209c 字典页签无筛选工具栏(toolbar=null);书源页签工具栏字段照旧。
+    const specs: NativeFieldSpec[] = []
+    if (gate === null && sd.toolbar) {
+      specs.push(
+        {
+          id: SOURCE_FILTER_FIELD,
+          name: '筛选书源',
+          kind: 'input',
+          x: sd.toolbar.filter.x,
+          y: sd.toolbar.filter.y - off,
+          width: sd.toolbar.filter.width,
+          height: sd.toolbar.filter.height,
+          value: this.sourcesFilterMirror,
+          placeholder: '筛选名称 / 地址 / 分组',
+        },
+        {
+          id: SOURCE_GROUP_FILTER_FIELD,
+          name: '分组筛选',
+          kind: 'select',
+          x: sd.toolbar.selects.group.x,
+          y: sd.toolbar.selects.group.y - off,
+          width: sd.toolbar.selects.group.width,
+          height: sd.toolbar.selects.group.height,
+          value: this.sourcesGroupFilterMirror,
+          options: sourcesGroupFilterOptions(v?.groups),
+        },
+        {
+          id: SOURCE_DOMAIN_FILTER_FIELD,
+          name: '域名筛选',
+          kind: 'select',
+          x: sd.toolbar.selects.domain.x,
+          y: sd.toolbar.selects.domain.y - off,
+          width: sd.toolbar.selects.domain.width,
+          height: sd.toolbar.selects.domain.height,
+          value: this.sourcesDomainFilterMirror,
+          options: sourcesDomainFilterOptions(v?.domains),
+        },
+        {
+          id: SOURCE_SORT_FIELD,
+          name: '排序',
+          kind: 'select',
+          x: sd.toolbar.selects.sort.x,
+          y: sd.toolbar.selects.sort.y - off,
+          width: sd.toolbar.selects.sort.width,
+          height: sd.toolbar.selects.sort.height,
+          value: this.sourcesSortMirror,
+          options: (v?.sortOptions ?? SOURCES_SORT_OPTIONS).map((o) => ({ value: o.value, label: o.label })),
+        },
+      )
+    }
+    // #t209c 字典分区字段:试查词 input + 导入 textarea(无模态时供给;
+    // 字典分区无弹层,editor.open 时编辑器字段在滚动流内同口径供给)。
+    if (gate === null && sd.dict) {
+      specs.push(
+        {
+          id: DICT_QUERY_FIELD,
+          name: '试查词',
+          kind: 'input',
+          x: sd.dict.trial.query.x,
+          y: sd.dict.trial.query.y - off,
+          width: sd.dict.trial.query.width,
+          height: sd.dict.trial.query.height,
+          value: this.dictQueryMirror,
+          placeholder: DICT_QUERY_PLACEHOLDER,
+        },
+        {
+          id: DICT_IMPORT_TEXT_FIELD,
+          name: '字典 JSON',
+          kind: 'textarea',
+          x: sd.dict.importGeom.textarea.x,
+          y: sd.dict.importGeom.textarea.y - off,
+          width: sd.dict.importGeom.textarea.width,
+          height: sd.dict.importGeom.textarea.height,
+          value: this.dictImportTextMirror,
+          placeholder: DICT_IMPORT_TEXTAREA_PLACEHOLDER,
+        },
+      )
+    }
+    if (gate === null && sd.toolbar?.moreRow) {
       specs.push({
         id: SOURCE_LOGIN_FILTER_FIELD,
         name: '登录要求',
@@ -2629,6 +2789,68 @@ class GpuAppShellScene implements RenderScene {
           placeholder: 'var bookSource = {"bookSourceName":"…","bookSourceUrl":"https://…"}',
         })
       }
+    }
+    // #t209c 字典编辑器卡字段(整路由滚动流内,y 减 off;启用是语义钮非原生字段,
+    // 见 proof gap——NativeFieldKind 无 checkbox,按 t209b SOURCE_EDIT_ENABLED_FIELD 先例)。
+    if (gate === null && sd.dict?.editor) {
+      const df = sd.dict.editor.fields
+      specs.push(
+        {
+          id: DICT_EDIT_NAME_FIELD,
+          name: '名称',
+          kind: 'input',
+          x: df.name.x,
+          y: df.name.y - off,
+          width: df.name.width,
+          height: df.name.height,
+          value: this.dictEditNameMirror,
+          placeholder: '名称',
+        },
+        {
+          id: DICT_EDIT_GROUP_FIELD,
+          name: '分组',
+          kind: 'input',
+          x: df.group.x,
+          y: df.group.y - off,
+          width: df.group.width,
+          height: df.group.height,
+          value: this.dictEditGroupMirror,
+          placeholder: '分组（可选）',
+        },
+        {
+          id: DICT_EDIT_URL_FIELD,
+          name: '地址',
+          kind: 'input',
+          x: df.url.x,
+          y: df.url.y - off,
+          width: df.url.width,
+          height: df.url.height,
+          value: this.dictEditUrlMirror,
+          placeholder: '地址，必须含 {{key}}',
+        },
+        {
+          id: DICT_EDIT_RULE_FIELD,
+          name: '规则',
+          kind: 'input',
+          x: df.rule.x,
+          y: df.rule.y - off,
+          width: df.rule.width,
+          height: df.rule.height,
+          value: this.dictEditRuleMirror,
+          placeholder: '提取规则，如 class.meaning@text',
+        },
+        {
+          id: DICT_EDIT_HEADER_FIELD,
+          name: '请求头',
+          kind: 'textarea',
+          x: df.header.x,
+          y: df.header.y - off,
+          width: df.header.width,
+          height: df.header.height,
+          value: this.dictEditHeaderMirror,
+          placeholder: '请求头 JSON（可选），如 {"Referer":"https://…"}',
+        },
+      )
     }
     // #t209b 编辑器卡 + 调试区(整路由滚动流内,y 减 off,与列表字段同口径)。
     // #t209b 门控:编辑器在滚动流内非模态,仅无模态时供给。
@@ -5038,7 +5260,11 @@ class GpuAppShellScene implements RenderScene {
    *  沿 t208a setSearch 模式)。 */
   setSources(view: GpuSourcesView): void {
     const v = normalizeSourcesView(view)
+    // #t209c sources↔dict 页签切换重置滚动到顶(换页签=新内容从顶展示的标准行为)。
+    // t209a/b 书源页 tab 恒 'sources'(无切换),条件不触发,既有行为不变。
+    const prevTab = this.sources?.tab
     this.sources = v
+    if (v.tab !== prevTab) this.scrollOffset = 0
     const key = this.sourcesHostKey(v)
     if (key !== this.lastSourcesHost) {
       this.sourcesFilterMirror = v.filter ?? ''
@@ -5050,6 +5276,15 @@ class GpuAppShellScene implements RenderScene {
       this.sourcesGroupDrafts = {}
       for (const r of v.groupManager?.rows ?? []) this.sourcesGroupDrafts[r.id] = r.draft ?? r.name ?? ''
       this.adoptSourcesSheetMirrors(v)
+      // #t209c 字典区镜像(宿主 dict 输入值变化才采纳)。
+      this.dictQueryMirror = v.dict?.query ?? ''
+      this.dictImportTextMirror = v.dict?.importText ?? ''
+      const dictEd = v.dict?.editing
+      this.dictEditNameMirror = dictEd?.name ?? ''
+      this.dictEditGroupMirror = dictEd?.group ?? ''
+      this.dictEditUrlMirror = dictEd?.url ?? ''
+      this.dictEditRuleMirror = dictEd?.rule ?? ''
+      this.dictEditHeaderMirror = dictEd?.header ?? ''
       this.lastSourcesHost = key
     }
     this.geomDirty = true
@@ -5078,6 +5313,14 @@ class GpuAppShellScene implements RenderScene {
       v.editor?.json ?? '',
       v.editor?.debug?.type ?? '',
       v.editor?.debug?.input ?? '',
+      // #t209c 字典区输入字段(宿主输入变化才采纳镜像)。
+      v.dict?.query ?? '',
+      v.dict?.importText ?? '',
+      v.dict?.editing?.name ?? '',
+      v.dict?.editing?.group ?? '',
+      v.dict?.editing?.url ?? '',
+      v.dict?.editing?.rule ?? '',
+      v.dict?.editing?.header ?? '',
     ])
   }
 
@@ -6673,6 +6916,324 @@ class GpuAppShellScene implements RenderScene {
 
   /** #t209a 书源列表几何构建。坐标一律内容列绝对坐标(cx=layout.homeContent.left,
    *  t208a-fix 教训);动作只上抛,开合/选中/计数以宿主回声 view 为准。 */
+  /** #t209c 字典导入「选择文件」:原生文件选择器读文本后上抛 dict-import-file
+   *  {name,text}(选文件即导入=宿主在 file 事件里直接 importDicts;壳只上抛,
+   *  取消不上抛;读取失败隔离)。与 sourcesPickImportFile 同口径。 */
+  private async sourcesDictPickImportFile(): Promise<void> {
+    try {
+      const pick = this.options.onPickFile ?? pickNativeFile
+      const file = await pick('application/json,.json')
+      if (!file) return
+      const text = await file.text()
+      this.sourcesAction('dict-import-file', dictImportFilePayload(file.name ?? '', text))
+    } catch {
+      /* 隔离:读取失败不抛壳外 */
+    }
+  }
+
+  /**
+   * #t209c 字典分区内容构建(提示→列表/空态→导出行→导入区→试查区→编辑器卡)。
+   * 容器/列表先声明、行内钮后声明(hitTestControls 后声明者在上;容器后声明会挡
+   * 全部行内钮,t209a 教训)。返回几何 + 内容流结束 y。
+   */
+  private buildSourcesDictSection(
+    controls: Control[],
+    cx: number,
+    cw: number,
+    startY: number,
+    dict: GpuDictView,
+    busy: boolean,
+  ): { geom: SourcesDictGeom; endY: number } {
+    const rules = dict.rules ?? []
+    const n = rules.length
+    const enabledCount = dict.enabledCount ?? rules.filter((r) => r.enabled !== false).length
+    const importText = dict.importText ?? ''
+    const query = dict.query ?? ''
+    const results = dict.results ?? []
+    const editing = dict.editing ?? null
+    const activeResult = dict.activeResult ?? null
+    const activeResultKind = activeResult ? (activeResult.ok === true ? 'ok' : 'err') : null
+    let y = startY
+
+    // -- 提示行 --
+    const hint: SemanticRect = { x: cx, y, width: cw, height: 18 }
+    controls.push({
+      id: 'dict-hint', role: 'status', name: DICT_HINT_TEXT, focusable: false,
+      rect: hint, region: 'home', action: null,
+    })
+    y += 18 + 12
+
+    // -- 规则列表 / 空态(容器先声明,行内钮后声明) --
+    const rowsResult = dictRowLayout({ width: cw, x: cx, startY: y, count: n })
+    let emptyGeom: SourcesDictEmptyLayout | null = null
+    if (n > 0 && rowsResult.list) {
+      controls.push({
+        id: 'dict-list', role: 'list', name: `字典列表 ${n} 项`, focusable: false,
+        rect: rowsResult.list, region: 'home', action: null,
+      })
+      for (let i = 0; i < n; i++) {
+        const rl = rowsResult.rows[i]
+        const rule = rules[i]
+        const rowId = rule.id ?? ''
+        const ruleName = dictRuleName(rule)
+        controls.push({
+          id: `dict-row-${i}`, role: 'listitem', name: dictRowAriaLabel(rule), focusable: false,
+          rect: rl.rect, region: 'home', action: null,
+        })
+        controls.push({
+          id: `dict-toggle-${i}`, role: 'button', name: ruleName, focusable: true,
+          rect: rl.toggle, region: 'home',
+          states: { checked: rule.enabled !== false },
+          action: () => this.sourcesAction('dict-toggle', dictRulePayload(i, rowId)),
+        })
+        // #t209c 分组标签按数据建:仅当规则确有非空分组才建节点。dictRowLayout 的 group 是
+        // 位置性预留(不反映数据),无分组规则不应有 dict-group 节点(E2E「d3 无分组」口径)。
+        if (rl.group && rule.group && rule.group.trim() !== '') {
+          controls.push({
+            id: `dict-group-${i}`, role: 'status', name: rule.group, focusable: false,
+            rect: rl.group, region: 'home', action: null,
+          })
+        }
+        controls.push({
+          id: `dict-url-${i}`, role: 'status', name: rule.url ?? '', focusable: false,
+          rect: rl.url, region: 'home', action: null,
+        })
+        controls.push({
+          id: `dict-up-${i}`, role: 'button', name: '上移', focusable: true,
+          rect: rl.buttons.up, region: 'home',
+          states: { disabled: i === 0 },
+          action: () => this.sourcesAction('dict-move', dictMovePayload(i, -1)),
+        })
+        controls.push({
+          id: `dict-down-${i}`, role: 'button', name: '下移', focusable: true,
+          rect: rl.buttons.down, region: 'home',
+          states: { disabled: i === n - 1 },
+          action: () => this.sourcesAction('dict-move', dictMovePayload(i, 1)),
+        })
+        controls.push({
+          id: `dict-edit-${i}`, role: 'button', name: '编辑', focusable: true,
+          rect: rl.buttons.edit, region: 'home',
+          states: { disabled: busy },
+          action: () => this.sourcesAction('dict-edit', dictRulePayload(i, rowId)),
+        })
+        controls.push({
+          id: `dict-delete-${i}`, role: 'button', name: '删除', focusable: true,
+          rect: rl.buttons.delete, region: 'home',
+          states: { disabled: busy },
+          action: () => this.sourcesAction('dict-delete', dictRulePayload(i, rowId)),
+        })
+      }
+      y = rowsResult.endY
+    } else {
+      emptyGeom = dictEmptyLayout({ width: cw, x: cx, startY: y })
+      if (emptyGeom) {
+        controls.push({
+          id: 'dict-empty', role: 'status',
+          name: `${DICT_EMPTY_TITLE_TEXT} ${DICT_EMPTY_DESC_TEXT}`, focusable: false,
+          rect: emptyGeom.container, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'dict-empty-add', role: 'button', name: DICT_ADD_LABEL, focusable: true,
+          rect: emptyGeom.add, region: 'home',
+          action: () => this.sourcesAction('dict-add'),
+        })
+        y = emptyGeom.endY
+      }
+    }
+
+    // -- 导出钮 --
+    const exportRect: SemanticRect = { x: cx, y, width: 88, height: 36 }
+    controls.push({
+      id: 'dict-export', role: 'button', name: DICT_EXPORT_LABEL, focusable: true,
+      rect: exportRect, region: 'home',
+      states: { disabled: busy },
+      action: () => this.sourcesAction('dict-export'),
+    })
+    y += 36 + 14
+
+    // -- 导入区(textarea + 选文件/导入钮 + 消息行) --
+    const importGeom = dictImportLayout({ width: cw, x: cx, startY: y })
+    controls.push({
+      id: 'dict-import-text', role: 'status', name: '字典 JSON', focusable: false,
+      rect: importGeom.textarea, region: 'home', action: null,
+    })
+    controls.push({
+      id: 'dict-import-file', role: 'button', name: DICT_IMPORT_FILE_LABEL, focusable: true,
+      rect: importGeom.file, region: 'home',
+      action: () => { void this.sourcesDictPickImportFile() },
+    })
+    const importDisabled = busy || dict.importEnabled === false || importText.trim() === ''
+    controls.push({
+      id: 'dict-import-submit', role: 'button', name: DICT_IMPORT_SUBMIT_LABEL, focusable: true,
+      rect: importGeom.submit, region: 'home',
+      states: { disabled: importDisabled },
+      action: () => this.sourcesAction('dict-import-submit'),
+    })
+    // #t209c 消息行常驻(dict-message 在语义 id 集合内恒在);无导入消息时回退稳定可及名,
+    // 避免 SemanticRegistry.upsert 对空 name 抛错(ui-semantic.ts「requires a non-empty name」)。
+    controls.push({
+      id: 'dict-message', role: 'status',
+      name: dict.message && dict.message.trim() !== '' ? dict.message : '导入消息',
+      focusable: false, rect: importGeom.message, region: 'home', action: null,
+    })
+    y = importGeom.endY
+
+    // -- 试查区(query + 试查钮 + hint;空态/结果态) --
+    const trialState: 'empty' | 'query' | 'results' =
+      enabledCount === 0 ? 'empty' : results.length > 0 ? 'results' : 'query'
+    const trial = dictTrialLayout({
+      width: cw, x: cx, startY: y, state: trialState,
+      resultCount: results.length, activeResultKind,
+    })
+    controls.push({
+      id: 'dict-query', role: 'status', name: '试查词', focusable: false,
+      rect: trial.query, region: 'home', action: null,
+    })
+    const lookupDisabled = dict.trialBusy === true || dict.lookupDisabled === true || query.trim() === ''
+    controls.push({
+      id: 'dict-lookup', role: 'button', name: dictLookupLabel(dict.trialBusy === true), focusable: true,
+      rect: trial.lookup, region: 'home',
+      states: { disabled: lookupDisabled },
+      action: () => this.sourcesAction('dict-lookup'),
+    })
+    controls.push({
+      id: 'dict-lookup-hint', role: 'status', name: dictTrialHintText(enabledCount), focusable: false,
+      rect: trial.hint, region: 'home', action: null,
+    })
+    if (trialState === 'empty' && trial.empty) {
+      controls.push({
+        id: 'dict-trial-empty', role: 'status',
+        name: `${DICT_TRIAL_EMPTY_TITLE_TEXT} ${DICT_TRIAL_EMPTY_DESC_TEXT}`, focusable: false,
+        rect: { x: trial.empty.title.x, y: trial.empty.title.y, width: trial.empty.title.width, height: 44 },
+        region: 'home', action: null,
+      })
+      controls.push({
+        id: 'dict-trial-empty-add', role: 'button', name: DICT_ADD_LABEL, focusable: true,
+        rect: trial.empty.add, region: 'home',
+        action: () => this.sourcesAction('dict-add'),
+      })
+    } else if (trialState === 'results') {
+      if (trial.tabs) {
+        controls.push({
+          id: 'dict-result-tabs', role: 'tablist', name: '试查结果', focusable: false,
+          rect: trial.tabs, region: 'home', action: null,
+        })
+      }
+      const activeId = activeResult?.id ?? dict.activeTab ?? ''
+      trial.tabRects.forEach((tr, i) => {
+        const res = results[i]
+        controls.push({
+          id: `dict-result-tab-${i}`, role: 'tab', name: dictResultTabLabel(res), focusable: true,
+          rect: tr, region: 'home',
+          states: { selected: res != null && res.id != null && res.id === activeId },
+          action: () => this.sourcesAction('dict-result-tab', dictIdPayload(res?.id ?? '')),
+        })
+      })
+      if (trial.result) {
+        controls.push({
+          id: 'dict-result', role: 'status', name: '查询结果', focusable: false,
+          rect: trial.result.card, region: 'home', action: null,
+        })
+        if (trial.result.text) {
+          controls.push({
+            id: 'dict-result-text', role: 'status', name: dictResultText(activeResult), focusable: false,
+            rect: trial.result.text, region: 'home', action: null,
+          })
+        }
+        if (trial.result.copy) {
+          controls.push({
+            id: 'dict-result-copy', role: 'button', name: '复制', focusable: true,
+            rect: trial.result.copy, region: 'home',
+            action: () => this.sourcesAction('dict-result-copy', dictIdPayload(activeResult?.id ?? '')),
+          })
+        }
+        if (trial.result.open) {
+          controls.push({
+            id: 'dict-result-open', role: 'button', name: '打开', focusable: true,
+            rect: trial.result.open, region: 'home',
+            states: { disabled: !(activeResult?.url ?? '') },
+            action: () => this.sourcesAction('dict-result-open', dictIdPayload(activeResult?.id ?? '')),
+          })
+        }
+        if (trial.result.url) {
+          controls.push({
+            id: 'dict-result-url', role: 'status', name: activeResult?.url ?? '', focusable: false,
+            rect: trial.result.url, region: 'home', action: null,
+          })
+        }
+        if (trial.result.error) {
+          controls.push({
+            id: 'dict-result-error', role: 'status', name: dictResultErrorText(activeResult), focusable: false,
+            rect: trial.result.error, region: 'home', action: null,
+          })
+        }
+      }
+    }
+    y = trial.endY
+
+    // -- 编辑器卡(editing.open 才有) --
+    let editorGeom: SourcesDictEditorLayout | null = null
+    if (editing?.open === true) {
+      editorGeom = dictEditorLayout({ width: cw, x: cx, startY: y })
+      if (editorGeom) {
+        const ef = editorGeom.fields
+        controls.push({
+          id: 'dict-editor', role: 'status', name: '字典编辑器', focusable: false,
+          rect: editorGeom.card, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'dict-editor-title', role: 'status', name: dictEditorTitle(editing.name), focusable: false,
+          rect: editorGeom.title, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'dict-edit-name', role: 'status', name: '名称', focusable: false,
+          rect: ef.name, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'dict-edit-group', role: 'status', name: '分组', focusable: false,
+          rect: ef.group, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'dict-edit-enabled', role: 'button', name: '启用', focusable: true,
+          rect: ef.enabled, region: 'home',
+          states: { checked: editing.enabled !== false },
+          action: () => this.sourcesAction('dict-edit-enabled'),
+        })
+        controls.push({
+          id: 'dict-edit-url', role: 'status', name: '地址', focusable: false,
+          rect: ef.url, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'dict-edit-rule', role: 'status', name: '规则', focusable: false,
+          rect: ef.rule, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'dict-edit-header', role: 'status', name: '请求头', focusable: false,
+          rect: ef.header, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'dict-save', role: 'button', name: DICT_SAVE_LABEL, focusable: true,
+          rect: editorGeom.actions.save, region: 'home',
+          states: { disabled: busy },
+          action: () => this.sourcesAction('dict-edit-save'),
+        })
+        controls.push({
+          id: 'dict-cancel', role: 'button', name: DICT_CANCEL_LABEL, focusable: true,
+          rect: editorGeom.actions.cancel, region: 'home',
+          action: () => this.sourcesAction('dict-edit-cancel'),
+        })
+        y = editorGeom.endY
+      } else {
+        editorGeom = null
+      }
+    }
+
+    return {
+      geom: { hint, rows: rowsResult, empty: emptyGeom, exportRect, importGeom, trial, editor: editorGeom },
+      endY: y,
+    }
+  }
+
   private rebuildSourcesGeometry(
     layout: GpuAppShellLayout,
     controls: Control[],
@@ -6705,16 +7266,18 @@ class GpuAppShellScene implements RenderScene {
         action: () => this.sourcesAction('sources-open-groups'),
       })
     }
-    // 主按钮(旧 source-open-import:sources→导入书源;dict→新增字典;t209d 接线)。
+    // 主按钮(旧 source-open-import:sources→导入书源;dict→新增字典=dict-add;t209d 接线)。
     const importLabel = tab === 'dict' ? '新增字典' : '导入书源'
     controls.push({
       id: 'sources-open-import', role: 'button', name: importLabel, focusable: true,
       rect: { x: cx + cw - importW, y: y - 3, width: importW, height: 36 }, region: 'home',
       states: { disabled: busy },
-      action: () => this.sourcesAction('sources-open-import'),
+      action: () => this.sourcesAction(tab === 'dict' ? 'dict-add' : 'sources-open-import'),
     })
     y += 34
-    const subtitleText = tab === 'dict' ? '字典分区待实现' : sourcesSubtitle(v?.sourcesCount ?? 0, v?.enabledCount ?? 0)
+    const dictRules = v?.dict?.rules ?? []
+    const dictEnabled = v?.dict?.enabledCount ?? dictRules.filter((r) => r.enabled !== false).length
+    const subtitleText = tab === 'dict' ? sourcesDictSubtitle(dictRules.length, dictEnabled) : sourcesSubtitle(v?.sourcesCount ?? 0, v?.enabledCount ?? 0)
     const subtitle: SemanticRect = { x: cx, y, width: cw, height: 18 }
     controls.push({
       id: 'sources-subtitle', role: 'status', name: subtitleText, focusable: false,
@@ -6745,9 +7308,24 @@ class GpuAppShellScene implements RenderScene {
     })
     y += tabH + 14
 
+    // -- #t209c 页签分支:dict 页签构建字典分区;书源页签构建书源内容
+    //    (几何变量上提共用;装配在函数尾;dict 时 toolbar/listHeader/footer 为 null)。
+    const isDict = tab === 'dict'
+    let dictGeom: SourcesDictGeom | null = null
+    let tl: SourcesToolbarLayoutResult | null = null
+    let moreOpen = false
+    let checkReportGeom: SourcesGeomData['checkReport'] = null
+    let onlineReportGeom: SourcesGeomData['onlineReport'] = null
+    let batchGeom: SourcesGeomData['batch'] = null
+    let listHeader: SourcesGeomData['listHeader'] = null
+    let rowsGeom: SourcesGeomData['rows'] = []
+    let emptyGeom: SourcesGeomData['empty'] = null
+    let paginationGeom: SourcesGeomData['pagination'] = null
+    let footer: SourcesGeomData['footer'] = null
+    if (!isDict) {
     // -- 筛选工具栏(行1 输入+更多筛选;行2 三分组/域名/排序;行3 moreOpen)--
-    const moreOpen = v?.moreOpen === true
-    const tl = sourcesToolbarLayout({ width: cw, x: cx, startY: y, moreOpen })
+    moreOpen = v?.moreOpen === true
+    tl = sourcesToolbarLayout({ width: cw, x: cx, startY: y, moreOpen })
     controls.push({
       id: 'sources-filter', role: 'status', name: '筛选书源', focusable: false,
       rect: tl.filter, region: 'home', action: null,
@@ -6797,7 +7375,7 @@ class GpuAppShellScene implements RenderScene {
     y += 14
 
     // -- 检查报告(checkReport 才有;问题行最多 8 条,余量「…另有 N 个」)--
-    let checkReportGeom: SourcesGeomData['checkReport'] = null
+    checkReportGeom = null
     const report = v?.checkReport
     if (report) {
       const { lines: problemLines, moreCount } = sourcesCheckProblemSlice(report.problems)
@@ -6840,7 +7418,7 @@ class GpuAppShellScene implements RenderScene {
     }
 
     // -- 在线报告(onlineCheckReport 才有;结果行全列,与旧 v-for 同口径)--
-    let onlineReportGeom: SourcesGeomData['onlineReport'] = null
+    onlineReportGeom = null
     const online = v?.onlineCheckReport
     if (online) {
       const lines = sourcesOnlineResultLines(online.results)
@@ -6874,7 +7452,7 @@ class GpuAppShellScene implements RenderScene {
 
     // -- 批量条(selectedCount>0 才有;busy 时五钮禁用)--
     const selectedCount = v?.selectedCount ?? 0
-    let batchGeom: SourcesGeomData['batch'] = null
+    batchGeom = null
     if (selectedCount > 0) {
       const bl = sourcesBatchLayout({ width: cw, x: cx, y })
       const countText = sourcesBatchCountText(selectedCount)
@@ -6921,7 +7499,7 @@ class GpuAppShellScene implements RenderScene {
     const listCountText = sourcesListCount(v?.filteredCount ?? 0, v?.enabledCount ?? 0)
     const manageW = 108
     const manage: SemanticRect = { x: cx + cw - manageW, y: y - 4, width: manageW, height: 36 }
-    const listHeader: SourcesGeomData['listHeader'] = {
+    listHeader = {
       count: { x: cx, y, width: Math.max(120, cw - manageW - 10), height: 28 },
       countText: listCountText,
       manage,
@@ -6939,8 +7517,8 @@ class GpuAppShellScene implements RenderScene {
 
     // -- 书源行 / 空态 --
     const rows = v?.rows ?? []
-    let rowsGeom: SourcesGeomData['rows'] = []
-    let emptyGeom: SourcesGeomData['empty'] = null
+    rowsGeom = []
+    emptyGeom = null
     if (rows.length === 0) {
       const emptyText = sourcesEmptyText()
       const textRect: SemanticRect = { x: cx, y, width: cw, height: 24 }
@@ -7064,7 +7642,7 @@ class GpuAppShellScene implements RenderScene {
     // -- 分页(pageCount>1 才有)--
     const page = v?.page ?? 1
     const pageCount = v?.pageCount ?? 1
-    let paginationGeom: SourcesGeomData['pagination'] = null
+    paginationGeom = null
     if (pageCount > 1) {
       const pl = sourcesPaginationLayout({ width: cw, x: cx, y })
       const infoText = sourcesPageInfoText(page, pageCount)
@@ -7092,7 +7670,7 @@ class GpuAppShellScene implements RenderScene {
     const fl = sourcesFooterLayout({ width: cw, x: cx, y, selectLabelW: Math.ceil(measure('本页全选', 13)) })
     const scopeText = sourcesOnlineScopeText(v?.onlineCheckScope ?? '')
     const onlineCheckLabel = sourcesOnlineCheckLabel(v?.onlineCheckBusy === true)
-    const footer: SourcesGeomData['footer'] = {
+    footer = {
       selectPage: fl.selectPage,
       scope: fl.scope,
       scopeText,
@@ -7117,6 +7695,12 @@ class GpuAppShellScene implements RenderScene {
       action: () => this.sourcesAction('sources-online-check'),
     })
     y += 36 + 16
+    } else {
+      // -- #t209c 字典分区(dict 页签;提示→列表/空态→导出→导入→试查→编辑器;内容流延续 y)--
+      const built = this.buildSourcesDictSection(controls, cx, cw, y, v?.dict ?? {}, busy)
+      dictGeom = built.geom
+      y = built.endY
+    }
 
     // -- #t209b 书源编辑器卡(editor.open 才有;列表之后、整路由滚动流内;
     //    t209c 字典区将插在列表与本卡之间,布局顺序:列表 → 字典区 → 编辑器)--
@@ -7565,13 +8149,16 @@ class GpuAppShellScene implements RenderScene {
       heading,
       subtitle,
       tabs: { sources: tabSources, dict: tabDict },
-      toolbar: {
-        filter: tl.filter,
-        more: tl.more,
-        moreLabel: moreOpen ? '收起筛选' : '更多筛选',
-        selects: tl.selects,
-        moreRow: tl.moreRow,
-      },
+      toolbar: tl
+        ? {
+            filter: tl.filter,
+            more: tl.more,
+            moreLabel: moreOpen ? '收起筛选' : '更多筛选',
+            selects: tl.selects,
+            moreRow: tl.moreRow,
+          }
+        : null,
+      dict: dictGeom,
       batch: batchGeom,
       listHeader,
       rows: rowsGeom,
@@ -9483,7 +10070,10 @@ class GpuAppShellScene implements RenderScene {
     // -- 页头(标题+副标+右侧钮;与 rebuild 同口径重建 rect) --
     const vTab = v?.tab === 'dict' ? 'dict' : 'sources'
     text.drawText(env, sourcesPageTitle(vTab), data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink)
-    text.drawText(env, vTab === 'dict' ? '字典分区待实现' : sourcesSubtitle(v?.sourcesCount ?? 0, v?.enabledCount ?? 0), data.subtitle.x, centerY(data.subtitle.y - off, data.subtitle.height, 13), 13, C.ink3)
+    // #t209c 字典页签副标题:与语义页头同口径 sourcesDictSubtitle(规则数, 启用数)。
+    const dictSubRules = (v?.dict?.rules ?? []).length
+    const dictSubEnabled = v?.dict?.enabledCount ?? (v?.dict?.rules ?? []).filter((r) => r.enabled !== false).length
+    text.drawText(env, vTab === 'dict' ? sourcesDictSubtitle(dictSubRules, dictSubEnabled) : sourcesSubtitle(v?.sourcesCount ?? 0, v?.enabledCount ?? 0), data.subtitle.x, centerY(data.subtitle.y - off, data.subtitle.height, 13), 13, C.ink3)
     // 分组钮(仅 sources 页签)。
     const findCtl = (id: string): SemanticRect | null => {
       const c = this.controls.find((k) => k.id === id)
@@ -9506,8 +10096,9 @@ class GpuAppShellScene implements RenderScene {
     tabTab(data.tabs.sources, '书源', v?.tab !== 'dict')
     tabTab(data.tabs.dict, '字典规则', v?.tab === 'dict')
 
-    // -- 筛选工具栏 --
+    // -- 筛选工具栏(书源页签才有;字典分区为 null)--
     const tl = data.toolbar
+    if (tl) {
     const fy0 = tl.filter.y - off
     d.roundRect(tl.filter.x, fy0, tl.filter.width, tl.filter.height, 10, rgba(THEME.paper2), 1)
     this.strokeRoundRect(env, tl.filter.x, fy0, tl.filter.width, tl.filter.height, 10, THEME.line, THEME.paper2)
@@ -9523,6 +10114,120 @@ class GpuAppShellScene implements RenderScene {
       drawCheck(tl.moreRow.explore, v?.exploreOnly === true)
       text.drawText(env, '只看有发现的源', tl.moreRow.explore.x + tl.moreRow.explore.width + 8, centerY(tl.moreRow.explore.y - off, tl.moreRow.explore.height, 13), 13, C.ink2)
       drawBtn(tl.moreRow.check, '结构检查', { disabled: v?.busy === true })
+    }
+    }
+
+    // -- #t209c 字典分区(字典页签才有;提示→列表/空态→导出→导入→试查→编辑器;行卡/输入框/钮同书源口径)--
+    if (data.dict) {
+      const dg = data.dict
+      const dictBusy = v?.busy === true || v?.dict?.busy === true
+      const dictRules = v?.dict?.rules ?? []
+      const importVal = v?.dict?.importText ?? ''
+      const queryVal = v?.dict?.query ?? ''
+      const activeResult = v?.dict?.activeResult ?? null
+      const activeTabId = v?.dict?.activeResult?.id ?? v?.dict?.activeTab ?? ''
+      text.drawText(env, DICT_HINT_TEXT, dg.hint.x, centerY(dg.hint.y - off, dg.hint.height, 13), 13, C.ink3)
+      if (dg.rows.list) {
+        d.roundRect(dg.rows.list.x, dg.rows.list.y - off, dg.rows.list.width, dg.rows.list.height, 12, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, dg.rows.list.x, dg.rows.list.y - off, dg.rows.list.width, dg.rows.list.height, 12, THEME.line, THEME.paper2)
+        dg.rows.rows.forEach((rl, i) => {
+          const rule = dictRules[i]
+          const ry = rl.rect.y - off
+          drawCheck(rl.toggle, rule?.enabled !== false)
+          text.drawText(env, dictRuleName(rule), rl.name.x, centerY(rl.name.y - off, rl.name.height, 14), 14, C.ink, { maxWidth: rl.name.width })
+          if (rl.group && typeof rule?.group === 'string' && rule.group.trim()) {
+            d.roundRect(rl.group.x, rl.group.y - off, rl.group.width, rl.group.height, 6, rgba(THEME.accentSoft), 1)
+            text.drawText(env, rule.group.trim(), rl.group.x + rl.group.width / 2, centerY(rl.group.y - off, rl.group.height, 11), 11, C.accent, { align: 'center', maxWidth: rl.group.width - 8 })
+          }
+          text.drawText(env, typeof rule?.url === 'string' ? rule.url : '', rl.url.x, centerY(rl.url.y - off, rl.url.height, 12), 12, C.ink3, { maxWidth: rl.url.width })
+          drawBtn(rl.buttons.up, '上移', { fontSize: 12, disabled: dictBusy || i === 0 })
+          drawBtn(rl.buttons.down, '下移', { fontSize: 12, disabled: dictBusy || i === dictRules.length - 1 })
+          drawBtn(rl.buttons.edit, '编辑', { fontSize: 12, disabled: dictBusy })
+          drawBtn(rl.buttons.delete, '删除', { fontSize: 12, disabled: dictBusy, stroke: THEME.danger, color: C.danger })
+        })
+      } else if (dg.empty) {
+        text.drawText(env, DICT_EMPTY_TITLE_TEXT, dg.empty.title.x + dg.empty.title.width / 2, centerY(dg.empty.title.y - off, dg.empty.title.height, 15), 15, C.ink2, { align: 'center' })
+        text.drawText(env, DICT_EMPTY_DESC_TEXT, dg.empty.desc.x + dg.empty.desc.width / 2, centerY(dg.empty.desc.y - off, dg.empty.desc.height, 12.5), 12.5, C.ink3, { align: 'center' })
+        drawPrimary(dg.empty.add, DICT_ADD_LABEL, { disabled: dictBusy })
+      }
+      drawBtn(dg.exportRect, DICT_EXPORT_LABEL, { disabled: dictBusy })
+      // 导入区(textarea 值或占位 + 选文件/导入钮 + 消息行)。
+      const imp = dg.importGeom
+      const iy0 = imp.textarea.y - off
+      d.roundRect(imp.textarea.x, iy0, imp.textarea.width, imp.textarea.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, imp.textarea.x, iy0, imp.textarea.width, imp.textarea.height, 8, THEME.line, THEME.paper2)
+      text.drawText(env, importVal.trim() ? importVal : DICT_IMPORT_TEXTAREA_PLACEHOLDER, imp.textarea.x + 10, iy0 + 8, 12, importVal.trim() ? C.ink : C.ink3, { maxWidth: imp.textarea.width - 20 })
+      drawBtn(imp.file, DICT_IMPORT_FILE_LABEL, { disabled: dictBusy })
+      drawBtn(imp.submit, DICT_IMPORT_SUBMIT_LABEL, { disabled: dictBusy || importVal.trim() === '' || v?.dict?.importEnabled === false })
+      if (v?.dict?.message) {
+        text.drawText(env, v.dict.message, imp.message.x, centerY(imp.message.y - off, imp.message.height, 12.5), 12.5, C.ink3, { maxWidth: imp.message.width })
+      }
+      // 试查区(输入+试查钮+hint;空态/结果分支)。
+      const tr = dg.trial
+      const qy0 = tr.query.y - off
+      d.roundRect(tr.query.x, qy0, tr.query.width, tr.query.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, tr.query.x, qy0, tr.query.width, tr.query.height, 8, THEME.line, THEME.paper2)
+      text.drawText(env, queryVal.trim() ? queryVal : DICT_QUERY_PLACEHOLDER, tr.query.x + 10, centerY(qy0, tr.query.height, 13), 13, queryVal.trim() ? C.ink : C.ink3, { maxWidth: tr.query.width - 20 })
+      drawBtn(tr.lookup, dictLookupLabel(v?.dict?.trialBusy === true), {
+        disabled: v?.dict?.trialBusy === true || v?.dict?.lookupDisabled === true || queryVal.trim() === '',
+      })
+      text.drawText(env, dictTrialHintText(v?.dict?.enabledCount ?? 0), tr.hint.x, centerY(tr.hint.y - off, tr.hint.height, 12.5), 12.5, C.ink3, { maxWidth: tr.hint.width })
+      if (tr.empty) {
+        text.drawText(env, DICT_TRIAL_EMPTY_TITLE_TEXT, tr.empty.title.x + tr.empty.title.width / 2, centerY(tr.empty.title.y - off, tr.empty.title.height, 15), 15, C.ink2, { align: 'center' })
+        text.drawText(env, DICT_TRIAL_EMPTY_DESC_TEXT, tr.empty.desc.x + tr.empty.desc.width / 2, centerY(tr.empty.desc.y - off, tr.empty.desc.height, 12.5), 12.5, C.ink3, { align: 'center' })
+        drawPrimary(tr.empty.add, DICT_ADD_LABEL, { disabled: dictBusy })
+      }
+      if (tr.tabs) {
+        tr.tabRects.forEach((tabR, i) => {
+          const res = v?.dict?.results?.[i]
+          const selected = typeof res?.id === 'string' && res.id === activeTabId
+          const ty0 = tabR.y - off
+          d.roundRect(tabR.x, ty0, tabR.width, tabR.height, 8, rgba(selected ? THEME.accentSoft : THEME.paper2), 1)
+          if (!selected) this.strokeRoundRect(env, tabR.x, ty0, tabR.width, tabR.height, 8, THEME.line, THEME.paper2)
+          text.drawText(env, dictResultTabLabel(res), tabR.x + tabR.width / 2, centerY(ty0, tabR.height, 12), 12, selected ? C.accent : C.ink2, { align: 'center', maxWidth: tabR.width - 12 })
+        })
+      }
+      if (tr.result) {
+        const rc = tr.result
+        const rcy0 = rc.card.y - off
+        d.roundRect(rc.card.x, rcy0, rc.card.width, rc.card.height, 12, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, rc.card.x, rcy0, rc.card.width, rc.card.height, 12, THEME.line, THEME.paper2)
+        if (rc.text && activeResult) {
+          const ok = activeResult.ok === true
+          text.drawText(env, dictResultText(activeResult), rc.text.x + 10, rc.text.y - off + 8, 12.5, ok ? C.ink : C.danger, { maxWidth: rc.text.width - 20 })
+        }
+        if (rc.copy) drawBtn(rc.copy, '复制', { fontSize: 12 })
+        if (rc.open) drawBtn(rc.open, '打开', { fontSize: 12, disabled: !(activeResult?.url ?? '') })
+        if (rc.url && typeof activeResult?.url === 'string' && activeResult.url) {
+          text.drawText(env, activeResult.url, rc.url.x, centerY(rc.url.y - off, rc.url.height, 12), 12, C.ink3, { maxWidth: rc.url.width })
+        }
+        if (rc.error && activeResult && activeResult.ok !== true) {
+          text.drawText(env, dictResultErrorText(activeResult), rc.error.x, centerY(rc.error.y - off, rc.error.height, 12.5), 12.5, C.danger, { maxWidth: rc.error.width })
+        }
+      }
+      // 字典编辑器卡(名称/分组/启用/地址/规则/请求头/保存取消;同书源编辑器口径)。
+      if (dg.editor) {
+        const edc = dg.editor
+        const edv = v?.dict?.editing
+        d.roundRect(edc.card.x, edc.card.y - off, edc.card.width, edc.card.height, 14, rgba(THEME.paper), 1)
+        this.strokeRoundRect(env, edc.card.x, edc.card.y - off, edc.card.width, edc.card.height, 14, THEME.line, THEME.paper)
+        text.drawText(env, dictEditorTitle(edv?.name), edc.title.x, centerY(edc.title.y - off, edc.title.height, 16), 16, C.ink, { maxWidth: edc.title.width })
+        const drawField = (r: SemanticRect, val: string, ph: string): void => {
+          const y0 = r.y - off
+          d.roundRect(r.x, y0, r.width, r.height, 8, rgba(THEME.paper2), 1)
+          this.strokeRoundRect(env, r.x, y0, r.width, r.height, 8, THEME.line, THEME.paper2)
+          text.drawText(env, val || ph, r.x + 10, centerY(y0, r.height, 13), 13, val ? C.ink : C.ink3, { maxWidth: r.width - 20 })
+        }
+        drawField(edc.fields.name, edv?.name ?? '', '名称')
+        drawField(edc.fields.group, edv?.group ?? '', '分组（可选）')
+        drawCheck(edc.fields.enabled, edv?.enabled !== false)
+        text.drawText(env, '启用', edc.fields.enabled.x + edc.fields.enabled.width + 8, centerY(edc.fields.enabled.y - off, edc.fields.enabled.height, 13), 13, C.ink2)
+        drawField(edc.fields.url, edv?.url ?? '', '地址，必须含 {{key}}')
+        drawField(edc.fields.rule, edv?.rule ?? '', '提取规则，如 class.meaning@text')
+        drawField(edc.fields.header, edv?.header ?? '', '请求头 JSON（可选），如 {"Referer":"https://…"}')
+        drawBtn(edc.actions.save, DICT_SAVE_LABEL, { disabled: dictBusy })
+        drawBtn(edc.actions.cancel, DICT_CANCEL_LABEL, { disabled: dictBusy })
+      }
     }
 
     // -- 检查报告 --
@@ -9571,9 +10276,11 @@ class GpuAppShellScene implements RenderScene {
       }
     }
 
-    // -- 列表卡头 --
-    text.drawText(env, data.listHeader.countText, data.listHeader.count.x, centerY(data.listHeader.count.y - off, data.listHeader.count.height, 13), 13, C.ink3)
-    drawBtn(data.listHeader.manage, '分组管理')
+    // -- 列表卡头(字典分区为 null)--
+    if (data.listHeader) {
+      text.drawText(env, data.listHeader.countText, data.listHeader.count.x, centerY(data.listHeader.count.y - off, data.listHeader.count.height, 13), 13, C.ink3)
+      drawBtn(data.listHeader.manage, '分组管理')
+    }
 
     // -- 空态 --
     if (data.empty) {
@@ -9621,14 +10328,16 @@ class GpuAppShellScene implements RenderScene {
       drawBtn(pg.next, '下一页', { disabled: busy || page >= pageCount })
     }
 
-    // -- 页脚 --
+    // -- 页脚(字典分区为 null)--
     const ft = data.footer
-    drawCheck(ft.selectPage, v?.allPageSelected === true)
-    text.drawText(env, '本页全选', ft.selectPage.x + ft.selectPage.width + 8, centerY(ft.selectPage.y - off, ft.selectPage.height, 13), 13, C.ink2)
-    text.drawText(env, ft.scopeText, ft.scope.x, centerY(ft.scope.y - off, ft.scope.height, 12.5), 12.5, C.ink3)
-    drawBtn(ft.onlineCheck, ft.onlineCheckLabel, {
-      disabled: v?.busy === true || v?.onlineCheckBusy === true || (v?.onlineCheckTargetsCount ?? 0) === 0,
-    })
+    if (ft) {
+      drawCheck(ft.selectPage, v?.allPageSelected === true)
+      text.drawText(env, '本页全选', ft.selectPage.x + ft.selectPage.width + 8, centerY(ft.selectPage.y - off, ft.selectPage.height, 13), 13, C.ink2)
+      text.drawText(env, ft.scopeText, ft.scope.x, centerY(ft.scope.y - off, ft.scope.height, 12.5), 12.5, C.ink3)
+      drawBtn(ft.onlineCheck, ft.onlineCheckLabel, {
+        disabled: v?.busy === true || v?.onlineCheckBusy === true || (v?.onlineCheckTargetsCount ?? 0) === 0,
+      })
+    }
 
     // -- #t209b 书源编辑器卡(editor.open 才有;整路由滚动流内,y 减 off)--
     if (data.editor) {
@@ -11155,6 +11864,8 @@ export async function mountGpuAppShell(
   let onToolFieldKeydown: ((e: KeyboardEvent) => void) | null = null
   // #t209b 原生字段宿主级滚轮转发(reader-settings #t201b9 同口径,见下方挂载处注释)。
   let onNativeWheel: ((ev: WheelEvent) => void) | null = null
+  // #t209c-fix 宿主滚动归零守卫(见下方挂载处注释)。
+  let onHostScroll: (() => void) | null = null
   if (hasGL) {
     nativeLayer = new NativeInputLayer({
       container: host,
@@ -11187,6 +11898,11 @@ export async function mountGpuAppShell(
         // IME 组合期不提交,与搜索词口径一致;成功后清 DOM 字段值(与货架新分组名同口径)。
         if (e.isComposing) return
         if (scene.submitSourcesGroupName() && target instanceof HTMLInputElement) target.value = ''
+      } else if (fieldId === DICT_QUERY_FIELD) {
+        // #t209c 试查词 Enter 提交(旧 DOM @keyup.enter=lookupDict;镜像已同步;
+        // 空/纯空白与禁用态壳内拒绝;IME 组合期不提交,与搜索词口径一致)。
+        if (e.isComposing) return
+        scene.submitDictQuery()
       }
     }
     nativeLayer.root.addEventListener('keydown', onToolFieldKeydown)
@@ -11225,6 +11941,16 @@ export async function mountGpuAppShell(
       scene.onInput({ type: 'wheel', x: p.x, y: p.y, deltaX: ev.deltaX, deltaY: ev.deltaY })
     }
     host.addEventListener('wheel', onNativeWheel, { passive: false })
+    // #t209c-fix:宿主容器(overflow:hidden)会被绝对定位的原生字段撑成可滚动容器
+    // (字段按内容坐标-滚动偏移摆放,屏外字段把 scrollHeight 撑过宿主高度);聚焦屏外
+    // 字段时浏览器会滚动宿主隐藏容器,整幅画布+原生层随之错位,语义节点点击位置随之
+    // 失效(t209c E2E 12c-9 实测:focus() 后宿主 scrollTop=429,点击全部被错位 DOM
+    // 字段吸收)。宿主自身不应滚动(场景滚动发生在画布内),装滚动归零守卫兜底。
+    onHostScroll = (): void => {
+      if (host.scrollTop !== 0) host.scrollTop = 0
+      if (host.scrollLeft !== 0) host.scrollLeft = 0
+    }
+    host.addEventListener('scroll', onHostScroll)
   }
 
   await twoFrames()
@@ -11357,6 +12083,15 @@ export async function mountGpuAppShell(
     destroy(): void {
       if (destroyed) return
       destroyed = true
+      // #t209c-fix 先摘宿主滚动守卫再摘滚轮转发(与既有监听同序)。
+      if (onHostScroll) {
+        try {
+          host.removeEventListener('scroll', onHostScroll)
+        } catch {
+          /* 幂等 */
+        }
+        onHostScroll = null
+      }
       // #t209b 先摘宿主级滚轮转发再销毁叠层(与键盘监听同序)。
       if (onNativeWheel) {
         try {

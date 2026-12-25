@@ -105,6 +105,44 @@ const {
   sourcesEditorLayout,
   sourcesModalFieldGate,
   sourcesFieldEmitsValue,
+  // #t209c 新增(卡 spec194-t209c §交付1/§测试):
+  DICT_QUERY_FIELD,
+  DICT_IMPORT_TEXT_FIELD,
+  DICT_EDIT_NAME_FIELD,
+  DICT_EDIT_GROUP_FIELD,
+  DICT_EDIT_URL_FIELD,
+  DICT_EDIT_RULE_FIELD,
+  DICT_EDIT_HEADER_FIELD,
+  DICT_EDIT_ENABLED_FIELD,
+  sourcesDictSubtitle,
+  DICT_HINT_TEXT,
+  DICT_EMPTY_TITLE_TEXT,
+  DICT_EMPTY_DESC_TEXT,
+  DICT_TRIAL_EMPTY_TITLE_TEXT,
+  DICT_TRIAL_EMPTY_DESC_TEXT,
+  DICT_ADD_LABEL,
+  DICT_EXPORT_LABEL,
+  dictLookupLabel,
+  dictTrialHintText,
+  dictRuleName,
+  dictRowAriaLabel,
+  dictResultTabLabel,
+  dictResultText,
+  dictResultErrorText,
+  dictEditorTitle,
+  dictImportFilePayload,
+  dictRulePayload,
+  dictMovePayload,
+  dictIdPayload,
+  DICT_ROW_HEIGHT,
+  DICT_ROW_GAP,
+  DICT_NARROW_WIDTH,
+  dictRowLayout,
+  dictEmptyLayout,
+  dictImportLayout,
+  dictTrialLayout,
+  dictEditorLayout,
+  dictSectionSemanticIds,
 } = await import('../dist/test/gpu-sources-bindings.js')
 
 // ---------- 字段常量 ----------
@@ -882,4 +920,248 @@ test('#t209b sourcesFieldEmitsValue:select 字段只认 change(真实交互 inpu
     assert.equal(sourcesFieldEmitsValue(id, 'focus'), false, `${id} focus 不上抛`)
     assert.equal(sourcesFieldEmitsValue(id, 'blur'), false, `${id} blur 不上抛`)
   }
+})
+
+// ==================== #t209c 字典分区(卡 spec194-t209c §测试) ====================
+
+test('#t209c 字典字段常量逐字对齐卡口径', () => {
+  assert.equal(DICT_QUERY_FIELD, 'dict-query')
+  assert.equal(DICT_IMPORT_TEXT_FIELD, 'dict-import-text')
+  assert.equal(DICT_EDIT_NAME_FIELD, 'dict-edit-name')
+  assert.equal(DICT_EDIT_GROUP_FIELD, 'dict-edit-group')
+  assert.equal(DICT_EDIT_URL_FIELD, 'dict-edit-url')
+  assert.equal(DICT_EDIT_RULE_FIELD, 'dict-edit-rule')
+  assert.equal(DICT_EDIT_HEADER_FIELD, 'dict-edit-header')
+  assert.equal(DICT_EDIT_ENABLED_FIELD, 'dict-edit-enabled')
+})
+
+test('#t209c sourcesFieldEmitsValue:dict 文本字段只认 input;dict-edit-enabled 只认 change', () => {
+  for (const id of [DICT_QUERY_FIELD, DICT_IMPORT_TEXT_FIELD, DICT_EDIT_NAME_FIELD, DICT_EDIT_GROUP_FIELD, DICT_EDIT_URL_FIELD, DICT_EDIT_RULE_FIELD, DICT_EDIT_HEADER_FIELD]) {
+    assert.equal(sourcesFieldEmitsValue(id, 'input'), true, `${id} input 应上抛`)
+    assert.equal(sourcesFieldEmitsValue(id, 'change'), false, `${id} change 不双抛`)
+  }
+  assert.equal(sourcesFieldEmitsValue(DICT_EDIT_ENABLED_FIELD, 'change'), true)
+  assert.equal(sourcesFieldEmitsValue(DICT_EDIT_ENABLED_FIELD, 'input'), false)
+})
+
+test('#t209c normalizeSourcesView:dict 缺省安全(空视图+enabledCount 现算)', () => {
+  const v = normalizeSourcesView(undefined)
+  assert.ok(v.dict && typeof v.dict === 'object')
+  assert.deepEqual(v.dict.rules, [])
+  assert.equal(v.dict.enabledCount, 0)
+  assert.equal(v.dict.message, '')
+  assert.equal(v.dict.importText, '')
+  assert.equal(v.dict.query, '')
+  assert.equal(v.dict.trialBusy, false)
+  assert.equal(v.dict.lookupDisabled, false)
+  assert.deepEqual(v.dict.results, [])
+  assert.equal(v.dict.activeTab, '')
+  assert.equal(v.dict.activeResult, null)
+  assert.equal(v.dict.editing, null)
+  assert.equal(v.dict.busy, false)
+  const v2 = normalizeSourcesView({ dict: { rules: [{ name: 'A' }, { name: 'B', enabled: false }, {}] } })
+  assert.equal(v2.dict.rules.length, 3)
+  assert.equal(v2.dict.enabledCount, 2)
+  assert.equal(v2.dict.rules[0].enabled, true)
+  assert.equal(v2.dict.rules[1].enabled, false)
+  const v3 = normalizeSourcesView({ dict: null })
+  assert.deepEqual(v3.dict.rules, [])
+  const v4 = normalizeSourcesView({ dict: { enabledCount: 7, rules: [{}] } })
+  assert.equal(v4.dict.enabledCount, 7)
+})
+
+test('#t209c normalizeSourcesView:dict 非法类型归一(rules/results 非数组→空;activeResult 非对象→null)', () => {
+  const v = normalizeSourcesView({ dict: { rules: 'x', results: 5, activeResult: 'y', editing: 3 } })
+  assert.deepEqual(v.dict.rules, [])
+  assert.deepEqual(v.dict.results, [])
+  assert.equal(v.dict.activeResult, null)
+  assert.equal(v.dict.editing, null)
+})
+
+test('#t209c 页头副标题/提示/空态文案逐字对齐旧口径', () => {
+  assert.equal(sourcesDictSubtitle(3, 1), '3 条 · 启用 1')
+  assert.equal(sourcesDictSubtitle(0, 0), '0 条 · 启用 0')
+  assert.equal(DICT_HINT_TEXT, '网址里用 {{key}} 占位，试查时替换成要查的词。')
+  assert.equal(DICT_EMPTY_TITLE_TEXT, '还没有字典规则')
+  assert.equal(DICT_EMPTY_DESC_TEXT, '导入阅读的字典 JSON，或新增一条试试。')
+  assert.equal(DICT_TRIAL_EMPTY_TITLE_TEXT, '还没有启用的字典')
+  assert.equal(DICT_TRIAL_EMPTY_DESC_TEXT, '新增一条字典后，这里会同时查询所有启用的字典。')
+  assert.equal(DICT_ADD_LABEL, '新增字典')
+  assert.equal(DICT_EXPORT_LABEL, '导出字典')
+})
+
+test('#t209c 试查钮/hint/行名/结果文案/编辑器标题对齐旧口径', () => {
+  assert.equal(dictLookupLabel(false), '试查')
+  assert.equal(dictLookupLabel(true), '查询中…')
+  assert.equal(dictTrialHintText(2), '同时查询 2 本字典')
+  assert.equal(dictTrialHintText(0), '先新增并启用字典')
+  assert.equal(dictRuleName({ name: '  柯林斯 ' }), '柯林斯')
+  assert.equal(dictRuleName({ name: '  ' }), '未命名字典')
+  assert.equal(dictRuleName(null), '未命名字典')
+  assert.equal(dictRowAriaLabel({ name: '柯林斯', group: '英语', url: 'https://a/{{key}}' }), '柯林斯、分组 英语、https://a/{{key}}')
+  assert.equal(dictRowAriaLabel(null), '未命名字典')
+  assert.equal(dictResultTabLabel({ name: '柯林斯', ok: true }), '柯林斯')
+  assert.equal(dictResultTabLabel({ name: '柯林斯', ok: false }), '柯林斯 失败')
+  assert.equal(dictResultText({ text: 'apple 苹果' }), 'apple 苹果')
+  assert.equal(dictResultText({ text: '   ' }), '（没有提取到释义）')
+  assert.equal(dictResultText(null), '（没有提取到释义）')
+  assert.equal(dictResultErrorText({ error: 'timeout' }), '查询失败：timeout')
+  assert.equal(dictEditorTitle('柯林斯'), '编辑字典：柯林斯')
+  assert.equal(dictEditorTitle(''), '编辑字典：新字典')
+})
+
+test('#t209c payload:dictRulePayload/dictMovePayload/dictIdPayload/dictImportFilePayload', () => {
+  assert.equal(dictRulePayload(2), '{"index":2}')
+  assert.equal(dictRulePayload(2, 'd1'), '{"index":2,"id":"d1"}')
+  assert.equal(dictMovePayload(0, 1), '{"index":0,"delta":1}')
+  assert.equal(dictMovePayload(3, -1), '{"index":3,"delta":-1}')
+  assert.equal(dictMovePayload(3, 0), '{"index":3,"delta":-1}')
+  assert.equal(dictIdPayload('r1'), '{"id":"r1"}')
+  assert.equal(dictImportFilePayload('a.json', '{"x":1}'), '{"name":"a.json","text":"{\\"x\\":1}"}')
+})
+
+test('#t209c dictRowLayout:宽屏单行钮/窄屏 2×2 折行/320 不溢出/endY', () => {
+  // 宽屏(≥560):4 钮单行贴右,删除最右。
+  const wide = dictRowLayout({ width: 800, x: 0, startY: 100, count: 2 })
+  assert.equal(wide.rows.length, 2)
+  assert.equal(wide.rows[0].rect.y, 100)
+  assert.equal(wide.rows[1].rect.y, 100 + DICT_ROW_HEIGHT + DICT_ROW_GAP)
+  const b0 = wide.rows[0].buttons
+  assert.equal(b0.delete.x + b0.delete.width, 800 - 12)
+  assert.ok(b0.up.x < b0.down.x && b0.down.x < b0.edit.x && b0.edit.x < b0.delete.x)
+  // 文本区不压按钮(名称/地址右界 ≤ 上移钮左缘)。
+  assert.ok(wide.rows[0].url.x + wide.rows[0].url.width <= b0.up.x)
+  assert.ok(wide.rows[0].name.x + wide.rows[0].name.width <= b0.up.x)
+  // toggle 22×22 行左垂直居中。
+  assert.equal(wide.rows[0].toggle.width, 22)
+  assert.equal(wide.rows[0].toggle.height, 22)
+  // 列表容器覆盖全部行;endY=末行底+14。
+  assert.equal(wide.list.height, 2 * DICT_ROW_HEIGHT + DICT_ROW_GAP)
+  assert.equal(wide.endY, 100 + 2 * DICT_ROW_HEIGHT + DICT_ROW_GAP + 14)
+  // 窄屏(<560):2×2 折行,320 宽所有控件在 [0,320] 内。
+  const narrow = dictRowLayout({ width: 320, x: 0, startY: 0, count: 1 })
+  const r = narrow.rows[0]
+  const all = [r.toggle, r.name, r.url, r.buttons.up, r.buttons.down, r.buttons.edit, r.buttons.delete, ...(r.group ? [r.group] : [])]
+  for (const q of all) {
+    assert.ok(q.x >= 0 && q.x + q.width <= 320, `窄屏控件越界:${JSON.stringify(q)}`)
+  }
+  // 2×2:上/下同行(y 同),编辑/删除同行;y 上排<下排。
+  assert.equal(r.buttons.up.y, r.buttons.down.y)
+  assert.equal(r.buttons.edit.y, r.buttons.delete.y)
+  assert.ok(r.buttons.up.y < r.buttons.edit.y)
+  assert.ok(r.buttons.up.x + r.buttons.up.width <= r.buttons.down.x)
+  assert.ok(r.buttons.edit.x + r.buttons.edit.width <= r.buttons.delete.x)
+  // 文本区不压 2×2 钮区(右界 ≤ 钮区左缘)。
+  assert.ok(r.name.x + r.name.width <= r.buttons.up.x)
+  assert.ok(r.url.x + r.url.width <= r.buttons.up.x)
+})
+
+test('#t209c dictRowLayout:count=0 → 空行集/无容器/endY=startY;x 原点平移', () => {
+  const empty = dictRowLayout({ width: 400, x: 20, startY: 50, count: 0 })
+  assert.deepEqual(empty.rows, [])
+  assert.equal(empty.list, null)
+  assert.equal(empty.endY, 50)
+  const shifted = dictRowLayout({ width: 400, x: 20, startY: 0, count: 1 })
+  assert.equal(shifted.rows[0].rect.x, 20)
+  assert.equal(shifted.rows[0].toggle.x, 32)
+})
+
+test('#t209c dictEmptyLayout:两行+居中主按钮;endY 确定', () => {
+  const e = dictEmptyLayout({ width: 390, x: 0, startY: 100 })
+  assert.equal(e.title.height, 20)
+  assert.equal(e.desc.height, 18)
+  assert.equal(e.add.width, 110)
+  assert.equal(e.add.height, 40)
+  // 居中。
+  assert.equal(e.add.x, Math.floor((390 - 110) / 2))
+  assert.equal(e.endY, 100 + 50 + 40 + 14)
+  assert.equal(dictEmptyLayout({ width: 0, x: 0, startY: 0 }), null)
+})
+
+test('#t209c dictImportLayout:textarea/选文件/导入/消息行固定位;endY 确定', () => {
+  const l = dictImportLayout({ width: 390, x: 0, startY: 0 })
+  assert.equal(l.textarea.height, 72)
+  assert.equal(l.file.width, 88)
+  assert.equal(l.submit.width, 64)
+  assert.ok(l.file.x < l.submit.x)
+  assert.ok(l.submit.y >= l.textarea.y + l.textarea.height)
+  assert.ok(l.message.y >= l.submit.y + l.submit.height)
+  assert.equal(l.endY, 140 + 14)
+})
+
+test('#t209c dictTrialLayout:三态高度(endY)/空态钮/结果卡 ok|err', () => {
+  const q = dictTrialLayout({ width: 390, x: 0, startY: 0, state: 'query', activeResultKind: null })
+  assert.equal(q.query.height, 40)
+  assert.equal(q.lookup.width, 96)
+  assert.ok(q.query.x + q.query.width <= q.lookup.x)
+  assert.equal(q.hint.y, 46)
+  assert.equal(q.empty, null)
+  assert.equal(q.result, null)
+  assert.equal(q.endY, 74)
+  const empty = dictTrialLayout({ width: 390, x: 0, startY: 0, state: 'empty', activeResultKind: null })
+  assert.ok(empty.empty)
+  assert.equal(empty.empty.title.text === undefined, true)
+  assert.equal(empty.endY, 74 + 50 + 40 + 14)
+  // 结果态 ok:卡高 152,endY=y3+152+16。
+  const ok = dictTrialLayout({ width: 390, x: 0, startY: 0, state: 'results', resultCount: 2, activeResultKind: 'ok' })
+  assert.equal(ok.tabRects.length, 2)
+  assert.equal(ok.result.card.height, 152)
+  assert.ok(ok.result.text && ok.result.copy && ok.result.open && ok.result.url)
+  assert.equal(ok.result.error, null)
+  assert.equal(ok.endY, 74 + 32 + 10 + 152 + 16)
+  // 结果态 err:卡高 42,只有 error 行。
+  const err = dictTrialLayout({ width: 390, x: 0, startY: 0, state: 'results', resultCount: 1, activeResultKind: 'err' })
+  assert.equal(err.result.card.height, 42)
+  assert.equal(err.result.text, null)
+  assert.ok(err.result.error)
+  assert.equal(err.endY, 74 + 32 + 10 + 42 + 16)
+  // 有结果但无活动结果卡:无 result,endY=tabs 底+10。
+  const none = dictTrialLayout({ width: 390, x: 0, startY: 0, state: 'results', resultCount: 1, activeResultKind: null })
+  assert.equal(none.result, null)
+  assert.equal(none.endY, 74 + 32 + 10)
+})
+
+test('#t209c dictEditorLayout:卡高 300/行1 名称+分组+启用/保存取消;320 不溢出', () => {
+  const l = dictEditorLayout({ width: 390, x: 0, startY: 0 })
+  assert.equal(l.card.height, 300)
+  assert.equal(l.fields.name.height, 36)
+  assert.equal(l.fields.url.height, 36)
+  assert.equal(l.fields.rule.height, 36)
+  assert.equal(l.fields.header.height, 56)
+  assert.equal(l.fields.enabled.width, 22)
+  // 行1:名称/分组同行,启用在右侧。
+  assert.equal(l.fields.name.y, l.fields.group.y)
+  assert.ok(l.fields.name.x < l.fields.group.x)
+  assert.ok(l.fields.group.x + l.fields.group.width <= l.fields.enabled.x)
+  assert.ok(l.actions.save.x < l.actions.cancel.x)
+  assert.equal(l.endY, 300 + 16)
+  const narrow = dictEditorLayout({ width: 320, x: 0, startY: 0 })
+  for (const q of [narrow.card, narrow.title, narrow.fields.name, narrow.fields.group, narrow.fields.enabled, narrow.fields.url, narrow.fields.rule, narrow.fields.header, narrow.actions.save, narrow.actions.cancel]) {
+    assert.ok(q.x >= 0 && q.x + q.width <= 320, `编辑器窄屏越界:${JSON.stringify(q)}`)
+  }
+  assert.equal(dictEditorLayout({ width: 0, x: 0, startY: 0 }), null)
+})
+
+test('#t209c dictSectionSemanticIds:各状态节点集合(22 动作对应节点)', () => {
+  // 有行 + 查询态 + 无编辑器。
+  const a = dictSectionSemanticIds({ ruleCount: 2, trialState: 'query', activeResultKind: null, editingOpen: false })
+  assert.ok(a.includes('dict-hint') && a.includes('dict-list'))
+  assert.ok(a.includes('dict-row-0') && a.includes('dict-toggle-1') && a.includes('dict-delete-1'))
+  assert.ok(a.includes('dict-export') && a.includes('dict-import-text') && a.includes('dict-import-file') && a.includes('dict-import-submit') && a.includes('dict-message'))
+  assert.ok(a.includes('dict-query') && a.includes('dict-lookup') && a.includes('dict-lookup-hint'))
+  assert.ok(!a.includes('dict-empty') && !a.includes('dict-editor'))
+  // 空规则 + 试查空态。
+  const b = dictSectionSemanticIds({ ruleCount: 0, trialState: 'empty', activeResultKind: null, editingOpen: false })
+  assert.ok(b.includes('dict-empty') && b.includes('dict-empty-add'))
+  assert.ok(b.includes('dict-trial-empty') && b.includes('dict-trial-empty-add'))
+  assert.ok(!b.includes('dict-list'))
+  // 结果态 ok + 编辑器开。
+  const c = dictSectionSemanticIds({ ruleCount: 1, trialState: 'results', resultCount: 2, activeResultKind: 'ok', editingOpen: true })
+  assert.ok(c.includes('dict-result-tabs') && c.includes('dict-result-tab-0') && c.includes('dict-result-tab-1'))
+  assert.ok(c.includes('dict-result') && c.includes('dict-result-text') && c.includes('dict-result-copy') && c.includes('dict-result-open') && c.includes('dict-result-url'))
+  assert.ok(!c.includes('dict-result-error'))
+  assert.ok(c.includes('dict-editor') && c.includes('dict-editor-title') && c.includes('dict-save') && c.includes('dict-cancel'))
+  // 结果态 err:只有 error 行。
+  const d = dictSectionSemanticIds({ ruleCount: 1, trialState: 'results', resultCount: 1, activeResultKind: 'err', editingOpen: false })
+  assert.ok(d.includes('dict-result-error') && !d.includes('dict-result-text'))
 })

@@ -93,6 +93,29 @@ export type GpuSourcesAction =
   | 'sources-debug-type'
   | 'sources-debug-input'
   | 'sources-debug-run'
+  // -- #t209c 字典分区(22 个 dict-* 动作) --
+  | 'dict-add'
+  | 'dict-export'
+  | 'dict-toggle'
+  | 'dict-move'
+  | 'dict-edit'
+  | 'dict-delete'
+  | 'dict-import-text'
+  | 'dict-import-file'
+  | 'dict-import-submit'
+  | 'dict-query'
+  | 'dict-lookup'
+  | 'dict-result-tab'
+  | 'dict-result-copy'
+  | 'dict-result-open'
+  | 'dict-edit-name'
+  | 'dict-edit-group'
+  | 'dict-edit-url'
+  | 'dict-edit-rule'
+  | 'dict-edit-header'
+  | 'dict-edit-enabled'
+  | 'dict-edit-save'
+  | 'dict-edit-cancel'
 
 /** 书源行(宿主归一后推送;enabled 缺省 true=旧 source.enabled!==false)。 */
 export interface GpuSourcesRow {
@@ -273,6 +296,8 @@ export interface GpuSourcesView {
   importSheet?: GpuSourcesImportSheet | null
   /** #t209b 书源编辑器(缺省/非法 → null=不绘制)。 */
   editor?: GpuSourcesEditor | null
+  /** #t209c 字典分区(缺省/非法 → null=无字典数据;仅 tab==='dict' 使用)。 */
+  dict?: GpuDictView | null
   moreOpen?: boolean
   busy?: boolean
 }
@@ -301,6 +326,16 @@ export const SOURCE_EDIT_JSON_FIELD = 'sources-edit-json'
 /** #t209b 调试区原生字段(类型 select/输入 input)。 */
 export const SOURCE_DEBUG_TYPE_FIELD = 'sources-debug-type'
 export const SOURCE_DEBUG_INPUT_FIELD = 'sources-debug-input'
+/** #t209c 字典分区原生字段(试查 input/导入 textarea/编辑器五文本字段)。 */
+export const DICT_QUERY_FIELD = 'dict-query'
+export const DICT_IMPORT_TEXT_FIELD = 'dict-import-text'
+export const DICT_EDIT_NAME_FIELD = 'dict-edit-name'
+export const DICT_EDIT_GROUP_FIELD = 'dict-edit-group'
+export const DICT_EDIT_URL_FIELD = 'dict-edit-url'
+export const DICT_EDIT_RULE_FIELD = 'dict-edit-rule'
+export const DICT_EDIT_HEADER_FIELD = 'dict-edit-header'
+/** #t209c 字典编辑器启用开关(语义 checkbox 钮,同书源编辑器 enabled 口径;非原生字段)。 */
+export const DICT_EDIT_ENABLED_FIELD = 'dict-edit-enabled'
 
 /** #t209b 值变更事件口径(旧 v-model):文本字段(input/textarea)只认 input 事件;
  *  select 字段只认 change 事件。其余记录(focus/blur/select/composition/clipboard)返回 false。
@@ -316,6 +351,7 @@ export function sourcesFieldEmitsValue(fieldId: string, type: string): boolean {
     case SOURCE_LOGIN_FILTER_FIELD:
     case SOURCE_EDIT_TYPE_FIELD:
     case SOURCE_DEBUG_TYPE_FIELD:
+    case DICT_EDIT_ENABLED_FIELD:
       return type === 'change'
     default:
       return type === 'input'
@@ -450,6 +486,75 @@ function normalizeImportSheet(v: unknown): GpuSourcesImportSheet {
   return out
 }
 
+/** #t209c 字典规则归一(数组逐项安全;enabled 缺省即启用)。 */
+function normalizeDictRule(v: unknown): GpuDictRule {
+  const r = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>
+  return {
+    id: str(r.id),
+    name: str(r.name),
+    group: str(r.group),
+    url: str(r.url),
+    rule: str(r.rule),
+    header: str(r.header),
+    // 旧口径:enabled 缺省即启用(仅显式 false 为禁用)。
+    enabled: r.enabled === false ? false : true,
+  }
+}
+
+/** #t209c 试查结果归一(ok 缺省 false;id/name/text/url/error 缺省空)。 */
+function normalizeDictResult(v: unknown): GpuDictResult {
+  const r = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>
+  return {
+    id: str(r.id),
+    name: str(r.name),
+    ok: r.ok === true,
+    text: str(r.text),
+    url: str(r.url),
+    error: str(r.error),
+  }
+}
+
+/** #t209c 字典编辑器归一(非对象 → null;enabled 缺省 true,同旧 dictEditing 初值)。 */
+function normalizeDictEditing(v: unknown): GpuDictEditing | null {
+  if (typeof v !== 'object' || v === null) return null
+  const r = v as Record<string, unknown>
+  return {
+    open: bool(r.open),
+    name: str(r.name),
+    group: str(r.group),
+    enabled: r.enabled === false ? false : true,
+    url: str(r.url),
+    rule: str(r.rule),
+    header: str(r.header),
+  }
+}
+
+/** #t209c 字典分区视图归一(非对象 → 空视图;全字段缺省安全)。 */
+function normalizeDictView(v: unknown): GpuDictView {
+  const r = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>
+  const rules = Array.isArray(r.rules) ? r.rules.map(normalizeDictRule) : []
+  const results = Array.isArray(r.results) ? r.results.map(normalizeDictResult) : []
+  // enabledCount 缺省按 rules 现算(宿主可显式给)。
+  const enabledCount =
+    r.enabledCount === undefined ? rules.filter((x) => x.enabled).length : nonNegInt(r.enabledCount)
+  return {
+    rules,
+    enabledCount,
+    message: str(r.message),
+    importText: str(r.importText),
+    importEnabled: r.importEnabled === false ? false : true,
+    query: str(r.query),
+    trialBusy: bool(r.trialBusy),
+    lookupDisabled: bool(r.lookupDisabled),
+    results,
+    activeTab: str(r.activeTab),
+    activeResult:
+      typeof r.activeResult === 'object' && r.activeResult !== null ? normalizeDictResult(r.activeResult) : null,
+    editing: normalizeDictEditing(r.editing),
+    busy: bool(r.busy),
+  }
+}
+
 /** #t209b 编辑器归一(非对象 → null;字段逐项安全)。 */
 function normalizeEditor(v: unknown): GpuSourcesEditor | null {
   if (typeof v !== 'object' || v === null) return null
@@ -564,6 +669,65 @@ function normalizeGroupManager(v: unknown): GpuSourcesGroupManager | null {
   }
 }
 
+// ---------- #t209c 字典分区(视图/归一/文案/布局/payload) ----------
+
+/** #t209c 字典规则(旧 dictRules 项;enabled 缺省即启用,与书源行同口径)。 */
+export interface GpuDictRule {
+  id?: string
+  name?: string
+  group?: string
+  url?: string
+  rule?: string
+  header?: string
+  enabled?: boolean
+}
+
+/** #t209c 试查结果(旧 dictResults 项;ok 缺省 false)。 */
+export interface GpuDictResult {
+  id?: string
+  name?: string
+  ok?: boolean
+  text?: string
+  url?: string
+  error?: string
+}
+
+/** #t209c 字典编辑器(旧 dictEditing;open 缺省 false;enabled 缺省 true)。 */
+export interface GpuDictEditing {
+  open?: boolean
+  name?: string
+  group?: string
+  enabled?: boolean
+  url?: string
+  rule?: string
+  header?: string
+}
+
+/**
+ * #t209c 字典分区视图(全字段可选,缺省安全;宿主全量推送,壳层增量合并镜像)。
+ * rules/enabledCount 列表与计数;message 常驻消息(旧 dictMessage);
+ * importText 导入文本(旧 dictImportText);importEnabled/lookupDisabled 宿主禁用提示
+ * (缺省:导入按 busy||文本空、试查按 trialBusy||词空 计算);query 试查词;trialBusy 查询中;
+ * results/activeTab/activeResult 试查结果;editing 编辑器;busy 行钮禁用。
+ */
+export interface GpuDictView {
+  rules?: GpuDictRule[]
+  enabledCount?: number
+  message?: string
+  importText?: string
+  /** 导入钮可用提示(缺省 true;显式 false 则禁用)。 */
+  importEnabled?: boolean
+  query?: string
+  trialBusy?: boolean
+  /** 试查钮禁用提示(缺省 false)。 */
+  lookupDisabled?: boolean
+  results?: GpuDictResult[]
+  activeTab?: string
+  activeResult?: GpuDictResult | null
+  editing?: GpuDictEditing | null
+  busy?: boolean
+}
+
 /** 视图归一:全字段缺省安全(null/undefined 入参等价空视图)。 */
 export function normalizeSourcesView(view?: GpuSourcesView | null): GpuSourcesView {
   const v: Record<string, unknown> = (view ?? {}) as Record<string, unknown>
@@ -602,6 +766,7 @@ export function normalizeSourcesView(view?: GpuSourcesView | null): GpuSourcesVi
     groupManager: normalizeGroupManager(v.groupManager),
     importSheet: normalizeImportSheet(v.importSheet),
     editor: normalizeEditor(v.editor),
+    dict: normalizeDictView(v.dict),
     moreOpen: bool(v.moreOpen),
     busy: bool(v.busy),
   }
@@ -1473,4 +1638,460 @@ export function sourcesModalFieldGate(sd: {
   if (sd.importSheet) return 'import'
   if (sd.groupSheet) return 'group'
   return null
+}
+
+// ==================== #t209c 字典分区(文案/布局/payload/语义节点集合) ====================
+
+/** 页头副标题(旧 dictSubtitle:`{count} 条 · 启用 {enabledCount}`)。 */
+export function sourcesDictSubtitle(count: number, enabledCount: number): string {
+  const c = nonNegInt(count)
+  const e = nonNegInt(enabledCount)
+  return `${c} 条 · 启用 ${e}`
+}
+
+/** 提示行(旧 v-pre 文案,逐字)。 */
+export const DICT_HINT_TEXT = '网址里用 {{key}} 占位，试查时替换成要查的词。'
+
+/** 规则空态两行(旧口径逐字)。 */
+export const DICT_EMPTY_TITLE_TEXT = '还没有字典规则'
+export const DICT_EMPTY_DESC_TEXT = '导入阅读的字典 JSON，或新增一条试试。'
+
+/** 试查空态两行(旧口径逐字)。 */
+export const DICT_TRIAL_EMPTY_TITLE_TEXT = '还没有启用的字典'
+export const DICT_TRIAL_EMPTY_DESC_TEXT = '新增一条字典后，这里会同时查询所有启用的字典。'
+
+/** 按钮/输入固定文案(旧口径逐字)。 */
+export const DICT_ADD_LABEL = '新增字典'
+export const DICT_EXPORT_LABEL = '导出字典'
+export const DICT_IMPORT_FILE_LABEL = '选择文件'
+export const DICT_IMPORT_SUBMIT_LABEL = '导入'
+export const DICT_IMPORT_TEXTAREA_PLACEHOLDER =
+  '粘贴字典 JSON，如 [{"name":"…","url":"https://…/{{key}}","rule":"class.…@text"}]'
+export const DICT_QUERY_PLACEHOLDER = '输入要查的词'
+export const DICT_FILE_INPUT_TITLE = '选择字典 JSON 文件'
+export const DICT_RESULT_TEXT_FALLBACK = '（没有提取到释义）'
+export const DICT_RESULT_ERROR_PREFIX = '查询失败：'
+export const DICT_EDITOR_NEW_TITLE = '编辑字典：新字典'
+export const DICT_SAVE_LABEL = '保存'
+export const DICT_CANCEL_LABEL = '取消'
+
+/** 试查钮文案(旧 busy?'查询中…':'试查')。 */
+export function dictLookupLabel(busy: boolean): string {
+  return busy ? '查询中…' : '试查'
+}
+
+/** 试查 hint(旧 enabledCount>0?`同时查询 ${n} 本字典`:'先新增并启用字典')。 */
+export function dictTrialHintText(enabledCount: number): string {
+  return nonNegInt(enabledCount) > 0 ? `同时查询 ${nonNegInt(enabledCount)} 本字典` : '先新增并启用字典'
+}
+
+/** 规则行显示名(旧 dictRules 行 name 缺省「未命名字典」)。 */
+export function dictRuleName(rule?: GpuDictRule | null): string {
+  const n = typeof rule?.name === 'string' ? rule.name.trim() : ''
+  return n || '未命名字典'
+}
+
+/** 规则行语义名(名称 + 分组 + 地址;空字段跳过)。 */
+export function dictRowAriaLabel(rule?: GpuDictRule | null): string {
+  const parts: string[] = [dictRuleName(rule)]
+  const g = typeof rule?.group === 'string' ? rule.group.trim() : ''
+  if (g) parts.push(`分组 ${g}`)
+  const u = typeof rule?.url === 'string' ? rule.url.trim() : ''
+  if (u) parts.push(u)
+  return parts.join('、')
+}
+
+/** 结果 tab 语义名(旧 `{name}` + 失败后缀)。 */
+export function dictResultTabLabel(result?: GpuDictResult | null): string {
+  const r = (result ?? {}) as GpuDictResult
+  const n = typeof r.name === 'string' && r.name.trim() ? r.name.trim() : dictRuleName(null)
+  return r.ok ? n : `${n} 失败`
+}
+
+/** 结果正文(旧 text||'（没有提取到释义）')。 */
+export function dictResultText(result?: GpuDictResult | null): string {
+  const t = typeof result?.text === 'string' ? result.text : ''
+  return t.trim() ? t : DICT_RESULT_TEXT_FALLBACK
+}
+
+/** 结果错误行(旧 `查询失败：${error}`)。 */
+export function dictResultErrorText(result?: GpuDictResult | null): string {
+  const e = typeof result?.error === 'string' && result.error.trim() ? result.error : '未知错误'
+  return `${DICT_RESULT_ERROR_PREFIX}${e}`
+}
+
+/** 编辑器标题(旧 `编辑字典：${name||'新字典'}`)。 */
+export function dictEditorTitle(name?: string): string {
+  const n = typeof name === 'string' && name.trim() ? name.trim() : '新字典'
+  return `编辑字典：${n}`
+}
+
+/** 字典导入文件 payload(旧 onPickDictFile 读文本后 {name,text} 上抛;取消不上抛)。 */
+export function dictImportFilePayload(name: string, text: string): string {
+  return JSON.stringify({
+    name: typeof name === 'string' ? name : '',
+    text: typeof text === 'string' ? text : '',
+  })
+}
+
+/** 字典行动作 payload({index} 或 {index,id};与书源行同构)。 */
+export const dictRulePayload = sourcesRowPayload
+
+/** 字典行移动 payload(delta 钳 ±1,同分组移动)。 */
+export const dictMovePayload = sourcesGroupMovePayload
+
+/** 字典 id 动作 payload(结果 tab/复制/打开;{id})。 */
+export function dictIdPayload(id: string): string {
+  return JSON.stringify({ id: typeof id === 'string' ? id : '' })
+}
+
+// ---------- #t209c 字典布局纯函数(相对原点;场景调用时 x=cx) ----------
+
+/** 字典行高/行距(与书源行同口径;窄屏折行后仍 76 高)。 */
+export const DICT_ROW_HEIGHT = 76
+export const DICT_ROW_GAP = 8
+/** 窄屏阈值:内容宽 < 560 时行钮 2×2 折行(320 宽不溢出)。 */
+export const DICT_NARROW_WIDTH = 560
+
+export interface SourcesDictRowLayout {
+  rect: SourcesRect
+  /** 启用 checkbox(22×22,行左 12,垂直居中)。 */
+  toggle: SourcesRect
+  /** 名称文本区。 */
+  name: SourcesRect
+  /** 分组标签(空间不足 → null,不绘制不建节点)。 */
+  group: SourcesRect | null
+  /** 地址文本区。 */
+  url: SourcesRect
+  buttons: { up: SourcesRect; down: SourcesRect; edit: SourcesRect; delete: SourcesRect }
+}
+
+export interface SourcesDictRowLayoutResult {
+  rows: SourcesDictRowLayout[]
+  /** 列表容器(覆盖全部行;count=0 → null)。 */
+  list: SourcesRect | null
+  endY: number
+}
+
+/** 字典规则行堆叠布局(每行:checkbox/名称/分组/地址/上移/下移/编辑/删除;窄屏 2×2 折行)。 */
+export function dictRowLayout(input: { width: number; x: number; startY: number; count: number }): SourcesDictRowLayoutResult {
+  const width = Math.max(0, nonNegInt(input.width))
+  const x = nonNegInt(input.x)
+  const startY = nonNegInt(input.startY)
+  const count = nonNegInt(input.count)
+  if (count === 0 || width <= 0) return { rows: [], list: null, endY: startY }
+  const narrow = width < DICT_NARROW_WIDTH
+  const rows: SourcesDictRowLayout[] = []
+  for (let i = 0; i < count; i++) {
+    const y = startY + i * (DICT_ROW_HEIGHT + DICT_ROW_GAP)
+    const toggle: SourcesRect = { x: x + 12, y: y + 27, width: 22, height: 22 }
+    const nameX = x + 44
+    let buttons: SourcesDictRowLayout['buttons']
+    let textRight: number
+    let nameRect: SourcesRect
+    let groupRect: SourcesRect | null
+    let urlRect: SourcesRect
+    if (narrow) {
+      // 窄屏:4 钮 2×2 贴右(48×32,间隙 6),文本区右界 gridX-8。
+      const gridX = x + width - 114
+      buttons = {
+        up: { x: gridX, y: y + 3, width: 48, height: 32 },
+        down: { x: gridX + 54, y: y + 3, width: 48, height: 32 },
+        edit: { x: gridX, y: y + 41, width: 48, height: 32 },
+        delete: { x: gridX + 54, y: y + 41, width: 48, height: 32 },
+      }
+      textRight = gridX - 8
+      nameRect = { x: nameX, y: y + 12, width: Math.max(40, Math.min(76, textRight - nameX)), height: 18 }
+      const gx = nameX + 84
+      groupRect = gx + 66 <= textRight ? { x: gx, y: y + 13, width: 66, height: 15 } : null
+      urlRect = { x: nameX, y: y + 34, width: Math.max(40, textRight - nameX), height: 15 }
+    } else {
+      // 宽屏:4 钮单行贴右(48×32,间隙 6),删除最右。
+      const delX = x + width - 60
+      buttons = {
+        up: { x: delX - 162, y: y + 22, width: 48, height: 32 },
+        down: { x: delX - 108, y: y + 22, width: 48, height: 32 },
+        edit: { x: delX - 54, y: y + 22, width: 48, height: 32 },
+        delete: { x: delX, y: y + 22, width: 48, height: 32 },
+      }
+      textRight = delX - 170
+      nameRect = { x: nameX, y: y + 14, width: Math.max(40, Math.min(200, textRight - nameX)), height: 20 }
+      const gx = nameX + 208
+      groupRect = gx + 76 <= textRight ? { x: gx, y: y + 16, width: 76, height: 16 } : null
+      urlRect = { x: nameX, y: y + 40, width: Math.max(40, textRight - nameX), height: 16 }
+    }
+    rows.push({
+      rect: { x, y, width, height: DICT_ROW_HEIGHT },
+      toggle,
+      name: nameRect,
+      group: groupRect,
+      url: urlRect,
+      buttons,
+    })
+  }
+  const last = rows[rows.length - 1].rect
+  return {
+    rows,
+    list: { x, y: startY, width, height: last.y + last.height - startY },
+    endY: last.y + last.height + 14,
+  }
+}
+
+export interface SourcesDictEmptyLayout {
+  /** 列表容器(空态占位;有行 → null)。 */
+  container: SourcesRect
+  title: SourcesRect
+  desc: SourcesRect
+  add: SourcesRect
+  endY: number
+}
+
+/** 规则区空态(两行文案 + 居中主按钮;有行 → null)。 */
+export function dictEmptyLayout(input: { width: number; x: number; startY: number }): SourcesDictEmptyLayout | null {
+  const width = Math.max(0, nonNegInt(input.width))
+  if (width <= 0) return null
+  const x = nonNegInt(input.x)
+  const y = nonNegInt(input.startY)
+  const title: SourcesRect = { x, y, width, height: 20 }
+  const desc: SourcesRect = { x, y: y + 26, width, height: 18 }
+  const add: SourcesRect = { x: x + Math.floor((width - 110) / 2), y: y + 50, width: 110, height: 40 }
+  return { container: { x, y, width, height: 90 }, title, desc, add, endY: y + 50 + 40 + 14 }
+}
+
+export interface SourcesDictImportLayout {
+  container: SourcesRect
+  textarea: SourcesRect
+  file: SourcesRect
+  submit: SourcesRect
+  /** 常驻消息行(message 空也建节点,文本空串)。 */
+  message: SourcesRect
+  endY: number
+}
+
+/** 导入区(textarea + 选文件/导入钮 + 消息行;固定高度)。 */
+export function dictImportLayout(input: { width: number; x: number; startY: number }): SourcesDictImportLayout {
+  const width = Math.max(0, nonNegInt(input.width))
+  const x = nonNegInt(input.x)
+  const y = nonNegInt(input.startY)
+  const textarea: SourcesRect = { x, y, width, height: 72 }
+  const file: SourcesRect = { x, y: y + 80, width: 88, height: 36 }
+  const submit: SourcesRect = { x: x + 96, y: y + 80, width: 64, height: 36 }
+  const message: SourcesRect = { x, y: y + 122, width, height: 18 }
+  return { container: { x, y, width, height: 140 }, textarea, file, submit, message, endY: y + 140 + 14 }
+}
+
+export interface SourcesDictTrialLayout {
+  container: SourcesRect
+  query: SourcesRect
+  lookup: SourcesRect
+  hint: SourcesRect
+  /** 试查空态(enabledCount=0;否则 null)。 */
+  empty: { title: SourcesRect; desc: SourcesRect; add: SourcesRect } | null
+  /** 结果 tabs(有结果时;否则 null)。 */
+  tabs: SourcesRect | null
+  tabRects: SourcesRect[]
+  /** 结果卡(activeResultKind 非 null 时;否则 null)。 */
+  result:
+    | {
+        card: SourcesRect
+        /** ok:正文区。 */
+        text: SourcesRect | null
+        /** ok:复制/打开/地址行。 */
+        copy: SourcesRect | null
+        open: SourcesRect | null
+        url: SourcesRect | null
+        /** err:错误行。 */
+        error: SourcesRect | null
+      }
+    | null
+  endY: number
+}
+
+/** 试查区布局(query+试查钮+hint;空态/结果态分支;内容高度由 endY 定)。 */
+export function dictTrialLayout(input: {
+  width: number
+  x: number
+  startY: number
+  /** 'empty'=无启用字典(空态);'query'=仅查询行;'results'=有结果。 */
+  state: 'empty' | 'query' | 'results'
+  resultCount?: number
+  /** 当前结果类型('ok'/'err';null=无活动结果卡)。 */
+  activeResultKind: 'ok' | 'err' | null
+}): SourcesDictTrialLayout {
+  const width = Math.max(0, nonNegInt(input.width))
+  const x = nonNegInt(input.x)
+  const y = nonNegInt(input.startY)
+  const query: SourcesRect = { x, y, width: Math.max(0, width - 106), height: 40 }
+  const lookup: SourcesRect = { x: x + width - 96, y, width: 96, height: 40 }
+  const hint: SourcesRect = { x, y: y + 46, width, height: 18 }
+  const y2 = y + 74
+  const base: SourcesDictTrialLayout = {
+    container: { x, y, width, height: 58 },
+    query,
+    lookup,
+    hint,
+    empty: null,
+    tabs: null,
+    tabRects: [],
+    result: null,
+    endY: y2,
+  }
+  if (width <= 0) return base
+  if (input.state === 'empty') {
+    const title: SourcesRect = { x, y: y2, width, height: 20 }
+    const desc: SourcesRect = { x, y: y2 + 26, width, height: 18 }
+    const add: SourcesRect = { x: x + Math.floor((width - 110) / 2), y: y2 + 50, width: 110, height: 40 }
+    return { ...base, container: { x, y, width, height: 58 }, empty: { title, desc, add }, endY: y2 + 50 + 40 + 14 }
+  }
+  if (input.state === 'results') {
+    const resultCount = Math.max(0, nonNegInt(input.resultCount))
+    const tabRects: SourcesRect[] = []
+    for (let i = 0; i < resultCount; i++) tabRects.push({ x: x + i * 126, y: y2, width: 120, height: 32 })
+    const tabs: SourcesRect | null = resultCount
+      ? { x, y: y2, width: Math.min(width, resultCount * 126 - 6), height: 32 }
+      : null
+    const y3 = y2 + 32 + 10
+    if (!input.activeResultKind) {
+      return { ...base, container: { x, y, width, height: 58 }, tabs, tabRects, endY: y3 }
+    }
+    if (input.activeResultKind === 'ok') {
+      const card: SourcesRect = { x, y: y3, width, height: 152 }
+      const result = {
+        card,
+        text: { x: x + 12, y: y3 + 12, width: Math.max(0, width - 24), height: 88 },
+        copy: { x: x + 12, y: y3 + 112, width: 64, height: 32 },
+        open: { x: x + 84, y: y3 + 112, width: 64, height: 32 },
+        url: { x: x + 156, y: y3 + 120, width: Math.max(0, width - 168), height: 16 },
+        error: null,
+      }
+      return { ...base, container: { x, y, width, height: 58 }, tabs, tabRects, result, endY: y3 + 152 + 16 }
+    }
+    const card: SourcesRect = { x, y: y3, width, height: 42 }
+    const result = {
+      card,
+      text: null,
+      copy: null,
+      open: null,
+      url: null,
+      error: { x: x + 12, y: y3 + 12, width: Math.max(0, width - 24), height: 18 },
+    }
+    return { ...base, container: { x, y, width, height: 58 }, tabs, tabRects, result, endY: y3 + 42 + 16 }
+  }
+  return base
+}
+
+export interface SourcesDictEditorLayout {
+  card: SourcesRect
+  title: SourcesRect
+  fields: {
+    name: SourcesRect
+    group: SourcesRect
+    /** 启用 checkbox(22×22;标签文本画在右侧)。 */
+    enabled: SourcesRect
+    url: SourcesRect
+    rule: SourcesRect
+    header: SourcesRect
+  }
+  actions: { save: SourcesRect; cancel: SourcesRect }
+  endY: number
+}
+
+/** 字典编辑器卡布局(标题/名称+分组+启用/地址/规则/请求头/保存取消;固定高度)。 */
+export function dictEditorLayout(input: { width: number; x: number; startY: number }): SourcesDictEditorLayout | null {
+  const width = Math.max(0, nonNegInt(input.width))
+  if (width <= 0) return null
+  const x = nonNegInt(input.x)
+  const y = nonNegInt(input.startY)
+  const pad = 16
+  const avail = width - pad * 2
+  const enabledW = 66
+  const half = Math.floor((avail - enabledW - 16) / 2)
+  const row1Y = y + pad + 28 + 8
+  return {
+    card: { x, y, width, height: 300 },
+    title: { x: x + pad, y: y + pad, width: avail, height: 28 },
+    fields: {
+      name: { x: x + pad, y: row1Y, width: Math.max(40, half), height: 36 },
+      group: { x: x + pad + Math.max(40, half) + 8, y: row1Y, width: Math.max(40, half), height: 36 },
+      enabled: { x: x + pad + Math.max(40, half) * 2 + 16 + 8, y: row1Y + 7, width: 22, height: 22 },
+      url: { x: x + pad, y: row1Y + 36 + 8, width: avail, height: 36 },
+      rule: { x: x + pad, y: row1Y + 36 + 8 + 36 + 8, width: avail, height: 36 },
+      header: { x: x + pad, y: row1Y + 36 + 8 + 36 + 8 + 36 + 8, width: avail, height: 56 },
+    },
+    actions: {
+      save: { x: x + pad, y: y + 252, width: 88, height: 36 },
+      cancel: { x: x + pad + 96, y: y + 252, width: 88, height: 36 },
+    },
+    endY: y + 300 + 16,
+  }
+}
+
+// ---------- #t209c 语义节点集合(场景接线 seam;单测对照) ----------
+
+export interface SourcesDictSemanticIdsInput {
+  ruleCount: number
+  /** 试查区状态(同 dictTrialLayout.state)。 */
+  trialState: 'empty' | 'query' | 'results'
+  resultCount?: number
+  /** 当前结果类型('ok'/'err';null=无活动结果卡)。 */
+  activeResultKind: 'ok' | 'err' | null
+  editingOpen: boolean
+}
+
+/**
+ * 字典分区语义节点 id 集合(卡 §语义节点最低集合;顺序=绘制/声明顺序,后声明命中在上)。
+ * 消息行常驻(dict-message);分组标签仅在行布局给出时建节点(本函数按「有行即建」口径,
+ * 场景实际以 dictRowLayout 的 group!==null 为准)。
+ */
+export function dictSectionSemanticIds(input: SourcesDictSemanticIdsInput): string[] {
+  const ids: string[] = ['dict-hint']
+  const n = Math.max(0, nonNegInt(input.ruleCount))
+  if (n > 0) {
+    ids.push('dict-list')
+    for (let i = 0; i < n; i++) {
+      ids.push(
+        `dict-row-${i}`,
+        `dict-toggle-${i}`,
+        `dict-group-${i}`,
+        `dict-url-${i}`,
+        `dict-up-${i}`,
+        `dict-down-${i}`,
+        `dict-edit-${i}`,
+        `dict-delete-${i}`,
+      )
+    }
+  } else {
+    ids.push('dict-empty', 'dict-empty-add')
+  }
+  ids.push('dict-export', 'dict-import-text', 'dict-import-file', 'dict-import-submit', 'dict-message')
+  ids.push('dict-query', 'dict-lookup', 'dict-lookup-hint')
+  if (input.trialState === 'empty') {
+    ids.push('dict-trial-empty', 'dict-trial-empty-add')
+  } else if (input.trialState === 'results') {
+    const rc = Math.max(0, nonNegInt(input.resultCount))
+    if (rc > 0) {
+      ids.push('dict-result-tabs')
+      for (let i = 0; i < rc; i++) ids.push(`dict-result-tab-${i}`)
+    }
+    if (input.activeResultKind) {
+      ids.push('dict-result')
+      if (input.activeResultKind === 'ok') ids.push('dict-result-text', 'dict-result-copy', 'dict-result-open', 'dict-result-url')
+      else ids.push('dict-result-error')
+    }
+  }
+  if (input.editingOpen) {
+    ids.push(
+      'dict-editor',
+      'dict-editor-title',
+      'dict-edit-name',
+      'dict-edit-group',
+      'dict-edit-enabled',
+      'dict-edit-url',
+      'dict-edit-rule',
+      'dict-edit-header',
+      'dict-save',
+      'dict-cancel',
+    )
+  }
+  return ids
 }
