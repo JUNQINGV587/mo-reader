@@ -209,7 +209,96 @@ export const BACKUP_IMPORT_SETTING_LABELS: Record<string, string> = {
 }
 
 // ---------------------------------------------------------------------------
-// 动作契约(t211a 7 个 + t211b 18 个 + t211c 13 个,共 38)
+// #t211d WebDAV 卡(旧 App.vue@5a3c335 L11166–11345;文案逐字)
+// ---------------------------------------------------------------------------
+
+/** 卡标题(旧 `WebDAV`)。 */
+export const PROFILE_WEBDAV_TITLE = 'WebDAV'
+/** 已配置(config.url 非空)。 */
+export const PROFILE_WEBDAV_CONFIGURED = '已配置'
+/** 未配置。 */
+export const PROFILE_WEBDAV_UNCONFIGURED = '未配置'
+/** 地址说明(muted,恒在)。 */
+export const PROFILE_WEBDAV_NOTE = '地址填网盘上的目录，例如 Nextcloud 的 /remote.php/dav/files/账号/墨读/；只支持 http 和 https。'
+/** 地址字段 label(旧 mo-webdav-field span)。 */
+export const PROFILE_WEBDAV_URL_LABEL = '地址'
+/** 账号字段 label。 */
+export const PROFILE_WEBDAV_USERNAME_LABEL = '账号'
+/** 密码字段 label。 */
+export const PROFILE_WEBDAV_PASSWORD_LABEL = '密码'
+/** 地址 input placeholder(旧 webdav-url)。 */
+export const PROFILE_WEBDAV_URL_PLACEHOLDER = 'https://网盘地址/目录/'
+/** 账号 input placeholder(旧 webdav-username)。 */
+export const PROFILE_WEBDAV_USERNAME_PLACEHOLDER = '网盘账号'
+/** 密码 placeholder(hasPassword 时;旧 `已设置，留空不改`)。 */
+export const PROFILE_WEBDAV_PASSWORD_SET_PLACEHOLDER = '已设置，留空不改'
+/** 密码 placeholder(未设置时)。 */
+export const PROFILE_WEBDAV_PASSWORD_PLACEHOLDER = '网盘密码'
+/** 私网 checkbox label(旧 webdav-allow-private)。 */
+export const PROFILE_WEBDAV_ALLOW_PRIVATE_LABEL = '允许私网'
+/** 私网说明(muted)。 */
+export const PROFILE_WEBDAV_PRIVATE_NOTE = '只有自己的 NAS、内网网盘才需要打开；打开后允许访问本机和内网地址，公网地址不用开。'
+/** 保存钮文案(saving 两态)。 */
+export const PROFILE_WEBDAV_SAVE_LABEL = '保存'
+export const PROFILE_WEBDAV_SAVE_BUSY = '保存中…'
+/** 测试钮文案(busy 两态)。 */
+export const PROFILE_WEBDAV_TEST_LABEL = '测试连通'
+export const PROFILE_WEBDAV_TEST_BUSY = '测试中…'
+/** 清空配置钮文案。 */
+export const PROFILE_WEBDAV_CLEAR_OPEN_LABEL = '清空配置'
+/** 清空确认行说明(muted)。 */
+export const PROFILE_WEBDAV_CLEAR_CONFIRM_NOTE = '清空会删掉地址、账号、密码和私网开关。'
+/** 确认清空钮文案。 */
+export const PROFILE_WEBDAV_CLEAR_CONFIRM_LABEL = '确认清空'
+/** 清空取消钮文案(旧无 testid;壳 id webdav-clear-cancel)。 */
+export const PROFILE_WEBDAV_CLEAR_CANCEL_LABEL = '取消'
+/** 测试结果 tag(ok=true)。 */
+export const PROFILE_WEBDAV_TEST_OK = '可用'
+/** 测试结果 tag(ok=false,soft)。 */
+export const PROFILE_WEBDAV_TEST_FAIL = '不可用'
+/** 传输区小标题。 */
+export const PROFILE_WEBDAV_TRANSFER_TITLE = '备份上传与取回'
+/** 传输区说明(muted)。 */
+export const PROFILE_WEBDAV_TRANSFER_NOTE = '上传会把当前整包备份写到上面目录的同名文件；取回先校验和预览，确认后才写进本机。'
+/** 上传钮文案 + aria-label。 */
+export const PROFILE_WEBDAV_UPLOAD_LABEL = '上传备份'
+export const PROFILE_WEBDAV_UPLOAD_ARIA = '上传当前备份到 WebDAV'
+/** 上传提示缺省(无可用备份)。 */
+export const PROFILE_WEBDAV_UPLOAD_NOTE_DEFAULT = '先在上方做一次备份，再上传'
+/** 上传提示前缀(旧 `当前备份：${fileName}`)。 */
+export const PROFILE_WEBDAV_UPLOAD_NOTE_PREFIX = '当前备份：'
+/** 远端文件名 aria + placeholder。 */
+export const PROFILE_WEBDAV_DOWNLOAD_NAME_ARIA = '远端文件名'
+export const PROFILE_WEBDAV_DOWNLOAD_NAME_PLACEHOLDER = '默认用当前备份的文件名'
+/** 取回钮文案 + aria-label。 */
+export const PROFILE_WEBDAV_DOWNLOAD_LABEL = '取回备份'
+export const PROFILE_WEBDAV_DOWNLOAD_ARIA = '从 WebDAV 取回备份'
+/** 加密密码字段 label(旧 mo-webdav-field span)。 */
+export const PROFILE_WEBDAV_DOWNLOAD_PASSWORD_LABEL = '加密密码'
+/** 加密密码 placeholder(旧 webdav-download-password;与备份卡导入密码同一宿主 ref,由 t211f 同步)。 */
+export const PROFILE_WEBDAV_DOWNLOAD_PASSWORD_PLACEHOLDER = '加密备份填写，未加密留空'
+/** 取回说明(muted)。 */
+export const PROFILE_WEBDAV_DOWNLOAD_NOTE = '只读这个文件名对应的备份，不会列出或改动网盘上的其他文件。'
+/** 方向文案(旧 `job.direction === "upload" ? ... : ...`)。 */
+export const PROFILE_WEBDAV_DIRECTION_UPLOAD = '上传到 WebDAV'
+export const PROFILE_WEBDAV_DIRECTION_DOWNLOAD = '从 WebDAV 取回'
+/** running 取消说明(muted)。 */
+export const PROFILE_WEBDAV_TRANSFER_CANCEL_NOTE = '取消后临时文件会清掉，远端原有备份不受影响'
+/** 覆盖确认行说明(旧 `远端已有 ${fileName}，覆盖会替换旧备份。`)。 */
+export const PROFILE_WEBDAV_CONFIRM_NOTE_PREFIX = '远端已有 '
+export const PROFILE_WEBDAV_CONFIRM_NOTE_SUFFIX = '，覆盖会替换旧备份。'
+/** 确认覆盖钮文案 + aria-label。 */
+export const PROFILE_WEBDAV_CONFIRM_LABEL = '确认覆盖'
+export const PROFILE_WEBDAV_CONFIRM_ARIA = '确认覆盖远端同名备份'
+/** 传输错误兜底(旧 `job.error || "上传下载失败，请重试"`)。 */
+export const PROFILE_WEBDAV_TRANSFER_ERROR_FALLBACK = '上传下载失败，请重试'
+/** 重试钮文案(failed/cancelled)。 */
+export const PROFILE_WEBDAV_RETRY_LABEL = '重试'
+/** 传输取消钮文案(running/paused)。 */
+export const PROFILE_WEBDAV_TRANSFER_CANCEL_LABEL = '取消'
+
+// ---------------------------------------------------------------------------
+// 动作契约(t211a 7 个 + t211b 18 个 + t211c 13 个 + t211d 17 个,共 55)
 // ---------------------------------------------------------------------------
 
 export const PROFILE_ACTIONS = [
@@ -257,6 +346,15 @@ export const PROFILE_ACTIONS = [
   // t211c 密码字段(镜像值经 payload {value} 上抛)
   'backup-password',
   'backup-import-password',
+  // t211d WebDAV 卡字段动作(镜像值经 payload {value} 上抛;checkbox 经 {checked})
+  'webdav-url', 'webdav-username', 'webdav-password',
+  'webdav-download-name', 'webdav-download-password', 'webdav-allow-private',
+  // t211d WebDAV 卡交互动作
+  'webdav-save', 'webdav-test',
+  'webdav-clear-open', 'webdav-clear-confirm', 'webdav-clear-cancel',
+  'webdav-upload', 'webdav-download',
+  'webdav-transfer-cancel', 'webdav-transfer-confirm',
+  'webdav-transfer-dismiss', 'webdav-transfer-retry',
 ] as const
 
 export type ProfileAction = (typeof PROFILE_ACTIONS)[number]
@@ -265,7 +363,9 @@ export type ProfileAction = (typeof PROFILE_ACTIONS)[number]
  * 壳侧回调签名(payload 可选:note-jump/note-edit/note-remove 带 {id},
  * note-edit-text 带 {value},profile-theme 带 {name},auto-task-enabled 带
  * {checked},auto-task-interval/target 带 {value},backup-password/
- * backup-import-password 带 {value};其余无 payload)。
+ * backup-import-password 带 {value},#t211d webdav-url/username/password/
+ * download-name/download-password 带 {value},webdav-allow-private 带
+ * {checked};其余无 payload)。
  */
 export type ProfileActionHandler = (action: ProfileAction, payload?: string) => void
 
@@ -385,6 +485,85 @@ export const PROFILE_NODE = {
   backupImportWarningPrefix: 'backup-import-warning-',
   backupImportDismiss: 'backup-import-dismiss',
   backupImportConfirm: 'backup-import-confirm',
+  // -- #t211d WebDAV 卡(39 节点;卡 §4) -------------------------------------
+  /** 卡容器(name「WebDAV」)。 */
+  profileWebdav: 'profile-webdav',
+  /** 已配置/未配置(卡头右侧)。 */
+  webdavStatus: 'webdav-status',
+  /** 地址说明(muted)。 */
+  webdavNote: 'webdav-note',
+  /** 地址字段(原生 input)。 */
+  webdavUrl: 'webdav-url',
+  /** 账号字段。 */
+  webdavUsername: 'webdav-username',
+  /** 密码字段(壳原生字段无 password 类型,不遮罩;台账记录)。 */
+  webdavPassword: 'webdav-password',
+  /** 私网 checkbox 钮(states.checked;点击上抛 {checked})。 */
+  webdavAllowPrivate: 'webdav-allow-private',
+  /** 私网说明(muted)。 */
+  webdavPrivateNote: 'webdav-private-note',
+  /** 保存钮。 */
+  webdavSave: 'webdav-save',
+  /** 测试钮。 */
+  webdavTest: 'webdav-test',
+  /** 清空配置钮(!clearOpen 才挂)。 */
+  webdavClearOpen: 'webdav-clear-open',
+  /** 确认清空钮(clearOpen 才挂)。 */
+  webdavClearConfirm: 'webdav-clear-confirm',
+  /** 清空取消钮(clearOpen 才挂;旧无 testid)。 */
+  webdavClearCancel: 'webdav-clear-cancel',
+  /** 测试结果(role status|alert;name=tag+text)。 */
+  webdavTestResult: 'webdav-test-result',
+  /** 卡错误(role alert;error 非空才挂)。 */
+  webdavError: 'webdav-error',
+  /** 卡消息(role status;message 非空才挂)。 */
+  webdavMessage: 'webdav-message',
+  /** 传输区容器(name「备份上传与取回」)。 */
+  webdavTransfer: 'webdav-transfer',
+  /** 传输区说明(muted)。 */
+  webdavTransferNote: 'webdav-transfer-note',
+  /** 上传备份钮。 */
+  webdavUpload: 'webdav-upload',
+  /** 上传提示(muted)。 */
+  webdavUploadNote: 'webdav-upload-note',
+  /** 远端文件名字段。 */
+  webdavDownloadName: 'webdav-download-name',
+  /** 取回备份钮。 */
+  webdavDownload: 'webdav-download',
+  /** 加密密码字段(与备份卡导入密码同一宿主 ref,各自独立动作)。 */
+  webdavDownloadPassword: 'webdav-download-password',
+  /** 取回说明(muted)。 */
+  webdavDownloadNote: 'webdav-download-note',
+  /** 传输进度容器(job 非 null 才挂)。 */
+  webdavTransferProgress: 'webdav-transfer-progress',
+  /** 传输状态 tag。 */
+  webdavTransferStatus: 'webdav-transfer-status',
+  /** 方向文案(上传到 WebDAV/从 WebDAV 取回)。 */
+  webdavTransferDirection: 'webdav-transfer-direction',
+  /** 阶段文案(stageText 非空才挂)。 */
+  webdavTransferStage: 'webdav-transfer-stage',
+  /** 字节数文案(bytesText 非空才挂)。 */
+  webdavTransferBytes: 'webdav-transfer-bytes',
+  /** 百分比文案(total>0 才挂)。 */
+  webdavTransferPercent: 'webdav-transfer-percent',
+  /** 取消钮(running)。 */
+  webdavTransferCancel: 'webdav-transfer-cancel',
+  /** 取消说明(muted,running)。 */
+  webdavTransferCancelNote: 'webdav-transfer-cancel-note',
+  /** 覆盖确认行容器(paused)。 */
+  webdavTransferConfirmRow: 'webdav-transfer-confirm-row',
+  /** 覆盖确认行说明(paused;远端已有 ${fileName}…)。 */
+  webdavTransferConfirmNote: 'webdav-transfer-confirm-note',
+  /** 确认覆盖钮(paused)。 */
+  webdavTransferConfirm: 'webdav-transfer-confirm',
+  /** 覆盖取消钮(paused;dismiss)。 */
+  webdavTransferDismiss: 'webdav-transfer-dismiss',
+  /** 传输错误行(failed;role alert)。 */
+  webdavTransferError: 'webdav-transfer-error',
+  /** 重试钮(failed/cancelled)。 */
+  webdavTransferRetry: 'webdav-transfer-retry',
+  /** 传输消息(role status;transfer.message 非空才挂)。 */
+  webdavTransferMessage: 'webdav-transfer-message',
 } as const
 
 // ---------------------------------------------------------------------------
@@ -586,6 +765,103 @@ export interface ProfileBackupImportState {
   warnings: string[]
 }
 
+/** #t211d WebDAV 配置(宿主 webdavConfig;url 非空即已配置)。 */
+export interface ProfileWebdavConfig {
+  url: string
+  username: string
+  hasPassword: boolean
+  allowPrivate: boolean
+}
+
+/** #t211d WebDAV 草稿(宿主 webdavDraft;password 恒由宿主 reset 决定,壳只镜像透传)。 */
+export interface ProfileWebdavDraft {
+  url: string
+  username: string
+  password: string
+  allowPrivate: boolean
+}
+
+/** #t211d 连通测试结果(宿主 webdavTest;text 由 message/status/elapsedMs 派生)。 */
+export interface ProfileWebdavTest {
+  ok: boolean
+  code: string
+  status: number | null
+  elapsedMs: number
+  message: string
+  text: string
+}
+
+/** #t211d 最近本地备份摘要(宿主 latestBackup;上传门控依据)。 */
+export interface ProfileWebdavLatestBackup {
+  status: string
+  fileName: string
+  id: string
+}
+
+/** #t211d 传输 job 派生(raw job 保原引用,幂等锚;怪值安全不抛错)。 */
+export interface ProfileWebdavTransferState {
+  job: Record<string, unknown> | null
+  busy: boolean
+  message: string
+  // -- 派生展示 --------------------------------------------------------------
+  hasJob: boolean
+  /** running 或 queued(旧 isWebdavTransferRunning)。 */
+  isRunning: boolean
+  /** 同 isRunning(语义别名;旧模板两处口径一致)。 */
+  running: boolean
+  statusText: string
+  directionText: string
+  stageText: string
+  bytesText: string
+  percent: number
+  /** total>0(百分比与进度条只在此时显示)。 */
+  hasTotal: boolean
+  /** failed 时错误文案(缺省兜底);其余 ''。 */
+  error: string
+  paused: boolean
+  failed: boolean
+  cancelled: boolean
+  done: boolean
+  /** failed 或 cancelled(重试钮可见)。 */
+  retryAvailable: boolean
+  fileName: string
+  /** paused 确认行文案(远端已有 ${fileName}，覆盖会替换旧备份。);其余 ''。 */
+  confirmNote: string
+  cancelDisabled: boolean
+  confirmDisabled: boolean
+  dismissDisabled: boolean
+  retryDisabled: boolean
+}
+
+/** #t211d WebDAV 卡状态(config/draft/test/clear/transfer 全归一;派生只读)。 */
+export interface ProfileWebdavState {
+  config: ProfileWebdavConfig | null
+  draft: ProfileWebdavDraft
+  saving: boolean
+  busy: boolean
+  message: string
+  error: string
+  clearOpen: boolean
+  test: ProfileWebdavTest | null
+  latestBackup: ProfileWebdavLatestBackup | null
+  downloadName: string
+  downloadPassword: string
+  transfer: ProfileWebdavTransferState
+  // -- 派生展示 --------------------------------------------------------------
+  configured: boolean
+  statusText: string
+  hasPassword: boolean
+  passwordPlaceholder: string
+  saveLabel: string
+  testLabel: string
+  saveDisabled: boolean
+  /** busy 或草稿 url 空。 */
+  testDisabled: boolean
+  uploadNote: string
+  uploadDisabled: boolean
+  downloadDisabled: boolean
+}
+
 /** 宿主传入的原始视图(字段全可选,buildProfileView 归一)。 */
 export interface ProfileViewInput {
   busy?: boolean
@@ -626,6 +902,28 @@ export interface ProfileViewInput {
     message?: string | null
     password?: string | null
   }
+  // -- #t211d WebDAV 卡 -------------------------------------------------------
+  /** WebDAV 卡(t211d;全可选;config/draft/test/latestBackup/transfer.job 归一稳定)。 */
+  webdav?: {
+    /** 宿主 webdavConfig(null = 未配置)。 */
+    config?: { url?: string | null; username?: string | null; hasPassword?: boolean | null; allowPrivate?: boolean | null } | null
+    /** 宿主 webdavDraft(password 恒由宿主 reset 决定,壳只镜像透传)。 */
+    draft?: { url?: string | null; username?: string | null; password?: string | null; allowPrivate?: boolean | null } | null
+    saving?: boolean | null
+    busy?: boolean | null
+    message?: string | null
+    error?: string | null
+    clearOpen?: boolean | null
+    /** 宿主 webdavTest(null = 无结果;text 由 message/status/elapsedMs 派生)。 */
+    test?: { ok?: boolean | null; code?: string | null; status?: number | null; elapsedMs?: number | null; message?: string | null } | null
+    /** 宿主 latestBackup(上传门控依据)。 */
+    latestBackup?: { status?: string | null; fileName?: string | null; id?: string | null } | null
+    transfer?: { job?: unknown; busy?: boolean | null; message?: string | null }
+    /** 远端文件名输入镜像(宿主 webdavDownloadName)。 */
+    downloadName?: string | null
+    /** 加密密码输入镜像(宿主 webdavImportPassword;与备份卡导入密码同一 ref)。 */
+    downloadPassword?: string | null
+  }
 }
 
 /** 归一后的视图(buildProfileView 输出,字段全具体类型)。 */
@@ -654,6 +952,9 @@ export interface ProfileView {
   // -- #t211c 备份卡 + 导入预览(归一后字段全具体类型) ------------------------
   backup: ProfileBackupState
   backupImport: ProfileBackupImportState
+  // -- #t211d WebDAV 卡(归一后字段全具体类型) --------------------------------
+  /** WebDAV 卡(t211d;config/draft/test/transfer 全归一,派生只读)。 */
+  webdav: ProfileWebdavState
 }
 
 /**
@@ -820,6 +1121,8 @@ export function buildProfileView(input: ProfileViewInput | null | undefined): Pr
     notIncluded: normalizeBackupStringList(importPreview?.notIncluded),
     warnings: normalizeBackupStringList(importPreview?.warnings),
   }
+  // -- #t211d WebDAV 卡归一(config/draft/test/latestBackup/transfer 全归一,派生只读) --
+  const webdav = normalizeWebdav(src.webdav)
   return {
     busy: src.busy === true,
     error: str(src.error),
@@ -846,6 +1149,7 @@ export function buildProfileView(input: ProfileViewInput | null | undefined): Pr
     statsClear,
     backup,
     backupImport,
+    webdav,
   }
 }
 
@@ -1374,4 +1678,195 @@ function normalizeBackupThemeRow(
 function normalizeBackupStringList(v: unknown): string[] {
   if (!Array.isArray(v)) return []
   return v.map(str).filter((s) => s.length > 0)
+}
+
+// ---------------------------------------------------------------------------
+// #t211d WebDAV 卡纯函数与归一(与旧 App.vue@5a3c335 语义逐字对齐)
+// ---------------------------------------------------------------------------
+
+/** 测试结果一行(旧 webdavTestText@3157):原因 + 状态码 + 耗时,「 · 」连接;
+ *  空 message/0 状态码被 filter(Boolean) 滤掉;null/非对象 → ''。 */
+export function profileWebdavTestText(result: unknown): string {
+  const r = asRecord(result)
+  if (r === null) return ''
+  const parts = [str(r.message)]
+  if (num(r.status)) parts.push(`HTTP ${str(r.status)}`)
+  parts.push(`${num(r.elapsedMs)} ms`)
+  return parts.filter(Boolean).join(' · ')
+}
+
+/** 传输进行中(旧 isWebdavTransferRunning@3175):running 或 queued;怪值安全。 */
+export function profileIsWebdavTransferRunning(job: unknown): boolean {
+  const j = asRecord(job)
+  return j !== null && (j.status === 'running' || j.status === 'queued')
+}
+
+/** 传输状态 tag(旧 webdavTransferStatusText@3179):queued/running(按方向)/paused/
+ *  done/cancelled/failed;其余 String(status ?? '');job 非对象 → ''。 */
+export function profileWebdavTransferStatusText(job: unknown): string {
+  const j = asRecord(job)
+  if (j === null) return ''
+  if (j.status === 'queued') return '排队中'
+  if (j.status === 'running') return j.direction === 'upload' ? '上传中' : '取回中'
+  if (j.status === 'paused') return '待确认'
+  if (j.status === 'done') return '已完成'
+  if (j.status === 'cancelled') return '已取消'
+  return j.status === 'failed' ? '失败' : str(j.status)
+}
+
+/** 传输百分比(旧 webdavTransferPercent@3189):total≤0 → 0;否则 clamp0-100 四舍五入。 */
+export function profileWebdavTransferPercent(job: unknown): number {
+  const j = asRecord(job)
+  const total = j !== null ? num(j.total) : 0
+  if (!total) return 0
+  const done = j !== null ? num(j.completed) : 0
+  return Math.max(0, Math.min(100, Math.round((done / total) * 100)))
+}
+
+/** 字节进度(旧 webdavTransferBytesText@3196):已传 0 → '';有总量「已传 / 总共」,否则只显已传。 */
+export function profileWebdavTransferBytesText(job: unknown): string {
+  const j = asRecord(job)
+  const done = j !== null ? num(j.completed) : 0
+  if (!done) return ''
+  const total = j !== null ? num(j.total) : 0
+  return total ? `${profileFormatBytes(done)} / ${profileFormatBytes(total)}` : profileFormatBytes(done)
+}
+
+/** 配置归一:非对象 → null(未配置);字段 str/bool 归一(幂等)。 */
+function normalizeWebdavConfig(c: unknown): ProfileWebdavConfig | null {
+  const o = asRecord(c)
+  if (o === null) return null
+  return {
+    url: str(o.url),
+    username: str(o.username),
+    hasPassword: o.hasPassword === true,
+    allowPrivate: o.allowPrivate === true,
+  }
+}
+
+/** 草稿归一:缺省全空;password 恒透传(宿主 reset 决定,壳不猜)。 */
+function normalizeWebdavDraft(d: unknown): ProfileWebdavDraft {
+  const o = asRecord(d)
+  return {
+    url: o !== null ? str(o.url) : '',
+    username: o !== null ? str(o.username) : '',
+    password: o !== null ? str(o.password) : '',
+    allowPrivate: o !== null && o.allowPrivate === true,
+  }
+}
+
+/** 测试结果归一:非对象 → null;text 由归一字段重算(幂等:归一形再归一稳定)。 */
+function normalizeWebdavTest(t: unknown): ProfileWebdavTest | null {
+  const o = asRecord(t)
+  if (o === null) return null
+  const status = typeof o.status === 'number' && Number.isFinite(o.status) ? o.status : null
+  const elapsedMs = num(o.elapsedMs)
+  const message = str(o.message)
+  return {
+    ok: o.ok === true,
+    code: str(o.code),
+    status,
+    elapsedMs,
+    message,
+    text: profileWebdavTestText({ message, status, elapsedMs }),
+  }
+}
+
+/** 最近备份摘要归一:非对象 → null;字段 str(幂等)。 */
+function normalizeWebdavLatestBackup(b: unknown): ProfileWebdavLatestBackup | null {
+  const o = asRecord(b)
+  if (o === null) return null
+  return { status: str(o.status), fileName: str(o.fileName), id: str(o.id) }
+}
+
+/** 传输 job 派生(旧模板 webdavTransferJob 分支全枚举;job 保原引用作幂等锚)。 */
+function normalizeWebdavTransfer(t: unknown): ProfileWebdavTransferState {
+  const o = asRecord(t)
+  const job = o !== null ? asRecord(o.job) : null
+  const busy = o !== null && o.busy === true
+  const message = o !== null ? str(o.message) : ''
+  const status = job !== null ? str(job.status) : ''
+  const isRunning = job !== null && (status === 'running' || status === 'queued')
+  const fileName = job !== null ? str(job.fileName) : ''
+  const paused = status === 'paused'
+  const failed = status === 'failed'
+  const cancelled = status === 'cancelled'
+  return {
+    job: job as Record<string, unknown> | null,
+    busy,
+    message,
+    hasJob: job !== null,
+    isRunning,
+    running: isRunning,
+    statusText: profileWebdavTransferStatusText(job),
+    // 旧模板 job.direction === "upload" ? 上传 : 取回;job=null 传输区不渲染 → ''。
+    directionText: job === null
+      ? ''
+      : job.direction === 'upload'
+        ? PROFILE_WEBDAV_DIRECTION_UPLOAD
+        : PROFILE_WEBDAV_DIRECTION_DOWNLOAD,
+    stageText: job !== null ? str(job.stageText) : '',
+    bytesText: profileWebdavTransferBytesText(job),
+    percent: profileWebdavTransferPercent(job),
+    hasTotal: job !== null && num(job.total) > 0,
+    error: failed ? str(job?.error) || PROFILE_WEBDAV_TRANSFER_ERROR_FALLBACK : '',
+    paused,
+    failed,
+    cancelled,
+    done: status === 'done',
+    retryAvailable: failed || cancelled,
+    fileName,
+    confirmNote: paused ? `${PROFILE_WEBDAV_CONFIRM_NOTE_PREFIX}${fileName}${PROFILE_WEBDAV_CONFIRM_NOTE_SUFFIX}` : '',
+    cancelDisabled: busy,
+    confirmDisabled: busy,
+    dismissDisabled: busy,
+    retryDisabled: busy,
+  }
+}
+
+/** WebDAV 卡整块归一(旧模板 webdav* refs 全枚举;派生只读,怪值安全)。 */
+function normalizeWebdav(src: unknown): ProfileWebdavState {
+  const o = asRecord(src)
+  const config = normalizeWebdavConfig(o?.config)
+  const draft = normalizeWebdavDraft(o?.draft)
+  const saving = o?.saving === true
+  const busy = o?.busy === true
+  const message = str(o?.message)
+  const error = str(o?.error)
+  const clearOpen = o?.clearOpen === true
+  const test = normalizeWebdavTest(o?.test)
+  const latestBackup = normalizeWebdavLatestBackup(o?.latestBackup)
+  const transfer = normalizeWebdavTransfer(o?.transfer)
+  const downloadName = str(o?.downloadName)
+  const downloadPassword = str(o?.downloadPassword)
+  const configured = config !== null && config.url.length > 0
+  const hasPassword = config !== null && config.hasPassword
+  return {
+    config,
+    draft,
+    saving,
+    busy,
+    message,
+    error,
+    clearOpen,
+    test,
+    latestBackup,
+    downloadName,
+    downloadPassword,
+    transfer,
+    configured,
+    statusText: configured ? PROFILE_WEBDAV_CONFIGURED : PROFILE_WEBDAV_UNCONFIGURED,
+    hasPassword,
+    passwordPlaceholder: hasPassword ? PROFILE_WEBDAV_PASSWORD_SET_PLACEHOLDER : PROFILE_WEBDAV_PASSWORD_PLACEHOLDER,
+    saveLabel: saving ? PROFILE_WEBDAV_SAVE_BUSY : PROFILE_WEBDAV_SAVE_LABEL,
+    testLabel: busy ? PROFILE_WEBDAV_TEST_BUSY : PROFILE_WEBDAV_TEST_LABEL,
+    saveDisabled: saving,
+    testDisabled: busy || draft.url.length === 0,
+    uploadNote: latestBackup !== null && latestBackup.status === 'done' && latestBackup.fileName.length > 0
+      ? `${PROFILE_WEBDAV_UPLOAD_NOTE_PREFIX}${latestBackup.fileName}`
+      : PROFILE_WEBDAV_UPLOAD_NOTE_DEFAULT,
+    uploadDisabled: transfer.busy || transfer.isRunning
+      || latestBackup === null || latestBackup.status !== 'done',
+    downloadDisabled: transfer.busy || transfer.isRunning,
+  }
 }

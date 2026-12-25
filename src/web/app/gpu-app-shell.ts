@@ -470,6 +470,39 @@ import {
   PROFILE_BACKUP_RETRY_LABEL,
   PROFILE_BACKUP_SUB,
   PROFILE_BACKUP_TITLE,
+  // #t211d WebDAV 卡。
+  PROFILE_WEBDAV_ALLOW_PRIVATE_LABEL,
+  PROFILE_WEBDAV_CLEAR_CANCEL_LABEL,
+  PROFILE_WEBDAV_CLEAR_CONFIRM_LABEL,
+  PROFILE_WEBDAV_CLEAR_CONFIRM_NOTE,
+  PROFILE_WEBDAV_CLEAR_OPEN_LABEL,
+  PROFILE_WEBDAV_CONFIRM_ARIA,
+  PROFILE_WEBDAV_CONFIRM_LABEL,
+  PROFILE_WEBDAV_DOWNLOAD_ARIA,
+  PROFILE_WEBDAV_DOWNLOAD_LABEL,
+  PROFILE_WEBDAV_DOWNLOAD_NAME_ARIA,
+  PROFILE_WEBDAV_DOWNLOAD_NAME_PLACEHOLDER,
+  PROFILE_WEBDAV_DOWNLOAD_NOTE,
+  PROFILE_WEBDAV_DOWNLOAD_PASSWORD_LABEL,
+  PROFILE_WEBDAV_DOWNLOAD_PASSWORD_PLACEHOLDER,
+  PROFILE_WEBDAV_NOTE,
+  PROFILE_WEBDAV_PASSWORD_LABEL,
+  PROFILE_WEBDAV_PASSWORD_PLACEHOLDER,
+  PROFILE_WEBDAV_PRIVATE_NOTE,
+  PROFILE_WEBDAV_RETRY_LABEL,
+  PROFILE_WEBDAV_TEST_FAIL,
+  PROFILE_WEBDAV_TEST_OK,
+  PROFILE_WEBDAV_TITLE,
+  PROFILE_WEBDAV_TRANSFER_CANCEL_LABEL,
+  PROFILE_WEBDAV_TRANSFER_CANCEL_NOTE,
+  PROFILE_WEBDAV_TRANSFER_NOTE,
+  PROFILE_WEBDAV_TRANSFER_TITLE,
+  PROFILE_WEBDAV_URL_LABEL,
+  PROFILE_WEBDAV_URL_PLACEHOLDER,
+  PROFILE_WEBDAV_UPLOAD_ARIA,
+  PROFILE_WEBDAV_UPLOAD_LABEL,
+  PROFILE_WEBDAV_USERNAME_LABEL,
+  PROFILE_WEBDAV_USERNAME_PLACEHOLDER,
   PROFILE_BOOKS_EMPTY,
   PROFILE_BOOKS_TITLE,
   PROFILE_ENTRIES_SUB,
@@ -1493,6 +1526,76 @@ interface ProfileBackupProgGeom {
   fileName: SemanticRect | null
 }
 
+/** #t211d WebDAV 卡几何(卡+三字段+勾选+按钮行+清空确认+测试结果+错误/消息+传输区;
+ *  rect 均 main 坐标,绘制时减 scrollOffset;进度子块按状态可空;追加在备份卡之后)。 */
+interface ProfileWebdavGeom {
+  card: SemanticRect
+  title: SemanticRect
+  /** 已配置/未配置(卡头右侧)。 */
+  status: SemanticRect
+  note: SemanticRect
+  urlLabel: SemanticRect
+  urlField: SemanticRect
+  usernameLabel: SemanticRect
+  usernameField: SemanticRect
+  passwordLabel: SemanticRect
+  passwordField: SemanticRect
+  /** 允许私网 checkbox 钮(rect 含方框+label)。 */
+  allowPrivate: SemanticRect
+  /** 私网说明(无条件存在,同旧 DOM L11222;可空仅为几何对称)。 */
+  privateNote: SemanticRect | null
+  save: SemanticRect
+  test: SemanticRect
+  /** 清空配置钮(!clearOpen 才在)。 */
+  clearOpen: SemanticRect | null
+  /** 清空确认行(clearOpen 才在):说明/确认/取消。 */
+  confirmNote: SemanticRect | null
+  confirm: SemanticRect | null
+  cancel: SemanticRect | null
+  /** 测试结果行(test 非 null 才在):tag+text。 */
+  testResult: SemanticRect | null
+  testResultTag: SemanticRect | null
+  testResultText: SemanticRect | null
+  /** 卡错误(role alert;error 非空才在)。 */
+  error: SemanticRect | null
+  /** 卡消息(role status;message 非空才在)。 */
+  message: SemanticRect | null
+  transfer: {
+    box: SemanticRect
+    title: SemanticRect
+    note: SemanticRect
+    upload: SemanticRect
+    uploadNote: SemanticRect
+    downloadNameLabel: SemanticRect
+    downloadNameField: SemanticRect
+    download: SemanticRect
+    downloadPasswordLabel: SemanticRect
+    downloadPasswordField: SemanticRect
+    downloadNote: SemanticRect
+    /** 传输进度(job 非 null 才在;running=cancel,paused=confirm 行,failed/cancelled=retry)。 */
+    progress: {
+      box: SemanticRect
+      status: SemanticRect
+      direction: SemanticRect
+      stage: SemanticRect | null
+      bytes: SemanticRect | null
+      percent: SemanticRect | null
+      bar: SemanticRect | null
+      cancel: SemanticRect | null
+      cancelNote: SemanticRect | null
+      confirmRow: SemanticRect | null
+      confirmNote: SemanticRect | null
+      confirm: SemanticRect | null
+      dismiss: SemanticRect | null
+      error: SemanticRect | null
+      /** 重试(failed/cancelled 共用;两态互斥)。 */
+      retry: SemanticRect | null
+    } | null
+    /** 传输消息(transfer.message 非空才在)。 */
+    message: SemanticRect | null
+  }
+}
+
 /** #t211c 阅读足迹几何(单列卡;draw/rebuild 共用;rect 均 main 坐标,绘制时减 scrollOffset)。 */
 interface ProfileGeomData {
   contentHeight: number
@@ -1639,6 +1742,8 @@ interface ProfileGeomData {
     /** backup-progress(backupJob 非 null 才在;kind/percent 只画不挂节点)。 */
     progress: ProfileBackupProgGeom | null
   } | null
+  /** #t211d WebDAV 卡(追加在备份卡之后;hasStats/怪值下恒在,随 profile 路由渲染)。 */
+  webdav: ProfileWebdavGeom | null
 }
 
 /** #t208b StatePanel 式面板几何(标题/文案/动作钮;search buildState 同口径)。 */
@@ -2481,6 +2586,12 @@ class GpuAppShellScene implements RenderScene {
   // #t211c 备份密码镜像(值只存壳,不进语义 DOM;宿主回写 v.backup.password / v.backupImport.password)。
   private backupPasswordMirror = ''
   private backupImportPasswordMirror = ''
+  // #t211d WebDAV 字段镜像(值只存壳;宿主回写 v.webdav.draft.* / downloadName / downloadPassword)。
+  private webdavUrlMirror = ''
+  private webdavUsernameMirror = ''
+  private webdavPasswordMirror = ''
+  private webdavDownloadNameMirror = ''
+  private webdavDownloadPasswordMirror = ''
   // #t211c 备份导入预览弹窗几何(绘制期由 drawBackupImportPreview 回填;开/关随 backupImport.previewOpen)。
   private backupImportGeom: {
     mask: SemanticRect
@@ -3070,6 +3181,25 @@ class GpuAppShellScene implements RenderScene {
         const act = rec.fieldId === PROFILE_NODE.backupPassword ? 'backup-password' : 'backup-import-password'
         this.profileAction(act, JSON.stringify({ value: v }))
       }
+    } else if (rec.fieldId === PROFILE_NODE.webdavUrl || rec.fieldId === PROFILE_NODE.webdavUsername
+      || rec.fieldId === PROFILE_NODE.webdavPassword || rec.fieldId === PROFILE_NODE.webdavDownloadName
+      || rec.fieldId === PROFILE_NODE.webdavDownloadPassword) {
+      // #t211d WebDAV input 字段(地址/账号/密码/远端文件名/加密密码;旧 v-model
+      // webdavDraft.*/webdavDownloadName/webdavImportPassword):落镜像 + 上抛
+      // {value};只认 input,失焦派生 blur/change 不上抛,防幽灵动作。
+      if (rec.fieldId === PROFILE_NODE.webdavUrl) this.webdavUrlMirror = v
+      else if (rec.fieldId === PROFILE_NODE.webdavUsername) this.webdavUsernameMirror = v
+      else if (rec.fieldId === PROFILE_NODE.webdavPassword) this.webdavPasswordMirror = v
+      else if (rec.fieldId === PROFILE_NODE.webdavDownloadName) this.webdavDownloadNameMirror = v
+      else this.webdavDownloadPasswordMirror = v
+      if (profileFieldEmitsValue(rec.fieldId, rec.type)) {
+        const act = rec.fieldId === PROFILE_NODE.webdavUrl ? 'webdav-url'
+          : rec.fieldId === PROFILE_NODE.webdavUsername ? 'webdav-username'
+            : rec.fieldId === PROFILE_NODE.webdavPassword ? 'webdav-password'
+              : rec.fieldId === PROFILE_NODE.webdavDownloadName ? 'webdav-download-name'
+                : 'webdav-download-password'
+        this.profileAction(act, JSON.stringify({ value: v }))
+      }
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -3124,6 +3254,12 @@ class GpuAppShellScene implements RenderScene {
     // #t211c 备份密码字段(镜像读取)。
     if (fieldId === PROFILE_NODE.backupPassword) return this.backupPasswordMirror
     if (fieldId === PROFILE_NODE.backupImportPassword) return this.backupImportPasswordMirror
+    // #t211d WebDAV 字段(镜像读取)。
+    if (fieldId === PROFILE_NODE.webdavUrl) return this.webdavUrlMirror
+    if (fieldId === PROFILE_NODE.webdavUsername) return this.webdavUsernameMirror
+    if (fieldId === PROFILE_NODE.webdavPassword) return this.webdavPasswordMirror
+    if (fieldId === PROFILE_NODE.webdavDownloadName) return this.webdavDownloadNameMirror
+    if (fieldId === PROFILE_NODE.webdavDownloadPassword) return this.webdavDownloadPasswordMirror
     return ''
   }
 
@@ -4043,6 +4179,69 @@ class GpuAppShellScene implements RenderScene {
           height: bk.importPassword.height,
           value: this.backupImportPasswordMirror,
           placeholder: PROFILE_BACKUP_IMPORT_PASSWORD_PLACEHOLDER,
+        },
+      )
+    }
+    // #t211d WebDAV 卡字段(kind input;值走壳镜像,只认 input 派生,防 blur 派生幽灵动作;
+    // 密码字段壳原生无 password 类型——不遮罩,placeholder 按宿主 hasPassword 两态,台账记录;
+    // 坐标随 profile 滚动减 scrollOffset,同其余 profile 字段)。
+    if (sd.webdav) {
+      const wd = sd.webdav
+      out.push(
+        {
+          id: PROFILE_NODE.webdavUrl,
+          name: PROFILE_WEBDAV_URL_LABEL,
+          kind: 'input',
+          x: wd.urlField.x,
+          y: wd.urlField.y - off,
+          width: wd.urlField.width,
+          height: wd.urlField.height,
+          value: this.webdavUrlMirror,
+          placeholder: PROFILE_WEBDAV_URL_PLACEHOLDER,
+        },
+        {
+          id: PROFILE_NODE.webdavUsername,
+          name: PROFILE_WEBDAV_USERNAME_LABEL,
+          kind: 'input',
+          x: wd.usernameField.x,
+          y: wd.usernameField.y - off,
+          width: wd.usernameField.width,
+          height: wd.usernameField.height,
+          value: this.webdavUsernameMirror,
+          placeholder: PROFILE_WEBDAV_USERNAME_PLACEHOLDER,
+        },
+        {
+          id: PROFILE_NODE.webdavPassword,
+          name: PROFILE_WEBDAV_PASSWORD_LABEL,
+          kind: 'input',
+          x: wd.passwordField.x,
+          y: wd.passwordField.y - off,
+          width: wd.passwordField.width,
+          height: wd.passwordField.height,
+          value: this.webdavPasswordMirror,
+          placeholder: this.profile?.webdav.passwordPlaceholder ?? PROFILE_WEBDAV_PASSWORD_PLACEHOLDER,
+        },
+        {
+          id: PROFILE_NODE.webdavDownloadName,
+          name: PROFILE_WEBDAV_DOWNLOAD_NAME_ARIA,
+          kind: 'input',
+          x: wd.transfer.downloadNameField.x,
+          y: wd.transfer.downloadNameField.y - off,
+          width: wd.transfer.downloadNameField.width,
+          height: wd.transfer.downloadNameField.height,
+          value: this.webdavDownloadNameMirror,
+          placeholder: PROFILE_WEBDAV_DOWNLOAD_NAME_PLACEHOLDER,
+        },
+        {
+          id: PROFILE_NODE.webdavDownloadPassword,
+          name: PROFILE_WEBDAV_DOWNLOAD_PASSWORD_LABEL,
+          kind: 'input',
+          x: wd.transfer.downloadPasswordField.x,
+          y: wd.transfer.downloadPasswordField.y - off,
+          width: wd.transfer.downloadPasswordField.width,
+          height: wd.transfer.downloadPasswordField.height,
+          value: this.webdavDownloadPasswordMirror,
+          placeholder: PROFILE_WEBDAV_DOWNLOAD_PASSWORD_PLACEHOLDER,
         },
       )
     }
@@ -6435,6 +6634,13 @@ class GpuAppShellScene implements RenderScene {
     // 用户输入时镜像先落,宿主回填后覆盖,保证显示与宿主一致)。
     this.backupPasswordMirror = this.profile.backup.password
     this.backupImportPasswordMirror = this.profile.backupImport.password
+    // #t211d WebDAV 字段镜像无条件随视图同步(宿主回写 v.webdav.draft.* / downloadName /
+    // downloadPassword;用户输入时镜像先落,宿主回填后覆盖,保证显示与宿主一致)。
+    this.webdavUrlMirror = this.profile.webdav.draft.url
+    this.webdavUsernameMirror = this.profile.webdav.draft.username
+    this.webdavPasswordMirror = this.profile.webdav.draft.password
+    this.webdavDownloadNameMirror = this.profile.webdav.downloadName
+    this.webdavDownloadPasswordMirror = this.profile.webdav.downloadPassword
     if (this.route === 'profile') {
       const wasOpen = prev?.noteEditor.open === true
       const isOpen = this.profile.noteEditor.open === true
@@ -10631,6 +10837,404 @@ class GpuAppShellScene implements RenderScene {
       y += bkCard.height + cardGap
     }
 
+    // -- #t211d WebDAV 卡(配置 + 测试 + 清空 + 传输;追加在 t211c 备份卡之后,旧 DOM App.vue L11123–11345) --
+    // 段序:head→note→地址行→账号行→密码行→允许私网行→私网说明→按钮行(可折行)→
+    // 清空确认行(仅 clearOpen)→测试结果行→error→message→传输区(子框)。
+    // 原生 input 字段只占几何(值走壳镜像,profileFieldSpecs 挂载);checkbox 为控制钮。
+    let webdavGeom: ProfileWebdavGeom | null = null
+    {
+      const wd = v.webdav
+      const wdTr = wd.transfer
+      const wdInnerW = cw - pad * 2
+      const wdHeadH = 26
+      const wdLineH = 18
+      const wdLabelH = 16
+      const wdFieldH = 36
+      const wdBtnH = 36
+      const wdBtnGap = 10
+      // 折行高度(12.5px,行高 18;无内容 → 0)。
+      const wdNoteH = wrapText(PROFILE_WEBDAV_NOTE, wdInnerW, 12.5, measure).length * wdLineH
+      // 旧 DOM L11222:私网说明为无条件渲染的 <p class="muted">(无 v-if,不随勾选隐藏)。
+      const wdPrivNoteH = wrapText(PROFILE_WEBDAV_PRIVATE_NOTE, wdInnerW, 12.5, measure).length * wdLineH
+      const wdTestTag = wd.test ? (wd.test.ok ? PROFILE_WEBDAV_TEST_OK : PROFILE_WEBDAV_TEST_FAIL) : ''
+      const wdTestTagW = wd.test ? Math.ceil(measure(wdTestTag, 11.5)) + 16 : 0
+      const wdTestTextH = wd.test
+        ? Math.max(22, wrapText(wd.test.text, wdInnerW - wdTestTagW - 10, 12.5, measure).length * wdLineH)
+        : 0
+      const wdErrH = wd.error ? wrapText(wd.error, wdInnerW, 12.5, measure).length * wdLineH : 0
+      const wdMsgH = wd.message ? wrapText(wd.message, wdInnerW, 12.5, measure).length * wdLineH : 0
+      // 按钮宽按文案量出(最小 88,左右各 16 内边距)。
+      const wdSaveW = Math.max(88, Math.ceil(measure(wd.saveLabel, 13)) + 32)
+      const wdTestW = Math.max(88, Math.ceil(measure(wd.testLabel, 13)) + 32)
+      const wdClearW = Math.max(88, Math.ceil(measure(PROFILE_WEBDAV_CLEAR_OPEN_LABEL, 13)) + 32)
+      const wdConfirmW = Math.max(88, Math.ceil(measure(PROFILE_WEBDAV_CLEAR_CONFIRM_LABEL, 13)) + 32)
+      const wdCancelW = Math.max(88, Math.ceil(measure(PROFILE_WEBDAV_CLEAR_CANCEL_LABEL, 13)) + 32)
+      const wdClearNoteH = wd.clearOpen
+        ? wrapText(PROFILE_WEBDAV_CLEAR_CONFIRM_NOTE, wdInnerW, 12.5, measure).length * wdLineH
+        : 0
+      // 按钮行折行布局(超宽换行,行距 8;返回 id→rect)。
+      const layoutBtnRow = (specs: Array<{ id: string; w: number }>, rowY: number): Record<string, SemanticRect> => {
+        const rects: Record<string, SemanticRect> = {}
+        let row: Array<{ id: string; w: number }> = []
+        let rx = 0
+        let ri = 0
+        const flush = (): void => {
+          if (row.length === 0) return
+          let x = cx + pad
+          for (const b of row) {
+            rects[b.id] = { x, y: rowY + ri * (wdBtnH + 8), width: b.w, height: wdBtnH }
+            x += b.w + wdBtnGap
+          }
+          ri += 1
+          row = []
+          rx = 0
+        }
+        for (const b of specs) {
+          if (row.length > 0 && rx + wdBtnGap + b.w > wdInnerW) flush()
+          if (row.length > 0) rx += wdBtnGap
+          row.push(b)
+          rx += b.w
+        }
+        flush()
+        return rects
+      }
+
+      let wy = y + pad
+      // 标题 + 已配置/未配置(右对齐一行)。
+      const wdTitleRect: SemanticRect = { x: cx + pad, y: wy, width: Math.max(80, Math.floor(cw * 0.35)), height: 20 }
+      const wdStatusRect: SemanticRect = { x: cx + cw - pad - 120, y: wy, width: 120, height: 20 }
+      wy += wdHeadH + 8
+      // 地址说明(muted,恒在)。
+      const wdNoteRect: SemanticRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdNoteH }
+      wy += wdNoteH + 10
+      // 地址/账号/密码行(label 16 + 字段 36;字段为原生,只占几何)。
+      const wdUrlLabelRect: SemanticRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdLabelH }
+      wy += wdLabelH + 4
+      const wdUrlFieldRect: SemanticRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdFieldH }
+      wy += wdFieldH + 10
+      const wdUserLabelRect: SemanticRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdLabelH }
+      wy += wdLabelH + 4
+      const wdUserFieldRect: SemanticRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdFieldH }
+      wy += wdFieldH + 10
+      const wdPwdLabelRect: SemanticRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdLabelH }
+      wy += wdLabelH + 4
+      const wdPwdFieldRect: SemanticRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdFieldH }
+      wy += wdFieldH + 10
+      // 允许私网 checkbox 钮(方框+label,rect 96×28 同自动任务启用钮)+ 私网说明。
+      const wdPrivRect: SemanticRect = { x: cx + pad, y: wy, width: 220, height: 28 }
+      wy += 28
+      let wdPrivNoteRect: SemanticRect | null = null
+      if (wdPrivNoteH) {
+        wdPrivNoteRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdPrivNoteH }
+        wy += wdPrivNoteH + 10
+      }
+      // 按钮行(保存/测试/清空打开;清空确认打开时清空钮让位确认行,不进本行)。
+      const wdBtnRects = layoutBtnRow(
+        [
+          { id: 'save', w: wdSaveW },
+          { id: 'test', w: wdTestW },
+          ...(wd.clearOpen ? [] : [{ id: 'clear', w: wdClearW }]),
+        ],
+        wy,
+      )
+      const wdBtnRowsH = Math.ceil((Object.keys(wdBtnRects).length > 0
+        ? (Math.max(...Object.values(wdBtnRects).map((r) => r.y)) - wy + wdBtnH)
+        : 0))
+      wy += wdBtnRowsH + 10
+      // 清空确认行(仅 clearOpen):说明 + 确认/取消按钮行。
+      let wdConfirmNoteRect: SemanticRect | null = null
+      let wdClearConfirmRect: SemanticRect | null = null
+      let wdClearCancelRect: SemanticRect | null = null
+      let wdClearRowH = 0
+      if (wd.clearOpen) {
+        wdConfirmNoteRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdClearNoteH }
+        wy += wdClearNoteH + 8
+        const clearRects = layoutBtnRow(
+          [
+            { id: 'confirm', w: wdConfirmW },
+            { id: 'cancel', w: wdCancelW },
+          ],
+          wy,
+        )
+        wdClearConfirmRect = clearRects.confirm ?? null
+        wdClearCancelRect = clearRects.cancel ?? null
+        wdClearRowH = Math.max(...Object.values(clearRects).map((r) => r.y)) - wy + wdBtnH
+        wy += wdClearRowH + 10
+      }
+      // 测试结果行(仅 test 非 null):tag + text。
+      let wdTestResultRect: SemanticRect | null = null
+      let wdTestTagRect: SemanticRect | null = null
+      let wdTestTextRect: SemanticRect | null = null
+      if (wd.test) {
+        wdTestTagRect = { x: cx + pad, y: wy, width: wdTestTagW, height: 22 }
+        wdTestTextRect = { x: cx + pad + wdTestTagW + 10, y: wy, width: wdInnerW - wdTestTagW - 10, height: wdTestTextH }
+        wdTestResultRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdTestTextH }
+        wy += wdTestTextH + 10
+      }
+      // 卡错误 / 消息(非空才在)。
+      let wdErrRect: SemanticRect | null = null
+      if (wdErrH) {
+        wdErrRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdErrH }
+        wy += wdErrH + 10
+      }
+      let wdMsgRect: SemanticRect | null = null
+      if (wdMsgH) {
+        wdMsgRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdMsgH }
+        wy += wdMsgH + 10
+      }
+      // 传输区(子框;内边距 14)。
+      const wdTp = 14
+      const wdIw = wdInnerW - wdTp * 2
+      const wdTrNoteH = wrapText(PROFILE_WEBDAV_TRANSFER_NOTE, wdIw, 12.5, measure).length * wdLineH
+      const wdUpNoteH = wrapText(wd.uploadNote, wdIw, 12.5, measure).length * wdLineH
+      const wdDlNoteH = wrapText(PROFILE_WEBDAV_DOWNLOAD_NOTE, wdIw, 12.5, measure).length * wdLineH
+      const wdDlBtnW = Math.max(88, Math.ceil(measure(PROFILE_WEBDAV_DOWNLOAD_LABEL, 13)) + 32)
+      // 传输进度子块(job 非 null 才在;running=cancel,paused=confirm 行,failed/cancelled=retry)。
+      let wdProgH = 0
+      if (wdTr.hasJob) {
+        const trTagW = Math.ceil(measure(wdTr.statusText, 11.5)) + 16
+        const trDirW = Math.ceil(measure(wdTr.directionText, 12.5))
+        const trStageW = wdTr.stageText ? Math.ceil(measure(wdTr.stageText, 12.5)) : 0
+        const trBytesW = wdTr.bytesText ? Math.ceil(measure(wdTr.bytesText, 12.5)) : 0
+        const trErrH = wdTr.failed ? wrapText(wdTr.error, wdIw, 12.5, measure).length * wdLineH : 0
+        const trNoteH = wdTr.running ? wrapText(PROFILE_WEBDAV_TRANSFER_CANCEL_NOTE, wdIw - 98, 12.5, measure).length * wdLineH : 0
+        const trConfirmNoteH = wdTr.paused ? wrapText(wdTr.confirmNote, wdIw, 12.5, measure).length * wdLineH : 0
+        const trConfirmW = Math.max(88, Math.ceil(measure(PROFILE_WEBDAV_CONFIRM_LABEL, 13)) + 32)
+        const trDismissW = Math.max(88, Math.ceil(measure(PROFILE_WEBDAV_TRANSFER_CANCEL_LABEL, 13)) + 32)
+        // 状态行高 22;bar 高 8;动作行按状态。
+        const trActH = wdTr.running ? Math.max(wdBtnH, trNoteH)
+          : wdTr.paused ? trConfirmNoteH + 8 + wdBtnH
+            : wdTr.failed ? trErrH + 8 + wdBtnH
+              : wdTr.cancelled ? wdBtnH : 0
+        const trBoxH = 22 + 6 + 8 + trActH
+        wdProgH = trBoxH
+      }
+      const wdTrMsgH = wdTr.message ? wrapText(wdTr.message, wdIw, 12.5, measure).length * wdLineH : 0
+      // 传输框总高。
+      const wdTrBoxH = wdTp + 20 + 6 + wdTrNoteH + 10 + wdBtnH + 8 + wdUpNoteH + 10
+        + wdLabelH + 4 + wdFieldH + 10 + wdLabelH + 4 + wdFieldH + 8 + wdDlNoteH
+        + (wdTr.hasJob ? 10 + wdProgH : 0) + (wdTrMsgH ? 8 + wdTrMsgH : 0) + wdTp
+      const wdTrBoxRect: SemanticRect = { x: cx + pad, y: wy, width: wdInnerW, height: wdTrBoxH }
+      // 传输框内坐标(相对 wy,内边距 wdTp)。
+      let twy = wy + wdTp
+      const wdTrTitleRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: wdIw, height: 20 }
+      twy += 20 + 6
+      const wdTrNoteRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: wdIw, height: wdTrNoteH }
+      twy += wdTrNoteH + 10
+      const wdUpRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: Math.max(88, Math.ceil(measure(PROFILE_WEBDAV_UPLOAD_LABEL, 13)) + 32), height: wdBtnH }
+      twy += wdBtnH + 8
+      const wdUpNoteRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: wdIw, height: wdUpNoteH }
+      twy += wdUpNoteH + 10
+      const wdDlNameLabelRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: wdIw, height: wdLabelH }
+      twy += wdLabelH + 4
+      const wdDlNameFieldRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: wdIw - wdDlBtnW - 10, height: wdFieldH }
+      const wdDlRect: SemanticRect = { x: cx + pad + wdTp + wdIw - wdDlBtnW, y: twy, width: wdDlBtnW, height: wdFieldH }
+      twy += wdFieldH + 10
+      const wdDlPwdLabelRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: wdIw, height: wdLabelH }
+      twy += wdLabelH + 4
+      const wdDlPwdFieldRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: wdIw, height: wdFieldH }
+      twy += wdFieldH + 8
+      const wdDlNoteRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: wdIw, height: wdDlNoteH }
+      twy += wdDlNoteH
+      // 传输进度(几何与控件同块内计算,job 非 null 才在)。
+      let wdTrProgRects: NonNullable<ProfileWebdavGeom['transfer']['progress']> | null = null
+      let wdTrMsgRect: SemanticRect | null = null
+      if (wdTr.hasJob) {
+        twy += 10
+        const trTagW2 = Math.ceil(measure(wdTr.statusText, 11.5)) + 16
+        const trDirW2 = Math.ceil(measure(wdTr.directionText, 12.5))
+        const trStageW2 = wdTr.stageText ? Math.ceil(measure(wdTr.stageText, 12.5)) : 0
+        const trBytesW2 = wdTr.bytesText ? Math.ceil(measure(wdTr.bytesText, 12.5)) : 0
+        const progStatusRect: SemanticRect = { x: cx + pad + wdTp, y: twy, width: trTagW2, height: 22 }
+        const progDirRect: SemanticRect = { x: cx + pad + wdTp + trTagW2 + 10, y: twy, width: trDirW2, height: 22 }
+        let progStageRect: SemanticRect | null = null
+        let progBytesRect: SemanticRect | null = null
+        let sx = cx + pad + wdTp + trTagW2 + 10 + trDirW2 + 10
+        if (wdTr.stageText) {
+          progStageRect = { x: sx, y: twy, width: trStageW2, height: 22 }
+          sx += trStageW2 + 10
+        }
+        if (wdTr.bytesText) {
+          progBytesRect = { x: sx, y: twy, width: trBytesW2, height: 22 }
+        }
+        const progBarRect: SemanticRect = { x: cx + pad + wdTp, y: twy + 22 + 6, width: wdIw, height: 8 }
+        let ay2 = twy + 22 + 6 + 8
+        let progCancelRect: SemanticRect | null = null
+        let progCancelNoteRect: SemanticRect | null = null
+        let progConfirmRowRect: SemanticRect | null = null
+        let progConfirmNoteRect: SemanticRect | null = null
+        let progConfirmRect: SemanticRect | null = null
+        let progDismissRect: SemanticRect | null = null
+        let progErrRect: SemanticRect | null = null
+        let progRetryRect: SemanticRect | null = null
+        if (wdTr.running) {
+          progCancelRect = { x: cx + pad + wdTp, y: ay2, width: 88, height: wdBtnH }
+          const trNoteH2 = wrapText(PROFILE_WEBDAV_TRANSFER_CANCEL_NOTE, wdIw - 98, 12.5, measure).length * wdLineH
+          progCancelNoteRect = { x: cx + pad + wdTp + 98, y: ay2, width: wdIw - 98, height: trNoteH2 }
+        } else if (wdTr.paused) {
+          // 确认行:说明 + 确认/取消(dismiss)按钮。
+          const trConfirmNoteH2 = wrapText(wdTr.confirmNote, wdIw, 12.5, measure).length * wdLineH
+          progConfirmNoteRect = { x: cx + pad + wdTp, y: ay2, width: wdIw, height: trConfirmNoteH2 }
+          const confBtnY = ay2 + trConfirmNoteH2 + 8
+          const trConfirmW2 = Math.max(88, Math.ceil(measure(PROFILE_WEBDAV_CONFIRM_LABEL, 13)) + 32)
+          const trDismissW2 = Math.max(88, Math.ceil(measure(PROFILE_WEBDAV_TRANSFER_CANCEL_LABEL, 13)) + 32)
+          progConfirmRect = { x: cx + pad + wdTp, y: confBtnY, width: trConfirmW2, height: wdBtnH }
+          progDismissRect = { x: cx + pad + wdTp + trConfirmW2 + 10, y: confBtnY, width: trDismissW2, height: wdBtnH }
+          progConfirmRowRect = { x: cx + pad + wdTp, y: ay2, width: wdIw, height: trConfirmNoteH2 + 8 + wdBtnH }
+          ay2 += trConfirmNoteH2 + 8 + wdBtnH
+        } else if (wdTr.failed) {
+          const trErrH2 = wrapText(wdTr.error, wdIw, 12.5, measure).length * wdLineH
+          progErrRect = { x: cx + pad + wdTp, y: ay2, width: wdIw, height: trErrH2 }
+          progRetryRect = { x: cx + pad + wdTp, y: ay2 + trErrH2 + 8, width: 88, height: wdBtnH }
+        } else if (wdTr.cancelled) {
+          progRetryRect = { x: cx + pad + wdTp, y: ay2, width: 88, height: wdBtnH }
+        }
+        wdTrProgRects = {
+          box: { x: cx + pad + wdTp, y: twy, width: wdIw, height: wdProgH },
+          status: progStatusRect,
+          direction: progDirRect,
+          stage: progStageRect,
+          bytes: progBytesRect,
+          percent: wdTr.hasTotal ? { x: cx + pad + wdTp + wdIw - 60, y: twy + 22 + 6 - 20, width: 60, height: 18 } : null,
+          bar: progBarRect,
+          cancel: progCancelRect,
+          cancelNote: progCancelNoteRect,
+          confirmRow: progConfirmRowRect,
+          confirmNote: progConfirmNoteRect,
+          confirm: progConfirmRect,
+          dismiss: progDismissRect,
+          error: progErrRect,
+          retry: progRetryRect,
+        }
+        twy += wdProgH
+        if (wdTrMsgH) {
+          twy += 8
+          wdTrMsgRect = { x: cx + pad + wdTp, y: twy, width: wdIw, height: wdTrMsgH }
+        }
+      }
+
+      // 控件注册(DOM 序:容器先于子控件,命中取逆序最先注册的后代)。
+      // 卡高 = 头部区(y 到 wy)+ 传输框 + 底内边距。
+      const wdCardH = (wy - y) + wdTrBoxH + pad
+      const wdCardRect: SemanticRect = { x: cx, y, width: cw, height: wdCardH }
+      controls.push({ id: PROFILE_NODE.profileWebdav, role: 'status', name: PROFILE_WEBDAV_TITLE, focusable: false, rect: wdCardRect, region: 'home', action: null })
+      controls.push({ id: PROFILE_NODE.webdavStatus, role: 'status', name: wd.statusText, focusable: false, rect: wdStatusRect, region: 'home', action: null })
+      controls.push({ id: PROFILE_NODE.webdavNote, role: 'status', name: PROFILE_WEBDAV_NOTE, focusable: false, rect: wdNoteRect, region: 'home', action: null })
+      controls.push({
+        id: PROFILE_NODE.webdavAllowPrivate, role: 'button', name: PROFILE_WEBDAV_ALLOW_PRIVATE_LABEL, focusable: true,
+        rect: wdPrivRect, region: 'home', states: { checked: wd.draft.allowPrivate },
+        action: () => this.profileAction('webdav-allow-private', JSON.stringify({ checked: !wd.draft.allowPrivate })),
+      })
+      if (wdPrivNoteRect) {
+        controls.push({ id: PROFILE_NODE.webdavPrivateNote, role: 'status', name: PROFILE_WEBDAV_PRIVATE_NOTE, focusable: false, rect: wdPrivNoteRect, region: 'home', action: null })
+      }
+      if (wdBtnRects.save) {
+        controls.push({ id: PROFILE_NODE.webdavSave, role: 'button', name: wd.saveLabel, focusable: true, rect: wdBtnRects.save, region: 'home', states: { disabled: wd.saveDisabled }, action: () => this.profileAction('webdav-save') })
+      }
+      if (wdBtnRects.test) {
+        controls.push({ id: PROFILE_NODE.webdavTest, role: 'button', name: wd.testLabel, focusable: true, rect: wdBtnRects.test, region: 'home', states: { disabled: wd.testDisabled }, action: () => this.profileAction('webdav-test') })
+      }
+      if (!wd.clearOpen && wdBtnRects.clear) {
+        // 旧 DOM:清空钮 disabled=webdavSaving(清空宿主函数置 saving,App.vue L3340–3354)。
+        controls.push({ id: PROFILE_NODE.webdavClearOpen, role: 'button', name: PROFILE_WEBDAV_CLEAR_OPEN_LABEL, focusable: true, rect: wdBtnRects.clear, region: 'home', states: { disabled: wd.saving }, action: () => this.profileAction('webdav-clear-open') })
+      }
+      if (wdClearConfirmRect) {
+        controls.push({ id: PROFILE_NODE.webdavClearConfirm, role: 'button', name: PROFILE_WEBDAV_CLEAR_CONFIRM_LABEL, focusable: true, rect: wdClearConfirmRect, region: 'home', states: { disabled: wd.saving }, action: () => this.profileAction('webdav-clear-confirm') })
+      }
+      if (wdClearCancelRect) {
+        // 旧 DOM 取消钮无 disabled(App.vue L11246,仅本地关确认行);壳上抛 webdav-clear-cancel 由宿主置 clearOpen=false。
+        controls.push({ id: PROFILE_NODE.webdavClearCancel, role: 'button', name: PROFILE_WEBDAV_CLEAR_CANCEL_LABEL, focusable: true, rect: wdClearCancelRect, region: 'home', action: () => this.profileAction('webdav-clear-cancel') })
+      }
+      if (wdTestResultRect && wd.test) {
+        // 旧 DOM :role="webdavTest.ok ? 'status' : 'alert'";name=tag+text(卡 §4)。
+        controls.push({
+          id: PROFILE_NODE.webdavTestResult,
+          role: wd.test.ok ? 'status' : 'alert',
+          name: `${wd.test.ok ? PROFILE_WEBDAV_TEST_OK : PROFILE_WEBDAV_TEST_FAIL} ${wd.test.text}`.trim(),
+          focusable: false, rect: wdTestResultRect, region: 'home', action: null,
+        })
+      }
+      if (wdErrRect) {
+        controls.push({ id: PROFILE_NODE.webdavError, role: 'alert', name: wd.error, focusable: false, rect: wdErrRect, region: 'home', action: null })
+      }
+      if (wdMsgRect) {
+        controls.push({ id: PROFILE_NODE.webdavMessage, role: 'status', name: wd.message, focusable: false, rect: wdMsgRect, region: 'home', action: null })
+      }
+      // 传输区。
+      controls.push({ id: PROFILE_NODE.webdavTransfer, role: 'status', name: PROFILE_WEBDAV_TRANSFER_TITLE, focusable: false, rect: wdTrBoxRect, region: 'home', action: null })
+      controls.push({ id: PROFILE_NODE.webdavTransferNote, role: 'status', name: PROFILE_WEBDAV_TRANSFER_NOTE, focusable: false, rect: wdTrNoteRect, region: 'home', action: null })
+      controls.push({ id: PROFILE_NODE.webdavUpload, role: 'button', name: PROFILE_WEBDAV_UPLOAD_LABEL, focusable: true, rect: wdUpRect, region: 'home', states: { disabled: wd.uploadDisabled }, action: () => this.profileAction('webdav-upload') })
+      controls.push({ id: PROFILE_NODE.webdavUploadNote, role: 'status', name: wd.uploadNote, focusable: false, rect: wdUpNoteRect, region: 'home', action: null })
+      controls.push({ id: PROFILE_NODE.webdavDownload, role: 'button', name: PROFILE_WEBDAV_DOWNLOAD_LABEL, focusable: true, rect: wdDlRect, region: 'home', states: { disabled: wd.downloadDisabled }, action: () => this.profileAction('webdav-download') })
+      // 取回说明(muted,旧 webdav-download-note 提示;画布画 + 语义 status,与 upload-note 同路)。
+      controls.push({ id: PROFILE_NODE.webdavDownloadNote, role: 'status', name: PROFILE_WEBDAV_DOWNLOAD_NOTE, focusable: false, rect: wdDlNoteRect, region: 'home', action: null })
+      if (wdTrProgRects) {
+        controls.push({ id: PROFILE_NODE.webdavTransferProgress, role: 'status', name: wdTr.statusText, focusable: false, rect: wdTrProgRects.box, region: 'home', action: null })
+        controls.push({ id: PROFILE_NODE.webdavTransferStatus, role: 'status', name: wdTr.statusText, focusable: false, rect: wdTrProgRects.status, region: 'home', action: null })
+        controls.push({ id: PROFILE_NODE.webdavTransferDirection, role: 'status', name: wdTr.directionText, focusable: false, rect: wdTrProgRects.direction, region: 'home', action: null })
+        if (wdTrProgRects.stage && wdTr.stageText) {
+          controls.push({ id: PROFILE_NODE.webdavTransferStage, role: 'status', name: wdTr.stageText, focusable: false, rect: wdTrProgRects.stage, region: 'home', action: null })
+        }
+        if (wdTrProgRects.bytes && wdTr.bytesText) {
+          controls.push({ id: PROFILE_NODE.webdavTransferBytes, role: 'status', name: wdTr.bytesText, focusable: false, rect: wdTrProgRects.bytes, region: 'home', action: null })
+        }
+        if (wdTrProgRects.percent) {
+          controls.push({ id: PROFILE_NODE.webdavTransferPercent, role: 'status', name: `${wdTr.percent}%`, focusable: false, rect: wdTrProgRects.percent, region: 'home', action: null })
+        }
+        if (wdTrProgRects.cancel) {
+          controls.push({ id: PROFILE_NODE.webdavTransferCancel, role: 'button', name: PROFILE_WEBDAV_TRANSFER_CANCEL_LABEL, focusable: true, rect: wdTrProgRects.cancel, region: 'home', states: { disabled: wdTr.cancelDisabled }, action: () => this.profileAction('webdav-transfer-cancel') })
+        }
+        if (wdTrProgRects.cancelNote) {
+          controls.push({ id: PROFILE_NODE.webdavTransferCancelNote, role: 'status', name: PROFILE_WEBDAV_TRANSFER_CANCEL_NOTE, focusable: false, rect: wdTrProgRects.cancelNote, region: 'home', action: null })
+        }
+        if (wdTrProgRects.confirmRow) {
+          controls.push({ id: PROFILE_NODE.webdavTransferConfirmRow, role: 'status', name: wdTr.confirmNote, focusable: false, rect: wdTrProgRects.confirmRow, region: 'home', action: null })
+        }
+        if (wdTrProgRects.confirmNote) {
+          controls.push({ id: PROFILE_NODE.webdavTransferConfirmNote, role: 'status', name: wdTr.confirmNote, focusable: false, rect: wdTrProgRects.confirmNote, region: 'home', action: null })
+        }
+        if (wdTrProgRects.confirm) {
+          controls.push({ id: PROFILE_NODE.webdavTransferConfirm, role: 'button', name: PROFILE_WEBDAV_CONFIRM_LABEL, focusable: true, rect: wdTrProgRects.confirm, region: 'home', states: { disabled: wdTr.confirmDisabled }, action: () => this.profileAction('webdav-transfer-confirm') })
+        }
+        if (wdTrProgRects.dismiss) {
+          controls.push({ id: PROFILE_NODE.webdavTransferDismiss, role: 'button', name: PROFILE_WEBDAV_TRANSFER_CANCEL_LABEL, focusable: true, rect: wdTrProgRects.dismiss, region: 'home', states: { disabled: wdTr.dismissDisabled }, action: () => this.profileAction('webdav-transfer-dismiss') })
+        }
+        if (wdTrProgRects.error) {
+          controls.push({ id: PROFILE_NODE.webdavTransferError, role: 'alert', name: wdTr.error, focusable: false, rect: wdTrProgRects.error, region: 'home', action: null })
+        }
+        if (wdTrProgRects.retry) {
+          controls.push({ id: PROFILE_NODE.webdavTransferRetry, role: 'button', name: PROFILE_WEBDAV_RETRY_LABEL, focusable: true, rect: wdTrProgRects.retry, region: 'home', states: { disabled: wdTr.retryDisabled }, action: () => this.profileAction('webdav-transfer-retry') })
+        }
+      }
+      if (wdTrMsgRect) {
+        controls.push({ id: PROFILE_NODE.webdavTransferMessage, role: 'status', name: wdTr.message, focusable: false, rect: wdTrMsgRect, region: 'home', action: null })
+      }
+
+      webdavGeom = {
+        card: wdCardRect, title: wdTitleRect, status: wdStatusRect, note: wdNoteRect,
+        urlLabel: wdUrlLabelRect, urlField: wdUrlFieldRect,
+        usernameLabel: wdUserLabelRect, usernameField: wdUserFieldRect,
+        passwordLabel: wdPwdLabelRect, passwordField: wdPwdFieldRect,
+        allowPrivate: wdPrivRect, privateNote: wdPrivNoteRect,
+        save: wdBtnRects.save, test: wdBtnRects.test,
+        clearOpen: wdBtnRects.clear ?? null,
+        confirmNote: wdConfirmNoteRect, confirm: wdClearConfirmRect, cancel: wdClearCancelRect,
+        testResult: wdTestResultRect, testResultTag: wdTestTagRect, testResultText: wdTestTextRect,
+        error: wdErrRect, message: wdMsgRect,
+        transfer: {
+          box: wdTrBoxRect, title: wdTrTitleRect, note: wdTrNoteRect,
+          upload: wdUpRect, uploadNote: wdUpNoteRect,
+          downloadNameLabel: wdDlNameLabelRect, downloadNameField: wdDlNameFieldRect,
+          download: wdDlRect,
+          downloadPasswordLabel: wdDlPwdLabelRect, downloadPasswordField: wdDlPwdFieldRect,
+          downloadNote: wdDlNoteRect,
+          progress: wdTrProgRects,
+          message: wdTrMsgRect,
+        },
+      }
+      y += wdCardH + cardGap
+    }
+
     const contentHeight = Math.max(0, y - cardGap - layout.main.y + 24)
     this.profileGeomData = {
       contentHeight,
@@ -10651,6 +11255,7 @@ class GpuAppShellScene implements RenderScene {
       autoTask,
       statsClear,
       backup: backupGeom,
+      webdav: webdavGeom,
     }
     this.maxScroll = layout.maxScrollFor(contentHeight)
     this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
@@ -13897,6 +14502,123 @@ class GpuAppShellScene implements RenderScene {
         if (bp.downloadRetry) bkDrawBtn(bp.downloadRetry, PROFILE_BACKUP_DOWNLOAD_RETRY_LABEL, false, bkV.busy)
         if (bp.fileName) bkDrawWrapped(bkV.fileName ?? '', bp.fileName, 12.5, C.ink3)
       }
+    }
+
+    // -- #t211d WebDAV 卡(追加在备份卡之后) --
+    if (data.webdav) {
+      const wd = data.webdav
+      const wdV = v.webdav
+      const wdTr = wdV.transfer
+      // 折行段(说明/错误/消息;行高 18 与几何一致)。
+      const wdDrawWrapped = (s: string, r: SemanticRect, fs: number, color: string): void => {
+        if (!s) return
+        const lines = wrapText(s, r.width, fs, (t, sz) => text.measure(t, sz))
+        const y0 = r.y - off
+        lines.forEach((line, i) => {
+          text.drawText(env, line, r.x, y0 + i * 18 + 2, fs, color, { maxWidth: r.width })
+        })
+      }
+      // 状态 tag(软样式=非 running;running=accent 实底)。
+      const wdDrawTag = (s: string, r: SemanticRect, running: boolean): void => {
+        const y0 = r.y - off
+        d.roundRect(r.x, y0, r.width, r.height, 999, rgba(running ? THEME.accent : THEME.accentSoft), 1)
+        text.drawText(env, s, r.x + r.width / 2, centerY(y0, r.height, 11.5), 11.5, running ? C.paper : C.ink2, { align: 'center' })
+      }
+      // 进度条(mo-download-bar 风格;fill=pct>0 才画)。
+      const wdDrawBar = (r: SemanticRect, pct: number): void => {
+        const y0 = r.y - off
+        d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.line), 1)
+        if (pct > 0) {
+          const fw = Math.max(5, Math.round(r.width * pct / 100))
+          d.roundRect(r.x, y0, fw, r.height, 999, rgba(THEME.accent), 1)
+        }
+      }
+      // 按钮(ghost 默认;primary=accent 底 paper 字;danger=危险描边 paper 底 danger 字;disabled=paper2 边 ink3 字)。
+      const wdDrawBtn = (rect: SemanticRect, label: string, kind: 'ghost' | 'primary' | 'danger' | 'dangerSolid', disabled: boolean): void => {
+        const y0 = rect.y - off
+        const fill = disabled ? THEME.paper2 : kind === 'primary' ? THEME.accent : kind === 'dangerSolid' ? THEME.danger : THEME.paper2
+        const stroke = disabled ? THEME.line : kind === 'primary' ? THEME.accent : kind === 'danger' || kind === 'dangerSolid' ? THEME.danger : THEME.line
+        const fg = disabled ? C.ink3 : kind === 'primary' || kind === 'dangerSolid' ? C.paper : kind === 'danger' ? C.danger : C.ink2
+        d.roundRect(rect.x, y0, rect.width, rect.height, 999, rgba(fill), 1)
+        this.strokeRoundRect(env, rect.x, y0, rect.width, rect.height, 999, stroke, kind === 'danger' ? THEME.paper : fill)
+        text.drawText(env, label, rect.x + rect.width / 2, centerY(y0, rect.height, 13), 13, fg, { align: 'center' })
+      }
+      card(wd.card)
+      dt(PROFILE_WEBDAV_TITLE, wd.title, 15, C.ink)
+      dt(wdV.statusText, wd.status, 12.5, wdV.configured ? C.ink2 : C.ink3, 'right')
+      wdDrawWrapped(PROFILE_WEBDAV_NOTE, wd.note, 12.5, C.ink2)
+      // 字段标签(仅绘制;原生字段自绘可见框)。
+      dt(PROFILE_WEBDAV_URL_LABEL, wd.urlLabel, 11, C.ink3)
+      dt(PROFILE_WEBDAV_USERNAME_LABEL, wd.usernameLabel, 11, C.ink3)
+      dt(PROFILE_WEBDAV_PASSWORD_LABEL, wd.passwordLabel, 11, C.ink3)
+      // 允许私网 checkbox(按钮表示:方框+勾+label;checked 语义)。
+      {
+        const er = wd.allowPrivate
+        const ey0 = er.y - off
+        const checked = wdV.draft.allowPrivate
+        const boxSize = 20
+        const boxY = ey0 + (er.height - boxSize) / 2
+        d.roundRect(er.x, boxY, boxSize, boxSize, 5, rgba(checked ? THEME.accent : THEME.paper), 1)
+        this.strokeRoundRect(env, er.x, boxY, boxSize, boxSize, 5, checked ? THEME.accent : THEME.line, THEME.paper)
+        if (checked) text.drawText(env, '✓', er.x + boxSize / 2, centerY(boxY, boxSize, 13), 13, C.paper, { align: 'center' })
+        text.drawText(env, PROFILE_WEBDAV_ALLOW_PRIVATE_LABEL, er.x + boxSize + 8, centerY(ey0, er.height, 13), 13, C.ink)
+      }
+      if (wd.privateNote) wdDrawWrapped(PROFILE_WEBDAV_PRIVATE_NOTE, wd.privateNote, 12.5, C.ink3)
+      // 按钮行:保存(primary,saving 文案)/测试(ghost)/清空配置(ghost danger;clearOpen 时让位确认行)。
+      wdDrawBtn(wd.save, wdV.saveLabel, 'primary', wdV.saveDisabled)
+      wdDrawBtn(wd.test, wdV.testLabel, 'ghost', wdV.testDisabled)
+      if (wdV.clearOpen) {
+        // 清空确认行:说明 + 确认(danger 实底,saving 禁用)/取消(ghost,旧 DOM 无 disabled)。
+        if (wd.confirmNote) wdDrawWrapped(PROFILE_WEBDAV_CLEAR_CONFIRM_NOTE, wd.confirmNote, 12.5, C.ink2)
+        if (wd.confirm) wdDrawBtn(wd.confirm, PROFILE_WEBDAV_CLEAR_CONFIRM_LABEL, 'dangerSolid', wdV.saving)
+        if (wd.cancel) wdDrawBtn(wd.cancel, PROFILE_WEBDAV_CLEAR_CANCEL_LABEL, 'ghost', false)
+      } else if (wd.clearOpen) {
+        // 清空配置钮(几何按 !clearOpen 才给 rect;saving 禁用,旧 DOM disabled=webdavSaving)。
+        wdDrawBtn(wd.clearOpen, PROFILE_WEBDAV_CLEAR_OPEN_LABEL, 'danger', wdV.saving)
+      }
+      // 测试结果(tag + text)。
+      if (wd.testResult && wd.testResultTag && wd.testResultText && wdV.test) {
+        const ok = wdV.test.ok
+        const tr0 = wd.testResultTag
+        const y0 = tr0.y - off
+        d.roundRect(tr0.x, y0, tr0.width, tr0.height, 999, rgba(ok ? THEME.accentSoft : THEME.danger), 1)
+        text.drawText(env, ok ? PROFILE_WEBDAV_TEST_OK : PROFILE_WEBDAV_TEST_FAIL, tr0.x + tr0.width / 2, centerY(y0, tr0.height, 11.5), 11.5, ok ? C.ink2 : C.paper, { align: 'center' })
+        wdDrawWrapped(wdV.test.text, wd.testResultText, 12.5, ok ? C.ink2 : C.danger)
+      }
+      if (wd.error) wdDrawWrapped(wdV.error, wd.error, 12.5, C.danger)
+      if (wd.message) wdDrawWrapped(wdV.message, wd.message, 12.5, C.ink2)
+      // 传输区(子框;内边距 14,几何同 rebuild)。
+      {
+        const y0 = wd.transfer.box.y - off
+        d.roundRect(wd.transfer.box.x, y0, wd.transfer.box.width, wd.transfer.box.height, 10, rgba(THEME.paper), 1)
+        this.strokeRoundRect(env, wd.transfer.box.x, y0, wd.transfer.box.width, wd.transfer.box.height, 10, THEME.line, THEME.paper)
+      }
+      dt(PROFILE_WEBDAV_TRANSFER_TITLE, wd.transfer.title, 14, C.ink)
+      wdDrawWrapped(PROFILE_WEBDAV_TRANSFER_NOTE, wd.transfer.note, 12.5, C.ink3)
+      wdDrawBtn(wd.transfer.upload, PROFILE_WEBDAV_UPLOAD_LABEL, 'primary', wdV.uploadDisabled)
+      wdDrawWrapped(wdV.uploadNote, wd.transfer.uploadNote, 12.5, C.ink3)
+      dt(PROFILE_WEBDAV_DOWNLOAD_NAME_ARIA, wd.transfer.downloadNameLabel, 11, C.ink3)
+      wdDrawBtn(wd.transfer.download, PROFILE_WEBDAV_DOWNLOAD_LABEL, 'ghost', wdV.downloadDisabled)
+      dt(PROFILE_WEBDAV_DOWNLOAD_PASSWORD_LABEL, wd.transfer.downloadPasswordLabel, 11, C.ink3)
+      wdDrawWrapped(PROFILE_WEBDAV_DOWNLOAD_NOTE, wd.transfer.downloadNote, 12.5, C.ink3)
+      // 传输进度(job 非 null 才在)。
+      if (wd.transfer.progress) {
+        const pr = wd.transfer.progress
+        if (pr.percent) dt(`${wdTr.percent}%`, pr.percent, 12.5, C.ink3, 'right')
+        wdDrawTag(wdTr.statusText, pr.status, wdTr.running)
+        text.drawText(env, wdTr.directionText, pr.direction.x, centerY(pr.direction.y - off, pr.direction.height, 12.5), 12.5, C.ink2)
+        if (pr.stage && wdTr.stageText) text.drawText(env, wdTr.stageText, pr.stage.x, centerY(pr.stage.y - off, pr.stage.height, 12.5), 12.5, C.ink3)
+        if (pr.bytes && wdTr.bytesText) text.drawText(env, wdTr.bytesText, pr.bytes.x, centerY(pr.bytes.y - off, pr.bytes.height, 12.5), 12.5, C.ink3)
+        if (pr.bar) wdDrawBar(pr.bar, wdTr.percent)
+        if (pr.cancel) wdDrawBtn(pr.cancel, PROFILE_WEBDAV_TRANSFER_CANCEL_LABEL, 'danger', wdTr.cancelDisabled)
+        if (pr.cancelNote) wdDrawWrapped(PROFILE_WEBDAV_TRANSFER_CANCEL_NOTE, pr.cancelNote, 12.5, C.ink3)
+        if (pr.confirmNote) wdDrawWrapped(wdTr.confirmNote, pr.confirmNote, 12.5, C.ink2)
+        if (pr.confirm) wdDrawBtn(pr.confirm, PROFILE_WEBDAV_CONFIRM_LABEL, 'primary', wdTr.confirmDisabled)
+        if (pr.dismiss) wdDrawBtn(pr.dismiss, PROFILE_WEBDAV_TRANSFER_CANCEL_LABEL, 'ghost', wdTr.dismissDisabled)
+        if (pr.error) wdDrawWrapped(wdTr.error, pr.error, 12.5, C.danger)
+        if (pr.retry) wdDrawBtn(pr.retry, PROFILE_WEBDAV_RETRY_LABEL, 'ghost', wdTr.retryDisabled)
+      }
+      if (wd.transfer.message) wdDrawWrapped(wdTr.message, wd.transfer.message, 12.5, C.ink2)
     }
 
     d.popClip()

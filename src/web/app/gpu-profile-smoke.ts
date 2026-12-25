@@ -167,6 +167,24 @@ function fixtureAutoTask(): ProfileAutoTaskState {
   }
 }
 
+/** #t211d WebDAV 卡夹具(缺省=已配置空闲;各态经 setWebdav 增量合并)。 */
+function fixtureWebdav(): NonNullable<GpuProfileView['webdav']> {
+  return {
+    config: { url: 'https://dav.example.com/remote.php/dav/files/mo/', username: 'mo', hasPassword: true, allowPrivate: false },
+    draft: { url: 'https://dav.example.com/remote.php/dav/files/mo/', username: 'mo', password: null, allowPrivate: false },
+    saving: false,
+    busy: false,
+    message: '',
+    error: '',
+    clearOpen: false,
+    test: null,
+    latestBackup: { status: 'done', fileName: 'mo-reader-backup.tar.gz', id: 'bk-1' },
+    transfer: { job: null, busy: false, message: '' },
+    downloadName: '',
+    downloadPassword: '',
+  }
+}
+
 /** profile 视图夹具(缺省=hasStats 全卡;各态经 overrides 覆盖)。 */
 function fixtureProfile(overrides?: Partial<GpuProfileView>): GpuProfileView {
   const base: GpuProfileView = {
@@ -193,6 +211,8 @@ function fixtureProfile(overrides?: Partial<GpuProfileView>): GpuProfileView {
     // -- #t211c 备份卡 + 导入预览缺省(空闲:无 job/无下载;fontCount=2 有自定义字体) --
     backup: { job: null, busy: false, message: null, password: null, download: null, fontCount: 2 },
     backupImport: { job: null, busy: false, uploading: false, message: null, password: null },
+    // -- #t211d WebDAV 卡缺省(已配置空闲;两态经 setWebdav 覆盖) --
+    webdav: fixtureWebdav(),
   }
   return { ...base, ...(overrides ?? {}) }
 }
@@ -427,6 +447,12 @@ function setBackupImport(backupImport: Partial<NonNullable<GpuProfileView['backu
   updateProfile({ backupImport })
 }
 
+/** #t211d 设置 WebDAV 卡状态(增量合并进当前 webdav;config:null/draft:null 清配置,
+ *  transfer:{job:null} 清传输 job,job 整体替换)。 */
+function setWebdav(webdav: Partial<NonNullable<GpuProfileView['webdav']>>): void {
+  updateProfile({ webdav })
+}
+
 /** #t211b 已挂载原生字段 id 清单(读真实 DOM data-native-field;模态门控核对用)。 */
 function nativeFieldIds(): string[] {
   if (!handle) return []
@@ -478,6 +504,7 @@ const api = {
   updateProfile,
   setBackup,
   setBackupImport,
+  setWebdav,
   setRoute,
   setStatus,
   scrollTo,
@@ -489,6 +516,7 @@ const api = {
   fixtureNotes,
   fixtureSettings,
   fixtureAutoTask,
+  fixtureWebdav,
   nativeFieldIds,
   nativeSelectState,
   toolFieldValue,

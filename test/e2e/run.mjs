@@ -24565,7 +24565,8 @@ await openBookFromShelf(t.page, '三体');
         await profClearEvents();
         await profFocusCanvas();
         let reached = false;
-        for (let i = 0; i < 40; i++) {
+        // #t211d:WebDAV 卡新增 6 个可聚焦控件后完整 Tab 环为 42 步(原上限 40 不够),放宽到 80 留余量。
+        for (let i = 0; i < 80; i++) {
           await t.page.keyboard.press('Tab');
           await t.page.waitForTimeout(60);
           const fid = (await profState()).focusId;
@@ -25182,6 +25183,307 @@ await openBookFromShelf(t.page, '三体');
         await t.page.evaluate(() => window.__PROFILE__.setBackupImport({ job: null }));
         await t.page.waitForTimeout(200);
         t.log('#t211c 步骤19b:dismiss 三同路(Esc/✕)+confirm busy 禁用→confirm 动作→import failed error+重试');
+
+        // ================= 步骤 19c (#t211d):WebDAV 卡渲染 — 标题/已配置未配置/说明/五字段挂载+镜像+placeholder/私网 checkbox+说明/三钮文案与 disabled 联动(busy 文案)/测试结果两态(role+text)/清空两态/error alert/message =================
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav(window.__PROFILE__.fixtureWebdav()));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        // 卡头 + 已配置态 + 说明(旧 DOM 逐字)。
+        assert(byId['profile-webdav'] && byId['profile-webdav'].name === 'WebDAV', `卡头应为 WebDAV(实际 ${JSON.stringify(byId['profile-webdav'])})`);
+        assert(byId['webdav-status'] && byId['webdav-status'].name === '已配置', `fixture 已配置应为 已配置(实际 ${JSON.stringify(byId['webdav-status'])})`);
+        assert(byId['webdav-note'] && byId['webdav-note'].name === '地址填网盘上的目录，例如 Nextcloud 的 /remote.php/dav/files/账号/墨读/；只支持 http 和 https。', `说明文案不符(实际 ${JSON.stringify(byId['webdav-note'])})`);
+        // 五字段:原生挂载 + 镜像值 + placeholder(password placeholder 随 hasPassword)。
+        let wFields = await profNativeFieldIds();
+        for (const fid of ['webdav-url', 'webdav-username', 'webdav-password', 'webdav-download-name', 'webdav-download-password']) {
+          assert(wFields.includes(fid), `${fid} 原生字段应挂载(实际 ${JSON.stringify(wFields)})`);
+        }
+        assert(await profToolFieldValue('webdav-url') === 'https://dav.example.com/remote.php/dav/files/mo/', `webdav-url 镜像应等于 draft.url(实际 ${await profToolFieldValue('webdav-url')})`);
+        assert(await profToolFieldValue('webdav-username') === 'mo', `webdav-username 镜像应等于 draft.username`);
+        const wPh = await t.page.evaluate(() => Object.fromEntries(['webdav-url', 'webdav-username', 'webdav-password', 'webdav-download-name', 'webdav-download-password'].map((id) => { const el = document.querySelector(`[data-native-field="${id}"]`); return [id, el ? el.getAttribute('placeholder') : null]; })));
+        assert(wPh['webdav-url'] === 'https://网盘地址/目录/', `url placeholder 不符(实际 ${JSON.stringify(wPh)})`);
+        assert(wPh['webdav-username'] === '网盘账号', `username placeholder 不符(实际 ${JSON.stringify(wPh)})`);
+        assert(wPh['webdav-password'] === '已设置，留空不改', `hasPassword → password placeholder 应为 已设置，留空不改(实际 ${JSON.stringify(wPh)})`);
+        assert(wPh['webdav-download-name'] === '默认用当前备份的文件名', `download-name placeholder 不符(实际 ${JSON.stringify(wPh)})`);
+        assert(wPh['webdav-download-password'] === '加密备份填写，未加密留空', `download-password placeholder 不符(实际 ${JSON.stringify(wPh)})`);
+        // 私网 checkbox:button+checked 语义(同 auto-task-enabled 先例)+ 私网说明。
+        assert(byId['webdav-allow-private'] && byId['webdav-allow-private'].role === 'button' && byId['webdav-allow-private'].name === '允许私网' && byId['webdav-allow-private'].checked !== 'true', `私网钮应未选中(实际 ${JSON.stringify(byId['webdav-allow-private'])})`);
+        assert(byId['webdav-private-note'] && byId['webdav-private-note'].name === '只有自己的 NAS、内网网盘才需要打开；打开后允许访问本机和内网地址，公网地址不用开。', `私网说明不符(实际 ${JSON.stringify(byId['webdav-private-note'])})`);
+        // 三钮文案 + 初始 disabled(test 钮随 draft.url)。
+        assert(byId['webdav-save'] && byId['webdav-save'].name === '保存' && byId['webdav-save'].disabled !== 'true', `保存钮应 保存 enabled(实际 ${JSON.stringify(byId['webdav-save'])})`);
+        assert(byId['webdav-test'] && byId['webdav-test'].name === '测试连通' && byId['webdav-test'].disabled !== 'true', `draft url 非空 → 测试钮应 enabled`);
+        assert(byId['webdav-clear-open'] && byId['webdav-clear-open'].name === '清空配置' && byId['webdav-clear-open'].disabled !== 'true', `清空钮文案/disabled`);
+        // draft url 空 → 测试钮 disabled(宿主/夹具联动)。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ draft: { url: '', username: '', password: null, allowPrivate: false } }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-test'] && byId['webdav-test'].disabled === 'true', `draft url 空 → 测试钮应 disabled(实际 ${JSON.stringify(byId['webdav-test'])})`);
+        // 未配置态:config null → 未配置。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ config: null, draft: { url: '', username: '', password: null, allowPrivate: false } }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-status'] && byId['webdav-status'].name === '未配置', `config null → 未配置(实际 ${JSON.stringify(byId['webdav-status'])})`);
+        // busy 联动:saving → 保存中… disabled + 清空钮 disabled;busy → 测试中… disabled。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ config: { url: 'https://dav.example.com/remote.php/dav/files/mo/', username: 'mo', hasPassword: true, allowPrivate: false }, draft: { url: 'https://dav.example.com/remote.php/dav/files/mo/', username: 'mo', password: null, allowPrivate: false }, saving: true }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-save'] && byId['webdav-save'].name === '保存中…' && byId['webdav-save'].disabled === 'true', `saving → 保存中… disabled(实际 ${JSON.stringify(byId['webdav-save'])})`);
+        assert(byId['webdav-clear-open'] && byId['webdav-clear-open'].disabled === 'true', `saving → 清空钮 disabled(旧 DOM disabled=webdavSaving)`);
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ saving: false, busy: true }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-test'] && byId['webdav-test'].name === '测试中…' && byId['webdav-test'].disabled === 'true', `busy → 测试中… disabled(实际 ${JSON.stringify(byId['webdav-test'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ busy: false }));
+        await t.page.waitForTimeout(200);
+        // 字段 input 上抛 {value} ×5(url/username/password/download-name/download-password)。
+        await profClearEvents();
+        await profScrollIntoView('webdav-save');
+        await profDispatchField('webdav-url', 'https://dav.example.com/new/', 'input');
+        await assertLastActionPayload('webdav-url', '{"value":"https://dav.example.com/new/"}');
+        await profDispatchField('webdav-username', 'newuser', 'input');
+        await assertLastActionPayload('webdav-username', '{"value":"newuser"}');
+        await profDispatchField('webdav-password', 'secret123', 'input');
+        await assertLastActionPayload('webdav-password', '{"value":"secret123"}');
+        await profDispatchField('webdav-download-name', 'custom.tar.gz', 'input');
+        await assertLastActionPayload('webdav-download-name', '{"value":"custom.tar.gz"}');
+        await profDispatchField('webdav-download-password', 'dlpass', 'input');
+        await assertLastActionPayload('webdav-download-password', '{"value":"dlpass"}');
+        // 防幽灵:text 字段只认 input,blur/change 不上抛。
+        await profClearEvents();
+        await profDispatchField('webdav-url', 'ghost', 'blur');
+        await profDispatchField('webdav-url', 'ghost', 'change');
+        const wGhostEvs = await profEvents();
+        assert(!wGhostEvs.some((e) => e.type === 'profile-action'), `blur/change 不应上抛(实际 ${JSON.stringify(wGhostEvs)})`);
+        // 私网 checkbox change 上抛 {checked:true}(fixture allowPrivate=false)。
+        await profClearEvents();
+        await profClickNode('webdav-allow-private');
+        await assertLastActionPayload('webdav-allow-private', '{"checked":true}');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ draft: { url: 'https://dav.example.com/remote.php/dav/files/mo/', username: 'mo', password: null, allowPrivate: true } }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-allow-private'] && byId['webdav-allow-private'].checked === 'true', `allowPrivate=true → checked(实际 ${JSON.stringify(byId['webdav-allow-private'])})`);
+        // 保存:点击 → 动作;message status。
+        await profClearEvents();
+        await profClickNode('webdav-save');
+        await assertLastAction('webdav-save');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ message: '已保存', draft: { url: 'https://dav.example.com/remote.php/dav/files/mo/', username: 'mo', password: null, allowPrivate: false } }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-message'] && byId['webdav-message'].role === 'status' && byId['webdav-message'].name === '已保存', `保存消息应 status 已保存(实际 ${JSON.stringify(byId['webdav-message'])})`);
+        // 测试:点击 → 动作;结果两态(ok → status 可用+text;!ok → alert 不可用+text)。
+        await profClearEvents();
+        await profClickNode('webdav-test');
+        await assertLastAction('webdav-test');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ test: { ok: true, code: '', status: 207, elapsedMs: 123, message: '连接成功' } }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-test-result'] && byId['webdav-test-result'].role === 'status' && byId['webdav-test-result'].name === '可用 连接成功 · HTTP 207 · 123 ms', `test ok 结果不符(实际 ${JSON.stringify(byId['webdav-test-result'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ test: { ok: false, code: 'ECONNREFUSED', status: null, elapsedMs: 0, message: '连接被拒绝' } }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-test-result'] && byId['webdav-test-result'].role === 'alert' && byId['webdav-test-result'].name === '不可用 连接被拒绝 · 0 ms', `test 不可用结果不符(实际 ${JSON.stringify(byId['webdav-test-result'])})`);
+        // 错误 alert + 清空两态(open → 确认行/取消 → 关闭;再 open → confirm → 消息)。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ test: null, error: '保存失败：网络错误', message: '' }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-error'] && byId['webdav-error'].role === 'alert' && byId['webdav-error'].name === '保存失败：网络错误', `error 应 alert(实际 ${JSON.stringify(byId['webdav-error'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ error: '' }));
+        await t.page.waitForTimeout(150);
+        await profClearEvents();
+        await profClickNode('webdav-clear-open');
+        await assertLastAction('webdav-clear-open');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ clearOpen: true }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(!byId['webdav-clear-open'], `clearOpen → 清空钮应消失(旧 DOM v-if !webdavClearOpen)`);
+        assert(byId['webdav-clear-confirm'] && byId['webdav-clear-confirm'].name === '确认清空', `确认清空钮(实际 ${JSON.stringify(byId['webdav-clear-confirm'])})`);
+        assert(byId['webdav-clear-cancel'] && byId['webdav-clear-cancel'].name === '取消', `取消钮(实际 ${JSON.stringify(byId['webdav-clear-cancel'])})`);
+        await profClearEvents();
+        await profClickNode('webdav-clear-cancel');
+        await assertLastAction('webdav-clear-cancel');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ clearOpen: false }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-clear-open'] && !byId['webdav-clear-confirm'], `取消 → 确认行关,清空钮回来`);
+        await profClickNode('webdav-clear-open');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ clearOpen: true }));
+        await t.page.waitForTimeout(200);
+        await profClearEvents();
+        await profClickNode('webdav-clear-confirm');
+        await assertLastAction('webdav-clear-confirm');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ clearOpen: false, message: '已清空 WebDAV 配置' }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-message'] && byId['webdav-message'].name === '已清空 WebDAV 配置', `清空消息(实际 ${JSON.stringify(byId['webdav-message'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ message: '' }));
+        await t.page.waitForTimeout(150);
+        t.log('#t211d 步骤19c:WebDAV 卡 标题/已配置未配置/说明/五字段挂载+镜像+placeholder/私网 checkbox+说明/三钮 busy 联动(test disabled 随 draft.url)/测试两态 role+text/清空两态/error alert/字段 input {value}×5+blur/change 不上抛/checkbox {checked}');
+
+        // ================= 步骤 19d (#t211d):传输区 — 小标题/说明/上传行两态/上传 running→取消→已取消→重试→failed error+重试→paused 确认行→confirm/dismiss→done 消息/取回 running→failed→重试→done 消息/下载行 =================
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav(window.__PROFILE__.fixtureWebdav()));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['webdav-transfer'] && byId['webdav-transfer'].name === '备份上传与取回', `传输区标题(实际 ${JSON.stringify(byId['webdav-transfer'])})`);
+        assert(byId['webdav-transfer-note'] && byId['webdav-transfer-note'].name === '上传会把当前整包备份写到上面目录的同名文件；取回先校验和预览，确认后才写进本机。', `传输说明(实际 ${JSON.stringify(byId['webdav-transfer-note'])})`);
+        // 上传行:latestBackup done → enabled + note 当前备份：xxx。
+        assert(byId['webdav-upload'] && byId['webdav-upload'].name === '上传备份' && byId['webdav-upload'].disabled !== 'true', `latestBackup done → 上传 enabled(实际 ${JSON.stringify(byId['webdav-upload'])})`);
+        assert(byId['webdav-upload-note'] && byId['webdav-upload-note'].name === '当前备份：mo-reader-backup.tar.gz', `上传 note(实际 ${JSON.stringify(byId['webdav-upload-note'])})`);
+        // 无备份 → disabled + 默认 note。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ latestBackup: null }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-upload'] && byId['webdav-upload'].disabled === 'true', `无备份 → 上传 disabled(实际 ${JSON.stringify(byId['webdav-upload'])})`);
+        assert(byId['webdav-upload-note'] && byId['webdav-upload-note'].name === '先在上方做一次备份，再上传', `无备份 note(实际 ${JSON.stringify(byId['webdav-upload-note'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ latestBackup: { status: 'done', fileName: 'mo-reader-backup.tar.gz', id: 'bk-1' } }));
+        await t.page.waitForTimeout(200);
+        // 上传点击 → 动作;transfer busy → 上传/取回 disabled。
+        await profClearEvents();
+        await profClickNode('webdav-upload');
+        await assertLastAction('webdav-upload');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: true, job: null, message: '' } }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-upload'] && byId['webdav-upload'].disabled === 'true', `transfer busy → 上传 disabled`);
+        assert(byId['webdav-download'] && byId['webdav-download'].disabled === 'true', `transfer busy → 取回 disabled`);
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, job: null, message: '' } }));
+        await t.page.waitForTimeout(200);
+        // 上传 running:状态/方向/阶段/字节/百分比/取消+说明。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, message: '', job: { status: 'running', direction: 'upload', stageText: '正在上传', completed: 5242880, total: 10485760, fileName: 'mo-reader-backup.tar.gz' } } }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('webdav-transfer-progress');
+        byId = await profNodeMap();
+        assert(byId['webdav-transfer-status'] && byId['webdav-transfer-status'].name === '上传中', `running+upload → 上传中(实际 ${JSON.stringify(byId['webdav-transfer-status'])})`);
+        assert(byId['webdav-transfer-direction'] && byId['webdav-transfer-direction'].name === '上传到 WebDAV', `方向(实际 ${JSON.stringify(byId['webdav-transfer-direction'])})`);
+        assert(byId['webdav-transfer-stage'] && byId['webdav-transfer-stage'].name === '正在上传', `阶段(实际 ${JSON.stringify(byId['webdav-transfer-stage'])})`);
+        assert(byId['webdav-transfer-bytes'] && byId['webdav-transfer-bytes'].name === '5.0 MB / 10.0 MB', `字节文本(实际 ${JSON.stringify(byId['webdav-transfer-bytes'])})`);
+        assert(byId['webdav-transfer-percent'] && byId['webdav-transfer-percent'].name === '50%', `百分比(实际 ${JSON.stringify(byId['webdav-transfer-percent'])})`);
+        assert(byId['webdav-transfer-cancel'] && byId['webdav-transfer-cancel'].name === '取消', `取消钮(实际 ${JSON.stringify(byId['webdav-transfer-cancel'])})`);
+        assert(byId['webdav-transfer-cancel-note'] && byId['webdav-transfer-cancel-note'].name === '取消后临时文件会清掉，远端原有备份不受影响', `取消说明(实际 ${JSON.stringify(byId['webdav-transfer-cancel-note'])})`);
+        // 取消 → cancelled → 已取消+重试。
+        await profClearEvents();
+        await profClickNode('webdav-transfer-cancel');
+        await assertLastAction('webdav-transfer-cancel');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, message: '已取消，临时文件已清理', job: { status: 'cancelled', direction: 'upload', stageText: '', completed: 1048576, total: 10485760, fileName: 'mo-reader-backup.tar.gz' } } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['webdav-transfer-status'] && byId['webdav-transfer-status'].name === '已取消', `cancelled → 已取消(实际 ${JSON.stringify(byId['webdav-transfer-status'])})`);
+        assert(byId['webdav-transfer-retry'] && byId['webdav-transfer-retry'].name === '重试', `cancelled → 重试(实际 ${JSON.stringify(byId['webdav-transfer-retry'])})`);
+        await profClearEvents();
+        await profClickNode('webdav-transfer-retry');
+        await assertLastAction('webdav-transfer-retry');
+        // failed:error alert + 重试。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, message: '', job: { status: 'failed', direction: 'upload', stageText: '', completed: 0, total: 0, fileName: 'mo-reader-backup.tar.gz', error: '网络中断' } } }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('webdav-transfer-error');
+        byId = await profNodeMap();
+        assert(byId['webdav-transfer-error'] && byId['webdav-transfer-error'].role === 'alert' && byId['webdav-transfer-error'].name === '网络中断', `failed error alert(实际 ${JSON.stringify(byId['webdav-transfer-error'])})`);
+        await profClearEvents();
+        await profClickNode('webdav-transfer-retry');
+        await assertLastAction('webdav-transfer-retry');
+        // paused:确认行文案 + 确认覆盖/取消。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, message: '正在上传', job: { status: 'paused', direction: 'upload', stageText: '', completed: 0, total: 10485760, fileName: 'mo-reader-backup.tar.gz' } } }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('webdav-transfer-confirm-row');
+        byId = await profNodeMap();
+        assert(byId['webdav-transfer-confirm-note'] && byId['webdav-transfer-confirm-note'].name === '远端已有 mo-reader-backup.tar.gz，覆盖会替换旧备份。', `paused 确认文案(实际 ${JSON.stringify(byId['webdav-transfer-confirm-note'])})`);
+        assert(byId['webdav-transfer-confirm'] && byId['webdav-transfer-confirm'].name === '确认覆盖', `确认覆盖钮(实际 ${JSON.stringify(byId['webdav-transfer-confirm'])})`);
+        assert(byId['webdav-transfer-dismiss'] && byId['webdav-transfer-dismiss'].name === '取消', `dismiss 钮(实际 ${JSON.stringify(byId['webdav-transfer-dismiss'])})`);
+        await profClearEvents();
+        await profClickNode('webdav-transfer-confirm');
+        await assertLastAction('webdav-transfer-confirm');
+        await profClearEvents();
+        await profClickNode('webdav-transfer-dismiss');
+        await assertLastAction('webdav-transfer-dismiss');
+        // done:上传消息。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, message: '已上传：mo-reader-backup.tar.gz', job: { status: 'done', direction: 'upload', stageText: '', completed: 10485760, total: 10485760, fileName: 'mo-reader-backup.tar.gz' } } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['webdav-transfer-message'] && byId['webdav-transfer-message'].role === 'status' && byId['webdav-transfer-message'].name === '已上传：mo-reader-backup.tar.gz', `done 消息(实际 ${JSON.stringify(byId['webdav-transfer-message'])})`);
+        // 取回:running → failed → 重试 → done 消息。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, message: '正在取回备份', job: { status: 'running', direction: 'download', stageText: '正在取回', completed: 2097152, total: 10485760, fileName: 'mo-reader-backup.tar.gz' } } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['webdav-transfer-status'] && byId['webdav-transfer-status'].name === '取回中', `running+download → 取回中(实际 ${JSON.stringify(byId['webdav-transfer-status'])})`);
+        assert(byId['webdav-transfer-direction'] && byId['webdav-transfer-direction'].name === '从 WebDAV 取回', `取回方向(实际 ${JSON.stringify(byId['webdav-transfer-direction'])})`);
+        assert(byId['webdav-transfer-bytes'] && byId['webdav-transfer-bytes'].name === '2.0 MB / 10.0 MB', `取回字节(实际 ${JSON.stringify(byId['webdav-transfer-bytes'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, message: '', job: { status: 'failed', direction: 'download', stageText: '', completed: 0, total: 0, fileName: 'mo-reader-backup.tar.gz', error: '校验失败' } } }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('webdav-transfer-error');
+        byId = await profNodeMap();
+        assert(byId['webdav-transfer-error'] && byId['webdav-transfer-error'].name === '校验失败', `取回 failed error(实际 ${JSON.stringify(byId['webdav-transfer-error'])})`);
+        await profClearEvents();
+        await profClickNode('webdav-transfer-retry');
+        await assertLastAction('webdav-transfer-retry');
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, message: '已取回：mo-reader-backup.tar.gz，请确认导入', job: { status: 'done', direction: 'download', stageText: '', completed: 10485760, total: 10485760, fileName: 'mo-reader-backup.tar.gz' } } }));
+        await t.page.waitForTimeout(250);
+        byId = await profNodeMap();
+        assert(byId['webdav-transfer-message'] && byId['webdav-transfer-message'].name === '已取回：mo-reader-backup.tar.gz，请确认导入', `取回 done 消息(实际 ${JSON.stringify(byId['webdav-transfer-message'])})`);
+        // 下载行:取回钮 + 说明(muted)。
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav({ transfer: { busy: false, message: '', job: null } }));
+        await t.page.waitForTimeout(200);
+        byId = await profNodeMap();
+        assert(byId['webdav-download'] && byId['webdav-download'].name === '取回备份' && byId['webdav-download'].disabled !== 'true', `取回钮(实际 ${JSON.stringify(byId['webdav-download'])})`);
+        assert(byId['webdav-download-note'] && byId['webdav-download-note'].name === '只读这个文件名对应的备份，不会列出或改动网盘上的其他文件。', `取回说明(实际 ${JSON.stringify(byId['webdav-download-note'])})`);
+        t.log('#t211d 步骤19d:传输区 小标题/说明/上传行两态(无备份→disabled+默认 note)/busy 联动/running 状态+方向+阶段+字节+百分比+取消说明/取消→已取消→重试/failed alert+重试/paused 确认行+confirm+dismiss/done 消息/取回 running→failed→重试→done 消息/下载行');
+
+        // ================= 步骤 19e (#t211d):键盘(Tab→webdav-save Enter/→webdav-test Space)+ 滚动后命中 + desktop/mobile 截图 + 375/320 零横向溢出 =================
+        await t.page.evaluate(() => window.__PROFILE__.setWebdav(window.__PROFILE__.fixtureWebdav()));
+        await t.page.waitForTimeout(250);
+        await profFocusCanvas();
+        await profClearEvents();
+        // Tab 循环至 webdav-save(注册序 index≤28,上限 60)→ Enter 上抛。
+        let wTabHit = -1;
+        for (let i = 0; i < 60; i++) {
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(60);
+          const wFid = (await profState()).focusId;
+          if (wFid === 'webdav-save') { wTabHit = i; break; }
+        }
+        assert(wTabHit >= 0, `Tab 应在 60 步内到达 webdav-save(注册序 index≤28)`);
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(150);
+        await assertLastAction('webdav-save');
+        // Tab → webdav-test(注册相邻)→ Space 上抛。
+        await t.page.keyboard.press('Tab');
+        await profWaitFocus('webdav-test');
+        await t.page.keyboard.press('Space');
+        await t.page.waitForTimeout(150);
+        await assertLastAction('webdav-test');
+        // 滚动后命中:先滚到取回说明(深),再点取回钮(回跳)→ 动作。
+        await profScrollIntoView('webdav-download-note');
+        await t.page.waitForTimeout(150);
+        await profClearEvents();
+        await profClickNode('webdav-download');
+        await assertLastAction('webdav-download');
+        // desktop 截图(WebDAV 卡在视口)。
+        await profScrollIntoView('profile-webdav');
+        await t.page.waitForTimeout(150);
+        await t.page.evaluate(() => window.__PROFILE__.flush());
+        await t.page.waitForTimeout(150);
+        await t.shot('gpu-profile-gpu-webdav-desktop');
+        // 375:零横向溢出 + mobile 截图。
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(300);
+        await t.page.evaluate(() => window.__PROFILE__.flush());
+        let wNodes = await profNodes();
+        let wOvf375 = 0;
+        for (const n of wNodes) { if (n.left < -0.5 || n.left + n.width > 375.5) wOvf375++; }
+        assert(wOvf375 === 0, `375 宽 WebDAV 卡节点应零横向溢出(溢出 ${wOvf375})`);
+        await profScrollIntoView('profile-webdav');
+        await t.page.waitForTimeout(200);
+        await t.page.evaluate(() => window.__PROFILE__.flush());
+        await t.page.waitForTimeout(150);
+        await t.shot('gpu-profile-gpu-webdav-mobile');
+        // 320:零横向溢出。
+        await t.page.setViewportSize({ width: 320, height: 640 });
+        await t.page.waitForTimeout(300);
+        await t.page.evaluate(() => window.__PROFILE__.flush());
+        wNodes = await profNodes();
+        let wOvf320 = 0;
+        for (const n of wNodes) { if (n.left < -0.5 || n.left + n.width > 320.5) wOvf320++; }
+        assert(wOvf320 === 0, `320 宽 WebDAV 卡节点应零横向溢出(溢出 ${wOvf320})`);
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(300);
+        t.log('#t211d 步骤19e:键盘 Tab→webdav-save Enter/→webdav-test Space+滚动后命中(深→浅回跳取回钮)+desktop/mobile 截图+375/320 零横向溢出');
 
         // ================= 步骤 20:#t211c 窄屏 320/375 零横向溢出 + 弹窗 375 内不溢出 + 键盘 Enter/Space =================
         await t.page.setViewportSize({ width: 375, height: 667 });

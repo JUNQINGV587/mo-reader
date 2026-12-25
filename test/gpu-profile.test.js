@@ -137,6 +137,12 @@ const {
   profileBackupImportRows,
   profileBackupImportSettingLabels,
   profileBackupCoverNote,
+  // #t211d WebDAV 纯助手(卡 §6)
+  profileWebdavTestText,
+  profileIsWebdavTransferRunning,
+  profileWebdavTransferStatusText,
+  profileWebdavTransferPercent,
+  profileWebdavTransferBytesText,
   PROFILE_NODE,
 } = await import('../dist/test/gpu-profile-bindings.js')
 
@@ -475,7 +481,7 @@ test('空 name 守卫:列表项/热力名在极小输入下恒非空', () => {
 
 // ---------- actions 穷尽 ----------
 
-test('PROFILE_ACTIONS 穷尽 38 动作且无重复', () => {
+test('PROFILE_ACTIONS 穷尽 55 动作且无重复', () => {
   const expected = [
     // t211a 既有 7 个(不变)
     'profile-refresh', 'stats-retry', 'stats-more',
@@ -494,6 +500,14 @@ test('PROFILE_ACTIONS 穷尽 38 动作且无重复', () => {
     'backup-import-start', 'backup-import-retry', 'backup-import-cancel',
     'backup-import-confirm', 'backup-import-dismiss',
     'backup-password', 'backup-import-password',
+    // t211d 新增 17 个(WebDAV 卡:字段 6 + 交互 11)
+    'webdav-url', 'webdav-username', 'webdav-password',
+    'webdav-download-name', 'webdav-download-password', 'webdav-allow-private',
+    'webdav-save', 'webdav-test',
+    'webdav-clear-open', 'webdav-clear-confirm', 'webdav-clear-cancel',
+    'webdav-upload', 'webdav-download',
+    'webdav-transfer-cancel', 'webdav-transfer-confirm',
+    'webdav-transfer-dismiss', 'webdav-transfer-retry',
   ]
   assert.equal(PROFILE_ACTIONS.length, expected.length)
   assert.deepEqual([...PROFILE_ACTIONS].sort(), [...expected].sort())
@@ -676,6 +690,12 @@ test('profileFieldEmitsValue select 认 change/文本认 input', () => {
   assert.equal(profileFieldEmitsValue('note-edit-text', 'change'), false)
   assert.equal(profileFieldEmitsValue('note-edit-text', 'blur'), false)
   assert.equal(profileFieldEmitsValue('note-edit-text', 'focus'), false)
+  // #t211d WebDAV 文本字段只认 input(防 blur 派生幽灵动作)。
+  for (const id of ['webdav-url', 'webdav-username', 'webdav-password', 'webdav-download-name', 'webdav-download-password']) {
+    assert.equal(profileFieldEmitsValue(id, 'input'), true, id)
+    assert.equal(profileFieldEmitsValue(id, 'change'), false, id)
+    assert.equal(profileFieldEmitsValue(id, 'blur'), false, id)
+  }
 })
 
 // ---------- #t211b buildProfileView 五段新状态归一 ----------
@@ -814,6 +834,46 @@ test('PROFILE_NODE 新节点 id 前缀齐全且非空', () => {
   assert.equal(PROFILE_NODE.backupImportWarningPrefix, 'backup-import-warning-')
   assert.equal(PROFILE_NODE.backupImportDismiss, 'backup-import-dismiss')
   assert.equal(PROFILE_NODE.backupImportConfirm, 'backup-import-confirm')
+  // #t211d WebDAV 卡节点(卡 §4:39 个)
+  assert.equal(PROFILE_NODE.profileWebdav, 'profile-webdav')
+  assert.equal(PROFILE_NODE.webdavStatus, 'webdav-status')
+  assert.equal(PROFILE_NODE.webdavNote, 'webdav-note')
+  assert.equal(PROFILE_NODE.webdavUrl, 'webdav-url')
+  assert.equal(PROFILE_NODE.webdavUsername, 'webdav-username')
+  assert.equal(PROFILE_NODE.webdavPassword, 'webdav-password')
+  assert.equal(PROFILE_NODE.webdavAllowPrivate, 'webdav-allow-private')
+  assert.equal(PROFILE_NODE.webdavPrivateNote, 'webdav-private-note')
+  assert.equal(PROFILE_NODE.webdavSave, 'webdav-save')
+  assert.equal(PROFILE_NODE.webdavTest, 'webdav-test')
+  assert.equal(PROFILE_NODE.webdavClearOpen, 'webdav-clear-open')
+  assert.equal(PROFILE_NODE.webdavClearConfirm, 'webdav-clear-confirm')
+  assert.equal(PROFILE_NODE.webdavClearCancel, 'webdav-clear-cancel')
+  assert.equal(PROFILE_NODE.webdavTestResult, 'webdav-test-result')
+  assert.equal(PROFILE_NODE.webdavError, 'webdav-error')
+  assert.equal(PROFILE_NODE.webdavMessage, 'webdav-message')
+  assert.equal(PROFILE_NODE.webdavTransfer, 'webdav-transfer')
+  assert.equal(PROFILE_NODE.webdavTransferNote, 'webdav-transfer-note')
+  assert.equal(PROFILE_NODE.webdavUpload, 'webdav-upload')
+  assert.equal(PROFILE_NODE.webdavUploadNote, 'webdav-upload-note')
+  assert.equal(PROFILE_NODE.webdavDownloadName, 'webdav-download-name')
+  assert.equal(PROFILE_NODE.webdavDownload, 'webdav-download')
+  assert.equal(PROFILE_NODE.webdavDownloadPassword, 'webdav-download-password')
+  assert.equal(PROFILE_NODE.webdavDownloadNote, 'webdav-download-note')
+  assert.equal(PROFILE_NODE.webdavTransferProgress, 'webdav-transfer-progress')
+  assert.equal(PROFILE_NODE.webdavTransferStatus, 'webdav-transfer-status')
+  assert.equal(PROFILE_NODE.webdavTransferDirection, 'webdav-transfer-direction')
+  assert.equal(PROFILE_NODE.webdavTransferStage, 'webdav-transfer-stage')
+  assert.equal(PROFILE_NODE.webdavTransferBytes, 'webdav-transfer-bytes')
+  assert.equal(PROFILE_NODE.webdavTransferPercent, 'webdav-transfer-percent')
+  assert.equal(PROFILE_NODE.webdavTransferCancel, 'webdav-transfer-cancel')
+  assert.equal(PROFILE_NODE.webdavTransferCancelNote, 'webdav-transfer-cancel-note')
+  assert.equal(PROFILE_NODE.webdavTransferConfirmRow, 'webdav-transfer-confirm-row')
+  assert.equal(PROFILE_NODE.webdavTransferConfirmNote, 'webdav-transfer-confirm-note')
+  assert.equal(PROFILE_NODE.webdavTransferConfirm, 'webdav-transfer-confirm')
+  assert.equal(PROFILE_NODE.webdavTransferDismiss, 'webdav-transfer-dismiss')
+  assert.equal(PROFILE_NODE.webdavTransferError, 'webdav-transfer-error')
+  assert.equal(PROFILE_NODE.webdavTransferRetry, 'webdav-transfer-retry')
+  assert.equal(PROFILE_NODE.webdavTransferMessage, 'webdav-transfer-message')
   for (const v of Object.values(PROFILE_NODE)) assert.ok(String(v).length > 0)
 })
 
@@ -1233,6 +1293,278 @@ test('buildProfileView 备份归一幂等', () => {
     backupImport: {
       job: { status: 'paused', preview: { books: { added: 1, updated: 0, skipped: 0, total: 1 }, settings: { added: ['theme'] }, covers: 3 } },
       busy: false, uploading: false, message: '', password: 'p',
+    },
+  }
+  const once = buildProfileView(input)
+  const twice = buildProfileView(once)
+  assert.deepEqual(twice, once)
+})
+
+// ---------- #t211d WebDAV 卡纯助手(旧 App.vue@5a3c335 L3119–3230) ----------
+
+test('profileWebdavTestText 逐字对齐旧 webdavTestText', () => {
+  // 有 message + status + elapsedMs。
+  assert.equal(profileWebdavTestText({ ok: true, status: 207, elapsedMs: 123, message: 'ok' }), 'ok · HTTP 207 · 123 ms')
+  // 无 status(undefined 假值跳过);elapsedMs 0 → '0 ms'。
+  assert.equal(profileWebdavTestText({ ok: true, elapsedMs: 0 }), '0 ms')
+  // status 0 同样假值跳过(旧 `if (result.status)`)。
+  assert.equal(profileWebdavTestText({ ok: false, status: 0, elapsedMs: 5 }), '5 ms')
+  // 缺省 message → String(undefined ?? '') = ''(被 filter(Boolean) 滤掉)。
+  assert.equal(profileWebdavTestText({ ok: true, status: 200, elapsedMs: 10 }), 'HTTP 200 · 10 ms')
+  // elapsedMs NaN → Number(NaN)||0 = 0。
+  assert.equal(profileWebdavTestText({ message: 'x', elapsedMs: Number.NaN }), 'x · 0 ms')
+  // elapsedMs 数字字符串也收(Number())。
+  assert.equal(profileWebdavTestText({ message: 'x', elapsedMs: '150' }), 'x · 150 ms')
+  // 全空对象:elapsedMs 支恒在 → '0 ms'(旧 filter(Boolean) 只滤掉空 message)。
+  assert.equal(profileWebdavTestText({}), '0 ms')
+  // 非对象/null 不抛错(旧 !result 早退;壳层怪值安全)。
+  assert.equal(profileWebdavTestText(null), '')
+  assert.equal(profileWebdavTestText('yes'), '')
+})
+
+test('profileIsWebdavTransferRunning 对齐旧 isWebdavTransferRunning', () => {
+  assert.equal(profileIsWebdavTransferRunning({ status: 'running' }), true)
+  assert.equal(profileIsWebdavTransferRunning({ status: 'queued' }), true)
+  assert.equal(profileIsWebdavTransferRunning({ status: 'paused' }), false)
+  assert.equal(profileIsWebdavTransferRunning({ status: 'done' }), false)
+  assert.equal(profileIsWebdavTransferRunning({ status: 'failed' }), false)
+  assert.equal(profileIsWebdavTransferRunning({ status: 'cancelled' }), false)
+  assert.equal(profileIsWebdavTransferRunning(null), false)
+  assert.equal(profileIsWebdavTransferRunning({}), false)
+})
+
+test('profileWebdavTransferStatusText 全枚举(含 upload/download 两个 running)', () => {
+  assert.equal(profileWebdavTransferStatusText(null), '')
+  assert.equal(profileWebdavTransferStatusText({ status: 'queued' }), '排队中')
+  assert.equal(profileWebdavTransferStatusText({ status: 'running', direction: 'upload' }), '上传中')
+  assert.equal(profileWebdavTransferStatusText({ status: 'running', direction: 'download' }), '取回中')
+  // direction 缺失/其它 → 取回中(旧三元的 else 支)。
+  assert.equal(profileWebdavTransferStatusText({ status: 'running' }), '取回中')
+  assert.equal(profileWebdavTransferStatusText({ status: 'paused' }), '待确认')
+  assert.equal(profileWebdavTransferStatusText({ status: 'done' }), '已完成')
+  assert.equal(profileWebdavTransferStatusText({ status: 'cancelled' }), '已取消')
+  assert.equal(profileWebdavTransferStatusText({ status: 'failed' }), '失败')
+  // 未知 status 兜底 String(status ?? '')。
+  assert.equal(profileWebdavTransferStatusText({ status: 'weird' }), 'weird')
+  assert.equal(profileWebdavTransferStatusText({}), '')
+})
+
+test('profileWebdavTransferPercent 对齐旧 webdavTransferPercent', () => {
+  assert.equal(profileWebdavTransferPercent(null), 0)
+  assert.equal(profileWebdavTransferPercent({}), 0)
+  assert.equal(profileWebdavTransferPercent({ completed: 5, total: 0 }), 0)
+  assert.equal(profileWebdavTransferPercent({ completed: 0, total: 100 }), 0)
+  assert.equal(profileWebdavTransferPercent({ completed: 50, total: 100 }), 50)
+  assert.equal(profileWebdavTransferPercent({ completed: 100, total: 100 }), 100)
+  // 负数钳 0;超 100 钳 100。
+  assert.equal(profileWebdavTransferPercent({ completed: -5, total: 100 }), 0)
+  assert.equal(profileWebdavTransferPercent({ completed: 150, total: 100 }), 100)
+  // 四舍五入:1/3 → 33.33 → 33;2/3 → 66.67 → 67。
+  assert.equal(profileWebdavTransferPercent({ completed: 1, total: 3 }), 33)
+  assert.equal(profileWebdavTransferPercent({ completed: 2, total: 3 }), 67)
+  // 小数值字符串(Number())。
+  assert.equal(profileWebdavTransferPercent({ completed: '50', total: '100' }), 50)
+  // completed 缺省 → 0。
+  assert.equal(profileWebdavTransferPercent({ total: 100 }), 0)
+})
+
+test('profileWebdavTransferBytesText 对齐旧 webdavTransferBytesText', () => {
+  assert.equal(profileWebdavTransferBytesText(null), '')
+  // done=0 → ''(旧 !done 早退)。
+  assert.equal(profileWebdavTransferBytesText({ completed: 0, total: 100 }), '')
+  assert.equal(profileWebdavTransferBytesText({}), '')
+  // 有 total:`fmt(done) / fmt(total)`(<1024 → `N B`)。
+  assert.equal(profileWebdavTransferBytesText({ completed: 5, total: 10 }), '5 B / 10 B')
+  // 无 total:仅 fmt(done)。
+  assert.equal(profileWebdavTransferBytesText({ completed: 5 }), '5 B')
+  // total=0 → 无 total 支。
+  assert.equal(profileWebdavTransferBytesText({ completed: 5, total: 0 }), '5 B')
+  // KB 格式(与 profileFormatBytes 同口径:toFixed(1) → 1.5/3.0)。
+  assert.equal(profileWebdavTransferBytesText({ completed: 1536, total: 3072 }), '1.5 KB / 3.0 KB')
+  // completed 数字字符串。
+  assert.equal(profileWebdavTransferBytesText({ completed: '5', total: '10' }), '5 B / 10 B')
+})
+
+// ---------- #t211d buildProfileView webdav 归一 ----------
+
+test('buildProfileView webdav 缺省安全', () => {
+  const v = buildProfileView({})
+  const w = v.webdav
+  assert.ok(w, 'webdav 恒在')
+  assert.equal(w.configured, false)
+  assert.equal(w.statusText, '未配置')
+  assert.equal(w.config, null)
+  assert.deepEqual(w.draft, { url: '', username: '', password: '', allowPrivate: false })
+  assert.equal(w.saving, false)
+  assert.equal(w.busy, false)
+  assert.equal(w.message, '')
+  assert.equal(w.error, '')
+  assert.equal(w.clearOpen, false)
+  assert.equal(w.test, null)
+  assert.equal(w.latestBackup, null)
+  assert.equal(w.downloadName, '')
+  assert.equal(w.downloadPassword, '')
+  assert.equal(w.saveLabel, '保存')
+  assert.equal(w.testLabel, '测试连通')
+  assert.equal(w.saveDisabled, false)
+  assert.equal(w.testDisabled, true, '草稿 url 空 → 测试禁用')
+  assert.equal(w.uploadNote, '先在上方做一次备份，再上传')
+  assert.equal(w.uploadDisabled, true, '无备份 → 上传禁用')
+  assert.equal(w.downloadDisabled, false)
+  assert.equal(w.transfer.hasJob, false)
+  assert.equal(w.transfer.statusText, '')
+  assert.equal(w.transfer.directionText, '')
+  assert.equal(w.transfer.error, '')
+  assert.equal(w.transfer.confirmNote, '')
+  // 空 name 守卫:关键 name 恒非空。
+  assert.ok(w.statusText.length > 0)
+})
+
+test('buildProfileView webdav configured/hasPassword/草稿归一', () => {
+  // 已配置:config.url 非空。
+  const a = buildProfileView({ webdav: { config: { url: 'https://n.example/dav/files/u/mo/', username: 'u', hasPassword: true, allowPrivate: true } } })
+  assert.equal(a.webdav.configured, true)
+  assert.equal(a.webdav.statusText, '已配置')
+  assert.equal(a.webdav.hasPassword, true)
+  assert.equal(a.webdav.passwordPlaceholder, '已设置，留空不改')
+  assert.equal(a.webdav.config?.allowPrivate, true)
+  // url 空串 → 未配置。
+  const b = buildProfileView({ webdav: { config: { url: '', hasPassword: false } } })
+  assert.equal(b.webdav.configured, false)
+  assert.equal(b.webdav.hasPassword, false)
+  assert.equal(b.webdav.passwordPlaceholder, '网盘密码')
+  // config 非对象 → null。
+  const c = buildProfileView({ webdav: { config: 'yes' } })
+  assert.equal(c.webdav.config, null)
+  assert.equal(c.webdav.configured, false)
+  // draft 归一(草稿独立于 config;password 恒 '' 由宿主 reset 决定,壳只透传)。
+  const d = buildProfileView({ webdav: { draft: { url: 'u1', username: 'n1', password: 'p1', allowPrivate: true } } })
+  assert.deepEqual(d.webdav.draft, { url: 'u1', username: 'n1', password: 'p1', allowPrivate: true })
+  // draft 怪值 → 缺省。
+  const e = buildProfileView({ webdav: { draft: 'yes' } })
+  assert.deepEqual(e.webdav.draft, { url: '', username: '', password: '', allowPrivate: false })
+})
+
+test('buildProfileView webdav busy/文案/disabled 联动', () => {
+  const a = buildProfileView({ webdav: { saving: true, draft: { url: 'u' } } })
+  assert.equal(a.webdav.saveLabel, '保存中…')
+  assert.equal(a.webdav.saveDisabled, true)
+  assert.equal(a.webdav.testDisabled, false, 'url 非空且非 busy → 可测')
+  const b = buildProfileView({ webdav: { busy: true, draft: { url: 'u' } } })
+  assert.equal(b.webdav.testLabel, '测试中…')
+  assert.equal(b.webdav.testDisabled, true)
+  // clearOpen 透传。
+  const c = buildProfileView({ webdav: { clearOpen: true } })
+  assert.equal(c.webdav.clearOpen, true)
+})
+
+test('buildProfileView webdav test 归一(ok/不可用/怪值)', () => {
+  const a = buildProfileView({ webdav: { test: { ok: true, code: 'OK', status: 207, elapsedMs: 123, message: 'ok' } } })
+  assert.deepEqual(a.webdav.test, { ok: true, code: 'OK', status: 207, elapsedMs: 123, message: 'ok', text: 'ok · HTTP 207 · 123 ms' })
+  // ok 非 true → false;status 非有限数 → null。
+  const b = buildProfileView({ webdav: { test: { ok: 'yes', status: 'x', elapsedMs: 'abc' } } })
+  assert.equal(b.webdav.test?.ok, false)
+  assert.equal(b.webdav.test?.status, null)
+  assert.equal(b.webdav.test?.elapsedMs, 0)
+  assert.equal(b.webdav.test?.text, '0 ms')
+  // 非对象 → null。
+  const c = buildProfileView({ webdav: { test: 'yes' } })
+  assert.equal(c.webdav.test, null)
+})
+
+test('buildProfileView webdav uploadNote 两态 + uploadDisabled 三条件 + downloadDisabled', () => {
+  // 有备份 done + fileName → note 带文件名,上传可点。
+  const a = buildProfileView({ webdav: { latestBackup: { status: 'done', fileName: 'b.zip', id: '1' }, backup: { job: { status: 'done', fileName: 'b.zip' } } } })
+  assert.equal(a.webdav.uploadNote, '当前备份：b.zip')
+  assert.equal(a.webdav.uploadDisabled, false)
+  // latestBackup 非 done(即便 backup job done)→ 禁用 + 缺省 note。
+  const b = buildProfileView({ webdav: { latestBackup: { status: 'running', fileName: 'b.zip' } } })
+  assert.equal(b.webdav.uploadNote, '先在上方做一次备份，再上传')
+  assert.equal(b.webdav.uploadDisabled, true)
+  // done 但无 fileName → 禁用(旧 `latestBackup?.fileName` 真值才显示 note,且 uploadDisabled 以 status==='done' 为准……见下)。
+  const c = buildProfileView({ webdav: { latestBackup: { status: 'done' } } })
+  assert.equal(c.webdav.uploadNote, '先在上方做一次备份，再上传', 'done 但无 fileName → 缺省 note')
+  // transfer busy → 上传/取回均禁用。
+  const d = buildProfileView({ webdav: { transfer: { busy: true, job: { status: 'done', fileName: 'b.zip' } }, latestBackup: { status: 'done', fileName: 'b.zip' } } })
+  assert.equal(d.webdav.uploadDisabled, true)
+  assert.equal(d.webdav.downloadDisabled, true)
+  // transfer job running → 禁用(即便 busy false)。
+  const e = buildProfileView({ webdav: { transfer: { job: { status: 'running', direction: 'upload' } }, latestBackup: { status: 'done', fileName: 'b.zip' } } })
+  assert.equal(e.webdav.uploadDisabled, true)
+  assert.equal(e.webdav.downloadDisabled, true)
+  // latestBackup 缺省 + job done → 取回可点(取回不依赖本地备份)。
+  const f = buildProfileView({ webdav: { transfer: { job: { status: 'done', fileName: 'b.zip' } } } })
+  assert.equal(f.webdav.downloadDisabled, false)
+  assert.equal(f.webdav.uploadDisabled, true, '无 latestBackup → 上传禁用')
+})
+
+test('buildProfileView webdav transfer 派生(running/paused/failed/cancelled/done)', () => {
+  // running upload:状态/方向/阶段/字节/百分比/进度。
+  const a = buildProfileView({ webdav: { transfer: { job: { status: 'running', direction: 'upload', total: 100, completed: 50, stageText: '打包中' } } } })
+  const t = a.webdav.transfer
+  assert.equal(t.hasJob, true)
+  assert.equal(t.running, true)
+  assert.equal(t.isRunning, true)
+  assert.equal(t.statusText, '上传中')
+  assert.equal(t.directionText, '上传到 WebDAV')
+  assert.equal(t.stageText, '打包中')
+  assert.equal(t.bytesText, '50 B / 100 B')
+  assert.equal(t.percent, 50)
+  assert.equal(t.hasTotal, true)
+  assert.equal(t.error, '')
+  assert.equal(t.paused, false)
+  assert.equal(t.failed, false)
+  assert.equal(t.cancelled, false)
+  assert.equal(t.done, false)
+  assert.equal(t.confirmNote, '')
+  // paused:确认行文案带 fileName;方向取回。
+  const b = buildProfileView({ webdav: { transfer: { job: { status: 'paused', direction: 'download', fileName: 'r.zip' } } } })
+  assert.equal(b.webdav.transfer.paused, true)
+  assert.equal(b.webdav.transfer.directionText, '从 WebDAV 取回')
+  assert.equal(b.webdav.transfer.confirmNote, '远端已有 r.zip，覆盖会替换旧备份。')
+  // failed:缺省错误兜底;带 error 用原值。
+  const c = buildProfileView({ webdav: { transfer: { job: { status: 'failed' } } } })
+  assert.equal(c.webdav.transfer.failed, true)
+  assert.equal(c.webdav.transfer.error, '上传下载失败，请重试')
+  const d = buildProfileView({ webdav: { transfer: { job: { status: 'failed', error: '连不上' } } } })
+  assert.equal(d.webdav.transfer.error, '连不上')
+  // cancelled / done。
+  const e = buildProfileView({ webdav: { transfer: { job: { status: 'cancelled' } } } })
+  assert.equal(e.webdav.transfer.cancelled, true)
+  assert.equal(e.webdav.transfer.retryAvailable, true)
+  const f = buildProfileView({ webdav: { transfer: { job: { status: 'done', direction: 'download', fileName: 'r.zip' } } } })
+  assert.equal(f.webdav.transfer.done, true)
+  assert.equal(f.webdav.transfer.fileName, 'r.zip')
+  // queued:排队中。
+  const g = buildProfileView({ webdav: { transfer: { job: { status: 'queued' } } } })
+  assert.equal(g.webdav.transfer.statusText, '排队中')
+  assert.equal(g.webdav.transfer.isRunning, true)
+  // 怪值:job 非对象 → 无 job;job 无 status → 空文案不抛错。
+  const h = buildProfileView({ webdav: { transfer: { job: 'yes' } } })
+  assert.equal(h.webdav.transfer.hasJob, false)
+  assert.equal(h.webdav.transfer.statusText, '')
+  const i = buildProfileView({ webdav: { transfer: { job: {} } } })
+  assert.equal(i.webdav.transfer.hasJob, true)
+  assert.equal(i.webdav.transfer.statusText, '')
+  // transfer 容器怪值。
+  const j = buildProfileView({ webdav: { transfer: 'yes' } })
+  assert.equal(j.webdav.transfer.hasJob, false)
+  // transfer message 透传。
+  const k = buildProfileView({ webdav: { transfer: { message: '已取消，临时文件已清理' } } })
+  assert.equal(k.webdav.transfer.message, '已取消，临时文件已清理')
+})
+
+test('buildProfileView webdav 归一幂等', () => {
+  const input = {
+    hasStats: true,
+    webdav: {
+      config: { url: 'https://n/dav/', username: 'u', hasPassword: true, allowPrivate: true },
+      draft: { url: 'https://n/dav/', username: 'u', password: '', allowPrivate: false },
+      saving: false, busy: true, message: 'm', error: 'e', clearOpen: true,
+      test: { ok: true, code: 'OK', status: 207, elapsedMs: 12, message: 'ok' },
+      latestBackup: { status: 'done', fileName: 'b.zip', id: '1' },
+      transfer: { job: { status: 'running', direction: 'upload', total: 100, completed: 50 }, busy: true, message: 'tm' },
+      downloadName: 'r.zip', downloadPassword: 'pw',
     },
   }
   const once = buildProfileView(input)
