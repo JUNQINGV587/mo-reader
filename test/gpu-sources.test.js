@@ -143,6 +143,20 @@ const {
   dictTrialLayout,
   dictEditorLayout,
   dictSectionSemanticIds,
+  // #t209d 宿主接线新增(仅 additive,不动上方既有契约)。
+  buildSourcesView,
+  parseSourcesPayload,
+  decodeSourcesValue,
+  decodeSourcesNumberValue,
+  decodeSourcesTab,
+  decodeSourcesRowRef,
+  decodeSourcesPage,
+  decodeSourcesId,
+  decodeSourcesDraft,
+  decodeSourcesGroupMove,
+  decodeSourcesFilePayload,
+  decodeSourcesQrImage,
+  SOURCES_ACTION_PAYLOAD_KIND,
 } = await import('../dist/test/gpu-sources-bindings.js')
 
 // ---------- 字段常量 ----------
@@ -1164,4 +1178,237 @@ test('#t209c dictSectionSemanticIds:各状态节点集合(22 动作对应节点)
   // 结果态 err:只有 error 行。
   const d = dictSectionSemanticIds({ ruleCount: 1, trialState: 'results', resultCount: 1, activeResultKind: 'err', editingOpen: false })
   assert.ok(d.includes('dict-result-error') && !d.includes('dict-result-text'))
+})
+
+// ---------- #t209d 宿主接线:buildSourcesView / payload 解码 / 动作映射表 ----------
+
+test('#t209d buildSourcesView:空入参缺省安全(归一后视图)', () => {
+  const v = buildSourcesView(null)
+  assert.equal(v.tab, 'sources')
+  assert.equal(v.sourcesCount, 0)
+  assert.equal(v.enabledCount, 0)
+  assert.equal(v.dictCount, 0)
+  assert.deepEqual(v.rows, [])
+  assert.equal(v.page, 1)
+  assert.equal(v.pageCount, 1)
+  assert.equal(v.sort, 'name')
+  assert.equal(v.loginFilter, 'all')
+  assert.equal(v.moreOpen, false)
+  assert.equal(v.busy, false)
+  assert.equal(v.editor, null)
+  // 构造结果必须是归一口径(与 normalizeSourcesView 幂等)。
+  assert.deepEqual(v, normalizeSourcesView(v))
+})
+
+test('#t209d buildSourcesView:计数与行组装', () => {
+  const v = buildSourcesView({
+    sources: [{ enabled: false }, { enabled: true }, { enabled: true }],
+    filteredCount: 5,
+    rows: [{ id: 'a', name: 'x', enabled: false, selected: true }],
+    dictRules: [{ id: 'd1', enabled: true }, { id: 'd2', enabled: false }],
+  })
+  assert.equal(v.sourcesCount, 3)
+  assert.equal(v.enabledCount, 2)
+  assert.equal(v.filteredCount, 5)
+  assert.equal(v.dictCount, 2)
+  assert.equal(v.rows.length, 1)
+  assert.equal(v.rows[0].enabled, false)
+  assert.equal(v.rows[0].selected, true)
+  assert.equal(v.dict.rules.length, 2)
+  // enabledCount 缺省按 rules 现算。
+  assert.equal(v.dict.enabledCount, 1)
+})
+
+test('#t209d buildSourcesView:工具栏/分页/页脚字段透传', () => {
+  const v = buildSourcesView({
+    tab: 'dict',
+    filter: 'f', groupFilter: 'g', domainFilter: 'd', sort: 'url', loginFilter: 'required',
+    exploreOnly: true, groups: ['a', 'b'], domains: ['x'],
+    page: 2, pageCount: 4, selectedCount: 3, allPageSelected: true,
+    onlineCheckScope: '已选 3 个', onlineCheckBusy: true, onlineCheckTargetsCount: 3,
+    message: 'm', moreOpen: true, busy: true,
+  })
+  assert.equal(v.tab, 'dict')
+  assert.equal(v.filter, 'f')
+  assert.equal(v.groupFilter, 'g')
+  assert.equal(v.domainFilter, 'd')
+  assert.equal(v.sort, 'url')
+  assert.equal(v.loginFilter, 'required')
+  assert.equal(v.exploreOnly, true)
+  assert.deepEqual(v.groups, ['a', 'b'])
+  assert.deepEqual(v.domains, ['x'])
+  assert.equal(v.page, 2)
+  assert.equal(v.pageCount, 4)
+  assert.equal(v.selectedCount, 3)
+  assert.equal(v.allPageSelected, true)
+  assert.equal(v.onlineCheckScope, '已选 3 个')
+  assert.equal(v.onlineCheckBusy, true)
+  assert.equal(v.onlineCheckTargetsCount, 3)
+  assert.equal(v.message, 'm')
+  assert.equal(v.moreOpen, true)
+  assert.equal(v.busy, true)
+  // 非法 tab 归一回 sources(与 normalizeSourcesView 同口径)。
+  assert.equal(buildSourcesView({ tab: 'x' }).tab, 'sources')
+})
+
+test('#t209d buildSourcesView:分组管理组装(canUp/canDown+草稿优先)', () => {
+  const v = buildSourcesView({
+    groupOpen: true,
+    groupEntities: [{ id: 'g1', name: 'A', order: 0 }, { id: 'g2', name: 'B', order: 1 }],
+    groupDrafts: { g1: 'A2' },
+    groupName: 'n',
+    groupNotice: 'x',
+  })
+  const gm = v.groupManager
+  assert.equal(gm.open, true)
+  assert.equal(gm.newName, 'n')
+  assert.equal(gm.notice, 'x')
+  assert.deepEqual(gm.rows, [
+    { id: 'g1', name: 'A', draft: 'A2', canUp: false, canDown: true },
+    { id: 'g2', name: 'B', draft: 'B', canUp: true, canDown: false },
+  ])
+  // 关闭态也组装(壳按 open 渲染)。
+  assert.equal(buildSourcesView({ groupOpen: false }).groupManager.open, false)
+})
+
+test('#t209d buildSourcesView:编辑器组装(标题/JSON/调试区)', () => {
+  const v = buildSourcesView({
+    editing: { id: 's1', bookSourceName: 'N', bookSourceUrl: 'u1', bookSourceGroup: 'g', bookSourceType: 2, enabled: false, enabledExplore: true },
+    editingJson: '{"a":1}',
+    debugType: 'toc', debugInput: 'k', debugBusy: true, debugResult: { kind: 'toc', count: 3 },
+  })
+  const ed = v.editor
+  assert.equal(ed.open, true)
+  assert.equal(ed.title, '编辑书源：N')
+  assert.equal(ed.name, 'N')
+  assert.equal(ed.url, 'u1')
+  assert.equal(ed.group, 'g')
+  assert.equal(ed.type, 2)
+  assert.equal(ed.enabled, false)
+  assert.equal(ed.enabledExplore, true)
+  assert.equal(ed.json, '{"a":1}')
+  assert.equal(ed.debug.type, 'toc')
+  assert.equal(ed.debug.input, 'k')
+  assert.equal(ed.debug.busy, true)
+  assert.ok(ed.debug.result && ed.debug.result.kind === 'toc')
+  // 名称缺省回退地址;关闭态 editor=null。
+  const v2 = buildSourcesView({ editing: { bookSourceUrl: 'u2' } })
+  assert.equal(v2.editor.title, '编辑书源：u2')
+  assert.equal(buildSourcesView({}).editor, null)
+})
+
+test('#t209d buildSourcesView:导入弹层与字典区组装', () => {
+  const v = buildSourcesView({
+    importOpen: true, importText: 't', importMessage: 'm',
+    jsOpen: true, jsText: 'j', jsMessage: 'jm', qrOpen: true, qrStatus: 's',
+    dictRules: [{ id: 'd1', enabled: true }],
+    dictImportText: '   ', dictQuery: '词', dictTrialBusy: true,
+    dictResults: [{ id: 'r1', name: 'R', ok: true, text: 'T' }],
+    dictActiveTab: 'r1', dictActiveResult: { id: 'r1', name: 'R', ok: true, text: 'T' },
+    dictEditing: { id: 'e1', name: 'D', url: 'u', rule: 'r', group: 'g', header: 'h', enabled: true },
+    busy: true,
+  })
+  const sheet = v.importSheet
+  assert.equal(sheet.open, true)
+  assert.equal(sheet.text, 't')
+  assert.equal(sheet.message, 'm')
+  assert.equal(sheet.jsOpen, true)
+  assert.equal(sheet.jsText, 'j')
+  assert.equal(sheet.jsMessage, 'jm')
+  assert.equal(sheet.qrOpen, true)
+  assert.equal(sheet.qrStatus, 's')
+  const d = v.dict
+  assert.equal(d.importEnabled, false) // busy || 文本全空白 → 禁用(旧 :disabled 口径)
+  assert.equal(d.trialBusy, true)
+  assert.equal(d.lookupDisabled, true)
+  assert.equal(d.query, '词')
+  assert.equal(d.results.length, 1)
+  assert.equal(d.activeTab, 'r1')
+  assert.equal(d.activeResult.text, 'T')
+  assert.equal(d.editing.name, 'D')
+  assert.equal(d.busy, true)
+  // 非空白导入文本 + 非忙 → importEnabled=true;空 query → lookupDisabled=true。
+  const v2 = buildSourcesView({ dictImportText: 'x', dictQuery: '' })
+  assert.equal(v2.dict.importEnabled, true)
+  assert.equal(v2.dict.lookupDisabled, true)
+})
+
+test('#t209d parseSourcesPayload:value/number/tab 解码', () => {
+  assert.deepEqual(parseSourcesPayload('{"a":1}'), { a: 1 })
+  assert.deepEqual(parseSourcesPayload('bad'), {})
+  assert.deepEqual(parseSourcesPayload('[1]'), {})
+  assert.deepEqual(parseSourcesPayload(undefined), {})
+  assert.deepEqual(parseSourcesPayload(null), {})
+  assert.equal(decodeSourcesValue('{"value":"x"}'), 'x')
+  assert.equal(decodeSourcesValue('{"value":5}'), null)
+  assert.equal(decodeSourcesValue('{}'), null)
+  assert.equal(decodeSourcesValue('bad'), null)
+  assert.equal(decodeSourcesNumberValue('{"value":2}'), 2)
+  assert.equal(decodeSourcesNumberValue('{"value":"2"}'), null)
+  assert.equal(decodeSourcesTab('{"tab":"dict"}'), 'dict')
+  assert.equal(decodeSourcesTab('{"tab":"sources"}'), 'sources')
+  assert.equal(decodeSourcesTab('{"tab":"x"}'), null)
+  assert.equal(decodeSourcesTab(undefined), null)
+})
+
+test('#t209d 解码器:row/page/id/draft/group-move', () => {
+  assert.deepEqual(decodeSourcesRowRef('{"index":2,"id":"a"}'), { index: 2, id: 'a' })
+  assert.deepEqual(decodeSourcesRowRef('{"index":2}'), { index: 2, id: null })
+  assert.equal(decodeSourcesRowRef('{"index":-1}'), null)
+  assert.equal(decodeSourcesRowRef('{"index":1.5}'), null)
+  assert.equal(decodeSourcesRowRef('bad'), null)
+  assert.equal(decodeSourcesPage('{"page":3}'), 3)
+  assert.equal(decodeSourcesPage('{"page":0}'), null)
+  assert.equal(decodeSourcesPage('{"page":1}'), 1)
+  assert.equal(decodeSourcesId('{"id":"x"}'), 'x')
+  assert.equal(decodeSourcesId('{}'), null)
+  assert.deepEqual(decodeSourcesDraft('{"id":"g","value":"v"}'), { id: 'g', value: 'v' })
+  assert.equal(decodeSourcesDraft('{"id":"g"}'), null)
+  assert.deepEqual(decodeSourcesGroupMove('{"index":2,"delta":1}'), { index: 2, delta: 1 })
+  assert.deepEqual(decodeSourcesGroupMove('{"index":2,"delta":-1}'), { index: 2, delta: -1 })
+  // delta 钳制与 sourcesGroupMovePayload 同口径(>0→1,其余→-1)。
+  assert.deepEqual(decodeSourcesGroupMove('{"index":2,"delta":5}'), { index: 2, delta: 1 })
+  assert.deepEqual(decodeSourcesGroupMove('{"index":0,"delta":-9}'), { index: 0, delta: -1 })
+  assert.equal(decodeSourcesGroupMove('{"index":-1,"delta":1}'), null)
+})
+
+test('#t209d 解码器:file/qr-image(QR helper 口径)', () => {
+  assert.deepEqual(decodeSourcesFilePayload('{"name":"a.json","text":"{}"}'), { name: 'a.json', text: '{}' })
+  assert.equal(decodeSourcesFilePayload('{"name":"a.json"}'), null)
+  assert.equal(decodeSourcesFilePayload('bad'), null)
+  // 壳 L5372-5392 已解码:qr-image 只回 {text} 或 {error};宿主据此分派 importQrText/qrStatus。
+  assert.deepEqual(decodeSourcesQrImage('{"text":"https://example.com/src.json"}'), { text: 'https://example.com/src.json', error: null })
+  assert.deepEqual(decodeSourcesQrImage('{"error":"解码失败"}'), { text: null, error: '解码失败' })
+  assert.equal(decodeSourcesQrImage('{}'), null)
+  assert.equal(decodeSourcesQrImage('bad'), null)
+})
+
+test('#t209d SOURCES_ACTION_PAYLOAD_KIND:动作映射表抽查', () => {
+  const K = SOURCES_ACTION_PAYLOAD_KIND
+  assert.equal(K['sources-tab'], 'tab')
+  assert.equal(K['sources-filter'], 'value')
+  assert.equal(K['sources-group-new'], 'value')
+  assert.equal(K['sources-edit-type'], 'value-number')
+  assert.equal(K['sources-debug-type'], 'value')
+  assert.equal(K['sources-select'], 'row')
+  assert.equal(K['sources-toggle'], 'row')
+  assert.equal(K['sources-export'], 'row')
+  assert.equal(K['sources-select-page'], 'none')
+  assert.equal(K['sources-page'], 'page')
+  assert.equal(K['sources-group-draft'], 'draft')
+  assert.equal(K['sources-group-save'], 'id')
+  assert.equal(K['sources-group-remove'], 'id')
+  assert.equal(K['sources-group-move'], 'group-move')
+  assert.equal(K['dict-move'], 'group-move')
+  assert.equal(K['dict-toggle'], 'row')
+  assert.equal(K['dict-result-tab'], 'id')
+  assert.equal(K['dict-result-copy'], 'id')
+  assert.equal(K['dict-result-open'], 'id')
+  assert.equal(K['sources-import-file'], 'file')
+  assert.equal(K['dict-import-file'], 'file')
+  assert.equal(K['sources-qr-image'], 'qr-image')
+  assert.equal(K['sources-open-import'], 'none')
+  assert.equal(K['sources-import-js-toggle'], 'none')
+  assert.equal(K['dict-edit-save'], 'none')
+  assert.equal(K['dict-lookup'], 'none')
 })

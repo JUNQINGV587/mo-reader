@@ -19,6 +19,20 @@ import { buildSearchView } from './gpu-search-bindings'
 import type { GpuSearchAction, SearchBindingsInput } from './gpu-search-bindings'
 import { buildExploreView } from './gpu-explore-bindings'
 import type { GpuExploreAction, ExploreBindingsInput } from './gpu-explore-bindings'
+import {
+  buildSourcesView,
+  decodeSourcesDraft,
+  decodeSourcesFilePayload,
+  decodeSourcesGroupMove,
+  decodeSourcesId,
+  decodeSourcesNumberValue,
+  decodeSourcesPage,
+  decodeSourcesQrImage,
+  decodeSourcesRowRef,
+  decodeSourcesTab,
+  decodeSourcesValue,
+} from './gpu-sources-bindings'
+import type { GpuSourcesAction, SourcesBindingsInput } from './gpu-sources-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
@@ -134,7 +148,6 @@ import {
 import { KeepAwake } from '../../core/reader/wake-lock'
 import { enabledDictRules, lookupAll, type DictLookupOutcome } from '../../core/dict/lookup-all'
 import { swapDictOrder } from '../../core/dict/order'
-import jsQR from 'jsqr'
 import { filterSources, hasExplore, needsLogin, sourceHost } from '../../core/source/filter'
 import { sortSources } from '../../core/source/sort'
 import {
@@ -434,11 +447,6 @@ const sourceJsText = ref('')
 const sourceJsMessage = ref('')
 const qrOpen = ref(false)
 const qrStatus = ref('')
-const qrVideo = ref<HTMLVideoElement | null>(null)
-const qrCanvas = ref<HTMLCanvasElement | null>(null)
-const qrImageInput = ref<HTMLInputElement | null>(null)
-let qrStream: MediaStream | null = null
-let qrTimer: ReturnType<typeof setInterval> | null = null
 const SOURCE_PAGE_SIZE = 50
 const sourcePage = ref(1)
 const selectedSourceIds = ref<Set<string>>(new Set())
@@ -447,6 +455,9 @@ const sourceLogin = ref<'all' | 'required' | 'none'>('all')
 const sourceExploreOnly = ref(false)
 /** 书源页：书源 / 字典两个分区，导入与分组管理收进弹层。 */
 const sourceTab = ref<'sources' | 'dict'>('sources')
+/** #t209d:「更多筛选」/「JS 导入」折叠状态(旧 DOM details 非受控;壳受控渲染,宿主需自记)。 */
+const sourceMoreOpen = ref(false)
+const sourceJsOpen = ref(false)
 const sourceImportOpen = ref(false)
 const sourceGroupOpen = ref(false)
 const sourceMessage = ref('')
@@ -473,7 +484,6 @@ const dictActiveResult = computed(
 )
 
 // 阅读页长按选词：独立于「书源 → 字典规则」的试查，互不覆盖。
-const dictCardRef = ref<HTMLElement | null>(null)
 const dictPanelOpen = ref(false)
 const dictPanelText = ref('')
 const dictPanelLine = ref('')
@@ -4228,7 +4238,6 @@ onUnmounted(() => {
   stopBackupTimer()
   stopWebdavTransferTimer()
   stopSearchTimer()
-  stopQrCamera()
   if (settingsPersistTimer) clearTimeout(settingsPersistTimer)
   if (autoScrollTimer) {
     clearInterval(autoScrollTimer)
@@ -4413,19 +4422,6 @@ async function importSources() {
   }
 }
 
-async function onImportFile(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  try {
-    importText.value = await file.text()
-    await importSources()
-  } catch (error) {
-    importMessage.value = errorText(error)
-  } finally {
-    input.value = ''
-  }
-}
 
 async function loadDictRules() {
   try {
@@ -4515,19 +4511,6 @@ async function importDicts() {
   }
 }
 
-async function onImportDictFile(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  try {
-    dictImportText.value = await file.text()
-    await importDicts()
-  } catch (error) {
-    dictMessage.value = errorText(error)
-  } finally {
-    input.value = ''
-  }
-}
 
 async function exportDicts() {
   try {
@@ -4650,8 +4633,9 @@ async function copyReaderDict(result: DictResult) {
 /** 没有可用字典时，把读者带到「书源 → 字典规则」。 */
 function openDictManage() {
   closeReaderDict()
+  // #t209d:书源页由壳渲染,dictCardRef 已随旧 DOM 删除;切分区由 sourcesShellView 推送。
   view.value = 'sources'
-  nextTick(() => dictCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  sourceTab.value = 'dict'
 }
 
 async function toggleSource(source: any) {
@@ -4864,84 +4848,10 @@ async function importQrText(text: string) {
     } else {
       qrStatus.value = await openParsedSource(payload.value, '扫码导入')
     }
-    closeQrImport(false)
+    qrOpen.value = false
   } catch (error) {
     qrStatus.value = errorText(error)
   }
-}
-
-function stopQrCamera() {
-  if (qrTimer) clearInterval(qrTimer)
-  qrTimer = null
-  for (const track of qrStream?.getTracks() ?? []) track.stop()
-  qrStream = null
-}
-
-async function startQrCamera() {
-  if (!navigator.mediaDevices?.getUserMedia || !qrVideo.value) {
-    qrStatus.value = '当前环境没有相机，改用「选二维码图片」'
-    return
-  }
-  try {
-    qrStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
-    qrVideo.value.srcObject = qrStream
-    await qrVideo.value.play()
-    qrStatus.value = '把二维码放进取景框'
-    qrTimer = setInterval(scanQrFrame, 350)
-  } catch (error) {
-    qrStatus.value = `相机打不开：${errorText(error)}；可以改用「选二维码图片」`
-  }
-}
-
-function scanQrFrame() {
-  const video = qrVideo.value
-  const canvas = qrCanvas.value
-  if (!video || !canvas || video.readyState < 2) return
-  const width = video.videoWidth
-  const height = video.videoHeight
-  if (!width || !height) return
-  canvas.width = width
-  canvas.height = height
-  const context = canvas.getContext('2d')
-  if (!context) return
-  context.drawImage(video, 0, 0, width, height)
-  const data = context.getImageData(0, 0, width, height)
-  const code = jsQR(data.data, data.width, data.height)
-  if (code?.data) void importQrText(code.data)
-}
-
-async function onQrImagePicked(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file) return
-  try {
-    const bitmap = await createImageBitmap(file)
-    const canvas = qrCanvas.value ?? document.createElement('canvas')
-    canvas.width = bitmap.width
-    canvas.height = bitmap.height
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('无法读取图片')
-    context.drawImage(bitmap, 0, 0)
-    const data = context.getImageData(0, 0, bitmap.width, bitmap.height)
-    const code = jsQR(data.data, data.width, data.height)
-    if (!code?.data) throw new Error('图片里没有识别到二维码')
-    await importQrText(code.data)
-  } catch (error) {
-    qrStatus.value = errorText(error)
-  }
-}
-
-async function openQrImport() {
-  qrOpen.value = true
-  qrStatus.value = ''
-  await startQrCamera()
-}
-
-function closeQrImport(reset = true) {
-  stopQrCamera()
-  qrOpen.value = false
-  if (reset) qrStatus.value = ''
 }
 
 async function shareSource(source: any) {
@@ -9154,9 +9064,11 @@ let savedDetailScroll = 0
 // #194 t208c:搜索/发现路由同样复用壳;滚存宿主自记,重挂时经 initialScrollOffset 还原。
 let savedSearchScroll = 0
 let savedExploreScroll = 0
-/** 壳路由判定(#194 t208c:home/shelf/detail/search/explore 五路由共用同一壳)。 */
-function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' | 'search' | 'explore' {
-  return v === 'home' || v === 'shelf' || v === 'detail' || v === 'search' || v === 'explore'
+// #194 t209d:书源路由同样复用壳;滚存宿主自记,重挂(initialRoute='sources')时经 initialScrollOffset 还原。
+let savedSourcesScroll = 0
+/** 壳路由判定(#194 t209d:home/shelf/detail/search/explore/sources 六路由共用同一壳)。 */
+function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' {
+  return v === 'home' || v === 'shelf' || v === 'detail' || v === 'search' || v === 'explore' || v === 'sources'
 }
 // #t205b-fix2 B2：最近一次挂载/重挂载传给壳的版本标签（homeVersionLabel 口径）。
 // watch(version) 据此判断是否需要重挂：标签未变（如仅空白差异）不重挂，避免无谓销毁重建。
@@ -9502,12 +9414,13 @@ async function mountHomeShell(): Promise<void> {
   const mountedVersion = homeVersionLabel(version.value)
   let handle: GpuAppShellHandle
   try {
-    const startRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' =
+    const startRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' =
       view.value === 'shelf' ? 'shelf'
         : view.value === 'detail' ? 'detail'
           : view.value === 'search' ? 'search'
             : view.value === 'explore' ? 'explore'
-              : 'home'
+              : view.value === 'sources' ? 'sources'
+                : 'home'
     handle = await mountGpuAppShell(host, {
       home: buildHomeView(homeBindingsInput()),
       // #t206e:传入 shelf 即启用书库路由;直挂书库时滚存还原。
@@ -9517,16 +9430,20 @@ async function mountHomeShell(): Promise<void> {
       // #194 t208c:传入 search/explore 即启用搜索/发现路由;直挂时滚存还原。
       search: buildSearchView(searchBindingsInput()),
       explore: buildExploreView(exploreBindingsInput()),
+      // #194 t209d:传入 sources 即启用书源路由;直挂时滚存还原。
+      sources: buildSourcesView(sourcesBindingsInput()),
       onDetailAction: (action: GpuDetailAction, payload?: string) => runDetailAction(action, payload),
       onSearchAction: (action: GpuSearchAction, payload?: string) => runSearchAction(action, payload),
       onExploreAction: (action: GpuExploreAction, payload?: string) => runExploreAction(action, payload),
+      onSourcesAction: (action: GpuSourcesAction, payload?: string) => runSourcesAction(action, payload),
       initialRoute: startRoute,
       initialScrollOffset:
         startRoute === 'shelf' ? savedShelfScroll
           : startRoute === 'detail' ? savedDetailScroll
             : startRoute === 'search' ? savedSearchScroll
               : startRoute === 'explore' ? savedExploreScroll
-                : savedHomeScroll,
+                : startRoute === 'sources' ? savedSourcesScroll
+                  : savedHomeScroll,
       version: mountedVersion,
       onNavigate: (next) => {
         // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
@@ -9556,6 +9473,7 @@ async function mountHomeShell(): Promise<void> {
   handle.updateDetail(buildDetailView(detailBindingsInput()))
   handle.updateSearch(buildSearchView(searchBindingsInput()))
   handle.updateExplore(buildExploreView(exploreBindingsInput()))
+  handle.updateSources(buildSourcesView(sourcesBindingsInput()))
   const state = handle.statePublic()
   homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
@@ -9567,6 +9485,7 @@ async function mountHomeShell(): Promise<void> {
     else if (view.value === 'detail') savedDetailScroll = handle.scrollOffset()
     else if (view.value === 'search') savedSearchScroll = handle.scrollOffset()
     else if (view.value === 'explore') savedExploreScroll = handle.scrollOffset()
+    else if (view.value === 'sources') savedSourcesScroll = handle.scrollOffset()
     else savedHomeScroll = handle.scrollOffset()
     destroyHomeShell()
     void mountHomeShell()
@@ -9887,6 +9806,440 @@ function runExploreAction(action: GpuExploreAction, payload?: string): void {
   }
 }
 
+// ---- #194 t209d:书源/字典路由壳接线(视图推送 + 动作分派) ----
+
+/** 书源页宿主输入(旧书源 DOM refs/computed 收集口径;行映射在此,组装交 buildSourcesView)。 */
+function sourcesBindingsInput(): SourcesBindingsInput {
+  return {
+    tab: sourceTab.value,
+    sources: sources.value,
+    filteredCount: filteredSortedSources.value.length,
+    // 行映射:旧 DOM 逐字段口径(类型名/发现/需登录/Cookie 标记 + 选择集)。
+    rows: pagedSources.value.map((source: any) => ({
+      id: source?.id,
+      name: source?.bookSourceName,
+      url: source?.bookSourceUrl,
+      group: source?.bookSourceGroup,
+      typeName: sourceTypeNames[source?.bookSourceType ?? 0] ?? '文本',
+      hasExplore: hasExplore(source),
+      needsLogin: needsLogin(source),
+      cookie: source?.enabledCookieJar === true,
+      enabled: source?.enabled !== false,
+      selected: selectedSourceIds.value.has(source?.id),
+    })),
+    page: sourcePage.value,
+    pageCount: sourcePageCount.value,
+    selectedCount: selectedSourceIds.value.size,
+    allPageSelected: allPageSelected.value,
+    filter: sourceFilter.value,
+    groupFilter: sourceGroup.value,
+    domainFilter: sourceDomain.value,
+    sort: sourceSort.value,
+    loginFilter: sourceLogin.value,
+    exploreOnly: sourceExploreOnly.value,
+    groups: sourceGroups.value,
+    domains: sourceDomains.value,
+    onlineCheckScope: onlineCheckScope.value,
+    onlineCheckBusy: onlineCheckBusy.value,
+    onlineCheckTargetsCount: onlineCheckTargets.value.length,
+    message: sourceMessage.value,
+    checkReport: checkReport.value,
+    onlineCheckReport: onlineCheckReport.value,
+    moreOpen: sourceMoreOpen.value,
+    busy: busy.value,
+    groupOpen: sourceGroupOpen.value,
+    groupEntities: sourceGroupEntities.value,
+    groupDrafts: sourceGroupDrafts.value,
+    groupName: newSourceGroupName.value,
+    groupNotice: sourceGroupNotice.value,
+    importOpen: sourceImportOpen.value,
+    importText: importText.value,
+    importMessage: importMessage.value,
+    jsOpen: sourceJsOpen.value,
+    jsText: sourceJsText.value,
+    jsMessage: sourceJsMessage.value,
+    qrOpen: qrOpen.value,
+    qrStatus: qrStatus.value,
+    editing: editing.value,
+    editingJson: editingJson.value,
+    debugType: debugType.value,
+    debugInput: debugInput.value,
+    debugBusy: debugBusy.value,
+    debugResult: debugResult.value,
+    dictRules: dictRules.value,
+    dictMessage: dictMessage.value,
+    dictImportText: dictImportText.value,
+    dictQuery: dictQuery.value,
+    dictTrialBusy: dictTrialBusy.value,
+    dictResults: dictResults.value,
+    dictActiveTab: dictActiveTab.value,
+    dictActiveResult: dictActiveResult.value,
+    // #t209d 字典编辑器开合:旧 DOM v-if="dictEditing" 等价=dictEditing 非空即 open(壳读 dict.editing.open)。
+    dictEditing: dictEditing.value ? { ...dictEditing.value, open: true } : null,
+  }
+}
+
+const sourcesShellView = computed(() => buildSourcesView(sourcesBindingsInput()))
+watch(sourcesShellView, (nextView) => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateSources(nextView)
+})
+
+/**
+ * 书源语义动作 → 宿主既有函数(旧书源/字典 DOM @click/v-model 绑定的等价分派)。
+ * payload 解码走 bindings decodeSources*(忽略非法,与旧 parseActionPayload 同口径);
+ * 行引用 index 对应当前页 filteredSortedSources / dictRules 下标(与壳行序一致)。
+ */
+function runSourcesAction(action: GpuSourcesAction, payload?: string): void {
+  switch (action) {
+    // ---- 页签与工具栏 ----
+    case 'sources-tab': {
+      const tab = decodeSourcesTab(payload)
+      if (tab) sourceTab.value = tab
+      return
+    }
+    case 'sources-filter': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) sourceFilter.value = v
+      return
+    }
+    case 'sources-group-filter': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) sourceGroup.value = v
+      return
+    }
+    case 'sources-domain-filter': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) sourceDomain.value = v
+      return
+    }
+    case 'sources-sort': {
+      const v = decodeSourcesValue(payload)
+      if (v === 'name' || v === 'url' || v === 'updated' || v === 'enabled' || v === 'group' || v === 'type' || v === 'explore') sourceSort.value = v
+      return
+    }
+    case 'sources-login-filter': {
+      const v = decodeSourcesValue(payload)
+      if (v === 'all' || v === 'required' || v === 'none') sourceLogin.value = v
+      return
+    }
+    case 'sources-explore-only':
+      sourceExploreOnly.value = !sourceExploreOnly.value
+      return
+    case 'sources-more-toggle':
+      sourceMoreOpen.value = !sourceMoreOpen.value
+      return
+    case 'sources-check':
+      runSourceCheck()
+      return
+    // ---- 行动作(选择/开关/导出/分享/编辑/删除) ----
+    case 'sources-toggle':
+    case 'sources-select':
+    case 'sources-export':
+    case 'sources-share':
+    case 'sources-edit':
+    case 'sources-delete': {
+      const ref = decodeSourcesRowRef(payload)
+      if (!ref) return
+      // 壳行 index 是 v.rows(当前页)下标;id 优先(视图过期时仍命中原行),index 兜底。
+      const source = (ref.id ? pagedSources.value.find((item: any) => item?.id === ref.id) : null)
+        ?? pagedSources.value[ref.index]
+      if (!source) return
+      if (action === 'sources-toggle') void toggleSource(source)
+      else if (action === 'sources-select') toggleSelectSource(source)
+      else if (action === 'sources-export') void exportSource(source)
+      else if (action === 'sources-share') void shareSource(source)
+      else if (action === 'sources-edit') beginEdit(source)
+      else if (action === 'sources-delete') void removeSource(source)
+      return
+    }
+    case 'sources-page': {
+      const page = decodeSourcesPage(payload)
+      if (page !== null) sourcePage.value = page
+      return
+    }
+    case 'sources-select-page':
+      toggleSelectPage()
+      return
+    case 'sources-online-check':
+      void runOnlineSourceCheck()
+      return
+    // ---- 分组管理弹层 ----
+    case 'sources-open-groups':
+      sourceGroupOpen.value = true
+      return
+    case 'sources-close-groups':
+      sourceGroupOpen.value = false
+      return
+    case 'sources-group-draft': {
+      const d = decodeSourcesDraft(payload)
+      if (d) sourceGroupDrafts.value[d.id] = d.value
+      return
+    }
+    case 'sources-group-save': {
+      const id = decodeSourcesId(payload)
+      if (!id) return
+      const group = sourceGroupEntities.value.find((item: any) => item?.id === id)
+      if (group) void saveSourceGroupRow(group)
+      return
+    }
+    case 'sources-group-move': {
+      const m = decodeSourcesGroupMove(payload)
+      if (!m) return
+      void moveSourceGroup(m.index, m.delta)
+      return
+    }
+    case 'sources-group-remove': {
+      const id = decodeSourcesId(payload)
+      if (!id) return
+      const group = sourceGroupEntities.value.find((item: any) => item?.id === id)
+      if (group) void removeSourceGroup(group)
+      return
+    }
+    case 'sources-group-new': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) newSourceGroupName.value = v
+      return
+    }
+    case 'sources-group-create':
+      void createSourceGroup()
+      return
+    // ---- 批量条 ----
+    case 'sources-batch-enable':
+      void batchSetEnabled(true)
+      return
+    case 'sources-batch-disable':
+      void batchSetEnabled(false)
+      return
+    case 'sources-batch-export':
+      void exportSelectedSources()
+      return
+    case 'sources-batch-explore-on':
+      void batchSetExplore(true)
+      return
+    case 'sources-batch-explore-off':
+      void batchSetExplore(false)
+      return
+    // ---- 导入弹层(含 JS/扫码;文件内容由壳读取后上抛) ----
+    case 'sources-open-import':
+      sourceImportOpen.value = true
+      return
+    case 'sources-import-close':
+      sourceImportOpen.value = false
+      return
+    case 'sources-import-text': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) importText.value = v
+      return
+    }
+    case 'sources-import-file': {
+      const f = decodeSourcesFilePayload(payload)
+      if (!f) return
+      // 卡片口径:壳读文件内容上抛 {name,text} → 填 textarea + 「已读取:name」提示;
+      // 不自动导入,由用户点「导入」(sources-import-submit)提交。
+      importText.value = f.text
+      importMessage.value = `已读取：${f.name}`
+      return
+    }
+    case 'sources-import-submit':
+      void importSources()
+      return
+    case 'sources-import-js-toggle':
+      sourceJsOpen.value = !sourceJsOpen.value
+      return
+    case 'sources-import-js-text': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) sourceJsText.value = v
+      return
+    }
+    case 'sources-import-js-submit':
+      void importSourceJs()
+      return
+    case 'sources-qr-open':
+      qrOpen.value = true
+      qrStatus.value = ''
+      return
+    case 'sources-qr-close':
+      qrOpen.value = false
+      qrStatus.value = ''
+      return
+    case 'sources-qr-image': {
+      // 壳已解码(QR helper 口径):text→importQrText;error→qrStatus 提示。
+      const q = decodeSourcesQrImage(payload)
+      if (!q) return
+      if (q.text !== null) void importQrText(q.text)
+      else if (q.error !== null) qrStatus.value = q.error
+      return
+    }
+    // ---- 书源编辑器(表单字段以旧 v-model 语义直写 editing) ----
+    case 'sources-edit-close':
+      editing.value = null
+      return
+    case 'sources-edit-name': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null && editing.value) editing.value.bookSourceName = v
+      return
+    }
+    case 'sources-edit-url': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null && editing.value) editing.value.bookSourceUrl = v
+      return
+    }
+    case 'sources-edit-group': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null && editing.value) editing.value.bookSourceGroup = v
+      return
+    }
+    case 'sources-edit-type': {
+      const v = decodeSourcesNumberValue(payload)
+      if (v !== null && Number.isInteger(v) && v >= 0 && v <= 4 && editing.value) editing.value.bookSourceType = v
+      return
+    }
+    case 'sources-edit-enabled':
+      // 壳视觉口径 checked=enabled!==false;点击翻转(旧 v-model checkbox)。
+      if (editing.value) editing.value.enabled = editing.value.enabled === false
+      return
+    case 'sources-edit-explore':
+      // 壳视觉口径 checked=enabledExplore===true;点击翻转。
+      if (editing.value) editing.value.enabledExplore = editing.value.enabledExplore !== true
+      return
+    case 'sources-edit-json': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) editingJson.value = v
+      return
+    }
+    case 'sources-edit-save':
+      void saveEditing()
+      return
+    case 'sources-debug-type': {
+      const v = decodeSourcesValue(payload)
+      if (v === 'search' || v === 'explore' || v === 'bookInfo' || v === 'toc' || v === 'content') debugType.value = v
+      return
+    }
+    case 'sources-debug-input': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) debugInput.value = v
+      return
+    }
+    case 'sources-debug-run':
+      void runDebug()
+      return
+    // ---- 字典分区 ----
+    case 'dict-add':
+      beginDictEdit()
+      return
+    case 'dict-export':
+      void exportDicts()
+      return
+    case 'dict-toggle': {
+      const ref = decodeSourcesRowRef(payload)
+      if (!ref) return
+      const rule = (ref.id ? dictRules.value.find((item: any) => item?.id === ref.id) : null) ?? dictRules.value[ref.index]
+      if (rule) void toggleDictRule(rule)
+      return
+    }
+    case 'dict-move': {
+      const m = decodeSourcesGroupMove(payload)
+      if (!m) return
+      const rule = dictRules.value[m.index]
+      if (rule) void moveDictRule(rule, m.delta)
+      return
+    }
+    case 'dict-edit': {
+      const ref = decodeSourcesRowRef(payload)
+      if (!ref) return
+      const rule = (ref.id ? dictRules.value.find((item: any) => item?.id === ref.id) : null) ?? dictRules.value[ref.index]
+      if (rule) beginDictEdit(rule)
+      return
+    }
+    case 'dict-delete': {
+      const ref = decodeSourcesRowRef(payload)
+      if (!ref) return
+      const rule = (ref.id ? dictRules.value.find((item: any) => item?.id === ref.id) : null) ?? dictRules.value[ref.index]
+      if (rule) void removeDictRule(rule)
+      return
+    }
+    case 'dict-import-text': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) dictImportText.value = v
+      return
+    }
+    case 'dict-import-file': {
+      const f = decodeSourcesFilePayload(payload)
+      if (!f) return
+      dictImportText.value = f.text
+      void importDicts()
+      return
+    }
+    case 'dict-import-submit':
+      void importDicts()
+      return
+    case 'dict-query': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null) dictQuery.value = v
+      return
+    }
+    case 'dict-lookup':
+      void runDictLookup()
+      return
+    case 'dict-result-tab': {
+      const id = decodeSourcesId(payload)
+      if (id !== null) dictActiveTab.value = id
+      return
+    }
+    case 'dict-result-copy': {
+      const id = decodeSourcesId(payload)
+      if (!id) return
+      const result = dictResults.value.find((item) => item.id === id)
+      if (result) void copyDictResult(result)
+      return
+    }
+    case 'dict-result-open': {
+      const id = decodeSourcesId(payload)
+      if (!id) return
+      const result = dictResults.value.find((item) => item.id === id)
+      if (result) openDictResult(result)
+      return
+    }
+    case 'dict-edit-name': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null && dictEditing.value) dictEditing.value.name = v
+      return
+    }
+    case 'dict-edit-group': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null && dictEditing.value) dictEditing.value.group = v
+      return
+    }
+    case 'dict-edit-url': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null && dictEditing.value) dictEditing.value.url = v
+      return
+    }
+    case 'dict-edit-rule': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null && dictEditing.value) dictEditing.value.rule = v
+      return
+    }
+    case 'dict-edit-header': {
+      const v = decodeSourcesValue(payload)
+      if (v !== null && dictEditing.value) dictEditing.value.header = v
+      return
+    }
+    case 'dict-edit-enabled':
+      // 壳视觉口径 checked=enabled!==false;点击翻转(旧 v-model checkbox)。
+      if (dictEditing.value) dictEditing.value.enabled = dictEditing.value.enabled === false
+      return
+    case 'dict-edit-save':
+      void saveDict()
+      return
+    case 'dict-edit-cancel':
+      dictEditing.value = null
+      return
+  }
+}
+
 /** 壳语义动作 → 宿主既有函数(旧详情 DOM @click 绑定的等价分派)。 */
 function runDetailAction(action: GpuDetailAction, payload?: string): void {
   switch (action) {
@@ -10094,6 +10447,7 @@ watch(view, (next, prev) => {
     else if (prev === 'detail') savedDetailScroll = homeShellHandle.scrollOffset()
     else if (prev === 'search') savedSearchScroll = homeShellHandle.scrollOffset()
     else if (prev === 'explore') savedExploreScroll = homeShellHandle.scrollOffset()
+    else if (prev === 'sources') savedSourcesScroll = homeShellHandle.scrollOffset()
     else savedHomeScroll = homeShellHandle.scrollOffset()
     destroyHomeShell()
   }
@@ -10111,6 +10465,7 @@ watch(version, () => {
   else if (view.value === 'detail') savedDetailScroll = homeShellHandle.scrollOffset()
   else if (view.value === 'search') savedSearchScroll = homeShellHandle.scrollOffset()
   else if (view.value === 'explore') savedExploreScroll = homeShellHandle.scrollOffset()
+  else if (view.value === 'sources') savedSourcesScroll = homeShellHandle.scrollOffset()
   else savedHomeScroll = homeShellHandle.scrollOffset()
   destroyHomeShell()
   void mountHomeShell()
@@ -10208,7 +10563,7 @@ onMounted(async () => {
       <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
     </svg>
     <div
-      v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore'"
+      v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore' || view === 'sources'"
       ref="homeHost"
       class="mo-gpu-home-host"
       :data-testid="view === 'detail' ? 'gpu-detail-host' : 'gpu-home-host'"
@@ -10251,7 +10606,8 @@ onMounted(async () => {
       <input ref="bookEditCoverInput" type="file" accept="image/*" @change="onBookCoverPicked" />
     </div>
     <!-- #194 t208c:搜索/发现路由由 GPU 壳接管(场景自带品牌/导航),旧头不再渲染。 -->
-    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore'">
+    <!-- #194 t209d:书源路由同口径——壳接管后旧头不再渲染。 -->
+    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources'">
       <header class="mo-head">
         <button class="mo-brand" type="button" aria-label="回到首页" @click="navTo('home')">
           <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
@@ -10281,7 +10637,8 @@ onMounted(async () => {
     </template>
 
     <!-- #194 t208c:搜索/发现路由由 GPU 壳接管,旧壳容器不再渲染。 -->
-    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
+    <!-- #194 t209d:书源路由同口径——旧壳容器不再渲染。 -->
+    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
       <nav v-if="view !== 'reader'" class="mo-nav" aria-label="主要页面">
         <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="navTo('shelf')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书库</span></button>
         <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-compass" /></svg><span class="mo-nav-label">发现</span></button>
@@ -10289,447 +10646,6 @@ onMounted(async () => {
         <button :class="{ on: navOn('profile') }" data-testid="nav-profile" @click="navTo('profile')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-person" /></svg><span class="mo-nav-label">我的</span></button>
       </nav>
     <main class="mo-body" tabindex="-1" :class="{ 'mo-body-reader': view === 'reader' }">
-
-      <section v-if="view === 'sources'" class="mo-pane mo-sources-pane">
-        <header class="mo-page-head">
-          <div class="mo-page-title">
-            <h2>{{ sourceTab === 'dict' ? '字典规则' : '我的书源' }}</h2>
-            <p class="mo-page-sub">{{ sources.length }} 个书源 · 启用 {{ enabledCount }}</p>
-          </div>
-          <div class="mo-page-actions">
-            <button v-if="sourceTab === 'sources'" class="mo-btn ghost" @click="sourceGroupOpen = true">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-folder" /></svg>
-              分组
-            </button>
-            <button
-              class="mo-btn primary"
-              data-testid="source-open-import"
-              @click="sourceTab === 'dict' ? beginDictEdit() : (sourceImportOpen = true)"
-            >
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-plus" /></svg>
-              {{ sourceTab === 'dict' ? '新增字典' : '导入书源' }}
-            </button>
-          </div>
-        </header>
-
-        <div class="mo-tabs" role="tablist" aria-label="书源分区">
-          <button
-            type="button"
-            role="tab"
-            :class="{ on: sourceTab === 'sources' }"
-            :aria-selected="sourceTab === 'sources'"
-            @click="sourceTab = 'sources'"
-          >
-            书源<span class="mo-tab-count">{{ sources.length }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :class="{ on: sourceTab === 'dict' }"
-            :aria-selected="sourceTab === 'dict'"
-            @click="sourceTab = 'dict'"
-          >
-            字典<span class="mo-tab-count">{{ dictRules.length }}</span>
-          </button>
-        </div>
-
-        <div v-if="sourceImportOpen" class="mo-sheet-mask" data-testid="source-import-mask" @click.self="sourceImportOpen = false">
-          <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="导入书源">
-            <div class="mo-sheet-head">
-              <h3>导入书源</h3>
-              <button class="mo-icon-btn" aria-label="关闭" @click="sourceImportOpen = false">
-                <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
-              </button>
-            </div>
-            <p class="muted">粘贴书源 JSON 或地址，也可选 .json 文件。</p>
-          <textarea v-model="importText" data-testid="import-text" rows="5" placeholder='https://…/sources.json 或 [{"bookSourceUrl":"https://…","bookSourceName":"…"}]' />
-          <div class="mo-row">
-            <label class="mo-file" title="选择 Legado 书源 JSON 文件">
-              <input type="file" accept=".json,application/json" data-testid="import-file" @change="onImportFile" />
-              <span class="mo-btn">选择文件</span>
-            </label>
-            <button class="mo-btn primary" :disabled="busy || !importText.trim()" data-testid="import" @click="importSources">导入</button>
-            <button class="mo-btn" data-testid="source-qr-import" @click="openQrImport">扫码导入</button>
-            <span class="muted">{{ importMessage }}</span>
-          </div>
-          <details class="mo-source-js" data-testid="source-js-import">
-            <summary>JS 导入</summary>
-            <textarea v-model="sourceJsText" rows="4" placeholder='var bookSource = {"bookSourceName":"…","bookSourceUrl":"…"}' data-testid="source-js-text" />
-            <button class="mo-btn" :disabled="!sourceJsText.trim()" data-testid="source-js-submit" @click="importSourceJs">解析并导入</button>
-            <span v-if="sourceJsMessage" class="muted" data-testid="source-js-message">{{ sourceJsMessage }}</span>
-          </details>
-          </div>
-        </div>
-
-        <div v-if="sourceTab === 'sources'" class="mo-card mo-source-list-card">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">书源列表</h3>
-            <span class="muted">{{ filteredSortedSources.length }} 个 · 启用 {{ enabledCount }}</span>
-          </div>
-          <div class="mo-toolbar">
-            <label class="mo-field mo-field-search">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
-              <input v-model="sourceFilter" class="mo-filter" placeholder="筛选名称 / 地址 / 分组" aria-label="筛选书源" />
-            </label>
-            <select v-model="sourceGroup" class="mo-select" aria-label="分组筛选">
-              <option value="">全部分组</option>
-              <option v-for="group in sourceGroups" :key="group" :value="group">{{ group }}</option>
-            </select>
-            <select v-model="sourceDomain" class="mo-select" aria-label="域名筛选">
-              <option value="">全部域名</option>
-              <option v-for="domain in sourceDomains" :key="domain" :value="domain">{{ domain }}</option>
-            </select>
-            <select v-model="sourceSort" class="mo-select" aria-label="排序">
-              <option value="name">按名称</option>
-              <option value="url">按地址</option>
-              <option value="updated">按更新时间</option>
-              <option value="enabled">按启用状态</option>
-              <option value="group">按分组</option>
-              <option value="type">按类型</option>
-              <option value="explore">按发现</option>
-            </select>
-            <details class="mo-filter-more">
-              <summary class="mo-btn ghost">
-                更多筛选
-                <svg class="mo-i" aria-hidden="true"><use href="#mo-i-down" /></svg>
-              </summary>
-              <div class="mo-filter-menu">
-                <select v-model="sourceLogin" class="mo-select" aria-label="登录要求">
-                  <option value="all">全部登录要求</option>
-                  <option value="required">需登录</option>
-                  <option value="none">免登录</option>
-                </select>
-                <label class="mo-switch" title="只看开启发现且有发现地址的书源">
-                  <input v-model="sourceExploreOnly" type="checkbox" data-testid="source-explore-only" />
-                  只看有发现的源
-                </label>
-                <button class="mo-btn" data-testid="source-check" @click="runSourceCheck">结构检查</button>
-              </div>
-            </details>
-          </div>
-          <div v-if="sourceGroupOpen" class="mo-sheet-mask" data-testid="source-group-manager" @click.self="sourceGroupOpen = false">
-            <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="书源分组">
-              <div class="mo-sheet-head">
-                <h3>书源分组</h3>
-                <button class="mo-icon-btn" aria-label="关闭" @click="sourceGroupOpen = false">
-                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
-                </button>
-              </div>
-            <div v-for="(group, index) in sourceGroupEntities" :key="group.id" class="mo-group-manage-row">
-              <input v-model="sourceGroupDrafts[group.id]" class="mo-group-input" :aria-label="`书源分组 ${group.name}`" />
-              <button class="mo-btn tiny" data-testid="source-group-save" @click="saveSourceGroupRow(group)">保存</button>
-              <button class="mo-btn tiny" :disabled="index === 0" @click="moveSourceGroup(index, -1)">↑</button>
-              <button class="mo-btn tiny" :disabled="index === sourceGroupEntities.length - 1" @click="moveSourceGroup(index, 1)">↓</button>
-              <button class="mo-btn tiny danger" data-testid="source-group-remove" @click="removeSourceGroup(group)">删除</button>
-            </div>
-            <div class="mo-group-manage-row">
-              <input v-model="newSourceGroupName" class="mo-group-input" placeholder="新分组名" data-testid="source-group-new" @keyup.enter="createSourceGroup" />
-              <button class="mo-btn" data-testid="source-group-create" :disabled="!newSourceGroupName.trim()" @click="createSourceGroup">新建分组</button>
-            </div>
-            <p v-if="sourceGroupNotice" class="muted" data-testid="source-group-notice">{{ sourceGroupNotice }}</p>
-            <p class="muted">删除分组只把书源移回未分组，不删书源。</p>
-            </div>
-          </div>
-          <div v-show="selectedCount > 0" class="mo-batchbar mo-source-bulk">
-            <span class="mo-batchbar-count">已选 {{ selectedCount }} 个</span>
-            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-enable" @click="batchSetEnabled(true)">启用</button>
-            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-disable" @click="batchSetEnabled(false)">禁用</button>
-            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-export" @click="exportSelectedSources">导出</button>
-            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-explore-on" @click="batchSetExplore(true)">开发现</button>
-            <button class="mo-btn tiny" :disabled="busy" data-testid="batch-explore-off" @click="batchSetExplore(false)">关发现</button>
-            <span v-if="sourceMessage" class="muted" data-testid="source-message">{{ sourceMessage }}</span>
-          </div>
-          <div v-if="checkReport" class="mo-check-report" data-testid="source-check-report">
-            <p>检查 {{ checkReport.total }} 个：通过 {{ checkReport.ok }}，问题 {{ checkReport.problems.length }}</p>
-            <ul v-if="checkReport.problems.length">
-              <li v-for="item in checkReport.problems.slice(0, 8)" :key="item.name">{{ item.name }}：{{ item.message }}</li>
-              <li v-if="checkReport.problems.length > 8" class="muted">…另有 {{ checkReport.problems.length - 8 }} 个</li>
-            </ul>
-          </div>
-
-          <div v-if="onlineCheckReport" class="mo-check-report" data-testid="source-online-report">
-            <p>
-              在线检查（{{ onlineCheckReport.scope === 'selected' ? '已选' : '本页' }}）
-              {{ onlineCheckReport.total }} 个：可达 {{ onlineCheckReport.ok }}
-            </p>
-            <ul>
-              <li v-for="item in onlineCheckReport.results" :key="item.url" data-testid="source-online-row">
-                <span>{{ sourceNameOf(item.url) }}</span>
-                <span class="mo-tag soft">{{ item.ok ? '可达' : '不可达' }}</span>
-                <span v-if="item.status !== null" class="muted">HTTP {{ item.status }}</span>
-                <span class="muted">{{ item.elapsedMs }}ms</span>
-                <span v-if="item.error" class="muted">{{ item.error }}</span>
-              </li>
-            </ul>
-          </div>
-          <div v-if="filteredSortedSources.length === 0" class="mo-empty small">没有匹配的书源。</div>
-          <ul class="mo-sources">
-            <li v-for="source in pagedSources" :key="source.id || source.bookSourceUrl" data-testid="source-row">
-              <span class="mo-source-avatar" aria-hidden="true">{{ (source.bookSourceName || source.bookSourceUrl || '?').slice(0, 1) }}</span>
-              <input
-                type="checkbox"
-                class="mo-pick"
-                :checked="selectedSourceIds.has(source.id)"
-                aria-label="选择书源"
-                @change="toggleSelectSource(source)"
-              />
-              <label class="mo-switch">
-                <input type="checkbox" :checked="source.enabled !== false" @change="toggleSource(source)" />
-                <span class="mo-source-name">{{ source.bookSourceName || source.bookSourceUrl }}</span>
-              </label>
-              <span class="mo-url">{{ source.bookSourceUrl }}</span>
-              <span v-if="source.bookSourceGroup" class="mo-tag soft">{{ source.bookSourceGroup }}</span>
-              <span class="mo-tag soft">{{ sourceTypeNames[source.bookSourceType ?? 0] ?? '文本' }}</span>
-              <span v-if="hasExplore(source)" class="mo-tag soft">发现</span>
-              <span v-if="needsLogin(source)" class="mo-tag warn">需登录</span>
-              <span v-else-if="source.enabledCookieJar" class="mo-tag soft">Cookie</span>
-              <div class="mo-source-actions">
-                <button class="mo-btn tiny" :disabled="busy" title="导出为 Legado JSON" data-testid="source-export" @click="exportSource(source)">导出</button>
-                <button class="mo-btn tiny" :disabled="busy" title="系统分享或复制 JSON" data-testid="source-share" @click="shareSource(source)">分享</button>
-                <button class="mo-icon-btn" title="编辑" aria-label="编辑" data-testid="source-edit" @click="beginEdit(source)">
-                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-edit" /></svg>
-                </button>
-                <button class="mo-icon-btn danger" title="删除" aria-label="删除" data-testid="source-delete" @click="removeSource(source)">
-                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-trash" /></svg>
-                </button>
-              </div>
-            </li>
-          </ul>
-          <div class="mo-source-foot">
-            <label class="mo-switch"><input type="checkbox" :checked="allPageSelected" @change="toggleSelectPage" />本页全选</label>
-            <span class="muted">{{ onlineCheckScope }}，检查能否打开</span>
-            <button
-              class="mo-btn ghost"
-              :disabled="onlineCheckBusy || onlineCheckTargets.length === 0"
-              data-testid="source-online-check"
-              @click="runOnlineSourceCheck"
-            >
-              {{ onlineCheckBusy ? '检查中…' : '在线检查' }}
-            </button>
-          </div>
-          <div v-if="sourcePageCount > 1" class="mo-pager">
-            <button class="mo-btn" :disabled="sourcePage <= 1" @click="sourcePage -= 1">上一页</button>
-            <span class="muted">第 {{ sourcePage }} / {{ sourcePageCount }} 页</span>
-            <button class="mo-btn" :disabled="sourcePage >= sourcePageCount" @click="sourcePage += 1">下一页</button>
-          </div>
-        </div>
-
-        <div v-if="qrOpen" class="mo-sheet-mask" data-testid="source-qr-mask" @click.self="closeQrImport()">
-          <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="扫码导入书源">
-            <div class="mo-sheet-head">
-              <h3>扫码导入</h3>
-              <button class="mo-icon-btn" data-testid="source-qr-close" @click="closeQrImport()">✕</button>
-            </div>
-            <video ref="qrVideo" class="mo-qr-video" muted playsinline data-testid="source-qr-video" />
-            <canvas ref="qrCanvas" class="mo-qr-canvas" />
-            <div class="mo-row">
-              <input ref="qrImageInput" type="file" accept="image/*" style="display: none" data-testid="source-qr-image-input" @change="onQrImagePicked" />
-              <button class="mo-btn" data-testid="source-qr-image" @click="qrImageInput?.click()">选二维码图片</button>
-              <span v-if="qrStatus" class="muted" data-testid="source-qr-status">{{ qrStatus }}</span>
-            </div>
-            <p class="muted">二维码里可以是书源 JSON，也可以是书源地址。</p>
-          </div>
-        </div>
-
-        <div v-if="sourceTab === 'dict'" ref="dictCardRef" class="mo-card" data-testid="dict-card">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">字典规则</h3>
-            <span class="muted">{{ dictRules.length }} 条 · 启用 {{ dictEnabledCount }}</span>
-            <div class="mo-dict-actions">
-              <button class="mo-btn tiny" data-testid="dict-add" @click="beginDictEdit()">新增</button>
-              <button class="mo-btn tiny" :disabled="busy" data-testid="dict-export" @click="exportDicts">导出</button>
-            </div>
-          </div>
-          <p v-pre class="muted">网址里用 {{key}} 占位，试查时替换成要查的词。</p>
-
-          <div v-if="dictRules.length" class="mo-dict-list">
-            <div v-for="(item, index) in dictRules" :key="item.id" class="mo-dict-row" data-testid="dict-row">
-              <label class="mo-switch">
-                <input type="checkbox" :checked="item.enabled !== false" @change="toggleDictRule(item)" />
-                <span class="mo-source-name">{{ item.name || '未命名字典' }}</span>
-              </label>
-              <span v-if="item.group" class="mo-tag soft">{{ item.group }}</span>
-              <span class="mo-url">{{ item.url }}</span>
-              <button class="mo-btn tiny" :disabled="index === 0" title="上移" @click="moveDictRule(item, -1)">上移</button>
-              <button class="mo-btn tiny" :disabled="index === dictRules.length - 1" title="下移" @click="moveDictRule(item, 1)">下移</button>
-              <button class="mo-btn tiny" :disabled="busy" @click="beginDictEdit(item)">编辑</button>
-              <button class="mo-btn tiny danger" :disabled="busy" @click="removeDictRule(item)">删除</button>
-            </div>
-          </div>
-          <div v-else class="mo-empty small">
-            <p>还没有字典规则</p>
-            <p class="muted">导入阅读的字典 JSON，或新增一条试试。</p>
-            <button class="mo-btn tiny primary" @click="beginDictEdit()">新增字典</button>
-          </div>
-
-          <textarea
-            v-model="dictImportText"
-            class="mo-json"
-            rows="3"
-            data-testid="dict-import-text"
-            placeholder='粘贴字典 JSON，如 [{"name":"…","url":"https://…/{{key}}","rule":"class.…@text"}]'
-          />
-          <div class="mo-row">
-            <label class="mo-file" title="选择字典 JSON 文件">
-              <input type="file" accept=".json,application/json" data-testid="dict-import-file" @change="onImportDictFile" />
-              <span class="mo-btn tiny">选择文件</span>
-            </label>
-            <button class="mo-btn tiny" :disabled="busy || !dictImportText.trim()" data-testid="dict-import" @click="importDicts">导入</button>
-            <span class="muted">{{ dictMessage }}</span>
-          </div>
-
-          <div class="mo-dict-trial">
-            <div class="mo-row">
-              <input v-model="dictQuery" placeholder="输入要查的词" data-testid="dict-query" @keyup.enter="runDictLookup" />
-              <button
-                class="mo-btn primary"
-                :disabled="dictTrialBusy || !dictQuery.trim()"
-                data-testid="dict-lookup"
-                @click="runDictLookup"
-              >
-                {{ dictTrialBusy ? '查询中…' : '试查' }}
-              </button>
-              <span class="muted">{{ dictEnabledCount ? `同时查询 ${dictEnabledCount} 本字典` : '先新增并启用字典' }}</span>
-            </div>
-            <div v-if="dictEnabledCount === 0" class="mo-empty small">
-              <p>还没有启用的字典</p>
-              <p class="muted">新增一条字典后，这里会同时查询所有启用的字典。</p>
-              <button class="mo-btn tiny primary" @click="beginDictEdit()">新增字典</button>
-            </div>
-            <template v-else-if="dictResults.length">
-              <div class="mo-dict-tabs" role="tablist">
-                <button
-                  v-for="item in dictResults"
-                  :key="item.id"
-                  :class="{ on: item.id === dictActiveResult?.id }"
-                  role="tab"
-                  @click="dictActiveTab = item.id"
-                >
-                  {{ item.name }}<span v-if="!item.ok" class="mo-dict-fail">失败</span>
-                </button>
-              </div>
-              <div v-if="dictActiveResult" class="mo-dict-result" data-testid="dict-result">
-                <template v-if="dictActiveResult.ok">
-                  <pre class="mo-dict-text" data-testid="dict-result-text">{{ dictActiveResult.text || '（没有提取到释义）' }}</pre>
-                  <div class="mo-row">
-                    <button class="mo-btn tiny" @click="copyDictResult(dictActiveResult)">复制</button>
-                    <button class="mo-btn tiny" :disabled="!dictActiveResult.url" @click="openDictResult(dictActiveResult)">打开</button>
-                    <span class="mo-url">{{ dictActiveResult.url }}</span>
-                  </div>
-                </template>
-                <p v-else class="muted">查询失败：{{ dictActiveResult.error }}</p>
-              </div>
-            </template>
-          </div>
-        </div>
-
-        <div v-if="dictEditing" class="mo-card" data-testid="dict-editor">
-          <h3 class="mo-card-title">编辑字典：{{ dictEditing.name || '新字典' }}</h3>
-          <div class="mo-row">
-            <input v-model="dictEditing.name" placeholder="名称" data-testid="dict-name" />
-            <input v-model="dictEditing.group" placeholder="分组（可选）" />
-            <label class="mo-switch"><input type="checkbox" v-model="dictEditing.enabled" />启用</label>
-          </div>
-          <div class="mo-row">
-            <input v-model="dictEditing.url" placeholder="地址，必须含 {{key}}" data-testid="dict-url" />
-          </div>
-          <div class="mo-row">
-            <input v-model="dictEditing.rule" placeholder="提取规则，如 class.meaning@text" data-testid="dict-rule" />
-          </div>
-          <textarea
-            v-model="dictEditing.header"
-            class="mo-json"
-            rows="2"
-            placeholder='请求头 JSON（可选），如 {"Referer":"https://…"}'
-          />
-          <div class="mo-row">
-            <button class="mo-btn primary" :disabled="busy" data-testid="dict-save" @click="saveDict">保存</button>
-            <button class="mo-btn" @click="dictEditing = null">取消</button>
-          </div>
-        </div>
-
-        <div v-if="editing" class="mo-card" data-testid="source-editor">
-          <h3 class="mo-card-title">编辑书源：{{ editing.bookSourceName || editing.bookSourceUrl }}</h3>
-          <div class="mo-row">
-            <input v-model="editing.bookSourceName" placeholder="名称" data-testid="source-name" />
-            <input v-model="editing.bookSourceUrl" placeholder="地址" />
-          </div>
-          <div class="mo-row">
-            <input v-model="editing.bookSourceGroup" placeholder="分组" />
-            <select v-model.number="editing.bookSourceType">
-              <option :value="0">文本</option>
-              <option :value="1">音频</option>
-              <option :value="2">图片</option>
-              <option :value="3">文件</option>
-              <option :value="4">视频</option>
-            </select>
-            <label class="mo-switch"><input type="checkbox" v-model="editing.enabled" />启用</label>
-            <label class="mo-switch"><input type="checkbox" v-model="editing.enabledExplore" />发现</label>
-          </div>
-          <textarea v-model="editingJson" class="mo-json" rows="14" data-testid="source-json" />
-          <div class="mo-row">
-            <button class="mo-btn primary" data-testid="source-save" @click="saveEditing">保存</button>
-            <button class="mo-btn" @click="editing = null">收起</button>
-            <span class="muted">全字段可改 JSON；名称/地址/分组/类型以表单为准。</span>
-          </div>
-          <div class="mo-debug">
-            <div class="mo-row">
-              <select v-model="debugType">
-                <option value="search">搜索</option>
-                <option value="explore">发现</option>
-                <option value="bookInfo">详情</option>
-                <option value="toc">目录</option>
-                <option value="content">正文</option>
-              </select>
-              <input
-                v-model="debugInput"
-                :placeholder="debugType === 'search' ? '搜索词（默认「测试」）' : debugType === 'explore' ? '分类地址（可空）' : '页面 URL'"
-                data-testid="debug-input"
-              />
-              <button class="mo-btn" :disabled="debugBusy" data-testid="debug-run" @click="runDebug">{{ debugBusy ? '调试中…' : '调试' }}</button>
-            </div>
-            <p class="muted">调试使用已保存的书源，改完先保存；发现不填地址时取第一个分类。</p>
-            <div v-if="debugResult" class="mo-debug-report" data-testid="debug-output">
-              <div class="mo-debug-head">
-                <strong>{{ debugResult.label || debugResult.kind || debugResult.type || '调试' }}</strong>
-                <span class="mo-debug-tag" :class="debugResult.error ? 'bad' : 'ok'">{{ debugResult.error ? '失败' : '成功' }}</span>
-                <span class="muted">{{ debugCountText(debugResult) }}</span>
-                <span class="muted">耗时 {{ debugResult.elapsedMs ?? 0 }} 毫秒</span>
-                <span v-if="debugResult.status" class="muted">HTTP {{ debugResult.status }}</span>
-                <span v-if="debugResult.rawTruncated" class="muted">原始返回已截断</span>
-              </div>
-              <div v-if="debugResult.request" class="mo-debug-line">
-                <span class="mo-debug-key">请求</span>
-                <code class="mo-debug-url">{{ debugResult.request.method }} {{ debugResult.request.url }}</code>
-              </div>
-              <details v-if="debugResult.request && debugResult.request.body" class="mo-debug-fold">
-                <summary>请求体</summary>
-                <pre class="mo-debug-pre">{{ debugResult.request.body }}</pre>
-              </details>
-              <div v-if="debugResult.error" class="mo-debug-error">
-                <p class="mo-debug-fail">失败环节：{{ debugResult.label || debugResult.kind || '未知' }}</p>
-                <p class="mo-debug-error-msg">{{ debugErrorText(debugResult.error) }}</p>
-                <details v-if="debugResult.error.stack" class="mo-debug-fold">
-                  <summary>错误栈</summary>
-                  <pre class="mo-debug-pre">{{ debugResult.error.stack }}</pre>
-                </details>
-              </div>
-              <details v-if="debugResult.logs && debugResult.logs.length" class="mo-debug-fold">
-                <summary>规则日志 {{ debugResult.logs.length }}</summary>
-                <pre class="mo-debug-pre">{{ debugResult.logs.join('\n') }}</pre>
-              </details>
-              <details v-if="debugResult.result !== null && debugResult.result !== undefined" class="mo-debug-fold" open>
-                <summary>解析结果</summary>
-                <pre class="mo-debug-pre">{{ debugText(debugResult.result) }}</pre>
-              </details>
-              <details v-if="debugResult.raw" class="mo-debug-fold">
-                <summary>原始返回 {{ debugResult.rawLength || 0 }} 字</summary>
-                <pre class="mo-debug-pre">{{ debugResult.raw }}</pre>
-              </details>
-            </div>
-          </div>
-        </div>
-      </section>
 
       <section v-if="view === 'rss'" class="mo-pane mo-rss-pane">
         <header class="mo-page-head">

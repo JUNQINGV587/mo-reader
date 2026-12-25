@@ -2095,3 +2095,346 @@ export function dictSectionSemanticIds(input: SourcesDictSemanticIdsInput): stri
   }
   return ids
 }
+
+// ---------- #t209d 宿主接线:buildSourcesView + payload 解码(additive;不改上方既有契约) ----------
+
+/**
+ * #t209d 宿主输入(App.vue sourcesBindingsInput 从 refs 收集;buildSourcesView 组装 GpuSourcesView)。
+ * rows 由宿主做 raw→行映射(bookSourceName→name 等);本函数只组装与计数。
+ */
+export interface SourcesBindingsInput {
+  tab?: string
+  /** 全部书源(计数用;enabled!==false 计为启用)。 */
+  sources?: unknown[] | null
+  filteredCount?: number
+  /** 当前页行(宿主已映射为 GpuSourcesRow 形状)。 */
+  rows?: unknown[] | null
+  page?: number
+  pageCount?: number
+  selectedCount?: number
+  allPageSelected?: boolean
+  filter?: string
+  groupFilter?: string
+  domainFilter?: string
+  sort?: string
+  loginFilter?: string
+  exploreOnly?: boolean
+  groups?: string[] | null
+  domains?: string[] | null
+  onlineCheckScope?: string
+  onlineCheckBusy?: boolean
+  onlineCheckTargetsCount?: number
+  message?: string
+  checkReport?: unknown
+  onlineCheckReport?: unknown
+  moreOpen?: boolean
+  busy?: boolean
+  // 分组管理弹层
+  groupOpen?: boolean
+  groupEntities?: unknown[] | null
+  groupDrafts?: Record<string, unknown> | null
+  groupNotice?: string
+  groupName?: string
+  // 导入弹层
+  importOpen?: boolean
+  importText?: string
+  importMessage?: string
+  jsOpen?: boolean
+  jsText?: string
+  jsMessage?: string
+  qrOpen?: boolean
+  qrStatus?: string
+  // 书源编辑器
+  editing?: Record<string, unknown> | null
+  editingJson?: string
+  debugType?: string
+  debugInput?: string
+  debugBusy?: boolean
+  debugResult?: unknown
+  // 字典分区
+  dictRules?: unknown[] | null
+  dictMessage?: string
+  dictImportText?: string
+  dictQuery?: string
+  dictTrialBusy?: boolean
+  dictResults?: unknown[] | null
+  dictActiveTab?: string
+  dictActiveResult?: unknown
+  dictEditing?: unknown
+}
+
+/**
+ * #t209d 书源页宿主视图构造(纯函数;与 buildSearchView/buildExploreView 同模式)。
+ * 组装后过 normalizeSourcesView(幂等口径);缺省输入=缺省安全空视图。
+ */
+export function buildSourcesView(input?: SourcesBindingsInput | null): GpuSourcesView {
+  const i = (input ?? {}) as SourcesBindingsInput
+  const sources = Array.isArray(i.sources) ? i.sources : []
+  const dictRules = Array.isArray(i.dictRules) ? i.dictRules : []
+  const entities = Array.isArray(i.groupEntities) ? i.groupEntities : []
+  const drafts = typeof i.groupDrafts === 'object' && i.groupDrafts !== null ? (i.groupDrafts as Record<string, unknown>) : {}
+  const editing = typeof i.editing === 'object' && i.editing !== null ? (i.editing as Record<string, unknown>) : null
+  // 分组行:canUp/canDown 首末行口径;草稿优先于原名(旧 v-model=sourceGroupDrafts[g.id])。
+  const groupRows = entities.map((g, idx) => {
+    const r = (typeof g === 'object' && g !== null ? g : {}) as Record<string, unknown>
+    const id = str(r.id)
+    const name = str(r.name)
+    const draft = id !== '' && typeof drafts[id] === 'string' ? (drafts[id] as string) : name
+    return { id, name, draft, canUp: idx > 0, canDown: idx < entities.length - 1 }
+  })
+  // 编辑器:标题「编辑书源:名称||地址」(旧 DOM 口径);调试区随编辑器。
+  const editor = editing
+    ? {
+        open: true,
+        title: `编辑书源：${str(editing.bookSourceName) || str(editing.bookSourceUrl)}`,
+        name: str(editing.bookSourceName),
+        url: str(editing.bookSourceUrl),
+        group: str(editing.bookSourceGroup),
+        type: normalizeSourceType(editing.bookSourceType),
+        enabled: editing.enabled !== false,
+        enabledExplore: editing.enabledExplore === true,
+        json: typeof i.editingJson === 'string' ? i.editingJson : '',
+        debug: {
+          type: i.debugType as GpuSourcesDebug['type'],
+          input: str(i.debugInput),
+          busy: i.debugBusy === true,
+          result: (i.debugResult ?? null) as GpuSourcesDebug['result'],
+        },
+      }
+    : null
+  return normalizeSourcesView({
+    tab: i.tab as GpuSourcesView['tab'],
+    sourcesCount: sources.length,
+    enabledCount: sources.filter((s) => typeof s === 'object' && s !== null && (s as Record<string, unknown>).enabled !== false).length,
+    filteredCount: i.filteredCount,
+    dictCount: dictRules.length,
+    filter: i.filter,
+    groupFilter: i.groupFilter,
+    domainFilter: i.domainFilter,
+    sort: i.sort as GpuSourcesView['sort'],
+    loginFilter: i.loginFilter as GpuSourcesView['loginFilter'],
+    exploreOnly: i.exploreOnly,
+    groups: Array.isArray(i.groups) ? i.groups : undefined,
+    domains: Array.isArray(i.domains) ? i.domains : undefined,
+    rows: Array.isArray(i.rows) ? (i.rows as GpuSourcesRow[]) : undefined,
+    page: i.page,
+    pageCount: i.pageCount,
+    selectedCount: i.selectedCount,
+    allPageSelected: i.allPageSelected,
+    onlineCheckScope: i.onlineCheckScope,
+    onlineCheckBusy: i.onlineCheckBusy,
+    onlineCheckTargetsCount: i.onlineCheckTargetsCount,
+    message: i.message,
+    checkReport: i.checkReport as GpuSourcesCheckReport | null | undefined,
+    onlineCheckReport: i.onlineCheckReport as GpuSourcesOnlineReport | null | undefined,
+    groupManager: { open: i.groupOpen === true, rows: groupRows, newName: str(i.groupName), notice: str(i.groupNotice) },
+    importSheet: {
+      open: i.importOpen === true,
+      text: str(i.importText),
+      message: str(i.importMessage),
+      jsOpen: i.jsOpen === true,
+      jsText: str(i.jsText),
+      jsMessage: str(i.jsMessage),
+      qrOpen: i.qrOpen === true,
+      qrStatus: str(i.qrStatus),
+    },
+    editor,
+    dict: {
+      rules: dictRules as GpuDictRule[],
+      message: str(i.dictMessage),
+      importText: str(i.dictImportText),
+      // 旧 :disabled="busy || !dictImportText.trim()"。
+      importEnabled: !(i.busy === true) && str(i.dictImportText).trim() !== '',
+      query: str(i.dictQuery),
+      trialBusy: i.dictTrialBusy === true,
+      // 旧 :disabled="dictTrialBusy || !dictQuery.trim()"。
+      lookupDisabled: i.dictTrialBusy === true || str(i.dictQuery).trim() === '',
+      results: (Array.isArray(i.dictResults) ? i.dictResults : []) as GpuDictResult[],
+      activeTab: str(i.dictActiveTab),
+      activeResult: (i.dictActiveResult ?? null) as GpuDictResult | null,
+      editing: (i.dictEditing ?? null) as GpuDictEditing | null,
+      busy: i.busy === true,
+    },
+    moreOpen: i.moreOpen === true,
+    busy: i.busy === true,
+  })
+}
+
+/** 动作 payload 形状(宿主 runSourcesAction 分派与单测同源)。 */
+export type SourcesPayloadKind =
+  | 'none'
+  | 'tab'
+  | 'value'
+  | 'value-number'
+  | 'row'
+  | 'page'
+  | 'id'
+  | 'draft'
+  | 'group-move'
+  | 'file'
+  | 'qr-image'
+
+/** 动作 → payload 形状表(Record 编译期穷尽 GpuSourcesAction;与壳发射口径一致)。 */
+export const SOURCES_ACTION_PAYLOAD_KIND: Record<GpuSourcesAction, SourcesPayloadKind> = {
+  'sources-tab': 'tab',
+  'sources-filter': 'value',
+  'sources-group-filter': 'value',
+  'sources-domain-filter': 'value',
+  'sources-sort': 'value',
+  'sources-login-filter': 'value',
+  'sources-explore-only': 'none',
+  'sources-more-toggle': 'none',
+  'sources-check': 'none',
+  'sources-toggle': 'row',
+  'sources-select': 'row',
+  'sources-export': 'row',
+  'sources-share': 'row',
+  'sources-edit': 'row',
+  'sources-delete': 'row',
+  'sources-page': 'page',
+  'sources-select-page': 'none',
+  'sources-online-check': 'none',
+  'sources-open-groups': 'none',
+  'sources-close-groups': 'none',
+  'sources-group-draft': 'draft',
+  'sources-group-save': 'id',
+  'sources-group-move': 'group-move',
+  'sources-group-remove': 'id',
+  'sources-group-new': 'value',
+  'sources-group-create': 'none',
+  'sources-open-import': 'none',
+  'sources-batch-enable': 'none',
+  'sources-batch-disable': 'none',
+  'sources-batch-export': 'none',
+  'sources-batch-explore-on': 'none',
+  'sources-batch-explore-off': 'none',
+  'sources-import-close': 'none',
+  'sources-import-text': 'value',
+  'sources-import-file': 'file',
+  'sources-import-submit': 'none',
+  'sources-import-js-toggle': 'none',
+  'sources-import-js-text': 'value',
+  'sources-import-js-submit': 'none',
+  'sources-qr-open': 'none',
+  'sources-qr-close': 'none',
+  'sources-qr-image': 'qr-image',
+  'sources-edit-close': 'none',
+  'sources-edit-name': 'value',
+  'sources-edit-url': 'value',
+  'sources-edit-group': 'value',
+  'sources-edit-type': 'value-number',
+  'sources-edit-enabled': 'none',
+  'sources-edit-explore': 'none',
+  'sources-edit-json': 'value',
+  'sources-edit-save': 'none',
+  'sources-debug-type': 'value',
+  'sources-debug-input': 'value',
+  'sources-debug-run': 'none',
+  'dict-add': 'none',
+  'dict-export': 'none',
+  'dict-toggle': 'row',
+  'dict-move': 'group-move',
+  'dict-edit': 'row',
+  'dict-delete': 'row',
+  'dict-import-text': 'value',
+  'dict-import-file': 'file',
+  'dict-import-submit': 'none',
+  'dict-query': 'value',
+  'dict-lookup': 'none',
+  'dict-result-tab': 'id',
+  'dict-result-copy': 'id',
+  'dict-result-open': 'id',
+  'dict-edit-name': 'value',
+  'dict-edit-group': 'value',
+  'dict-edit-url': 'value',
+  'dict-edit-rule': 'value',
+  'dict-edit-header': 'value',
+  'dict-edit-enabled': 'none',
+  'dict-edit-save': 'none',
+  'dict-edit-cancel': 'none',
+}
+
+/** payload 解码:JSON 对象才采纳;非法/数组/null → {}(与旧 parseActionPayload 同口径,忽略不抛)。 */
+export function parseSourcesPayload(payload?: string | null): Record<string, unknown> {
+  if (typeof payload !== 'string' || payload === '') return {}
+  try {
+    const v = JSON.parse(payload) as unknown
+    return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** {value} 文本解码;非字符串 → null(忽略)。 */
+export function decodeSourcesValue(payload?: string | null): string | null {
+  const v = parseSourcesPayload(payload).value
+  return typeof v === 'string' ? v : null
+}
+
+/** {value} 数字解码(sources-edit-type 0-4);非有限数 → null。 */
+export function decodeSourcesNumberValue(payload?: string | null): number | null {
+  const v = parseSourcesPayload(payload).value
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+}
+
+/** {tab} 解码;非法 → null。 */
+export function decodeSourcesTab(payload?: string | null): GpuSourcesTab | null {
+  const v = parseSourcesPayload(payload).tab
+  return v === 'sources' || v === 'dict' ? v : null
+}
+
+/** {index,id?} 行引用解码;index 非负整数才采纳;id 缺省 null。 */
+export function decodeSourcesRowRef(payload?: string | null): { index: number; id: string | null } | null {
+  const r = parseSourcesPayload(payload)
+  const index = r.index
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) return null
+  const id = typeof r.id === 'string' && r.id !== '' ? r.id : null
+  return { index, id }
+}
+
+/** {page} 解码;≥1 整数才采纳。 */
+export function decodeSourcesPage(payload?: string | null): number | null {
+  const v = parseSourcesPayload(payload).page
+  return typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : null
+}
+
+/** {id} 解码;非空串才采纳。 */
+export function decodeSourcesId(payload?: string | null): string | null {
+  const v = parseSourcesPayload(payload).id
+  return typeof v === 'string' && v !== '' ? v : null
+}
+
+/** {id,value} 草稿解码;任一缺失/非串 → null。 */
+export function decodeSourcesDraft(payload?: string | null): { id: string; value: string } | null {
+  const r = parseSourcesPayload(payload)
+  if (typeof r.id !== 'string' || r.id === '' || typeof r.value !== 'string') return null
+  return { id: r.id, value: r.value }
+}
+
+/** {index,delta} 分组移动解码;delta 钳 -1|1(与 sourcesGroupMovePayload 同口径)。 */
+export function decodeSourcesGroupMove(payload?: string | null): { index: number; delta: -1 | 1 } | null {
+  const r = parseSourcesPayload(payload)
+  const index = r.index
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) return null
+  const delta = typeof r.delta === 'number' && r.delta > 0 ? 1 : -1
+  return { index, delta }
+}
+
+/** {name,text} 文件解码(壳读取文件内容后上抛);任一缺失/非串 → null。 */
+export function decodeSourcesFilePayload(payload?: string | null): { name: string; text: string } | null {
+  const r = parseSourcesPayload(payload)
+  if (typeof r.name !== 'string' || r.name === '' || typeof r.text !== 'string') return null
+  return { name: r.name, text: r.text }
+}
+
+/**
+ * {text} | {error} 扫码解码(QR helper 口径)。
+ * 壳 L5372-5392 已 pickNativeFile+jsQR 解码,宿主只分派:text→importQrText;error→qrStatus。
+ */
+export function decodeSourcesQrImage(payload?: string | null): { text: string | null; error: string | null } | null {
+  const r = parseSourcesPayload(payload)
+  const text = typeof r.text === 'string' && r.text !== '' ? r.text : null
+  const error = typeof r.error === 'string' && r.error !== '' ? r.error : null
+  if (text === null && error === null) return null
+  return { text, error }
+}

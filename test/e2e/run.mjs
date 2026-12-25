@@ -981,9 +981,11 @@ const CASES = [
       assert(await sourcesEntry.count(), '找不到「书源」入口');
       await sourcesEntry.click();
       await t.page.waitForTimeout(600);
-      assert(await t.page.locator('.mo-sources-pane').count(), '书源页应渲染 sources pane');
+      // #194 t209d:旧 .mo-sources-pane DOM 已删——书源页变 GPU 壳路由,挂载判据=壳语义节点 sources-tablist。
+      assert(await t.page.locator('[data-semantic-id="sources-tablist"]').count(), '书源页应渲染 sources 壳语义节点(sources-tablist)');
       await t.shot('nav-sources');
-      await t.page.locator('[data-testid="nav-profile"]').click();
+      // #194 t209d:sources 为壳路由,旧 [data-testid="nav-profile"] 不渲染——回「我的」走壳语义节点 nav-profile。
+      await semNodeClick(t.page, 'nav-profile');
       await t.page.waitForTimeout(400);
       const storageEntry = t.page.locator('[data-testid="profile-shortcuts"] button', { hasText: '存储' }).first();
       assert(await storageEntry.count(), '找不到「存储/设置」入口');
@@ -23257,7 +23259,8 @@ await openBookFromShelf(t.page, '三体');
         await clickNode('nav-home');
         await assertHomeAgain('home-book-0→detail');
         await clickNode('home-link-sources');
-        await t.page.waitForSelector('.mo-sources-pane', { timeout: 5000 });
+        // #194 t209d:旧 .mo-sources-pane DOM 已删——书源页变 GPU 壳路由,挂载判据=壳语义节点 sources-tablist。
+        await t.page.waitForSelector('[data-semantic-id="sources-tablist"]', { timeout: 5000 });
         await brandHome('home-link-sources→sources');
 
         // 4) 继续阅读动作:home-continue → GPU 文字阅读宿主 → shell-back 回详情 → brand 回 home。
@@ -23500,6 +23503,126 @@ await openBookFromShelf(t.page, '三体');
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
         assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
         t.log('#t208c gpu-explore-production-gpu 全步骤通过(home→壳发现落地/源卡+chip/点 chip→书行/点书行→detail/nav-home 收尾)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
+    },
+  },
+  {
+    name: 'gpu-sources-production-gpu',
+    async run(t) {
+      // #194 t209d (#209 第四张卡) 生产路径书源页集成用例(真实 App.vue + mountGpuAppShell,非冒烟页)。
+      // 覆盖:home→壳书源路由(sources-heading「我的书源」/双页签计数/分组+导入书源+更多筛选钮/
+      // mock 行 sources-row-0)、原生字段 source-filter 写值→空态→清空恢复、更多筛选开合、
+      // 切「字典」页签(标题「字典规则」/dict 空态/新增字典→编辑器标题→取消)、nav-home 回 home。
+      // mock:listSources 1 源(E2E 测试书源,enabled)、listDictRules 空——不断言真实网络/种子注入。
+      // 用例级收集 pageerror/console error:全程零错误。chromium 基线(webkit 同构若支持)。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper:语义节点视口中心点击(与 gpu-search-production-gpu 同口径)+
+        // t207a 教训:点击前确保节点滚入视口(语义层 pointer-events:none,命中走 canvas 坐标;
+        // 节点在视口外时先滚轮滚动——壳内滚,语义节点 DOM 位置随动)。
+        const clickNode = async (id) => {
+          const vh = t.page.viewportSize()?.height ?? 800;
+          let box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
+          for (let i = 0; i < 10; i++) {
+            if (box.y >= 4 && box.y + box.height <= vh - 4) break;
+            const delta = box.y < 4 ? -(4 - box.y) : box.y + box.height - vh + 4;
+            await t.page.mouse.move(640, Math.round(vh / 2));
+            await t.page.mouse.wheel(0, Math.round(delta));
+            await t.page.waitForTimeout(120);
+            box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+            assert(box, `GPU 壳语义节点 ${id} 滚动后应有矩形`);
+          }
+          assert(box.y >= 0 && box.y + box.height <= vh, `语义节点 ${id} 应能滚入视口(y=${box.y} h=${box.height} vh=${vh})`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        const attr = async (id, name) => t.page.getAttribute(`[data-semantic-id="${id}"]`, name);
+        // 本地 helper:原生字段写值(input 事件触发上抛;与 gpu-search-production-gpu setSearchField 同口径)。
+        const setField = (fieldId, value) =>
+          t.page.evaluate(({ fid, v }) => {
+            const el = document.querySelector(`[data-native-field="${fid}"]`);
+            if (!el) throw new Error(`缺少原生字段 ${fid}`);
+            el.focus();
+            el.value = v;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }, { fid: fieldId, v: value });
+        // 从默认落地点开始:重载保证干净的 home 起点。
+        await t.page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="nav-shelf"]') || document.querySelector('[data-testid="render-error-page"]'),
+          null, { timeout: 20000 },
+        );
+        // 无 WebGL2 引擎:错误页、场景未挂载,无生产书源路径——如实断言,不产截图。
+        if (await t.page.locator('[data-testid="render-error-page"]').count()) {
+          t.log('#t209d gpu-sources-production-gpu: 无 WebGL2,场景未挂载,跳过书源生产路径(引擎能力差异,如实断言)');
+          return;
+        }
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 20000 });
+        // 1) home→壳书源:home-link-sources → sources 路由落地。
+        await clickNode('home-link-sources');
+        await t.page.waitForSelector('[data-semantic-id="sources-tablist"]', { timeout: 10000 });
+        // 2) 页头/页签/工具栏/行:标题「我的书源」、双页签计数、副标题、分组/导入/更多钮、mock 行。
+        const headingLabel = await attr('sources-heading', 'aria-label');
+        assert(headingLabel === '我的书源', `sources-heading 应为「我的书源」(实际 ${headingLabel})`);
+        const tabSources = await attr('sources-tab-sources', 'aria-label');
+        assert(tabSources === '书源 1', `sources-tab-sources 应为「书源 1」(实际 ${tabSources})`);
+        const tabDict = await attr('sources-tab-dict', 'aria-label');
+        assert(tabDict === '字典 0', `sources-tab-dict 应为「字典 0」(实际 ${tabDict})`);
+        const subtitle = await attr('sources-subtitle', 'aria-label');
+        assert(subtitle === '1 个书源 · 启用 1', `sources-subtitle 应为「1 个书源 · 启用 1」(实际 ${subtitle})`);
+        assert((await attr('sources-open-import', 'aria-label')) === '导入书源', 'sources-open-import 书源页签应为「导入书源」');
+        assert((await t.page.locator('[data-semantic-id="sources-open-groups"]').count()) === 1, 'sources-open-groups(分组)节点应存在');
+        assert((await t.page.locator('[data-semantic-id="sources-more-toggle"]').count()) === 1, 'sources-more-toggle(更多筛选)节点应存在');
+        const row0 = await attr('sources-row-0', 'aria-label');
+        assert(row0 && row0.includes('E2E 测试书源'), `sources-row-0 应含「E2E 测试书源」(实际 ${row0})`);
+        await t.shot('gpu-sources-production-gpu');
+        // 3) 原生字段:source-filter 写「不存在的源」→ 空态;清空 → 行恢复(宿主状态真实驱动)。
+        await setField('source-filter', '不存在的源');
+        await t.page.waitForSelector('[data-semantic-id="sources-empty"]', { timeout: 5000 });
+        await setField('source-filter', '');
+        await t.page.waitForSelector('[data-semantic-id="sources-row-0"]', { timeout: 5000 });
+        // 4) 更多筛选开合:展开出 sources-explore-only/sources-login-filter,再收起。
+        await clickNode('sources-more-toggle');
+        await t.page.waitForSelector('[data-semantic-id="sources-explore-only"]', { timeout: 5000 });
+        assert((await t.page.locator('[data-semantic-id="sources-login-filter"]').count()) === 1, '更多筛选展开应含 sources-login-filter');
+        await clickNode('sources-more-toggle');
+        // 5) 切「字典」页签:标题「字典规则」、空态、新增字典→编辑器标题→取消;再切回书源页签。
+        await clickNode('sources-tab-dict');
+        await t.page.waitForSelector('[data-semantic-id="dict-empty"]', { timeout: 5000 });
+        const dictHeading = await attr('sources-heading', 'aria-label');
+        assert(dictHeading === '字典规则', `切字典页签后 sources-heading 应为「字典规则」(实际 ${dictHeading})`);
+        await t.shot('gpu-sources-production-gpu-dict');
+        await clickNode('dict-empty-add');
+        await t.page.waitForSelector('[data-semantic-id="dict-editor-title"]', { timeout: 5000 });
+        const editorTitle = await attr('dict-editor-title', 'aria-label');
+        assert(editorTitle === '编辑字典：新字典', `dict-editor-title 应为「编辑字典:新字典」(实际 ${editorTitle})`);
+        await clickNode('dict-cancel');
+        await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="dict-editor-title"]'), null, { timeout: 5000 });
+        await clickNode('sources-tab-sources');
+        await t.page.waitForSelector('[data-semantic-id="sources-row-0"]', { timeout: 5000 });
+        // 6) 收尾:nav-home 回 home、canvas 恰 1 张 WebGL2、全程零错误。
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
+        const gl = await t.page.evaluate(() => {
+          const all = [...document.querySelectorAll('canvas')];
+          let webgl2 = 0;
+          for (const c of all) { try { if (c.getContext('webgl2')) webgl2++; } catch {} }
+          return { total: all.length, webgl2 };
+        });
+        assert(gl.total === 1 && gl.webgl2 === 1, `回 home 后应恰 1 张 WebGL2 canvas(实际 ${JSON.stringify(gl)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t209d gpu-sources-production-gpu 全步骤通过(home→壳书源落地/标题+双页签+工具栏+mock 行/过滤输入→空态→恢复/更多筛选开合/字典页签空态+新增字典编辑器→取消/nav-home 收尾零错误)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);
