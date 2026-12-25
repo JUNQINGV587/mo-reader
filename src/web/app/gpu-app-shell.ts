@@ -198,12 +198,16 @@ import {
   sourcesCheckReportText,
   sourcesCheckProblemLine,
   sourcesCheckMoreText,
+  sourcesCheckProblemSlice,
   sourcesOnlineReportText,
   sourcesOnlineRowText,
+  sourcesOnlineResultLines,
+  SOURCES_GROUP_HINT_TEXT,
   sourcesPageInfoText,
   sourcesOnlineCheckLabel,
   sourcesOnlineScopeText,
   sourcesAvatarGlyph,
+  sourcesRowDisplayName,
   sourcesRowTypeName,
   sourcesRowAriaLabel,
   sourcesRowLayout,
@@ -883,6 +887,8 @@ interface SourcesGeomData {
     rows: Array<{ id: string; rect: SemanticRect; input: SemanticRect; save: SemanticRect; up: SemanticRect; down: SemanticRect; remove: SemanticRect }>
     newRow: { rect: SemanticRect; input: SemanticRect; create: SemanticRect }
     notice: SemanticRect | null
+    /** 说明句 rect(旧 hint <p> 常在)。 */
+    hint: SemanticRect
   } | null
 }
 
@@ -2141,6 +2147,20 @@ class GpuAppShellScene implements RenderScene {
     const key = this.searchKeyMirror.trim()
     if (!key) return false
     this.searchAction('search-submit', JSON.stringify({ key }))
+    this.geomDirty = true
+    this.requestFrame()
+    return true
+  }
+
+  /**
+   * #t209a-fix 新建分组名 Enter 提交:trim 非空 → sources-group-create;
+   * 镜像清空与货架 submitGroupName 同口径(state 回流会再校正)。返回是否实际提交。
+   */
+  submitSourcesGroupName(): boolean {
+    const name = (this.sourcesNewGroupMirror ?? '').trim()
+    if (!name) return false
+    this.sourcesNewGroupMirror = ''
+    this.sourcesAction('sources-group-create')
     this.geomDirty = true
     this.requestFrame()
     return true
@@ -6336,7 +6356,7 @@ class GpuAppShellScene implements RenderScene {
       action: () => this.sourcesAction('sources-tab', sourcesTabPayload('sources')),
     })
     controls.push({
-      id: 'sources-tab-dict', role: 'tab', name: '字典规则', focusable: true,
+      id: 'sources-tab-dict', role: 'tab', name: `字典 ${v?.dictCount ?? 0}`, focusable: true,
       rect: tabDict, region: 'home',
       states: { selected: tab === 'dict' },
       action: () => this.sourcesAction('sources-tab', sourcesTabPayload('dict')),
@@ -6394,13 +6414,13 @@ class GpuAppShellScene implements RenderScene {
     }
     y += 14
 
-    // -- 检查报告(checkReport 才有;问题行最多 5 条,余量「…另有 N 个」)--
+    // -- 检查报告(checkReport 才有;问题行最多 8 条,余量「…另有 N 个」)--
     let checkReportGeom: SourcesGeomData['checkReport'] = null
     const report = v?.checkReport
     if (report) {
-      const problems = report.problems ?? []
-      const lines = problems.slice(0, 5).map(sourcesCheckProblemLine)
-      const moreN = problems.length - lines.length
+      const { lines: problemLines, moreCount } = sourcesCheckProblemSlice(report.problems)
+      const lines = problemLines.map(sourcesCheckProblemLine)
+      const moreN = moreCount
       const titleText = sourcesCheckReportText(report)
       const titleH = 22
       const linesH = lines.length * 18
@@ -6421,15 +6441,27 @@ class GpuAppShellScene implements RenderScene {
         id: 'sources-check-report', role: 'status', name: titleText, focusable: false,
         rect: card, region: 'home', action: null,
       })
+      // 逐问题行节点(旧 v-for 前 8 条;与绘制同口径)。
+      lineRects.forEach((ln, i) => {
+        controls.push({
+          id: `sources-check-line-${i}`, role: 'status', name: ln.textStr, focusable: false,
+          rect: ln.text, region: 'home', action: null,
+        })
+      })
+      if (moreRect) {
+        controls.push({
+          id: 'sources-check-more', role: 'status', name: sourcesCheckMoreText(moreN), focusable: false,
+          rect: moreRect, region: 'home', action: null,
+        })
+      }
       y += cardH + 12
     }
 
-    // -- 在线报告(onlineCheckReport 才有;结果行最多 8 条)--
+    // -- 在线报告(onlineCheckReport 才有;结果行全列,与旧 v-for 同口径)--
     let onlineReportGeom: SourcesGeomData['onlineReport'] = null
     const online = v?.onlineCheckReport
     if (online) {
-      const results = online.results ?? []
-      const lines = results.slice(0, 8).map(sourcesOnlineRowText)
+      const lines = sourcesOnlineResultLines(online.results)
       const titleText = sourcesOnlineReportText(online)
       const titleH = 22
       const linesH = lines.length * 18
@@ -6448,7 +6480,7 @@ class GpuAppShellScene implements RenderScene {
         id: 'sources-online-report', role: 'status', name: titleText, focusable: false,
         rect: card, region: 'home', action: null,
       })
-      // 逐结果行节点(旧 data-testid="source-online-row";≤8 行与绘制同口径)。
+      // 逐结果行节点(旧 data-testid="source-online-row";全列与绘制同口径)。
       lineRects.forEach((ln, i) => {
         controls.push({
           id: `sources-online-row-${i}`, role: 'status', name: ln.textStr, focusable: false,
@@ -6563,7 +6595,7 @@ class GpuAppShellScene implements RenderScene {
         const ariaLabel = sourcesRowAriaLabel(row)
         const index = i
         const rowId = row.id ?? ''
-        const displayName = row.name || rowId || `第 ${i + 1} 项`
+        const displayName = sourcesRowDisplayName(row) || `第 ${i + 1} 项`
         controls.push({
           id: `sources-row-${i}`, role: 'listitem', name: ariaLabel, focusable: false,
           rect: r.rect, region: 'home', action: null,
@@ -6722,6 +6754,7 @@ class GpuAppShellScene implements RenderScene {
         rows: sheet.rows,
         newRow: sheet.newRow,
         notice: sheet.notice,
+        hint: sheet.hint,
       }
       // 遮罩(点击关闭;旧 mask @click.self)。
       controls.push({
@@ -6769,7 +6802,7 @@ class GpuAppShellScene implements RenderScene {
           action: () => this.sourcesAction('sources-group-move', sourcesGroupMovePayload(i, 1)),
         })
         controls.push({
-          id: `sources-group-remove-${i}`, role: 'button', name: '移除', focusable: true,
+          id: `sources-group-remove-${i}`, role: 'button', name: '删除', focusable: true,
           rect: sr.remove, region: 'dialog',
           action: () => this.sourcesAction('sources-group-remove', sourcesGroupRemovePayload(gid)),
         })
@@ -6790,6 +6823,11 @@ class GpuAppShellScene implements RenderScene {
           rect: sheet.notice, region: 'dialog', action: null,
         })
       }
+      // 说明句(旧 hint <p> 常在)。
+      controls.push({
+        id: 'sources-group-hint', role: 'status', name: SOURCES_GROUP_HINT_TEXT, focusable: false,
+        rect: sheet.hint, region: 'dialog', action: null,
+      })
     }
 
     const contentHeight = Math.max(0, y - layout.main.y + 24)
@@ -8821,7 +8859,7 @@ class GpuAppShellScene implements RenderScene {
       text.drawText(env, sourcesAvatarGlyph(row.row), row.avatar.x + row.avatar.width / 2, centerY(row.avatar.y - off, row.avatar.height, 16), 16, C.accent, { align: 'center' })
       drawCheck(row.select, row.row.selected === true)
       drawToggle(row.toggle, row.row.enabled !== false)
-      const name = row.row.name || row.row.id || ''
+      const name = sourcesRowDisplayName(row.row) || ''
       const nameCY = ry + 24
       text.drawText(env, name, row.nameX, nameCY - 12, 15, C.ink, { maxWidth: row.rect.width - row.nameX - 240 })
       // 标签 chips(与 geom 同 rect;旧 group/type/发现/需登录|Cookie tag)。
@@ -8882,7 +8920,7 @@ class GpuAppShellScene implements RenderScene {
         drawBtn(sr.save, '保存', { fontSize: 12 })
         drawBtn(sr.up, '上移', { fontSize: 12 })
         drawBtn(sr.down, '下移', { fontSize: 12 })
-        drawBtn(sr.remove, '移除', { fontSize: 12, stroke: THEME.danger, color: C.danger })
+        drawBtn(sr.remove, '删除', { fontSize: 12, stroke: THEME.danger, color: C.danger })
       }
       d.roundRect(gs.newRow.rect.x, gs.newRow.rect.y, gs.newRow.rect.width, gs.newRow.rect.height, 8, rgba(THEME.paper2), 1)
       const newName = this.sourcesNewGroupMirror ?? ''
@@ -8892,6 +8930,8 @@ class GpuAppShellScene implements RenderScene {
         const noticeText = v?.groupManager?.notice ?? ''
         text.drawText(env, noticeText, gs.notice.x, centerY(gs.notice.y, gs.notice.height, 12.5), 12.5, C.danger)
       }
+      // 说明句(旧 hint <p class="muted"> 常在;不随 notice)。
+      text.drawText(env, SOURCES_GROUP_HINT_TEXT, gs.hint.x, centerY(gs.hint.y, gs.hint.height, 12.5), 12.5, C.ink3)
     }
 
     this.drawPressedAndRing(env, 'home')
@@ -10194,6 +10234,11 @@ export async function mountGpuAppShell(
         // #t208a-fix:IME 组合期(e.isComposing)的 Enter 不提交,与原生输入层组合守卫一致。
         if (e.isComposing) return
         scene.submitSearchKey()
+      } else if (fieldId === SOURCE_GROUP_NEW_FIELD) {
+        // #t209a-fix 新分组名 Enter 创建(旧 DOM @keyup.enter;空/纯空白壳内拒绝)。
+        // IME 组合期不提交,与搜索词口径一致;成功后清 DOM 字段值(与货架新分组名同口径)。
+        if (e.isComposing) return
+        if (scene.submitSourcesGroupName() && target instanceof HTMLInputElement) target.value = ''
       }
     }
     nativeLayer.root.addEventListener('keydown', onToolFieldKeydown)

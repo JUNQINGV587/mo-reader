@@ -20693,8 +20693,8 @@ await openBookFromShelf(t.page, '三体');
           `sources-tablist 应为 tablist(实际 ${JSON.stringify(byId['sources-tablist'])})`);
         assert(byId['sources-tab-sources'] && byId['sources-tab-sources'].role === 'tab' && byId['sources-tab-sources'].name === '书源 5',
           `sources-tab-sources 应为 tab「书源 5」(实际 ${JSON.stringify(byId['sources-tab-sources'])})`);
-        assert(byId['sources-tab-dict'] && byId['sources-tab-dict'].role === 'tab' && byId['sources-tab-dict'].name === '字典规则',
-          `sources-tab-dict 应为 tab「字典规则」(实际 ${JSON.stringify(byId['sources-tab-dict'])})`);
+        assert(byId['sources-tab-dict'] && byId['sources-tab-dict'].role === 'tab' && byId['sources-tab-dict'].name === '字典 3',
+          `sources-tab-dict 应为 tab「字典 3」(夹具 dictCount=3;实际 ${JSON.stringify(byId['sources-tab-dict'])})`);
         assert(byId['sources-filter'] && byId['sources-filter'].name === '筛选书源',
           `sources-filter 字段节点应存在(实际 ${JSON.stringify(byId['sources-filter'])})`);
         assert(byId['sources-more-toggle'] && byId['sources-more-toggle'].name === '更多筛选',
@@ -20881,6 +20881,11 @@ await openBookFromShelf(t.page, '三体');
           `末行下移应禁用(实际 ${JSON.stringify(byId['sources-group-down-1'])})`);
         assert(byId['sources-group-create'] && byId['sources-group-create'].disabled === 'true',
           `新分组名为空时新建应禁用(实际 ${JSON.stringify(byId['sources-group-create'])})`);
+        // #t209a-fix:对齐 3——说明句恒在 + 移除钮文案「删除」(旧 L10423/L10431)。
+        assert(byId['sources-group-hint'] && byId['sources-group-hint'].name === '删除分组只把书源移回未分组，不删书源。',
+          `group-hint 应为说明句(实际 ${JSON.stringify(byId['sources-group-hint'])})`);
+        assert(byId['sources-group-remove-0'] && byId['sources-group-remove-0'].name === '删除',
+          `group-remove-0 应为钮「删除」(实际 ${JSON.stringify(byId['sources-group-remove-0'])})`);
         await t.shot('gpu-sources-groups-gpu');
         // 草稿输入 → 上抛 {id,value}。
         await sourcesClearEvents();
@@ -20906,6 +20911,18 @@ await openBookFromShelf(t.page, '三体');
         await sourcesClearEvents();
         await sourcesClickNode('sources-group-create');
         await assertLastAction('sources-group-create', undefined);
+        // #t209a-fix:对齐 6——新建分组名 Enter 提交(旧 @keyup.enter="createSourceGroup";
+        // 镜像经 input 事件同步,Enter 经 mount 层 keydown 转发 → sources-group-create)。
+        await setSourcesFieldInput('sources-group-new', 'Enter组');
+        await assertLastAction('sources-group-new', { value: 'Enter组' });
+        await sourcesWaitAttr('sources-group-create', 'disabled', null);
+        await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="sources-group-new"]');
+          if (!el) throw new Error('缺少原生字段 sources-group-new');
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        });
+        await t.page.waitForTimeout(150);
+        await assertLastAction('sources-group-create', undefined);
         // 关闭 → 节点消失。
         await sourcesClearEvents();
         await sourcesClickNode('sources-group-close');
@@ -20920,22 +20937,28 @@ await openBookFromShelf(t.page, '三体');
         await sourcesClearEvents();
         await sourcesClickNode('sources-check');
         await assertLastAction('sources-check', undefined);
+        // #t209a-fix:blocking 1——夹具扩到 10 个问题(旧 slice(0, 8) 口径:截 8 + 「…另有 2 个」)。
         await t.page.evaluate(() => window.__SOURCES__.updateSources({
           checkReport: {
-            total: 5, ok: 3,
-            problems: [
-              { name: '站内源 B', message: '缺少搜索地址' },
-              { name: '站内源 D', message: '书源格式错误' },
-            ],
+            total: 12, ok: 2,
+            problems: Array.from({ length: 10 }, (_, i) => ({ name: `问题源${i}`, message: `问题${i}` })),
           },
         }));
         await sourcesWaitNode('sources-check-report');
+        for (const i of [0, 1, 2, 3, 4, 5, 6, 7]) await sourcesWaitNode(`sources-check-line-${i}`);
         byId = await sourcesNodeMap();
-        assert(String(byId['sources-check-report'].name).includes('检查 5 个'),
-          `check-report 应含「检查 5 个」(实际 ${JSON.stringify(byId['sources-check-report'])})`);
+        assert(String(byId['sources-check-report'].name).includes('检查 12 个'),
+          `check-report 应含「检查 12 个」(实际 ${JSON.stringify(byId['sources-check-report'])})`);
+        assert(String(byId['sources-check-line-0'].name).includes('问题源0：问题0'),
+          `check-line-0 应为「问题源0：问题0」(实际 ${JSON.stringify(byId['sources-check-line-0'])})`);
+        assert(String(byId['sources-check-line-7'].name).includes('问题源7：问题7'),
+          `check-line-7 应为「问题源7：问题7」(实际 ${JSON.stringify(byId['sources-check-line-7'])})`);
+        assert(!byId['sources-check-line-8'], `第 9 条问题不应有节点(实际 ${JSON.stringify(byId['sources-check-line-8'])})`);
+        assert(byId['sources-check-more'] && byId['sources-check-more'].name === '…另有 2 个',
+          `check-more 应为「…另有 2 个」(实际 ${JSON.stringify(byId['sources-check-more'])})`);
         await t.page.evaluate(() => window.__SOURCES__.updateSources({ checkReport: null }));
         await sourcesWaitNode('sources-check-report', false);
-        t.log('#t209a 步骤8:结构检查上抛 + 报告回写/清除');
+        t.log('#t209a-fix 步骤8:结构检查上抛 + 报告 10 问题截 8 + 「…另有 2 个」/清除');
 
         // ================= 步骤9:在线检查(disabled/busy/报告行) =================
         await t.page.evaluate(() => window.__SOURCES__.updateSources({ onlineCheckTargetsCount: 0 }));
@@ -20950,18 +20973,22 @@ await openBookFromShelf(t.page, '三体');
         }));
         await sourcesWaitAttr('sources-online-check', 'name', '检查中…');
         await sourcesWaitAttr('sources-online-check', 'disabled', 'true');
+        // #t209a-fix:blocking 2——夹具扩到 10 条结果(旧 v-for 全列,无截断)。
         await t.page.evaluate(() => window.__SOURCES__.updateSources({
           onlineCheckBusy: false,
           onlineCheckReport: {
-            scope: 'page', total: 5, ok: 4,
+            scope: 'page', total: 10, ok: 4,
             results: [
               { name: '站内源 A', url: 'https://src-a.example', ok: true, status: 200, elapsedMs: 120 },
               { name: '站内源 B', url: 'https://src-b.example', ok: false, status: null, error: '网络错误' },
+              ...Array.from({ length: 8 }, (_, i) => ({
+                name: `在线源${i + 2}`, url: `https://src-x${i}.example`, ok: i % 2 === 0, status: i % 2 === 0 ? 200 : 500,
+              })),
             ],
           },
         }));
         await sourcesWaitNode('sources-online-report');
-        await sourcesWaitNode('sources-online-row-0');
+        for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) await sourcesWaitNode(`sources-online-row-${i}`);
         byId = await sourcesNodeMap();
         assert(String(byId['sources-online-report'].name).includes('可达 4'),
           `online-report 应含「可达 4」(实际 ${JSON.stringify(byId['sources-online-report'])})`);
@@ -20969,9 +20996,28 @@ await openBookFromShelf(t.page, '三体');
           `online-row-0 应含「可达」(实际 ${JSON.stringify(byId['sources-online-row-0'])})`);
         assert(String(byId['sources-online-row-1'].name).includes('不可达') && String(byId['sources-online-row-1'].name).includes('网络错误'),
           `online-row-1 应含「不可达」与错误(实际 ${JSON.stringify(byId['sources-online-row-1'])})`);
+        assert(!byId['sources-online-row-10'], `10 条全列,不应有第 11 行(实际 ${JSON.stringify(byId['sources-online-row-10'])})`);
+        assert(String(byId['sources-online-row-9'].name).includes('在线源9'),
+          `online-row-9 应为「在线源9」行(实际 ${JSON.stringify(byId['sources-online-row-9'])})`);
         await t.page.evaluate(() => window.__SOURCES__.updateSources({ onlineCheckReport: null }));
         await sourcesWaitNode('sources-online-report', false);
-        t.log('#t209a 步骤9:在线检查 disabled/busy 文案/报告行可达+不可达');
+        t.log('#t209a-fix 步骤9:在线检查 disabled/busy 文案/报告 10 行全显(可达+不可达)');
+
+        // ================= 步骤9b:#t209a-fix 对齐 5——行名回退 url(名空用 url,不回退 id) =================
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          rows: [{ id: 'src-x', name: '', url: 'https://fallback.example', enabled: true }],
+          sourcesCount: 1, filteredCount: 1,
+        }));
+        // 节点本就存在,等 name 属性变成 url 才算重渲染完成(等存在会竞态读旧值)。
+        await sourcesWaitAttr('sources-toggle-0', 'name', 'https://fallback.example');
+        byId = await sourcesNodeMap();
+        assert(byId['sources-toggle-0'] && byId['sources-toggle-0'].name === 'https://fallback.example',
+          `名空行 toggle-0 应回退 url(实际 ${JSON.stringify(byId['sources-toggle-0'])})`);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          rows: window.__SOURCES__.fixtureRows(), sourcesCount: 5, filteredCount: 5,
+        }));
+        await sourcesWaitAttr('sources-toggle-0', 'name', '站内源 A');
+        t.log('#t209a-fix 步骤9b:行名回退 url(名空不回退 id)');
 
         // ================= 步骤10:分页 + 本页全选 =================
         await t.page.evaluate(() => window.__SOURCES__.updateSources({ page: 1, pageCount: 3 }));
@@ -21031,7 +21077,7 @@ await openBookFromShelf(t.page, '三体');
         assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页不应残留 canvas');
         assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-        t.log('#t209a gpu-sources-gpu 全步骤通过(落地/筛选×4/更多+登录/exploreOnly/行 6 动作/busy/批量 5 钮/分组管理器全动作/检查报告/在线检查/分页/全选/空态/移动/destroy 清场)');
+        t.log('#t209a gpu-sources-gpu 全步骤通过(落地/筛选×4/更多+登录/exploreOnly/行 6 动作/busy/批量 5 钮/分组管理器全动作+说明句+删除钮+Enter 新建/检查报告 10 截 8+另有 2/在线 10 行全显/行名回退 url/分页/全选/空态/移动/destroy 清场)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);

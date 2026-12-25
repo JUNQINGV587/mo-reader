@@ -44,8 +44,12 @@ const {
   sourcesCheckReportText,
   sourcesCheckProblemLine,
   sourcesCheckMoreText,
+  sourcesCheckProblemSlice,
   sourcesOnlineReportText,
   sourcesOnlineRowText,
+  sourcesOnlineResultLines,
+  sourcesRowDisplayName,
+  SOURCES_GROUP_HINT_TEXT,
   sourcesPageInfoText,
   sourcesOnlineCheckLabel,
   sourcesOnlineScopeText,
@@ -253,6 +257,60 @@ test('检查报告文案', () => {
   assert.equal(sourcesCheckMoreText(5), '…另有 5 个')
 })
 
+// #t209a-fix:blocking 1——检查报告问题行截 8(旧 App.vue slice(0, 8)),余量「…另有 N 个」。
+test('sourcesCheckProblemSlice:10 问题截 8 + 另有 2', () => {
+  const problems = Array.from({ length: 10 }, (_, i) => ({ name: `源${i}`, message: `问题${i}` }))
+  const s = sourcesCheckProblemSlice(problems)
+  assert.equal(s.lines.length, 8, '只截前 8 条')
+  assert.equal(s.moreCount, 2, '10-8=2')
+  assert.equal(s.lines[0].name, '源0')
+  assert.equal(s.lines[7].name, '源7')
+  // 边界:恰 8 条无余量;不足 8 条全列;空/缺省安全。
+  assert.equal(sourcesCheckProblemSlice(problems.slice(0, 8)).moreCount, 0)
+  assert.equal(sourcesCheckProblemSlice(problems.slice(0, 8)).lines.length, 8)
+  const s3 = sourcesCheckProblemSlice(problems.slice(0, 3))
+  assert.equal(s3.lines.length, 3)
+  assert.equal(s3.moreCount, 0)
+  assert.equal(sourcesCheckProblemSlice([]).lines.length, 0)
+  assert.equal(sourcesCheckProblemSlice([]).moreCount, 0)
+  assert.equal(sourcesCheckProblemSlice(undefined).lines.length, 0)
+  assert.equal(sourcesCheckProblemSlice(null).moreCount, 0)
+})
+
+// #t209a-fix:blocking 2——在线报告结果行全列(旧 v-for 全列,无截断;整页最多 50 条)。
+test('sourcesOnlineResultLines:10 结果全列不截断', () => {
+  const results = Array.from({ length: 10 }, (_, i) => ({ name: `源${i}`, url: `https://e${i}.test`, ok: i % 2 === 0 }))
+  const lines = sourcesOnlineResultLines(results)
+  assert.equal(lines.length, 10, '10 条全列')
+  assert.equal(lines[0], sourcesOnlineRowText(results[0]))
+  assert.equal(lines[9], sourcesOnlineRowText(results[9]))
+  assert.equal(sourcesOnlineResultLines([]).length, 0)
+  assert.equal(sourcesOnlineResultLines(undefined).length, 0)
+  assert.equal(sourcesOnlineResultLines(null).length, 0)
+})
+
+// #t209a-fix:对齐 5——行名回退 url(旧 bookSourceName || bookSourceUrl,不回退 id)。
+test('sourcesRowDisplayName:name 空回退 url,不回退 id', () => {
+  assert.equal(sourcesRowDisplayName({ id: 'x1', name: '三体', url: 'https://a.test' }), '三体')
+  assert.equal(sourcesRowDisplayName({ id: 'x1', name: '', url: 'https://a.test' }), 'https://a.test')
+  assert.equal(sourcesRowDisplayName({ id: 'x1', url: 'https://a.test' }), 'https://a.test')
+  assert.equal(sourcesRowDisplayName({ id: 'x1' }), '', '名址皆空 → 空串(壳内再回退「第 n 项」)')
+  assert.equal(sourcesRowDisplayName({ id: 'x1', name: '', url: '' }), '')
+})
+
+// #t209a-fix:对齐 4——dictCount 缺省 0 / 取 normalize 后值(tab 名「字典 {n}」用)。
+test('normalizeSourcesView:dictCount 缺省 0、透传取值', () => {
+  assert.equal(normalizeSourcesView({}).dictCount, 0, '缺省 0')
+  assert.equal(normalizeSourcesView({ dictCount: 3 }).dictCount, 3)
+  assert.equal(normalizeSourcesView({ dictCount: 'x' }).dictCount, 0, '非法类型归一 0')
+  assert.equal(normalizeSourcesView({ dictCount: -2 }).dictCount, 0, '负数归一 0')
+})
+
+// #t209a-fix:对齐 3——分组弹层说明句常量(旧 L10431 逐字)。
+test('SOURCES_GROUP_HINT_TEXT 逐字对齐旧 DOM', () => {
+  assert.equal(SOURCES_GROUP_HINT_TEXT, '删除分组只把书源移回未分组，不删书源。')
+})
+
 test('在线报告文案', () => {
   assert.equal(sourcesOnlineReportText({ scope: 'selected', total: 3, ok: 2, results: [] }), '在线检查（已选）3 个：可达 2')
   assert.equal(sourcesOnlineReportText({ scope: 'page', total: 3, ok: 3, results: [] }), '在线检查（本页）3 个：可达 3')
@@ -396,10 +454,17 @@ test('sourcesGroupSheetLayout:弹层面板/行/新建/notice/遮罩', () => {
   assert.ok(s.newRow.create.x > s.newRow.input.x + s.newRow.input.width)
   assert.ok(s.notice)
   assert.ok(s.notice.y > s.newRow.input.y + s.newRow.input.height)
+  // #t209a-fix:说明句 hint 恒在,位于 notice 之后(旧 DOM hint <p> 常在)。
+  assert.ok(s.hint, 'hint rect 必在')
+  assert.ok(s.hint.y > s.notice.y + s.notice.height, 'hint 在 notice 之下')
+  assert.ok(s.hint.y + s.hint.height <= s.panel.y + s.panel.height, 'hint 在面板内')
+  assert.ok(s.hint.x >= s.panel.x && s.hint.x + s.hint.width <= s.panel.x + s.panel.width)
   // 空 rows + 无 notice
   const s2 = sourcesGroupSheetLayout({ main, rows: [], hasNotice: false })
   assert.equal(s2.rows.length, 0)
   assert.equal(s2.notice, null)
+  assert.ok(s2.hint, '无 notice 时 hint 仍在')
+  assert.ok(s2.hint.y > s2.newRow.rect.y + s2.newRow.rect.height, '无 notice 时 hint 在新建行之下')
   assert.ok(s2.panel.height < s.panel.height)
   // 窄面板钳制:面板宽不超 main
   const s3 = sourcesGroupSheetLayout({ main: { x: 0, y: 0, width: 300, height: 400 }, rows: [{ id: 'g', canUp: false, canDown: false }], hasNotice: false })

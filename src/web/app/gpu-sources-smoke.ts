@@ -49,6 +49,7 @@ function fixtureSources(overrides?: Partial<GpuSourcesView>): GpuSourcesView {
     sourcesCount: 5,
     enabledCount: 4,
     filteredCount: 5,
+    dictCount: 3,
     filter: '',
     groupFilter: '',
     domainFilter: '',

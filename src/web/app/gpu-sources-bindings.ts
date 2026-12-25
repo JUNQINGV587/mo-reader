@@ -139,7 +139,7 @@ export interface GpuSourcesView {
   sourcesCount?: number
   enabledCount?: number
   filteredCount?: number
-  /** 字典页签计数(扩展点;t209c 用;缺省 0)。 */
+  /** 字典页签计数(旧 dictRules.length;tab 名「字典 {n}」;缺省 0)。 */
   dictCount?: number
   filter?: string
   groupFilter?: string
@@ -415,6 +415,14 @@ export function sourcesCheckMoreText(count: number): string {
   return `…另有 ${count} 个`
 }
 
+/** 检查报告问题行截断(旧 `problems.slice(0, 8)` 口径;仅多于 8 条才有 moreCount)。 */
+export function sourcesCheckProblemSlice(
+  problems?: GpuSourcesCheckProblem[] | null,
+): { lines: GpuSourcesCheckProblem[]; moreCount: number } {
+  const all = problems ?? []
+  return { lines: all.slice(0, 8), moreCount: Math.max(0, all.length - 8) }
+}
+
 /** 在线报告首行(旧 `在线检查（{已选|本页}）{total} 个：可达 {ok}`)。 */
 export function sourcesOnlineReportText(report: GpuSourcesOnlineReport): string {
   const scope = report.scope === 'selected' ? '已选' : '本页'
@@ -431,6 +439,14 @@ export function sourcesOnlineRowText(result: GpuSourcesOnlineResult): string {
   if (result.error) parts.push(result.error)
   return parts.join(' · ')
 }
+
+/** 在线报告结果行全列(旧 v-for 全列、无截断;整页最多 50 条)。 */
+export function sourcesOnlineResultLines(results?: GpuSourcesOnlineResult[] | null): string[] {
+  return (results ?? []).map(sourcesOnlineRowText)
+}
+
+/** 分组弹层说明句(旧 `<p class="muted">删除分组只把书源移回未分组，不删书源。</p>`)。 */
+export const SOURCES_GROUP_HINT_TEXT = '删除分组只把书源移回未分组，不删书源。'
 
 /** 分页信息(旧 `第 {page} / {pageCount} 页`)。 */
 export function sourcesPageInfoText(page: number, pageCount: number): string {
@@ -453,6 +469,11 @@ export function sourcesOnlineScopeText(onlineCheckScope: string): string {
 export function sourcesAvatarGlyph(row: GpuSourcesRow): string {
   const s = (row.name || row.url || '').trim()
   return s ? s.slice(0, 1) : '?'
+}
+
+/** 行显示名(旧 `bookSourceName || bookSourceUrl`;不回退 id;名址皆空→空串)。 */
+export function sourcesRowDisplayName(row: GpuSourcesRow): string {
+  return row.name || row.url || ''
 }
 
 /** 行类型名(旧 sourceTypeNames[type??0]??'文本')。 */
@@ -650,6 +671,8 @@ export interface SourcesGroupSheetLayoutResult {
   }>
   newRow: { rect: SourcesRect; input: SourcesRect; create: SourcesRect }
   notice: SourcesRect | null
+  /** 说明句 rect(旧 hint <p> 常在;恒有)。 */
+  hint: SourcesRect
 }
 
 const SOURCES_GROUP_PANEL_WIDTH = 420
@@ -664,9 +687,9 @@ export function sourcesGroupSheetLayout(input: {
 }): SourcesGroupSheetLayoutResult {
   const { main, rows, hasNotice } = input
   const panelW = Math.min(SOURCES_GROUP_PANEL_WIDTH, Math.max(240, main.width - 32))
-  // 纵排:头 + 行 + 新建行 + [notice] + 底距(旧 DOM notice 在新建行之后)。
+  // 纵排:头 + 行 + 新建行 + [notice] + 说明句(旧 DOM notice 在新建行之后、hint 恒在)。
   const panelH =
-    SOURCES_GROUP_HEADER_H + rows.length * SOURCES_GROUP_ROW_H + 4 + (SOURCES_GROUP_ROW_H - 8) + (hasNotice ? 6 + 26 : 0) + 12
+    SOURCES_GROUP_HEADER_H + rows.length * SOURCES_GROUP_ROW_H + 4 + (SOURCES_GROUP_ROW_H - 8) + (hasNotice ? 6 + 26 : 0) + 6 + 26 + 12
   const panelX = main.x + Math.max(0, (main.width - panelW) / 2)
   const panelY = main.y + Math.max(16, Math.min((main.height - panelH) / 2, main.height - panelH - 16))
   const panel: SourcesRect = { x: panelX, y: panelY, width: panelW, height: panelH }
@@ -693,7 +716,13 @@ export function sourcesGroupSheetLayout(input: {
   const notice: SourcesRect | null = hasNotice
     ? { x: panelX + 16, y: newRowY + newRowRect.height + 6, width: panelW - 32, height: 26 }
     : null
-  return { mask: { x: main.x, y: main.y, width: main.width, height: main.height }, panel, header, close, rows: outRows, newRow: { rect: newRowRect, input: newInput, create }, notice }
+  const hint: SourcesRect = {
+    x: panelX + 16,
+    y: (notice ? notice.y + notice.height : newRowY + newRowRect.height) + 6,
+    width: panelW - 32,
+    height: 26,
+  }
+  return { mask: { x: main.x, y: main.y, width: main.width, height: main.height }, panel, header, close, rows: outRows, newRow: { rect: newRowRect, input: newInput, create }, notice, hint }
 }
 
 // ---------- payload 构造(单一出处;场景上抛统一走这里) ----------
