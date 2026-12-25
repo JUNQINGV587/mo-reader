@@ -176,6 +176,59 @@ import {
   type GpuExploreView,
 } from './gpu-explore-bindings'
 import {
+  SOURCE_FILTER_FIELD,
+  SOURCE_GROUP_FILTER_FIELD,
+  SOURCE_DOMAIN_FILTER_FIELD,
+  SOURCE_SORT_FIELD,
+  SOURCE_LOGIN_FILTER_FIELD,
+  SOURCE_GROUP_NEW_FIELD,
+  SOURCE_GROUP_DRAFT_PREFIX,
+  SOURCES_SORT_OPTIONS,
+  SOURCES_LOGIN_OPTIONS,
+  normalizeSourcesView,
+  normalizeSourcesSortValue,
+  normalizeSourcesLoginValue,
+  sourcesGroupFilterOptions,
+  sourcesDomainFilterOptions,
+  sourcesPageTitle,
+  sourcesSubtitle,
+  sourcesListCount,
+  sourcesEmptyText,
+  sourcesBatchCountText,
+  sourcesCheckReportText,
+  sourcesCheckProblemLine,
+  sourcesCheckMoreText,
+  sourcesOnlineReportText,
+  sourcesOnlineRowText,
+  sourcesPageInfoText,
+  sourcesOnlineCheckLabel,
+  sourcesOnlineScopeText,
+  sourcesAvatarGlyph,
+  sourcesRowTypeName,
+  sourcesRowAriaLabel,
+  sourcesRowLayout,
+  sourcesToolbarLayout,
+  sourcesBatchLayout,
+  sourcesPaginationLayout,
+  sourcesFooterLayout,
+  sourcesGroupSheetLayout,
+  SOURCES_ROW_HEIGHT,
+  sourcesTabPayload,
+  sourcesFilterPayload,
+  sourcesRowPayload,
+  sourcesGroupDraftPayload,
+  sourcesGroupSavePayload,
+  sourcesGroupMovePayload,
+  sourcesGroupRemovePayload,
+  sourcesGroupNewPayload,
+  sourcesPagePayload,
+  type GpuSourcesAction,
+  type GpuSourcesRow,
+  type GpuSourcesSort,
+  type GpuSourcesLogin,
+  type GpuSourcesView,
+} from './gpu-sources-bindings'
+import {
   SHELF_GROUP_NEW_NAME_FIELD,
   SHELF_RULE_ACTIONS,
   SHELF_TXT_RULE_SAMPLE_FIELD,
@@ -437,8 +490,12 @@ export interface GpuAppShellOptions {
   explore?: GpuExploreView
   /** #t208b 发现动作回调;payload 见 gpu-explore-bindings GpuExploreAction。 */
   onExploreAction?(action: GpuExploreAction, payload?: string): void
-  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search' 不依赖 shelf 数据。 */
-  initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore'
+  /** #t209a 书源列表视图;传入即启用 sources 路由(initialRoute 缺省 'home')。 */
+  sources?: GpuSourcesView
+  /** #t209a 书源列表动作回调;payload 见 gpu-sources-bindings GpuSourcesAction。 */
+  onSourcesAction?(action: GpuSourcesAction, payload?: string): void
+  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search'/'sources' 不依赖 shelf 数据。 */
+  initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'
   initialScrollOffset?: number
   onNavigate(view: GpuAppView): void
   onHomeAction(action: GpuHomeAction, bookId?: string): void
@@ -532,6 +589,11 @@ export interface GpuExploreGeomView {
   contentHeight: number
 }
 
+/** #t209a 书源列表几何内容高度(滚动范围=E2E 滚动回归断言口径)。 */
+export interface GpuSourcesGeomView {
+  contentHeight: number
+}
+
 export interface GpuAppShellStateView {
   route: GpuAppView
   home: GpuHomeView
@@ -553,6 +615,10 @@ export interface GpuAppShellStateView {
   explore: GpuExploreView | null
   /** #t208b 发现几何内容高度;仅 route==='explore' 且可布局时非 null。 */
   exploreGeom: GpuExploreGeomView | null
+  /** #t209a 书源列表视图(未传 sources 时 null)。 */
+  sources: GpuSourcesView | null
+  /** #t209a 书源列表几何内容高度;仅 route==='sources' 且可布局时非 null。 */
+  sourcesGeom: GpuSourcesGeomView | null
   focusId: string | null
   focusRing: { id: string; x: number; y: number; width: number; height: number } | null
   scrollOffset: number
@@ -737,6 +803,86 @@ interface SearchGeomData {
     listRect: SemanticRect | null
     skippedText: string | null
     skippedRect: SemanticRect | null
+  } | null
+}
+
+/** #t209a 书源列表几何数据(重建产物;绘制/字段/语义共用)。 */
+interface SourcesGeomData {
+  contentHeight: number
+  /** 页头标题 rect(「我的书源」/「字典规则」)。 */
+  heading: SemanticRect
+  /** 页头副标题 rect(「N 个书源 · 启用 M」;dict 页签为「字典规则(待实现)」)。 */
+  subtitle: SemanticRect
+  /** 页签条(书源/字典规则两 tab)。 */
+  tabs: { sources: SemanticRect; dict: SemanticRect }
+  /** 筛选工具栏(输入+更多钮+三 select+更多行)。 */
+  toolbar: {
+    filter: SemanticRect
+    more: SemanticRect
+    moreLabel: string
+    selects: { group: SemanticRect; domain: SemanticRect; sort: SemanticRect }
+    moreRow: { login: SemanticRect; explore: SemanticRect; check: SemanticRect } | null
+  }
+  /** 批量条(selectedCount>0 才有)。 */
+  batch: {
+    count: SemanticRect
+    countText: string
+    buttons: { enable: SemanticRect; disable: SemanticRect; export: SemanticRect; exploreOn: SemanticRect; exploreOff: SemanticRect }
+    message: SemanticRect | null
+    messageText: string | null
+  } | null
+  /** 列表卡头计数行(「N 个 · 启用 M」+分组管理钮)。 */
+  listHeader: { count: SemanticRect; countText: string; manage: SemanticRect }
+  /** 书源行(堆叠;含子矩形与 4 钮)。 */
+  rows: Array<{
+    row: GpuSourcesRow
+    index: number
+    rect: SemanticRect
+    avatar: SemanticRect
+    select: SemanticRect
+    toggle: SemanticRect
+    nameX: number
+    buttons: { export: SemanticRect; share: SemanticRect; edit: SemanticRect; delete: SemanticRect }
+    tags: Array<{ rect: SemanticRect; text: string; id: string }>
+    urlRect: SemanticRect | null
+    ariaLabel: string
+  }>
+  /** 分页(pageCount>1 才有)。 */
+  pagination: { prev: SemanticRect; info: SemanticRect; infoText: string; next: SemanticRect } | null
+  /** 页脚(本页全选+范围+在线检查)。 */
+  footer: {
+    selectPage: SemanticRect
+    scope: SemanticRect
+    scopeText: string
+    onlineCheck: SemanticRect
+    onlineCheckLabel: string
+  }
+  /** 空态(无行时;文案+可选动作)。 */
+  empty: { text: SemanticRect; action: SemanticRect | null } | null
+  /** 检查报告块(checkReport 才有)。 */
+  checkReport: {
+    card: SemanticRect
+    title: SemanticRect
+    titleText: string
+    lines: Array<{ text: SemanticRect; textStr: string }>
+    more: SemanticRect | null
+  } | null
+  /** 在线报告块(onlineCheckReport 才有)。 */
+  onlineReport: {
+    card: SemanticRect
+    title: SemanticRect
+    titleText: string
+    lines: Array<{ text: SemanticRect; textStr: string }>
+  } | null
+  /** 分组管理弹层(groupManager.open 才有;遮罩+面板+行+新建+notice)。 */
+  groupSheet: {
+    mask: SemanticRect
+    panel: SemanticRect
+    header: SemanticRect
+    close: SemanticRect
+    rows: Array<{ id: string; rect: SemanticRect; input: SemanticRect; save: SemanticRect; up: SemanticRect; down: SemanticRect; remove: SemanticRect }>
+    newRow: { rect: SemanticRect; input: SemanticRect; create: SemanticRect }
+    notice: SemanticRect | null
   } | null
 }
 
@@ -934,6 +1080,8 @@ export interface GpuAppShellHandle {
   updateSearch(view: GpuSearchView): void
   /** #t208b 更新发现视图;保留当前路由滚动(内容变短时 clamp)。 */
   updateExplore(view: GpuExploreView): void
+  /** #t209a 更新书源列表视图;保留当前路由滚动(内容变短时 clamp)。 */
+  updateSources(view: GpuSourcesView): void
   /** #t207b 滚动文件 sheet(钳 [0,maxScroll];sheet 未开/未建几何时忽略)。 */
   scrollFilesTo(offset: number): void
   /** #t207d 滚动换源弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
@@ -941,7 +1089,7 @@ export interface GpuAppShellHandle {
   /** #t207d 滚动模拟阅读弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
   scrollSimulateTo(offset: number): void
   /** 宿主直接切换路由(不回调 onNavigate)。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore'): void
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'): void
   setStatus(text: string, alert?: boolean): void
   /** 底部居中提示,约 1600ms 自动消失。 */
   showToast(text: string): void
@@ -1427,7 +1575,7 @@ class GpuAppShellScene implements RenderScene {
   private home: GpuHomeView
   /** #t206a 书库:视图/route/滚动/品牌标题/几何/封面相位(卡 §3.2)。 */
   private shelf: GpuShelfView | null
-  private route: 'home' | 'shelf' | 'detail' | 'search' | 'explore'
+  private route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'
   private homeScroll = 0
   private shelfScroll = 0
   /** #t207a 详情:视图/滚动/菜单与简介开合/目录分页镜像/几何/标题节点。 */
@@ -1506,9 +1654,24 @@ class GpuAppShellScene implements RenderScene {
   private exploreHeadingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
   private exploreQueryMirror = ''
   private lastExploreQueryHost: string | null = null
+  /** #t209a 书源列表:视图/滚动/几何/标题节点/输入镜像(宿主 view 为准,场景只持草稿)。
+   *  采纳守卫:lastSourcesHost 记录上次采纳的宿主来源 JSON;宿主未变时不覆盖本地镜像
+   *  (防输入中被 stale view 冲掉,沿 t208a setSearch 模式)。 */
+  private sources: GpuSourcesView | null
+  private sourcesScroll = 0
+  private sourcesGeomData: SourcesGeomData | null = null
+  private sourcesHeadingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
+  private sourcesFilterMirror = ''
+  private sourcesGroupFilterMirror = ''
+  private sourcesDomainFilterMirror = ''
+  private sourcesSortMirror: GpuSourcesSort = 'name'
+  private sourcesLoginMirror: GpuSourcesLogin = 'all'
+  private sourcesNewGroupMirror = ''
+  private sourcesGroupDrafts: Record<string, string> = {}
+  private lastSourcesHost: string | null = null
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
-  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | null = null
+  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | null = null
   /** #t206b 工具菜单/工具折展开态镜像(焦点迁移用)+ 输入框本地镜像(原生输入用)。 */
   private prevShelfTools = { toolsOpen: false, toolboxOpen: false, rulesOpen: false, groupsOpen: false }
   private toolsInputs = { importUrl: '', remoteListUrl: '' }
@@ -1587,7 +1750,9 @@ class GpuAppShellScene implements RenderScene {
             ? 'search'
             : options.explore && options.initialRoute === 'explore'
               ? 'explore'
-              : 'home'
+              : options.sources && options.initialRoute === 'sources'
+                ? 'sources'
+                : 'home'
     this.shelf = options.shelf ?? null
     this.detail = options.detail ? normalizeDetailView(options.detail) : null
     // #t208a:'search' 不依赖 shelf 数据(view 经 options.search / updateSearch 传入)。
@@ -1604,9 +1769,23 @@ class GpuAppShellScene implements RenderScene {
       this.exploreQueryMirror = this.explore.query ?? ''
       this.lastExploreQueryHost = this.explore.query ?? ''
     }
+    // #t209a:'sources' 不依赖 shelf 数据(view 经 options.sources / updateSources 传入);
+    // 输入镜像初值取宿主视图,守卫记录同源。
+    this.sources = options.sources ? normalizeSourcesView(options.sources) : null
+    if (this.sources) {
+      this.sourcesFilterMirror = this.sources.filter ?? ''
+      this.sourcesGroupFilterMirror = this.sources.groupFilter ?? ''
+      this.sourcesDomainFilterMirror = this.sources.domainFilter ?? ''
+      this.sourcesSortMirror = this.sources.sort ?? 'name'
+      this.sourcesLoginMirror = this.sources.loginFilter ?? 'all'
+      this.sourcesNewGroupMirror = this.sources.groupManager?.newName ?? ''
+      this.sourcesGroupDrafts = {}
+      for (const r of this.sources.groupManager?.rows ?? []) this.sourcesGroupDrafts[r.id] = r.draft ?? r.name ?? ''
+      this.lastSourcesHost = this.sourcesHostKey(this.sources)
+    }
     // #t206c 初始视图若带规则/分组字段,构造期即采纳(与 setShelf 同守卫)。
     if (this.shelf) this.adoptRulesGroups(this.shelf)
-    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : '墨读 首页'
+    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : '墨读 首页'
     this.version = options.version ?? ''
     this.scrollOffset = clamp(options.initialScrollOffset ?? 0, 0, Number.MAX_SAFE_INTEGER)
   }
@@ -1621,7 +1800,7 @@ class GpuAppShellScene implements RenderScene {
   // #t206a 书库路由与数据
   // -------------------------------------------------------------------------
 
-  getRoute(): 'home' | 'shelf' | 'detail' | 'search' | 'explore' {
+  getRoute(): 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' {
     return this.route
   }
 
@@ -1769,17 +1948,28 @@ class GpuAppShellScene implements RenderScene {
   }
 
   /** 宿主直接切换路由(不回调 onNavigate);保留各路由滚动偏移。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore'): void {
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'): void {
     if (route === this.route) return
     if (this.route === 'home') this.homeScroll = this.scrollOffset
     else if (this.route === 'shelf') this.shelfScroll = this.scrollOffset
     else if (this.route === 'search') this.searchScroll = this.scrollOffset
     else if (this.route === 'explore') this.exploreScroll = this.scrollOffset
+    else if (this.route === 'sources') this.sourcesScroll = this.scrollOffset
     else this.detailScroll = this.scrollOffset
     this.route = route
-    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : route === 'explore' ? '发现' : '墨读 首页'
+    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : route === 'explore' ? '发现' : route === 'sources' ? '书源' : '墨读 首页'
     this.scrollOffset =
-      route === 'home' ? this.homeScroll : route === 'shelf' ? this.shelfScroll : route === 'search' ? this.searchScroll : route === 'explore' ? this.exploreScroll : this.detailScroll
+      route === 'home'
+        ? this.homeScroll
+        : route === 'shelf'
+          ? this.shelfScroll
+          : route === 'search'
+            ? this.searchScroll
+            : route === 'explore'
+              ? this.exploreScroll
+              : route === 'sources'
+                ? this.sourcesScroll
+                : this.detailScroll
     if (route !== 'detail') this.detailMoreOpen = false
     this.geomDirty = true
     this.requestFrame()
@@ -1873,6 +2063,37 @@ class GpuAppShellScene implements RenderScene {
       // explore.view(结果分支);重建几何(结果分支行数随词变)。
       this.exploreQueryMirror = v
       this.exploreAction('explore-query', JSON.stringify({ query: v }))
+    } else if (rec.fieldId === SOURCE_FILTER_FIELD) {
+      // #t209a 书源筛选输入:落镜像 + 上抛(旧 v-model sourceFilter);重建几何。
+      this.sourcesFilterMirror = v
+      this.sourcesAction('sources-filter', sourcesFilterPayload(v))
+    } else if (rec.fieldId === SOURCE_GROUP_FILTER_FIELD) {
+      // #t209a 分组筛选 select:落镜像 + 上抛(旧 v-model sourceGroupFilter)。
+      this.sourcesGroupFilterMirror = v
+      this.sourcesAction('sources-group-filter', sourcesFilterPayload(v))
+    } else if (rec.fieldId === SOURCE_DOMAIN_FILTER_FIELD) {
+      // #t209a 域名筛选 select:落镜像 + 上抛(旧 v-model sourceDomainFilter)。
+      this.sourcesDomainFilterMirror = v
+      this.sourcesAction('sources-domain-filter', sourcesFilterPayload(v))
+    } else if (rec.fieldId === SOURCE_SORT_FIELD) {
+      // #t209a 排序 select:落镜像 + 上抛(旧 v-model sourceSort)。
+      this.sourcesSortMirror = normalizeSourcesSortValue(v)
+      this.sourcesAction('sources-sort', sourcesFilterPayload(v))
+    } else if (rec.fieldId === SOURCE_LOGIN_FILTER_FIELD) {
+      // #t209a 登录筛选 select:落镜像 + 上抛(旧登录 select)。
+      this.sourcesLoginMirror = normalizeSourcesLoginValue(v)
+      this.sourcesAction('sources-login-filter', sourcesFilterPayload(v))
+    } else if (rec.fieldId === SOURCE_GROUP_NEW_FIELD) {
+      // #t209a 新建分组名(分组管理弹层):落镜像 + 上抛(旧 v-model newGroupName)。
+      this.sourcesNewGroupMirror = v
+      this.sourcesAction('sources-group-new', sourcesGroupNewPayload(v))
+    } else if (rec.fieldId.startsWith(SOURCE_GROUP_DRAFT_PREFIX)) {
+      // #t209a 分组行草稿输入(完整 id=前缀+分组 id):落草稿镜像 + 上抛(旧 groupDrafts)。
+      const gid = rec.fieldId.slice(SOURCE_GROUP_DRAFT_PREFIX.length)
+      if (gid) {
+        this.sourcesGroupDrafts[gid] = v
+        this.sourcesAction('sources-group-draft', sourcesGroupDraftPayload(gid, v))
+      }
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -1886,6 +2107,14 @@ class GpuAppShellScene implements RenderScene {
     if (fieldId === SEARCH_KEY_FIELD) return this.searchKeyMirror
     if (fieldId === SEARCH_SCOPE_FIELD) return this.searchScopeMirror
     if (fieldId === EXPLORE_QUERY_FIELD) return this.exploreQueryMirror
+    // #t209a 书源列表字段。
+    if (fieldId === SOURCE_FILTER_FIELD) return this.sourcesFilterMirror
+    if (fieldId === SOURCE_GROUP_FILTER_FIELD) return this.sourcesGroupFilterMirror
+    if (fieldId === SOURCE_DOMAIN_FILTER_FIELD) return this.sourcesDomainFilterMirror
+    if (fieldId === SOURCE_SORT_FIELD) return this.sourcesSortMirror
+    if (fieldId === SOURCE_LOGIN_FILTER_FIELD) return this.sourcesLoginMirror
+    if (fieldId === SOURCE_GROUP_NEW_FIELD) return this.sourcesNewGroupMirror
+    if (fieldId.startsWith(SOURCE_GROUP_DRAFT_PREFIX)) return this.sourcesGroupDrafts[fieldId.slice(SOURCE_GROUP_DRAFT_PREFIX.length)] ?? ''
     return ''
   }
 
@@ -2068,6 +2297,105 @@ class GpuAppShellScene implements RenderScene {
     ]
   }
 
+  /** #t209a 书源列表字段规格(仅 route==='sources' 且几何已建;值取本地镜像)。
+   *  筛选输入 + 分组/域名/排序三个 select;moreOpen 时加登录 select 与新建分组名;
+   *  分组管理弹层开时加行草稿输入与新建分组名(遮罩下的其余原生输入由 mount 层
+   *  按字段 id 集合卸载,场景只负责给出在幕字段)。 */
+  private sourcesFieldSpecs(): NativeFieldSpec[] {
+    const sd = this.sourcesGeomData
+    if (!sd) return []
+    const v = this.sources
+    const off = this.scrollOffset
+    const specs: NativeFieldSpec[] = [
+      {
+        id: SOURCE_FILTER_FIELD,
+        name: '筛选书源',
+        kind: 'input',
+        x: sd.toolbar.filter.x,
+        y: sd.toolbar.filter.y - off,
+        width: sd.toolbar.filter.width,
+        height: sd.toolbar.filter.height,
+        value: this.sourcesFilterMirror,
+        placeholder: '筛选名称 / 地址 / 分组',
+      },
+      {
+        id: SOURCE_GROUP_FILTER_FIELD,
+        name: '分组筛选',
+        kind: 'select',
+        x: sd.toolbar.selects.group.x,
+        y: sd.toolbar.selects.group.y - off,
+        width: sd.toolbar.selects.group.width,
+        height: sd.toolbar.selects.group.height,
+        value: this.sourcesGroupFilterMirror,
+        options: sourcesGroupFilterOptions(v?.groups),
+      },
+      {
+        id: SOURCE_DOMAIN_FILTER_FIELD,
+        name: '域名筛选',
+        kind: 'select',
+        x: sd.toolbar.selects.domain.x,
+        y: sd.toolbar.selects.domain.y - off,
+        width: sd.toolbar.selects.domain.width,
+        height: sd.toolbar.selects.domain.height,
+        value: this.sourcesDomainFilterMirror,
+        options: sourcesDomainFilterOptions(v?.domains),
+      },
+      {
+        id: SOURCE_SORT_FIELD,
+        name: '排序',
+        kind: 'select',
+        x: sd.toolbar.selects.sort.x,
+        y: sd.toolbar.selects.sort.y - off,
+        width: sd.toolbar.selects.sort.width,
+        height: sd.toolbar.selects.sort.height,
+        value: this.sourcesSortMirror,
+        options: (v?.sortOptions ?? SOURCES_SORT_OPTIONS).map((o) => ({ value: o.value, label: o.label })),
+      },
+    ]
+    if (sd.toolbar.moreRow) {
+      specs.push({
+        id: SOURCE_LOGIN_FILTER_FIELD,
+        name: '登录要求',
+        kind: 'select',
+        x: sd.toolbar.moreRow.login.x,
+        y: sd.toolbar.moreRow.login.y - off,
+        width: sd.toolbar.moreRow.login.width,
+        height: sd.toolbar.moreRow.login.height,
+        value: this.sourcesLoginMirror,
+        options: SOURCES_LOGIN_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+      })
+    }
+    // 分组管理弹层:行草稿输入(原生 input)+ 新建分组名(原生 input)。
+    if (sd.groupSheet) {
+      for (const r of sd.groupSheet.rows) {
+        specs.push({
+          id: `${SOURCE_GROUP_DRAFT_PREFIX}${r.id}`,
+          name: `分组名 ${r.id}`,
+          kind: 'input',
+          x: r.input.x,
+          // 分组管理弹层视口固定(region=dialog 不减 off);原生字段同口径。
+          y: r.input.y,
+          width: r.input.width,
+          height: r.input.height,
+          value: this.sourcesGroupDrafts[r.id] ?? '',
+          placeholder: '分组名',
+        })
+      }
+      specs.push({
+        id: SOURCE_GROUP_NEW_FIELD,
+        name: '新建分组',
+        kind: 'input',
+        x: sd.groupSheet.newRow.input.x,
+        y: sd.groupSheet.newRow.input.y,
+        width: sd.groupSheet.newRow.input.width,
+        height: sd.groupSheet.newRow.input.height,
+        value: this.sourcesNewGroupMirror,
+        placeholder: '新分组名',
+      })
+    }
+    return specs
+  }
+
   getShelfToolFields(): NativeFieldSpec[] {
     // #t207a 详情路由:只挂目录搜索字段(原生输入叠层)。
     if (this.route === 'detail') return this.detailFieldSpecs()
@@ -2075,6 +2403,8 @@ class GpuAppShellScene implements RenderScene {
     if (this.route === 'search') return this.searchFieldSpecs()
     // #t208b 发现路由:只挂发现搜索框字段(原生输入叠层)。
     if (this.route === 'explore') return this.exploreFieldSpecs()
+    // #t209a 书源路由:挂筛选/分组/域名/排序(+更多行登录/弹层草稿/新建分组名)。
+    if (this.route === 'sources') return this.sourcesFieldSpecs()
     if (this.route !== 'shelf') return []
     // #t206d 模态展开:只挂弹窗四字段——其余原生输入被遮罩盖住,卸下避免 DOM
     // 浮在遮罩之上(值在镜像里保留,关闭后重挂恢复;旧 DOM 遮罩同遮挡口径)。
@@ -2708,6 +3038,10 @@ class GpuAppShellScene implements RenderScene {
       if (this.options.explore && view === 'explore') {
         this.setRoute(view)
       }
+      // #t209a:传入 sources 时书源路由本地切换(同一壳同一画布);否则仅回调宿主。
+      if (this.options.sources && view === 'sources') {
+        this.setRoute(view)
+      }
       this.options.onNavigate(view)
     } catch {
       /* 隔离 */
@@ -2747,6 +3081,7 @@ class GpuAppShellScene implements RenderScene {
     else if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
     else if (this.route === 'search') this.drawSearch(env, layout)
     else if (this.route === 'explore') this.drawExplore(env, layout)
+    else if (this.route === 'sources') this.drawSources(env, layout)
     else this.drawHome(env, layout)
     // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
     if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
@@ -2780,7 +3115,7 @@ class GpuAppShellScene implements RenderScene {
       width: layout.width,
       version: this.version,
       measure,
-      title: this.route === 'shelf' ? '书库' : this.route === 'detail' ? '详情' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : undefined,
+      title: this.route === 'shelf' ? '书库' : this.route === 'detail' ? '详情' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : undefined,
     })
     this.topbarGeom = topbar
     controls.push({
@@ -2861,6 +3196,12 @@ class GpuAppShellScene implements RenderScene {
     // #t208b:发现路由——顶栏/导航控件已入 controls;发现几何独立构建,不建 home 几何。
     if (this.route === 'explore') {
       this.rebuildExploreGeometry(layout, controls, measure)
+      return
+    }
+
+    // #t209a:书源路由——顶栏/导航控件已入 controls;书源几何独立构建,不建 home 几何。
+    if (this.route === 'sources') {
+      this.rebuildSourcesGeometry(layout, controls, measure)
       return
     }
 
@@ -4343,6 +4684,66 @@ class GpuAppShellScene implements RenderScene {
     } catch {
       /* 隔离 */
     }
+  }
+
+  // -- #t209a 书源路由 ----------------------------------------------------------------
+
+  /** #t209a 宿主更新书源列表视图:采纳守卫(lastSourcesHost 记录上次采纳的宿主来源
+   *  JSON;宿主输入值未变时不覆盖本地镜像,防输入中被 stale view 冲掉,
+   *  沿 t208a setSearch 模式)。 */
+  setSources(view: GpuSourcesView): void {
+    const v = normalizeSourcesView(view)
+    this.sources = v
+    const key = this.sourcesHostKey(v)
+    if (key !== this.lastSourcesHost) {
+      this.sourcesFilterMirror = v.filter ?? ''
+      this.sourcesGroupFilterMirror = v.groupFilter ?? ''
+      this.sourcesDomainFilterMirror = v.domainFilter ?? ''
+      this.sourcesSortMirror = v.sort ?? 'name'
+      this.sourcesLoginMirror = v.loginFilter ?? 'all'
+      this.sourcesNewGroupMirror = v.groupManager?.newName ?? ''
+      this.sourcesGroupDrafts = {}
+      for (const r of v.groupManager?.rows ?? []) this.sourcesGroupDrafts[r.id] = r.draft ?? r.name ?? ''
+      this.lastSourcesHost = key
+    }
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /** 宿主来源指纹:输入相关字段集合(宿主输入值变化才采纳镜像;其余变化不动镜像)。 */
+  private sourcesHostKey(v: GpuSourcesView): string {
+    return JSON.stringify([
+      v.filter ?? '',
+      v.groupFilter ?? '',
+      v.domainFilter ?? '',
+      v.sort ?? 'name',
+      v.loginFilter ?? 'all',
+      v.groupManager?.newName ?? '',
+      (v.groupManager?.rows ?? []).map((r) => [r.id, r.draft ?? '']),
+    ])
+  }
+
+  getSourcesView(): GpuSourcesView | null {
+    return this.sources
+  }
+
+  getSourcesGeom(): GpuSourcesGeomView | null {
+    const sd = this.sourcesGeomData
+    return sd ? { contentHeight: sd.contentHeight } : null
+  }
+
+  /** #t209a 书源动作上抛(隔离:宿主回调异常不得打断壳层)。 */
+  private sourcesAction(action: GpuSourcesAction, payload?: string): void {
+    try {
+      this.options.onSourcesAction?.(action, payload)
+    } catch {
+      /* 隔离 */
+    }
+  }
+
+  /** #t209a 行级动作上抛(payload={index,id?};id 空省略)。 */
+  private sourcesRowAction(action: GpuSourcesAction, index: number, id?: string): void {
+    this.sourcesAction(action, sourcesRowPayload(index, id))
   }
 
   /**
@@ -5856,6 +6257,563 @@ class GpuAppShellScene implements RenderScene {
       list,
       filterEmpty,
       detail,
+    }
+    this.maxScroll = layout.maxScrollFor(contentHeight)
+    this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
+    this.controls = controls
+    if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
+    this.builtRoute = this.route
+  }
+
+  // ---------------------------------------------------------------------------
+  // #t209a 书源列表(旧 DOM L10293–10533 口径;视图驱动,无本地状态机)
+  // ---------------------------------------------------------------------------
+
+  /** #t209a 书源列表几何构建。坐标一律内容列绝对坐标(cx=layout.homeContent.left,
+   *  t208a-fix 教训);动作只上抛,开合/选中/计数以宿主回声 view 为准。 */
+  private rebuildSourcesGeometry(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+  ): void {
+    const v = this.sources
+    const cx = layout.homeContent.left
+    const cw = layout.homeContent.width
+    const busy = v?.busy === true
+    this.sourcesHeadingNodes = []
+    let y = layout.main.y + (layout.navMode === 'side' ? 24 : 16)
+
+    // -- 页头:标题 + 副标题 + 右侧钮(分组/导入书源;旧 L10294–10314 口径)--
+    const tab: 'sources' | 'dict' = v?.tab === 'dict' ? 'dict' : 'sources'
+    const headingText = sourcesPageTitle(tab)
+    const importW = 110
+    const groupsW = 76
+    const heading: SemanticRect = { x: cx, y, width: Math.max(120, cw - importW - (tab === 'sources' ? groupsW + 8 : 0) - 16), height: 30 }
+    this.sourcesHeadingNodes.push({ id: 'sources-heading', role: 'heading', name: headingText, rect: heading })
+    controls.push({
+      id: 'sources-heading', role: 'heading', name: headingText, focusable: false,
+      rect: heading, region: 'home', action: null,
+    })
+    // 分组钮(仅 sources 页签;旧 sourceGroupOpen=true)。
+    if (tab === 'sources') {
+      const groupsRect: SemanticRect = { x: cx + cw - importW - 8 - groupsW, y: y - 3, width: groupsW, height: 36 }
+      controls.push({
+        id: 'sources-open-groups', role: 'button', name: '分组', focusable: true,
+        rect: groupsRect, region: 'home',
+        action: () => this.sourcesAction('sources-open-groups'),
+      })
+    }
+    // 主按钮(旧 source-open-import:sources→导入书源;dict→新增字典;t209d 接线)。
+    const importLabel = tab === 'dict' ? '新增字典' : '导入书源'
+    controls.push({
+      id: 'sources-open-import', role: 'button', name: importLabel, focusable: true,
+      rect: { x: cx + cw - importW, y: y - 3, width: importW, height: 36 }, region: 'home',
+      states: { disabled: busy },
+      action: () => this.sourcesAction('sources-open-import'),
+    })
+    y += 34
+    const subtitleText = tab === 'dict' ? '字典分区待实现' : sourcesSubtitle(v?.sourcesCount ?? 0, v?.enabledCount ?? 0)
+    const subtitle: SemanticRect = { x: cx, y, width: cw, height: 18 }
+    controls.push({
+      id: 'sources-subtitle', role: 'status', name: subtitleText, focusable: false,
+      rect: subtitle, region: 'home', action: null,
+    })
+    y += 26
+
+    // -- 页签条:书源 / 字典规则(tablist 容器 + 两个 tab;字典实现留 t209c)--
+    const tabW = 96
+    const tabH = 36
+    const tabSources: SemanticRect = { x: cx, y, width: tabW, height: tabH }
+    const tabDict: SemanticRect = { x: cx + tabW + 8, y, width: tabW, height: tabH }
+    controls.push({
+      id: 'sources-tablist', role: 'tablist', name: '书源分区', focusable: false,
+      rect: { x: cx, y, width: tabW * 2 + 8, height: tabH }, region: 'home', action: null,
+    })
+    controls.push({
+      id: 'sources-tab-sources', role: 'tab', name: `书源 ${v?.sourcesCount ?? 0}`, focusable: true,
+      rect: tabSources, region: 'home',
+      states: { selected: tab === 'sources' },
+      action: () => this.sourcesAction('sources-tab', sourcesTabPayload('sources')),
+    })
+    controls.push({
+      id: 'sources-tab-dict', role: 'tab', name: '字典规则', focusable: true,
+      rect: tabDict, region: 'home',
+      states: { selected: tab === 'dict' },
+      action: () => this.sourcesAction('sources-tab', sourcesTabPayload('dict')),
+    })
+    y += tabH + 14
+
+    // -- 筛选工具栏(行1 输入+更多筛选;行2 三分组/域名/排序;行3 moreOpen)--
+    const moreOpen = v?.moreOpen === true
+    const tl = sourcesToolbarLayout({ width: cw, x: cx, startY: y, moreOpen })
+    controls.push({
+      id: 'sources-filter', role: 'status', name: '筛选书源', focusable: false,
+      rect: tl.filter, region: 'home', action: null,
+    })
+    controls.push({
+      id: 'sources-more-toggle', role: 'button', name: '更多筛选', focusable: true,
+      rect: tl.more, region: 'home',
+      states: { expanded: moreOpen },
+      action: () => this.sourcesAction('sources-more-toggle'),
+    })
+    const selNames: Array<[keyof typeof tl.selects, string, string]> = [
+      ['group', 'sources-group-filter', '分组筛选'],
+      ['domain', 'sources-domain-filter', '域名筛选'],
+      ['sort', 'sources-sort', '排序'],
+    ]
+    for (const [key, fieldId, name] of selNames) {
+      controls.push({
+        id: fieldId, role: 'status', name, focusable: false,
+        rect: tl.selects[key], region: 'home', action: null,
+      })
+    }
+    y = tl.filter.y + tl.filter.height + 10
+    y = tl.selects.sort.y + tl.selects.sort.height
+    if (tl.moreRow) {
+      const mr = tl.moreRow
+      controls.push({
+        id: 'sources-login-filter', role: 'status', name: '登录要求', focusable: false,
+        rect: mr.login, region: 'home', action: null,
+      })
+      controls.push({
+        id: 'sources-explore-only', role: 'button', name: '只看有发现的源', focusable: true,
+        rect: { x: mr.explore.x - 6, y: mr.explore.y - 6, width: 22 + 6 + Math.ceil(measure('只看有发现的源', 13)), height: 34 },
+        region: 'home',
+        states: { checked: v?.exploreOnly === true },
+        action: () => this.sourcesAction('sources-explore-only'),
+      })
+      controls.push({
+        id: 'sources-check', role: 'button', name: '结构检查', focusable: true,
+        rect: mr.check, region: 'home',
+        states: { disabled: busy },
+        action: () => this.sourcesAction('sources-check'),
+      })
+      y = mr.login.y + mr.login.height
+    } else {
+      y = tl.selects.sort.y + tl.selects.sort.height
+    }
+    y += 14
+
+    // -- 检查报告(checkReport 才有;问题行最多 5 条,余量「…另有 N 个」)--
+    let checkReportGeom: SourcesGeomData['checkReport'] = null
+    const report = v?.checkReport
+    if (report) {
+      const problems = report.problems ?? []
+      const lines = problems.slice(0, 5).map(sourcesCheckProblemLine)
+      const moreN = problems.length - lines.length
+      const titleText = sourcesCheckReportText(report)
+      const titleH = 22
+      const linesH = lines.length * 18
+      const moreH = moreN > 0 ? 18 : 0
+      const cardH = 12 + titleH + (lines.length ? linesH + 4 : 0) + moreH + 10
+      const card: SemanticRect = { x: cx, y, width: cw, height: cardH }
+      const titleRect: SemanticRect = { x: cx + 12, y: y + 10, width: cw - 24, height: titleH }
+      const lineRects: Array<{ text: SemanticRect; textStr: string }> = []
+      let ly = y + 10 + titleH + 4
+      for (const t of lines) {
+        const r: SemanticRect = { x: cx + 12, y: ly, width: cw - 24, height: 18 }
+        lineRects.push({ text: r, textStr: t })
+        ly += 18
+      }
+      const moreRect: SemanticRect | null = moreN > 0 ? { x: cx + 12, y: ly, width: cw - 24, height: 18 } : null
+      checkReportGeom = { card, title: titleRect, titleText, lines: lineRects, more: moreRect }
+      controls.push({
+        id: 'sources-check-report', role: 'status', name: titleText, focusable: false,
+        rect: card, region: 'home', action: null,
+      })
+      y += cardH + 12
+    }
+
+    // -- 在线报告(onlineCheckReport 才有;结果行最多 8 条)--
+    let onlineReportGeom: SourcesGeomData['onlineReport'] = null
+    const online = v?.onlineCheckReport
+    if (online) {
+      const results = online.results ?? []
+      const lines = results.slice(0, 8).map(sourcesOnlineRowText)
+      const titleText = sourcesOnlineReportText(online)
+      const titleH = 22
+      const linesH = lines.length * 18
+      const cardH = 12 + titleH + (lines.length ? linesH + 4 : 0) + 10
+      const card: SemanticRect = { x: cx, y, width: cw, height: cardH }
+      const titleRect: SemanticRect = { x: cx + 12, y: y + 10, width: cw - 24, height: titleH }
+      const lineRects: Array<{ text: SemanticRect; textStr: string }> = []
+      let ly = y + 10 + titleH + 4
+      for (const t of lines) {
+        const r: SemanticRect = { x: cx + 12, y: ly, width: cw - 24, height: 18 }
+        lineRects.push({ text: r, textStr: t })
+        ly += 18
+      }
+      onlineReportGeom = { card, title: titleRect, titleText, lines: lineRects }
+      controls.push({
+        id: 'sources-online-report', role: 'status', name: titleText, focusable: false,
+        rect: card, region: 'home', action: null,
+      })
+      // 逐结果行节点(旧 data-testid="source-online-row";≤8 行与绘制同口径)。
+      lineRects.forEach((ln, i) => {
+        controls.push({
+          id: `sources-online-row-${i}`, role: 'status', name: ln.textStr, focusable: false,
+          rect: ln.text, region: 'home', action: null,
+        })
+      })
+      y += cardH + 12
+    }
+
+    // -- 批量条(selectedCount>0 才有;busy 时五钮禁用)--
+    const selectedCount = v?.selectedCount ?? 0
+    let batchGeom: SourcesGeomData['batch'] = null
+    if (selectedCount > 0) {
+      const bl = sourcesBatchLayout({ width: cw, x: cx, y })
+      const countText = sourcesBatchCountText(selectedCount)
+      const messageText = v?.message ?? ''
+      const cardH = 36 + (messageText ? 42 + 18 : 0) + 10
+      const card: SemanticRect = { x: cx, y, width: cw, height: cardH }
+      controls.push({
+        id: 'sources-batch-card', role: 'status', name: countText, focusable: false,
+        rect: card, region: 'home', action: null,
+      })
+      controls.push({
+        id: 'sources-batch-count', role: 'status', name: countText, focusable: false,
+        rect: bl.count, region: 'home', action: null,
+      })
+      const batchButtons: Array<[keyof typeof bl.buttons, string, GpuSourcesAction]> = [
+        ['enable', '启用', 'sources-batch-enable'],
+        ['disable', '禁用', 'sources-batch-disable'],
+        ['export', '导出', 'sources-batch-export'],
+        ['exploreOn', '开发现', 'sources-batch-explore-on'],
+        ['exploreOff', '关发现', 'sources-batch-explore-off'],
+      ]
+      const buttons = {} as NonNullable<SourcesGeomData['batch']>['buttons']
+      for (const [key, label, action] of batchButtons) {
+        buttons[key] = bl.buttons[key]
+        controls.push({
+          id: action, role: 'button', name: label, focusable: true,
+          rect: bl.buttons[key], region: 'home',
+          states: { disabled: busy },
+          action: () => this.sourcesAction(action),
+        })
+      }
+      const messageRect: SemanticRect | null = messageText ? bl.message : null
+      if (messageRect) {
+        controls.push({
+          id: 'sources-message', role: 'status', name: messageText, focusable: false,
+          rect: messageRect, region: 'home', action: null,
+        })
+      }
+      batchGeom = { count: bl.count, countText, buttons, message: messageRect, messageText: messageText || null }
+      y += cardH + 12
+    }
+
+    // -- 列表卡头:计数 + 分组管理钮 --
+    const listCountText = sourcesListCount(v?.filteredCount ?? 0, v?.enabledCount ?? 0)
+    const manageW = 108
+    const manage: SemanticRect = { x: cx + cw - manageW, y: y - 4, width: manageW, height: 36 }
+    const listHeader: SourcesGeomData['listHeader'] = {
+      count: { x: cx, y, width: Math.max(120, cw - manageW - 10), height: 28 },
+      countText: listCountText,
+      manage,
+    }
+    controls.push({
+      id: 'sources-list-count', role: 'status', name: listCountText, focusable: false,
+      rect: listHeader.count, region: 'home', action: null,
+    })
+    controls.push({
+      id: 'sources-manage-groups', role: 'button', name: '分组管理', focusable: true,
+      rect: manage, region: 'home',
+      action: () => this.sourcesAction('sources-open-groups'),
+    })
+    y += 44
+
+    // -- 书源行 / 空态 --
+    const rows = v?.rows ?? []
+    let rowsGeom: SourcesGeomData['rows'] = []
+    let emptyGeom: SourcesGeomData['empty'] = null
+    if (rows.length === 0) {
+      const emptyText = sourcesEmptyText()
+      const textRect: SemanticRect = { x: cx, y, width: cw, height: 24 }
+      const actionW = 110
+      const action: SemanticRect | null =
+        tab === 'sources' ? { x: cx + (cw - actionW) / 2, y: y + 34, width: actionW, height: 40 } : null
+      emptyGeom = { text: textRect, action }
+      controls.push({
+        id: 'sources-empty', role: 'status', name: emptyText, focusable: false,
+        rect: textRect, region: 'home', action: null,
+      })
+      if (action) {
+        controls.push({
+          id: 'sources-empty-import', role: 'button', name: '导入书源', focusable: true,
+          rect: action, region: 'home',
+          states: { disabled: busy },
+          action: () => this.sourcesAction('sources-open-import'),
+        })
+        y += 34 + 40
+      } else {
+        y += 24
+      }
+      y += 16
+    } else {
+      const rl = sourcesRowLayout({ width: cw, startY: y, count: rows.length, x: cx })
+      // 列表容器(语义 list;覆盖全部行)。必须在行控件之前声明:hitTest 后声明者在上,
+      // 容器后声明会挡住全部行内勾选/开关/钮(行 rect 被容器覆盖,逆序先命中容器 action=null)。
+      controls.push({
+        id: 'sources-list', role: 'list', name: `书源列表 ${rows.length} 项`, focusable: false,
+        rect: { x: cx, y, width: cw, height: Math.max(0, rl.endY - y) }, region: 'home', action: null,
+      })
+      rowsGeom = rl.rows.map((r, i) => {
+        const row = rows[i] as GpuSourcesRow
+        const ariaLabel = sourcesRowAriaLabel(row)
+        const index = i
+        const rowId = row.id ?? ''
+        const displayName = row.name || rowId || `第 ${i + 1} 项`
+        controls.push({
+          id: `sources-row-${i}`, role: 'listitem', name: ariaLabel, focusable: false,
+          rect: r.rect, region: 'home', action: null,
+        })
+        controls.push({
+          id: `sources-avatar-${i}`, role: 'image', name: sourcesAvatarGlyph(row), focusable: false,
+          rect: r.avatar, region: 'home', action: null,
+        })
+        controls.push({
+          id: `sources-select-${i}`, role: 'button', name: '选择书源', focusable: true,
+          rect: r.select, region: 'home',
+          states: { checked: row.selected === true },
+          action: () => this.sourcesRowAction('sources-select', index, rowId || undefined),
+        })
+        controls.push({
+          id: `sources-toggle-${i}`, role: 'button', name: displayName, focusable: true,
+          rect: r.toggle, region: 'home',
+          states: { checked: row.enabled !== false },
+          action: () => this.sourcesRowAction('sources-toggle', index, rowId || undefined),
+        })
+        const btnDefs: Array<[keyof typeof r.buttons, string, GpuSourcesAction]> = [
+          ['export', '导出', 'sources-export'],
+          ['share', '分享', 'sources-share'],
+          ['edit', '编辑', 'sources-edit'],
+          ['delete', '删除', 'sources-delete'],
+        ]
+        for (const [key, label, action] of btnDefs) {
+          controls.push({
+            id: `${action}-${i}`,
+            role: 'button', name: `${label} ${displayName}`, focusable: true,
+            rect: r.buttons[key], region: 'home',
+            states: { disabled: busy },
+            action: () => this.sourcesRowAction(action, index, rowId || undefined),
+          })
+        }
+        // 标签 chips(旧 group/type/发现/需登录|Cookie tag;有则建节点)。
+        const tags: Array<{ rect: SemanticRect; text: string; id: string }> = []
+        let tx = r.nameX
+        const pushTag = (text: string, id: string): void => {
+          const w = Math.ceil(measure(text, 12)) + 12
+          const rect: SemanticRect = { x: tx, y: r.rect.y + 32, width: w, height: 16 }
+          tags.push({ rect, text, id })
+          tx += w + 6
+        }
+        if (row.group) pushTag(row.group, `sources-group-tag-${i}`)
+        pushTag(sourcesRowTypeName(row) || '文本', `sources-type-tag-${i}`)
+        if (row.hasExplore === true) pushTag('发现', `sources-explore-tag-${i}`)
+        if (row.needsLogin === true) pushTag('需登录', `sources-login-tag-${i}`)
+        else if (row.cookie === true) pushTag('Cookie', `sources-cookie-tag-${i}`)
+        for (const t of tags) {
+          controls.push({
+            id: t.id, role: 'status', name: t.text, focusable: false,
+            rect: t.rect, region: 'home', action: null,
+          })
+        }
+        // 地址行(旧 mo-url;有地址才建节点)。
+        const urlText = row.url || ''
+        const urlRect: SemanticRect | null = urlText
+          ? { x: r.nameX, y: r.rect.y + 52, width: Math.max(60, r.buttons.export.x - 8 - r.nameX), height: 16 }
+          : null
+        if (urlRect) {
+          controls.push({
+            id: `sources-url-${i}`, role: 'status', name: urlText, focusable: false,
+            rect: urlRect, region: 'home', action: null,
+          })
+        }
+        return {
+          row,
+          index,
+          rect: r.rect,
+          avatar: r.avatar,
+          select: r.select,
+          toggle: r.toggle,
+          nameX: r.nameX,
+          buttons: r.buttons,
+          tags,
+          urlRect,
+          ariaLabel,
+        }
+      })
+      y = rl.endY + 8
+    }
+
+    // -- 分页(pageCount>1 才有)--
+    const page = v?.page ?? 1
+    const pageCount = v?.pageCount ?? 1
+    let paginationGeom: SourcesGeomData['pagination'] = null
+    if (pageCount > 1) {
+      const pl = sourcesPaginationLayout({ width: cw, x: cx, y })
+      const infoText = sourcesPageInfoText(page, pageCount)
+      paginationGeom = { prev: pl.prev, info: pl.info, infoText, next: pl.next }
+      controls.push({
+        id: 'sources-page-prev', role: 'button', name: '上一页', focusable: true,
+        rect: pl.prev, region: 'home',
+        states: { disabled: busy || page <= 1 },
+        action: () => this.sourcesAction('sources-page', sourcesPagePayload(page - 1)),
+      })
+      controls.push({
+        id: 'sources-page-info', role: 'status', name: infoText, focusable: false,
+        rect: pl.info, region: 'home', action: null,
+      })
+      controls.push({
+        id: 'sources-page-next', role: 'button', name: '下一页', focusable: true,
+        rect: pl.next, region: 'home',
+        states: { disabled: busy || page >= pageCount },
+        action: () => this.sourcesAction('sources-page', sourcesPagePayload(page + 1)),
+      })
+      y += 36 + 10
+    }
+
+    // -- 页脚:本页全选 + 范围 + 在线检查(标签宽实测传入,scope 排标签后) --
+    const fl = sourcesFooterLayout({ width: cw, x: cx, y, selectLabelW: Math.ceil(measure('本页全选', 13)) })
+    const scopeText = sourcesOnlineScopeText(v?.onlineCheckScope ?? '')
+    const onlineCheckLabel = sourcesOnlineCheckLabel(v?.onlineCheckBusy === true)
+    const footer: SourcesGeomData['footer'] = {
+      selectPage: fl.selectPage,
+      scope: fl.scope,
+      scopeText,
+      onlineCheck: fl.onlineCheck,
+      onlineCheckLabel,
+    }
+    controls.push({
+      id: 'sources-select-page', role: 'button', name: '本页全选', focusable: true,
+      rect: { x: fl.selectPage.x - 6, y: fl.selectPage.y - 6, width: 22 + 6 + Math.ceil(measure('本页全选', 13)), height: 34 },
+      region: 'home',
+      states: { checked: v?.allPageSelected === true, disabled: busy || rows.length === 0 },
+      action: () => this.sourcesAction('sources-select-page'),
+    })
+    controls.push({
+      id: 'sources-online-scope', role: 'status', name: scopeText, focusable: false,
+      rect: fl.scope, region: 'home', action: null,
+    })
+    controls.push({
+      id: 'sources-online-check', role: 'button', name: onlineCheckLabel, focusable: true,
+      rect: fl.onlineCheck, region: 'home',
+      states: { disabled: busy || v?.onlineCheckBusy === true || (v?.onlineCheckTargetsCount ?? 0) === 0 },
+      action: () => this.sourcesAction('sources-online-check'),
+    })
+    y += 36 + 16
+
+    // -- 分组管理弹层(groupManager.open 才有;遮罩+面板,视口固定不随滚动;
+    //    region='dialog' 不减 off,与 simulate/bookEdit 弹窗同口径)--
+    const gm = v?.groupManager
+    let groupSheetGeom: SourcesGeomData['groupSheet'] = null
+    if (gm?.open) {
+      const sheet = sourcesGroupSheetLayout({
+        main: layout.main,
+        rows: gm.rows ?? [],
+        hasNotice: Boolean(gm.notice),
+      })
+      groupSheetGeom = {
+        mask: sheet.mask,
+        panel: sheet.panel,
+        header: sheet.header,
+        close: sheet.close,
+        rows: sheet.rows,
+        newRow: sheet.newRow,
+        notice: sheet.notice,
+      }
+      // 遮罩(点击关闭;旧 mask @click.self)。
+      controls.push({
+        id: 'sources-group-mask', role: 'button', name: '关闭', focusable: false,
+        rect: sheet.mask, region: 'dialog', action: () => this.sourcesAction('sources-close-groups'),
+      })
+      // dialog 容器(旧 sheet role=dialog aria-modal aria-label=书源分组)。
+      controls.push({
+        id: 'sources-group-manager', role: 'dialog', name: '书源分组', focusable: false,
+        rect: sheet.panel, region: 'dialog', states: { modal: true }, action: null,
+      })
+      controls.push({
+        id: 'sources-group-close', role: 'button', name: '关闭', focusable: true,
+        rect: sheet.close, region: 'dialog',
+        states: { modal: true },
+        action: () => this.sourcesAction('sources-close-groups'),
+      })
+      for (let i = 0; i < sheet.rows.length; i++) {
+        const sr = sheet.rows[i] as (typeof sheet.rows)[number]
+        const gid = sr.id
+        const gname = gm.rows?.[i]?.name ?? ''
+        controls.push({
+          id: `sources-group-row-${i}`, role: 'listitem', name: `书源分组 ${gname}`, focusable: false,
+          rect: sr.rect, region: 'dialog', action: null,
+        })
+        controls.push({
+          id: `${SOURCE_GROUP_DRAFT_PREFIX}${gid}`, role: 'status', name: `书源分组 ${gname}`, focusable: false,
+          rect: sr.input, region: 'dialog', action: null,
+        })
+        controls.push({
+          id: `sources-group-save-${i}`, role: 'button', name: '保存', focusable: true,
+          rect: sr.save, region: 'dialog',
+          action: () => this.sourcesAction('sources-group-save', sourcesGroupSavePayload(gid)),
+        })
+        controls.push({
+          id: `sources-group-up-${i}`, role: 'button', name: '上移', focusable: true,
+          rect: sr.up, region: 'dialog',
+          states: { disabled: gm.rows?.[i]?.canUp === false },
+          action: () => this.sourcesAction('sources-group-move', sourcesGroupMovePayload(i, -1)),
+        })
+        controls.push({
+          id: `sources-group-down-${i}`, role: 'button', name: '下移', focusable: true,
+          rect: sr.down, region: 'dialog',
+          states: { disabled: gm.rows?.[i]?.canDown === false },
+          action: () => this.sourcesAction('sources-group-move', sourcesGroupMovePayload(i, 1)),
+        })
+        controls.push({
+          id: `sources-group-remove-${i}`, role: 'button', name: '移除', focusable: true,
+          rect: sr.remove, region: 'dialog',
+          action: () => this.sourcesAction('sources-group-remove', sourcesGroupRemovePayload(gid)),
+        })
+      }
+      controls.push({
+        id: SOURCE_GROUP_NEW_FIELD, role: 'status', name: '新分组名', focusable: false,
+        rect: sheet.newRow.input, region: 'dialog', action: null,
+      })
+      controls.push({
+        id: 'sources-group-create', role: 'button', name: '新建分组', focusable: true,
+        rect: sheet.newRow.create, region: 'dialog',
+        states: { disabled: (this.sourcesNewGroupMirror ?? '').trim() === '' },
+        action: () => this.sourcesAction('sources-group-create'),
+      })
+      if (sheet.notice && gm.notice) {
+        controls.push({
+          id: 'sources-group-notice', role: 'status', name: gm.notice, focusable: false,
+          rect: sheet.notice, region: 'dialog', action: null,
+        })
+      }
+    }
+
+    const contentHeight = Math.max(0, y - layout.main.y + 24)
+    this.sourcesGeomData = {
+      contentHeight,
+      heading,
+      subtitle,
+      tabs: { sources: tabSources, dict: tabDict },
+      toolbar: {
+        filter: tl.filter,
+        more: tl.more,
+        moreLabel: moreOpen ? '收起筛选' : '更多筛选',
+        selects: tl.selects,
+        moreRow: tl.moreRow,
+      },
+      batch: batchGeom,
+      listHeader,
+      rows: rowsGeom,
+      pagination: paginationGeom,
+      footer,
+      empty: emptyGeom,
+      checkReport: checkReportGeom,
+      onlineReport: onlineReportGeom,
+      groupSheet: groupSheetGeom,
     }
     this.maxScroll = layout.maxScrollFor(contentHeight)
     this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
@@ -7673,6 +8631,273 @@ class GpuAppShellScene implements RenderScene {
     d.popClip()
   }
 
+  // ---------------------------------------------------------------------------
+  // #t209a 书源列表绘制(旧 DOM L10293–10533 口径;纯绘制,状态全在 SourcesGeomData)
+  // ---------------------------------------------------------------------------
+
+  private drawSources(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const data = this.sourcesGeomData
+    if (!data) return
+    const d = env.draw
+    const text = this.text!
+    const off = this.scrollOffset
+    const v = this.sources
+    text.flushQuads(env)
+    d.pushClip(layout.main.x, layout.main.y, layout.main.width, layout.main.height)
+
+    const drawBtn = (
+      r: SemanticRect,
+      label: string,
+      opts: { stroke?: UiRgb; color?: string; fontSize?: number; disabled?: boolean } = {},
+    ): void => {
+      const fontSize = opts.fontSize ?? 13
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, opts.stroke ?? THEME.line, THEME.paper2)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, opts.color ?? C.ink2, { align: 'center' })
+    }
+    const drawPrimary = (r: SemanticRect, label: string, opts: { disabled?: boolean; fontSize?: number } = {}): void => {
+      const fontSize = opts.fontSize ?? 14
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 999, rgba(THEME.accent), 1)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.paper, { align: 'center' })
+    }
+    /** 复选框(22×22;checked 画 accent 对勾)。 */
+    const drawCheck = (r: SemanticRect, checked: boolean): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 5, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 5, THEME.line, THEME.paper2)
+      if (checked) {
+        d.line(r.x + 5, y0 + 11, r.x + 9, y0 + 16, 2, rgba(THEME.accent), 1)
+        d.line(r.x + 9, y0 + 16, r.x + 17, y0 + 6, 2, rgba(THEME.accent), 1)
+      }
+    }
+    /** 启用开关(旧 DOM toggle:track+knob;enabled=accent 轨右 knob)。 */
+    const drawToggle = (r: SemanticRect, enabled: boolean): void => {
+      const y0 = r.y - off
+      const trackW = 40
+      const trackH = 22
+      const tx = r.x + (r.width - trackW) / 2
+      const ty = y0 + (r.height - trackH) / 2
+      d.roundRect(tx, ty, trackW, trackH, 999, rgba(enabled ? THEME.accent : THEME.line), 1)
+      const knobR = 8
+      const kx = enabled ? tx + trackW - 4 - knobR : tx + 4 + knobR
+      d.roundRect(kx, ty + (trackH - knobR * 2) / 2, knobR * 2, knobR * 2, 999, rgba(THEME.paper), 1)
+    }
+    /** select 叠加底(值文本 + 下箭头;原生 select 由 fieldSpecs 覆盖)。 */
+    const drawSelectBox = (r: SemanticRect, valueText: string): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper2)
+      text.drawText(env, valueText, r.x + 12, centerY(y0, r.height, 13), 13, C.ink2, { maxWidth: r.width - 34 })
+      const ax = r.x + r.width - 16
+      const acy = y0 + r.height / 2
+      d.line(ax - 4, acy - 3, ax, acy + 3, 2, rgba(THEME.ink3), 1)
+      d.line(ax, acy + 3, ax + 4, acy - 3, 2, rgba(THEME.ink3), 1)
+    }
+    const sortLabel = (val: string): string => {
+      const hit = SOURCES_SORT_OPTIONS.find((o) => o.value === val)
+      return hit ? hit.label : val
+    }
+
+    // -- 页头(标题+副标+右侧钮;与 rebuild 同口径重建 rect) --
+    const vTab = v?.tab === 'dict' ? 'dict' : 'sources'
+    text.drawText(env, sourcesPageTitle(vTab), data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink)
+    text.drawText(env, vTab === 'dict' ? '字典分区待实现' : sourcesSubtitle(v?.sourcesCount ?? 0, v?.enabledCount ?? 0), data.subtitle.x, centerY(data.subtitle.y - off, data.subtitle.height, 13), 13, C.ink3)
+    // 分组钮(仅 sources 页签)。
+    const findCtl = (id: string): SemanticRect | null => {
+      const c = this.controls.find((k) => k.id === id)
+      return c ? c.rect : null
+    }
+    const groupsRect = findCtl('sources-open-groups')
+    if (groupsRect) drawBtn(groupsRect, '分组', { fontSize: 13 })
+    const importRect = findCtl('sources-open-import')
+    if (importRect) {
+      drawPrimary(importRect, vTab === 'dict' ? '新增字典' : '导入书源', { disabled: v?.busy === true, fontSize: 13 })
+    }
+
+    // -- 页签条 --
+    const tabTab = (r: SemanticRect, label: string, selected: boolean): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(selected ? THEME.accentSoft : THEME.paper2), 1)
+      if (!selected) this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper2)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, 14), 14, selected ? C.accent : C.ink2, { align: 'center' })
+    }
+    tabTab(data.tabs.sources, '书源', v?.tab !== 'dict')
+    tabTab(data.tabs.dict, '字典规则', v?.tab === 'dict')
+
+    // -- 筛选工具栏 --
+    const tl = data.toolbar
+    const fy0 = tl.filter.y - off
+    d.roundRect(tl.filter.x, fy0, tl.filter.width, tl.filter.height, 10, rgba(THEME.paper2), 1)
+    this.strokeRoundRect(env, tl.filter.x, fy0, tl.filter.width, tl.filter.height, 10, THEME.line, THEME.paper2)
+    if (!this.sourcesFilterMirror) {
+      text.drawText(env, '筛选名称 / 地址 / 分组', tl.filter.x + 12, centerY(fy0, tl.filter.height, 13), 13, C.ink3)
+    }
+    drawBtn(tl.more, '更多筛选', { fontSize: 13 })
+    drawSelectBox(tl.selects.group, this.sourcesGroupFilterMirror || '全部分组')
+    drawSelectBox(tl.selects.domain, this.sourcesDomainFilterMirror || '全部域名')
+    drawSelectBox(tl.selects.sort, sortLabel(this.sourcesSortMirror))
+    if (tl.moreRow) {
+      drawSelectBox(tl.moreRow.login, SOURCES_LOGIN_OPTIONS.find((o) => o.value === this.sourcesLoginMirror)?.label ?? '全部登录要求')
+      drawCheck(tl.moreRow.explore, v?.exploreOnly === true)
+      text.drawText(env, '只看有发现的源', tl.moreRow.explore.x + tl.moreRow.explore.width + 8, centerY(tl.moreRow.explore.y - off, tl.moreRow.explore.height, 13), 13, C.ink2)
+      drawBtn(tl.moreRow.check, '结构检查', { disabled: v?.busy === true })
+    }
+
+    // -- 检查报告 --
+    if (data.checkReport) {
+      const cr = data.checkReport
+      const cy0 = cr.card.y - off
+      d.roundRect(cr.card.x, cy0, cr.card.width, cr.card.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, cr.card.x, cy0, cr.card.width, cr.card.height, 12, THEME.line, THEME.paper2)
+      text.drawText(env, cr.titleText, cr.title.x, centerY(cr.title.y - off, cr.title.height, 14), 14, C.ink)
+      cr.lines.forEach((ln, i) => {
+        text.drawText(env, ln.textStr, ln.text.x, centerY(ln.text.y - off, ln.text.height, 12.5), 12.5, C.ink3)
+      })
+      if (cr.more) {
+        const moreText = v?.checkReport ? sourcesCheckMoreText((v.checkReport.problems?.length ?? 0) - cr.lines.length) : ''
+        text.drawText(env, moreText, cr.more.x, centerY(cr.more.y - off, cr.more.height, 12.5), 12.5, C.ink3)
+      }
+    }
+
+    // -- 在线报告 --
+    if (data.onlineReport) {
+      const or = data.onlineReport
+      const cy0 = or.card.y - off
+      d.roundRect(or.card.x, cy0, or.card.width, or.card.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, or.card.x, cy0, or.card.width, or.card.height, 12, THEME.line, THEME.paper2)
+      text.drawText(env, or.titleText, or.title.x, centerY(or.title.y - off, or.title.height, 14), 14, C.ink)
+      or.lines.forEach((ln) => {
+        text.drawText(env, ln.textStr, ln.text.x, centerY(ln.text.y - off, ln.text.height, 12.5), 12.5, C.ink3)
+      })
+    }
+
+    // -- 批量条 --
+    if (data.batch) {
+      const b = data.batch
+      const cy0 = b.count.y - off
+      const cwBatch = b.buttons.exploreOff.x + b.buttons.exploreOff.width - b.count.x + 16
+      d.roundRect(b.count.x - 8, cy0 - 8, cwBatch, 36 + 16 + (b.message ? 42 + 18 : 0), 12, rgba(THEME.accentSoft, 60), 1)
+      text.drawText(env, b.countText, b.count.x, centerY(b.count.y - off, b.count.height, 14), 14, C.accent)
+      const busy = v?.busy === true
+      drawBtn(b.buttons.enable, '启用', { disabled: busy })
+      drawBtn(b.buttons.disable, '禁用', { disabled: busy })
+      drawBtn(b.buttons.export, '导出', { disabled: busy })
+      drawBtn(b.buttons.exploreOn, '开发现', { disabled: busy })
+      drawBtn(b.buttons.exploreOff, '关发现', { disabled: busy })
+      if (b.message && b.messageText) {
+        text.drawText(env, b.messageText, b.message.x, centerY(b.message.y - off, b.message.height, 12.5), 12.5, C.ink3)
+      }
+    }
+
+    // -- 列表卡头 --
+    text.drawText(env, data.listHeader.countText, data.listHeader.count.x, centerY(data.listHeader.count.y - off, data.listHeader.count.height, 13), 13, C.ink3)
+    drawBtn(data.listHeader.manage, '分组管理')
+
+    // -- 空态 --
+    if (data.empty) {
+      text.drawText(env, sourcesEmptyText(), data.empty.text.x, centerY(data.empty.text.y - off, data.empty.text.height, 14), 14, C.ink3, { align: 'center', maxWidth: data.empty.text.width })
+      if (data.empty.action) drawPrimary(data.empty.action, '导入书源', { disabled: v?.busy === true })
+    }
+
+    // -- 书源行 --
+    for (const row of data.rows) {
+      const ry = row.rect.y - off
+      d.roundRect(row.rect.x, ry, row.rect.width, row.rect.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, row.rect.x, ry, row.rect.width, row.rect.height, 10, THEME.line, THEME.paper2)
+      // 头像(字母块)
+      d.roundRect(row.avatar.x, row.avatar.y - off, row.avatar.width, row.avatar.height, 10, rgba(THEME.accentSoft), 1)
+      text.drawText(env, sourcesAvatarGlyph(row.row), row.avatar.x + row.avatar.width / 2, centerY(row.avatar.y - off, row.avatar.height, 16), 16, C.accent, { align: 'center' })
+      drawCheck(row.select, row.row.selected === true)
+      drawToggle(row.toggle, row.row.enabled !== false)
+      const name = row.row.name || row.row.id || ''
+      const nameCY = ry + 24
+      text.drawText(env, name, row.nameX, nameCY - 12, 15, C.ink, { maxWidth: row.rect.width - row.nameX - 240 })
+      // 标签 chips(与 geom 同 rect;旧 group/type/发现/需登录|Cookie tag)。
+      for (const t of row.tags) {
+        const ty = t.rect.y - off
+        d.roundRect(t.rect.x, ty, t.rect.width, t.rect.height, 6, rgba(THEME.accentSoft), 1)
+        text.drawText(env, t.text, t.rect.x + t.rect.width / 2, centerY(ty, t.rect.height, 12), 12, C.accent, { align: 'center', maxWidth: t.rect.width - 8 })
+      }
+      if (row.urlRect) {
+        text.drawText(env, row.row.url || '', row.urlRect.x, centerY(row.urlRect.y - off, row.urlRect.height, 12), 12, C.ink3, { maxWidth: row.urlRect.width })
+      }
+      const rowBusy = v?.busy === true
+      drawBtn(row.buttons.export, '导出', { fontSize: 12, disabled: rowBusy })
+      drawBtn(row.buttons.share, '分享', { fontSize: 12, disabled: rowBusy })
+      drawBtn(row.buttons.edit, '编辑', { fontSize: 12, disabled: rowBusy })
+      drawBtn(row.buttons.delete, '删除', { fontSize: 12, disabled: rowBusy, stroke: THEME.danger, color: C.danger })
+    }
+
+    // -- 分页 --
+    if (data.pagination) {
+      const pg = data.pagination
+      const busy = v?.busy === true
+      const page = v?.page ?? 1
+      const pageCount = v?.pageCount ?? 1
+      drawBtn(pg.prev, '上一页', { disabled: busy || page <= 1 })
+      text.drawText(env, pg.infoText, pg.info.x, centerY(pg.info.y - off, pg.info.height, 13), 13, C.ink3, { align: 'center', maxWidth: pg.info.width })
+      drawBtn(pg.next, '下一页', { disabled: busy || page >= pageCount })
+    }
+
+    // -- 页脚 --
+    const ft = data.footer
+    drawCheck(ft.selectPage, v?.allPageSelected === true)
+    text.drawText(env, '本页全选', ft.selectPage.x + ft.selectPage.width + 8, centerY(ft.selectPage.y - off, ft.selectPage.height, 13), 13, C.ink2)
+    text.drawText(env, ft.scopeText, ft.scope.x, centerY(ft.scope.y - off, ft.scope.height, 12.5), 12.5, C.ink3)
+    drawBtn(ft.onlineCheck, ft.onlineCheckLabel, {
+      disabled: v?.busy === true || v?.onlineCheckBusy === true || (v?.onlineCheckTargetsCount ?? 0) === 0,
+    })
+
+    d.popClip()
+
+    // -- 分组管理弹层(视口固定,不随滚动;画在 clip 外) --
+    if (data.groupSheet) {
+      const gs = data.groupSheet
+      d.rect(0, 0, layout.width, layout.height, rgba(THEME.ink, 82))
+      d.rect(gs.panel.x + 2, gs.panel.y + 6, gs.panel.width, gs.panel.height, rgba(THEME.ink, 46))
+      d.roundRect(gs.panel.x, gs.panel.y, gs.panel.width, gs.panel.height, 16, rgba(THEME.paper), 1)
+      text.drawText(env, '书源分组', gs.header.x, centerY(gs.header.y, gs.header.height, 16), 16, C.ink)
+      d.roundRect(gs.close.x, gs.close.y, gs.close.width, gs.close.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, gs.close.x, gs.close.y, gs.close.width, gs.close.height, 8, THEME.line, THEME.paper2)
+      const ccx = gs.close.x + gs.close.width / 2
+      const ccy = gs.close.y + gs.close.height / 2
+      d.line(ccx - 5, ccy - 5, ccx + 5, ccy + 5, 2, rgba(THEME.ink2), 1)
+      d.line(ccx + 5, ccy - 5, ccx - 5, ccy + 5, 2, rgba(THEME.ink2), 1)
+      for (const sr of gs.rows) {
+        d.roundRect(sr.rect.x, sr.rect.y, sr.rect.width, sr.rect.height, 8, rgba(THEME.paper2), 1)
+        const draft = this.sourcesGroupDrafts[sr.id] ?? ''
+        text.drawText(env, draft, sr.input.x + 8, centerY(sr.input.y, sr.input.height, 13), 13, draft ? C.ink : C.ink3, { maxWidth: sr.input.width - 16 })
+        drawBtn(sr.save, '保存', { fontSize: 12 })
+        drawBtn(sr.up, '上移', { fontSize: 12 })
+        drawBtn(sr.down, '下移', { fontSize: 12 })
+        drawBtn(sr.remove, '移除', { fontSize: 12, stroke: THEME.danger, color: C.danger })
+      }
+      d.roundRect(gs.newRow.rect.x, gs.newRow.rect.y, gs.newRow.rect.width, gs.newRow.rect.height, 8, rgba(THEME.paper2), 1)
+      const newName = this.sourcesNewGroupMirror ?? ''
+      text.drawText(env, newName || '新分组名', gs.newRow.input.x + 8, centerY(gs.newRow.input.y, gs.newRow.input.height, 13), 13, newName ? C.ink : C.ink3, { maxWidth: gs.newRow.input.width - 16 })
+      drawBtn(gs.newRow.create, '新建分组', { disabled: newName.trim() === '' })
+      if (gs.notice) {
+        const noticeText = v?.groupManager?.notice ?? ''
+        text.drawText(env, noticeText, gs.notice.x, centerY(gs.notice.y, gs.notice.height, 12.5), 12.5, C.danger)
+      }
+    }
+
+    this.drawPressedAndRing(env, 'home')
+    text.flushQuads(env)
+  }
+
   private headingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
 
   private drawTopbar(env: SceneEnv, layout: GpuAppShellLayout): void {
@@ -8851,6 +10076,15 @@ class GpuAppShellScene implements RenderScene {
         })
       }
     }
+    // #t209a:书源路由——标题节点(减 off;页签/工具栏/行/弹层控件走 controls 循环;
+    // 弹层行为视口坐标不减 off,与 detail 弹窗同口径)。
+    if (this.route === 'sources') {
+      for (const h of this.sourcesHeadingNodes) {
+        add(h.id, h.role, h.name, { x: h.rect.x, y: h.rect.y - off, width: h.rect.width, height: h.rect.height }, {
+          focused: this.focusId === h.id,
+        })
+      }
+    }
     const toastRect = this.layout ? this.toastRect(this.layout) : null
     if (this.toast && toastRect) {
       add('shell-toast', 'status', this.toast.text, toastRect, {})
@@ -9025,6 +10259,9 @@ export async function mountGpuAppShell(
         // #t208b:explore/exploreGeom 仅 route==='explore' 且可布局时非 null。
         explore: route === 'explore' ? scene?.getExploreView() ?? null : null,
         exploreGeom: route === 'explore' ? scene?.getExploreGeom() ?? null : null,
+        // #t209a:sources/sourcesGeom 仅 route==='sources' 且可布局时非 null。
+        sources: route === 'sources' ? scene?.getSourcesView() ?? null : null,
+        sourcesGeom: route === 'sources' ? scene?.getSourcesGeom() ?? null : null,
       }
     },
     updateHome(view: GpuHomeView): void {
@@ -9049,6 +10286,11 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setExplore(view)
     },
+    /** #t209a 书源视图更新(宿主 sources 推送;镜像采纳宿主值)。 */
+    updateSources(view: GpuSourcesView): void {
+      if (destroyed) return
+      scene?.setSources(view)
+    },
     /** #t207b 文件 sheet 滚动(钳 [0,maxScroll];未开忽略)。 */
     scrollFilesTo(offset: number): void {
       if (destroyed) return
@@ -9064,7 +10306,7 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setDetailSimulateScroll(offset)
     },
-    setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore'): void {
+    setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'): void {
       if (destroyed) return
       scene?.setRoute(route)
     },

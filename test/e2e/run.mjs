@@ -20521,6 +20521,525 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    name: 'gpu-sources-gpu',
+    async run(t) {
+      // #t209a (#194 #209) GPU 书源列表:纯 TS 壳层 sources 路由 + 冒烟夹具(非生产 App 路径)。
+      // 覆盖:落地(页头/标签页/工具栏/行/页脚)/筛选输入/分组/域名/排序/更多筛选+登录筛选/
+      // exploreOnly/行勾选+开关+导出+分享+编辑+删除(+busy 禁用)/批量条 5 钮+message/
+      // 分组管理器(草稿/保存/上移/下移/移除/新建/新建分组/关闭)/结构检查报告/在线检查
+      // (disabled+busy+报告行)/分页/本页全选/空态/桌面+分组管理器+移动截图。
+      // server.mjs 是固定路由表(本卡白名单外,不得修改),故本用例自带临时静态服务,
+      // 只服务冒烟页与 bundle;旧用例、旧 helper、旧基线条目与旧截图全部零改。
+      const { createServer } = await import('node:http');
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-sources-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-sources-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-sources-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-sources-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-sources-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      const onConsole = (msg) => {
+        if (msg.type() !== 'error') return;
+        consoleErrs.push(msg.text().slice(0, 200));
+      };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const sourcesState = () => t.page.evaluate(() => window.__SOURCES__.state());
+      const sourcesEvents = () => t.page.evaluate(() => window.__SOURCES__.events());
+      const sourcesClearEvents = () => t.page.evaluate(() => window.__SOURCES__.clearEvents());
+      const sourcesWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      /** 语义节点等待(存在/消失)。 */
+      const sourcesWaitNode = (id, present = true) =>
+        sourcesWait(
+          ({ id, present }) => {
+            const sd = window.__SOURCES__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            return present === nodes.some((n) => n.id === id);
+          },
+          { id, present },
+        ).catch((e) => {
+          throw new Error(`sourcesWaitNode(${id}, present=${present}) 超时:${(e && e.message) || e}`);
+        });
+      const sourcesNodes = () =>
+        t.page.evaluate(() => {
+          const sd = window.__SOURCES__.semanticDom();
+          return sd && sd.container ? sd.container.nodes : [];
+        });
+      const sourcesNodeMap = async () => Object.fromEntries((await sourcesNodes()).map((n) => [n.id, n]));
+      const sourcesNodeCenter = async (id) => {
+        const nodes = await sourcesNodes();
+        const found = nodes.find((x) => x.id === id);
+        if (!found) throw new Error(`语义节点 ${id} 不存在`);
+        return { x: found.left + found.width / 2, y: found.top + found.height / 2 };
+      };
+      /** 在屏几何断言(t208a 同根因防线):节点 rect 必须整体在视口内。 */
+      const assertOnScreen = (n, id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        assert(n.width > 0 && n.height > 0, `节点 ${id} 尺寸应为正(实际 ${JSON.stringify(n)})`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= vp.width && n.top + n.height <= vp.height,
+          `节点 ${id} 应整体在屏(视口 ${vp.width}×${vp.height},实际 rect ${JSON.stringify({ l: n.left, t: n.top, w: n.width, h: n.height })})`);
+      };
+      /** 滚轮把节点滚入视口(壳内容滚动走 wheel;弹层节点视口固定,首查即中)。 */
+      const sourcesScrollIntoView = async (id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        await t.page.mouse.move(vp.width / 2, Math.min(120, Math.max(60, Math.floor(vp.height / 2))));
+        for (let i = 0; i < 12; i++) {
+          const nodes = await sourcesNodes();
+          const n = nodes.find((x) => x.id === id);
+          if (!n) throw new Error(`语义节点 ${id} 不存在`);
+          if (n.top >= 0 && n.top + n.height <= vp.height) return n;
+          await t.page.mouse.wheel(0, Math.max(60, Math.floor(vp.height / 3)));
+          await t.page.waitForTimeout(150);
+        }
+        const nodes = await sourcesNodes();
+        const n = nodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      const sourcesClickNode = async (id) => {
+        const n = await sourcesScrollIntoView(id);
+        assertOnScreen(n, id);
+        await t.page.mouse.click(n.left + n.width / 2, n.top + n.height / 2);
+        await t.page.waitForTimeout(120);
+      };
+      /** 节点属性等待(disabled/checked/name 等)。 */
+      const sourcesWaitAttr = (id, attr, expected) =>
+        sourcesWait(
+          ({ id, attr, expected }) => {
+            const sd = window.__SOURCES__.semanticDom();
+            const n = ((sd && sd.container && sd.container.nodes) || []).find((x) => x.id === id);
+            return !!n && n[attr] === expected;
+          },
+          { id, attr, expected },
+          5000,
+        ).catch((e) => {
+          throw new Error(`sourcesWaitAttr(${id}.${attr}=${expected}) 超时:${(e && e.message) || e}`);
+        });
+      /** 最后一条上抛动作断言(payload 为 JSON 串时解析后深比)。 */
+      const assertLastAction = async (action, payload) => {
+        const evs = await sourcesEvents();
+        const last = evs.length ? evs[evs.length - 1] : null;
+        assert(last && last.type === 'sources-action', `最后一个事件应为 sources-action(实际 ${JSON.stringify(last)})`);
+        assert(last.action === action, `最后动作应为 ${action}(实际 ${last.action})`);
+        if (payload !== undefined) {
+          let got = last.payload;
+          if (typeof got === 'string') { try { got = JSON.parse(got); } catch { /* 保留原串比较 */ } }
+          assert(JSON.stringify(got) === JSON.stringify(payload),
+            `${action} payload 应为 ${JSON.stringify(payload)}(实际 ${JSON.stringify(got)})`);
+        }
+      };
+      /** 原生 input 字段写值(input 事件触发上抛)。 */
+      const setSourcesFieldInput = (fieldId, value) =>
+        t.page.evaluate(([fid, v]) => {
+          const el = document.querySelector(`[data-native-field="${fid}"]`);
+          if (!el) throw new Error(`缺少原生字段 ${fid}`);
+          el.focus();
+          el.value = v;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }, [fieldId, value]);
+      /** 原生 select 字段写值(change 事件触发上抛)。 */
+      const setSourcesFieldSelect = (fieldId, value) =>
+        t.page.evaluate(([fid, v]) => {
+          const el = document.querySelector(`[data-native-field="${fid}"]`);
+          if (!el) throw new Error(`缺少原生字段 ${fid}`);
+          el.value = v;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }, [fieldId, value]);
+      /** 像素断言:区域墨迹计数(与纸色 #f8f5ee 差>8 计墨迹)。 */
+      const sourcesRegionInk = (x, y, w, h) =>
+        t.page.evaluate(([x, y, w, h]) => window.__SOURCES__.regionInk(x, y, w, h), [x, y, w, h]);
+
+      try {
+        // ================= 步骤1:落地(路由进入 + 语义节点就位 + 像素) =================
+        await t.page.goto(smokeUrl);
+        await t.page.waitForFunction(() => window.__SOURCES__ && window.__SOURCES__.ready, undefined, { timeout: 15000 });
+        await t.page.evaluate(() => window.__SOURCES__.open());
+        await t.page.waitForTimeout(300);
+        const st = await sourcesState();
+        assert(st.opened === true, `壳应已挂载(实际 ${st.opened})`);
+        assert(st.route === 'sources', `初始路由应为 sources(实际 ${st.route})`);
+        const rs = await t.page.evaluate(() => window.__SOURCES__.rendererState());
+        assert(rs && rs.webgl2 === true, `应使用 WebGL2(实际 ${JSON.stringify(rs)})`);
+        await sourcesWaitNode('sources-heading');
+        let byId = await sourcesNodeMap();
+        assert(byId['sources-heading'] && byId['sources-heading'].role === 'heading' && byId['sources-heading'].name === '我的书源',
+          `sources-heading 应为 heading「我的书源」(实际 ${JSON.stringify(byId['sources-heading'])})`);
+        assert(byId['sources-open-groups'] && byId['sources-open-groups'].role === 'button' && byId['sources-open-groups'].name === '分组',
+          `sources-open-groups 应为钮「分组」(实际 ${JSON.stringify(byId['sources-open-groups'])})`);
+        assert(byId['sources-open-import'] && byId['sources-open-import'].role === 'button' && byId['sources-open-import'].name === '导入书源',
+          `sources-open-import 应为钮「导入书源」(实际 ${JSON.stringify(byId['sources-open-import'])})`);
+        assert(byId['sources-tablist'] && byId['sources-tablist'].role === 'tablist',
+          `sources-tablist 应为 tablist(实际 ${JSON.stringify(byId['sources-tablist'])})`);
+        assert(byId['sources-tab-sources'] && byId['sources-tab-sources'].role === 'tab' && byId['sources-tab-sources'].name === '书源 5',
+          `sources-tab-sources 应为 tab「书源 5」(实际 ${JSON.stringify(byId['sources-tab-sources'])})`);
+        assert(byId['sources-tab-dict'] && byId['sources-tab-dict'].role === 'tab' && byId['sources-tab-dict'].name === '字典规则',
+          `sources-tab-dict 应为 tab「字典规则」(实际 ${JSON.stringify(byId['sources-tab-dict'])})`);
+        assert(byId['sources-filter'] && byId['sources-filter'].name === '筛选书源',
+          `sources-filter 字段节点应存在(实际 ${JSON.stringify(byId['sources-filter'])})`);
+        assert(byId['sources-more-toggle'] && byId['sources-more-toggle'].name === '更多筛选',
+          `sources-more-toggle 应为钮「更多筛选」(实际 ${JSON.stringify(byId['sources-more-toggle'])})`);
+        // 行节点(5 源)+ 头像/勾选/开关/tags/地址/4 钮。
+        for (const i of [0, 1, 2, 3, 4]) await sourcesWaitNode(`sources-row-${i}`);
+        byId = await sourcesNodeMap();
+        assert(byId['sources-row-0'] && byId['sources-row-0'].role === 'listitem' && String(byId['sources-row-0'].name).includes('站内源 A'),
+          `row-0 应为含「站内源 A」的 listitem(实际 ${JSON.stringify(byId['sources-row-0'])})`);
+        assert(byId['sources-avatar-0'] && byId['sources-avatar-0'].role === 'img' && byId['sources-avatar-0'].name === '站',
+          `avatar-0 应为 img「站」(实际 ${JSON.stringify(byId['sources-avatar-0'])})`);
+        assert(byId['sources-select-0'] && byId['sources-select-0'].name === '选择书源',
+          `select-0 应为钮「选择书源」(实际 ${JSON.stringify(byId['sources-select-0'])})`);
+        assert(byId['sources-select-3'] && byId['sources-select-3'].checked === 'true',
+          `row-3 已选,select-3 应 checked=true(实际 ${JSON.stringify(byId['sources-select-3'])})`);
+        assert(byId['sources-toggle-0'] && byId['sources-toggle-0'].name === '站内源 A' && byId['sources-toggle-0'].checked === 'true',
+          `toggle-0 应为「站内源 A」checked=true(实际 ${JSON.stringify(byId['sources-toggle-0'])})`);
+        // semantic-dom 约定:状态为 true 才写 aria-*,false 移除属性(快照为 null)。
+        assert(byId['sources-toggle-1'] && byId['sources-toggle-1'].checked !== 'true',
+          `row-1 禁用,toggle-1 应未勾选(实际 checked=${byId['sources-toggle-1'] && byId['sources-toggle-1'].checked})`);
+        assert(byId['sources-group-tag-0'] && byId['sources-group-tag-0'].name === '科幻',
+          `group-tag-0 应为「科幻」(实际 ${JSON.stringify(byId['sources-group-tag-0'])})`);
+        assert(byId['sources-type-tag-0'] && byId['sources-type-tag-0'].name === '小说',
+          `type-tag-0 应为「小说」(实际 ${JSON.stringify(byId['sources-type-tag-0'])})`);
+        assert(byId['sources-explore-tag-0'] && byId['sources-explore-tag-0'].name === '发现',
+          `explore-tag-0 应为「发现」(实际 ${JSON.stringify(byId['sources-explore-tag-0'])})`);
+        assert(byId['sources-login-tag-1'] && byId['sources-login-tag-1'].name === '需登录',
+          `login-tag-1 应为「需登录」(实际 ${JSON.stringify(byId['sources-login-tag-1'])})`);
+        assert(byId['sources-cookie-tag-2'] && byId['sources-cookie-tag-2'].name === 'Cookie',
+          `cookie-tag-2 应为「Cookie」(实际 ${JSON.stringify(byId['sources-cookie-tag-2'])})`);
+        assert(byId['sources-url-0'] && byId['sources-url-0'].name === 'https://src-a.example',
+          `url-0 应为地址(实际 ${JSON.stringify(byId['sources-url-0'])})`);
+        for (const [nid, label] of [['sources-export-0', '导出'], ['sources-share-0', '分享'], ['sources-edit-0', '编辑'], ['sources-delete-0', '删除']]) {
+          assert(byId[nid] && byId[nid].role === 'button' && String(byId[nid].name).startsWith(label),
+            `${nid} 应为钮「${label}…」(实际 ${JSON.stringify(byId[nid])})`);
+        }
+        assert(byId['sources-list'] && byId['sources-list'].role === 'list',
+          `sources-list 应为 list(实际 ${JSON.stringify(byId['sources-list'])})`);
+        assert(byId['sources-select-page'] && byId['sources-select-page'].name === '本页全选',
+          `select-page 应为钮「本页全选」(实际 ${JSON.stringify(byId['sources-select-page'])})`);
+        assert(byId['sources-online-scope'] && byId['sources-online-scope'].name.includes('本页 5 个'),
+          `online-scope 应含「本页 5 个」(实际 ${JSON.stringify(byId['sources-online-scope'])})`);
+        assert(byId['sources-online-check'] && byId['sources-online-check'].name === '在线检查' && byId['sources-online-check'].disabled !== 'true',
+          `online-check 应为「在线检查」且可用(实际 ${JSON.stringify(byId['sources-online-check'])})`);
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 1,
+          '书源页应恰有 1 个 canvas');
+        // #t209a 像素断言(防 t208a 同根因):heading/row-0 区域墨迹>0。
+        for (const nid of ['sources-heading', 'sources-row-0']) {
+          const n = byId[nid];
+          assert(n && n.width > 0 && n.height > 0, `像素断言节点 ${nid} 应有有效 rect(实际 ${JSON.stringify(n)})`);
+          const ink = await sourcesRegionInk(n.left, n.top, n.width, n.height);
+          assert(ink !== null && ink >= 3, `节点 ${nid} 区域应有墨迹(实际 ${ink})—防坐标停相对0/被裁剪`);
+        }
+        await t.shot('gpu-sources-desktop-gpu');
+        t.log('#t209a 步骤1:路由进入 sources/落地语义节点就位(页头/标签/工具栏/行/tags/页脚)/像素/桌面截图');
+
+        // ================= 步骤2:筛选输入(原生 input → 上抛 + 宿主回写) =================
+        await sourcesClearEvents();
+        await setSourcesFieldInput('source-filter', 'B');
+        await assertLastAction('sources-filter', { value: 'B' });
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          filter: 'B', filteredCount: 1,
+          rows: [{ id: 'src-b', name: '站内源 B', url: 'https://src-b.example', group: '科幻', needsLogin: true, enabled: false }],
+        }));
+        await sourcesWaitNode('sources-row-1', false);
+        byId = await sourcesNodeMap();
+        assert(byId['sources-row-0'] && String(byId['sources-row-0'].name).includes('站内源 B'),
+          `回写后 row-0 应为站内源 B(实际 ${JSON.stringify(byId['sources-row-0'])})`);
+        t.log('#t209a 步骤2:source-filter 上抛 sources-filter{value:B} + 回写行变化');
+
+        // ================= 步骤3:分组/域名/排序下拉(原生 select) =================
+        await sourcesClearEvents();
+        await setSourcesFieldSelect('source-group-filter', '科幻');
+        await assertLastAction('sources-group-filter', { value: '科幻' });
+        await sourcesClearEvents();
+        await setSourcesFieldSelect('source-domain-filter', 'src-b.example');
+        await assertLastAction('sources-domain-filter', { value: 'src-b.example' });
+        await sourcesClearEvents();
+        await setSourcesFieldSelect('source-sort', 'url');
+        await assertLastAction('sources-sort', { value: 'url' });
+        t.log('#t209a 步骤3:分组/域名/排序 select 上抛');
+
+        // ================= 步骤3b:分区标签双向切换(sources-tab 上抛 + selected 回写) =================
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-tab-dict');
+        await assertLastAction('sources-tab', { tab: 'dict' });
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ tab: 'dict' }));
+        await sourcesWaitAttr('sources-tab-dict', 'selected', 'true');
+        await sourcesWaitAttr('sources-tab-sources', 'selected', null);
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-tab-sources');
+        await assertLastAction('sources-tab', { tab: 'sources' });
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ tab: 'sources' }));
+        await sourcesWaitAttr('sources-tab-sources', 'selected', 'true');
+        t.log('#t209a 步骤3b:分区标签 sources⇄dict 上抛 + selected 回写');
+
+        // ================= 步骤4:更多筛选展开 + 登录筛选 + exploreOnly =================
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-more-toggle');
+        await assertLastAction('sources-more-toggle', undefined);
+        t.log('#t209a 步骤4a:more-toggle 语义点击上抛成功');
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ moreOpen: true }));
+        await sourcesWaitNode('sources-login-filter');
+        await sourcesWaitNode('sources-check');
+        await sourcesClearEvents();
+        await setSourcesFieldSelect('source-login-filter', 'required');
+        await assertLastAction('sources-login-filter', { value: 'required' });
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-explore-only');
+        await assertLastAction('sources-explore-only', undefined);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ exploreOnly: true }));
+        await sourcesWaitAttr('sources-explore-only', 'checked', 'true');
+        t.log('#t209a 步骤4:更多筛选/登录筛选/exploreOnly(checked 回写)');
+
+        // ================= 步骤5:恢复全量行 + 行动作 6 连 =================
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          filter: '', filteredCount: 5, moreOpen: false, exploreOnly: false,
+          groupFilter: '', domainFilter: '', loginFilter: 'all', sort: 'name',
+          rows: window.__SOURCES__.fixtureRows(),
+        }));
+        await sourcesWaitNode('sources-row-4');
+        for (const [nid, action, payload] of [
+          ['sources-select-0', 'sources-select', { index: 0, id: 'src-a' }],
+          ['sources-toggle-0', 'sources-toggle', { index: 0, id: 'src-a' }],
+          ['sources-export-0', 'sources-export', { index: 0, id: 'src-a' }],
+          ['sources-share-0', 'sources-share', { index: 0, id: 'src-a' }],
+          ['sources-edit-1', 'sources-edit', { index: 1, id: 'src-b' }],
+          ['sources-delete-1', 'sources-delete', { index: 1, id: 'src-b' }],
+        ]) {
+          await sourcesClearEvents();
+          await sourcesClickNode(nid);
+          await assertLastAction(action, payload);
+        }
+        // busy 禁用:行 4 钮 disabled。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ busy: true }));
+        await sourcesWaitAttr('sources-export-0', 'disabled', 'true');
+        await sourcesWaitAttr('sources-delete-4', 'disabled', 'true');
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ busy: false }));
+        await sourcesWaitAttr('sources-export-0', 'disabled', null);
+        t.log('#t209a 步骤5:行勾选/开关/导出/分享/编辑/删除 6 动作 + busy 禁用');
+
+        // ================= 步骤6:批量条(已选 2)+ 5 钮 + message =================
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ selectedCount: 2 }));
+        await sourcesWaitNode('sources-batch-count');
+        byId = await sourcesNodeMap();
+        assert(byId['sources-batch-count'] && byId['sources-batch-count'].name.includes('已选 2 个'),
+          `batch-count 应含「已选 2 个」(实际 ${JSON.stringify(byId['sources-batch-count'])})`);
+        for (const nid of ['sources-batch-enable', 'sources-batch-disable', 'sources-batch-export', 'sources-batch-explore-on', 'sources-batch-explore-off']) {
+          assert(byId[nid] && byId[nid].role === 'button', `批量钮 ${nid} 应存在(实际 ${JSON.stringify(byId[nid])})`);
+          await sourcesClearEvents();
+          await sourcesClickNode(nid);
+          await assertLastAction(nid, undefined);
+        }
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ message: '已启用 2 个' }));
+        await sourcesWaitAttr('sources-message', 'name', '已启用 2 个');
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ selectedCount: 0, message: '' }));
+        await sourcesWaitNode('sources-batch-count', false);
+        t.log('#t209a 步骤6:批量条 5 钮上抛 + message 回写 + 取消选择隐藏');
+
+        // ================= 步骤7:分组管理弹层(全动作) =================
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-open-groups');
+        await assertLastAction('sources-open-groups', undefined);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          groupManager: {
+            open: true,
+            rows: [
+              { id: 'g1', name: '科幻', draft: '科幻', canUp: false, canDown: true },
+              { id: 'g2', name: '文学', draft: '文学', canUp: true, canDown: false },
+            ],
+            newName: '',
+            notice: '',
+          },
+        }));
+        await sourcesWaitNode('sources-group-manager');
+        byId = await sourcesNodeMap();
+        assert(byId['sources-group-manager'] && byId['sources-group-manager'].role === 'dialog' && byId['sources-group-manager'].name === '书源分组' && byId['sources-group-manager'].modal === 'true',
+          `group-manager 应为 dialog「书源分组」modal(实际 ${JSON.stringify(byId['sources-group-manager'])})`);
+        assert(byId['sources-group-row-0'] && byId['sources-group-row-0'].name.includes('书源分组 科幻'),
+          `group-row-0 应含「书源分组 科幻」(实际 ${JSON.stringify(byId['sources-group-row-0'])})`);
+        assert(byId['sources-group-up-0'] && byId['sources-group-up-0'].disabled === 'true',
+          `首行上移应禁用(实际 ${JSON.stringify(byId['sources-group-up-0'])})`);
+        assert(byId['sources-group-down-1'] && byId['sources-group-down-1'].disabled === 'true',
+          `末行下移应禁用(实际 ${JSON.stringify(byId['sources-group-down-1'])})`);
+        assert(byId['sources-group-create'] && byId['sources-group-create'].disabled === 'true',
+          `新分组名为空时新建应禁用(实际 ${JSON.stringify(byId['sources-group-create'])})`);
+        await t.shot('gpu-sources-groups-gpu');
+        // 草稿输入 → 上抛 {id,value}。
+        await sourcesClearEvents();
+        await setSourcesFieldInput('sources-group-draft-g1', '科幻改');
+        await assertLastAction('sources-group-draft', { id: 'g1', value: '科幻改' });
+        // 保存/上移/下移/移除。
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-group-save-0');
+        await assertLastAction('sources-group-save', { id: 'g1' });
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-group-up-1');
+        await assertLastAction('sources-group-move', { index: 1, delta: -1 });
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-group-down-0');
+        await assertLastAction('sources-group-move', { index: 0, delta: 1 });
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-group-remove-1');
+        await assertLastAction('sources-group-remove', { id: 'g2' });
+        // 新建分组名 → {value};create 解禁 → 上抛。
+        await setSourcesFieldInput('sources-group-new', '新组');
+        await assertLastAction('sources-group-new', { value: '新组' });
+        await sourcesWaitAttr('sources-group-create', 'disabled', null);
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-group-create');
+        await assertLastAction('sources-group-create', undefined);
+        // 关闭 → 节点消失。
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-group-close');
+        await assertLastAction('sources-close-groups', undefined);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ groupManager: null }));
+        await sourcesWaitNode('sources-group-manager', false);
+        t.log('#t209a 步骤7:分组管理器 dialog/草稿/保存/上下移/移除/新建/关闭 全动作');
+
+        // ================= 步骤8:结构检查报告(结构检查钮在更多筛选面板内,先展开) =================
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ moreOpen: true }));
+        await sourcesWaitNode('sources-check');
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-check');
+        await assertLastAction('sources-check', undefined);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          checkReport: {
+            total: 5, ok: 3,
+            problems: [
+              { name: '站内源 B', message: '缺少搜索地址' },
+              { name: '站内源 D', message: '书源格式错误' },
+            ],
+          },
+        }));
+        await sourcesWaitNode('sources-check-report');
+        byId = await sourcesNodeMap();
+        assert(String(byId['sources-check-report'].name).includes('检查 5 个'),
+          `check-report 应含「检查 5 个」(实际 ${JSON.stringify(byId['sources-check-report'])})`);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ checkReport: null }));
+        await sourcesWaitNode('sources-check-report', false);
+        t.log('#t209a 步骤8:结构检查上抛 + 报告回写/清除');
+
+        // ================= 步骤9:在线检查(disabled/busy/报告行) =================
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ onlineCheckTargetsCount: 0 }));
+        await sourcesWaitAttr('sources-online-check', 'disabled', 'true');
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ onlineCheckTargetsCount: 5 }));
+        await sourcesWaitAttr('sources-online-check', 'disabled', null);
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-online-check');
+        await assertLastAction('sources-online-check', undefined);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          onlineCheckBusy: true, onlineCheckScope: '本页 5 个',
+        }));
+        await sourcesWaitAttr('sources-online-check', 'name', '检查中…');
+        await sourcesWaitAttr('sources-online-check', 'disabled', 'true');
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          onlineCheckBusy: false,
+          onlineCheckReport: {
+            scope: 'page', total: 5, ok: 4,
+            results: [
+              { name: '站内源 A', url: 'https://src-a.example', ok: true, status: 200, elapsedMs: 120 },
+              { name: '站内源 B', url: 'https://src-b.example', ok: false, status: null, error: '网络错误' },
+            ],
+          },
+        }));
+        await sourcesWaitNode('sources-online-report');
+        await sourcesWaitNode('sources-online-row-0');
+        byId = await sourcesNodeMap();
+        assert(String(byId['sources-online-report'].name).includes('可达 4'),
+          `online-report 应含「可达 4」(实际 ${JSON.stringify(byId['sources-online-report'])})`);
+        assert(String(byId['sources-online-row-0'].name).includes('可达'),
+          `online-row-0 应含「可达」(实际 ${JSON.stringify(byId['sources-online-row-0'])})`);
+        assert(String(byId['sources-online-row-1'].name).includes('不可达') && String(byId['sources-online-row-1'].name).includes('网络错误'),
+          `online-row-1 应含「不可达」与错误(实际 ${JSON.stringify(byId['sources-online-row-1'])})`);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ onlineCheckReport: null }));
+        await sourcesWaitNode('sources-online-report', false);
+        t.log('#t209a 步骤9:在线检查 disabled/busy 文案/报告行可达+不可达');
+
+        // ================= 步骤10:分页 + 本页全选 =================
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ page: 1, pageCount: 3 }));
+        await sourcesWaitNode('sources-page-next');
+        await sourcesWaitAttr('sources-page-prev', 'disabled', 'true');
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-page-next');
+        await assertLastAction('sources-page', { page: 2 });
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ page: 2 }));
+        await sourcesWaitAttr('sources-page-info', 'name', '第 2 / 3 页');
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-page-prev');
+        await assertLastAction('sources-page', { page: 1 });
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ pageCount: 1 }));
+        await sourcesWaitNode('sources-page-next', false);
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-select-page');
+        await assertLastAction('sources-select-page', undefined);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ allPageSelected: true }));
+        await sourcesWaitAttr('sources-select-page', 'checked', 'true');
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ allPageSelected: false }));
+        t.log('#t209a 步骤10:分页(prev 禁用/next 上抛/info 文案)+ 本页全选 checked');
+
+        // ================= 步骤11:空态 =================
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({ rows: [], filteredCount: 0 }));
+        await sourcesWaitNode('sources-empty');
+        byId = await sourcesNodeMap();
+        assert(byId['sources-empty'].name === '没有匹配的书源。',
+          `empty 文案应为「没有匹配的书源。」(实际 ${JSON.stringify(byId['sources-empty'])})`);
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-empty-import');
+        await assertLastAction('sources-open-import', undefined);
+        t.log('#t209a 步骤11:空态文案 + 空态导入钮上抛 sources-open-import');
+
+        // ================= 步骤12:移动视口 + 截图 =================
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          rows: window.__SOURCES__.fixtureRows(), filteredCount: 5,
+        }));
+        await t.page.setViewportSize({ width: 375, height: 812 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        const nodesMobile = await sourcesNodes();
+        for (const n of nodesMobile) {
+          assert(n.left >= -0.5 && n.left + n.width <= 375.5, `375 节点 ${n.id} 水平越界(${n.left}..${n.left + n.width})`);
+        }
+        await t.shot('gpu-sources-mobile-gpu');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        t.log('#t209a 步骤12:375 无水平越界 + 移动截图');
+
+        // ================= 步骤13:destroy 清场 + 零错误 =================
+        await t.page.evaluate(() => window.__SOURCES__.destroy());
+        const sdEnd = await t.page.evaluate(() => window.__SOURCES__.semanticDom());
+        assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');
+        assert(sdEnd.canvas === null, 'destroy 后 canvas 应移除');
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页不应残留 canvas');
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t209a gpu-sources-gpu 全步骤通过(落地/筛选×4/更多+登录/exploreOnly/行 6 动作/busy/批量 5 钮/分组管理器全动作/检查报告/在线检查/分页/全选/空态/移动/destroy 清场)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
+  {
     // #194 t207c: 生产路径详情接入用例(真实 App.vue + GPU 壳 detail 路由,非 smoke 夹具)。
     // 全链:书库进详情→GPU 详情挂载(旧详情 DOM 零残留/恰 1 WebGL2 canvas)→目录跳章进阅读→
     // 退出回详情→文件 sheet→下载开始/暂停(断言 mock RPC)→导出字体选择并触发导出(断言 RPC)→

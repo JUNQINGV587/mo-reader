@@ -3078,6 +3078,35 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "gpu-sources-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 8125,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 7854,
+        "frameCount": 417,
+        "avgFrameMs": 18.8,
+        "p50FrameMs": 16,
+        "p95FrameMs": 35,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:57:16.174Z"
