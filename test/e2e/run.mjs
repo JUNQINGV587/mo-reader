@@ -953,15 +953,19 @@ const CASES = [
     name: 'nav-pages',
     async run(t) {
       // #t205b:默认落地 GPU 首页——首步先回书库。#t206e:书库路由挂 GPU 场景(无旧 nav),
-      // 用壳语义节点 nav-explore 进发现页;之后 mo-shell 旧 nav 恢复,其余断言/截图不变。
+      // 用壳语义节点 nav-explore 进发现页。#194 t208c:explore 变壳路由(canvas 无 innerText)——
+      // 旧 body 文本断言改壳语义节点(explore-card-0 aria-label 应含 mock 书源名,断言意图不变);
+      // 旧 mo-shell 不再渲染,[data-testid="nav-rss"] 改壳语义节点 nav-rss。
       await gotoShelf(t.page);
       // 发现
       await semNodeClick(t.page, 'nav-explore');
-      await t.page.waitForTimeout(700);
-      assertIncludes((await t.snapshot()).body, 'E2E 测试书源', '发现页应列出 mock 书源');
+      await t.page.waitForSelector('[data-semantic-id="explore-card-0"]', { timeout: 10000 });
+      const exploreCard0 = await t.page.getAttribute('[data-semantic-id="explore-card-0"]', 'aria-label');
+      assertIncludes(exploreCard0 || '', 'E2E 测试书源', '发现页应列出 mock 书源(语义节点 explore-card-0)');
+      await t.page.waitForSelector('[data-semantic-id="explore-chip-0"]', { timeout: 10000 });
       await t.shot('nav-explore');
-      // 订阅
-      await t.page.locator('[data-testid="nav-rss"]').click();
+      // 订阅(#194 t208c:explore 壳路由上旧 nav 不渲染,走壳语义节点 nav-rss;rss 仍为旧 DOM 路由)
+      await semNodeClick(t.page, 'nav-rss');
       await t.page.waitForTimeout(600);
       assertIncludes((await t.snapshot()).body, 'E2E 测试订阅', '订阅页应列出 mock 订阅源');
       await t.shot('nav-rss');
@@ -22135,16 +22139,27 @@ await openBookFromShelf(t.page, '三体');
         );
         await t.shot('gpu-home-production-gpu');
 
-        // 3) 路由/动作映射:各语义入口 → 旧视图 DOM 存在 → 旧壳 brand 回 home → GPU 语义节点重现、无旧壳残留。
+        // 3) 路由/动作映射:各语义入口 → 旧视图 DOM 存在 → 回 home → GPU 语义节点重现、无旧壳残留。
+        // #194 t208c:search/explore 变壳路由后旧头/.mo-brand 不渲染,[aria-label="回到首页"]
+        // 只在非壳路由(rss/profile/sources/storage)存在;壳路由改点底栏 nav-home 语义节点。
         const brandHome = async (what) => {
-          await t.page.locator('[aria-label="回到首页"]').first().click({ timeout: 5000 });
+          if (await t.page.locator('[data-semantic-id="nav-home"]').count()) {
+            await clickNode('nav-home');
+          } else {
+            await t.page.locator('[aria-label="回到首页"]').first().click({ timeout: 5000 });
+          }
           await assertHomeAgain(what);
         };
         await clickNode('home-search');
-        await t.page.waitForSelector('[data-testid="search-key"]', { timeout: 5000 });
+        // #194 t208c:旧 [data-testid="search-key"] DOM 已删——等壳语义节点 search-key(字段节点)。
+        await t.page.waitForSelector('[data-semantic-id="search-key"]', { timeout: 5000 });
         await brandHome('home-search→search');
         await clickNode('nav-explore');
-        await t.page.waitForFunction(() => document.body.innerText.includes('E2E 测试书源'), null, { timeout: 8000 });
+        // #194 t208c:explore 为 canvas 壳路由,无 innerText——旧 body 文本断言改语义节点
+        // explore-card-0(断言意图不变:发现页应列出 mock 书源)。
+        await t.page.waitForSelector('[data-semantic-id="explore-card-0"]', { timeout: 8000 });
+        const exploreCard0Label = await t.page.getAttribute('[data-semantic-id="explore-card-0"]', 'aria-label');
+        assertIncludes(exploreCard0Label || '', 'E2E 测试书源', 'nav-explore→explore:发现页应列出 mock 书源(语义节点 explore-card-0)');
         await brandHome('nav-explore→explore');
         await clickNode('nav-rss');
         await t.page.waitForFunction(() => document.body.innerText.includes('E2E 测试订阅'), null, { timeout: 8000 });
@@ -22237,6 +22252,185 @@ await openBookFromShelf(t.page, '三体');
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
         assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
         t.log('#t205b gpu-home-production-gpu 全步骤通过(默认落地/无 DOM 排版/语义节点/映射口径/版本胶囊 data-home-version=ve2e-mock/8 路由往返/继续阅读往返/滚动保持/收尾干净)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
+    },
+  },
+  {
+    name: 'gpu-search-production-gpu',
+    async run(t) {
+      // #194 t208c (#208 第三张卡) 生产路径搜索页集成用例(真实 App.vue + mountGpuAppShell,非冒烟页)。
+      // 覆盖:home→壳搜索路由(search-heading/search-key/search-scope/search-exact/search-explore/search-sources 语义节点)、
+      // 原生字段输入中文「测试」真实经宿主状态(search-clear 出现+提交钮 aria-disabled 解除)、
+      // Enter 提交→startSearch→getSearchJob(done/0 书)→空态面板 search-no-results + search-empty-retry、
+      // 重试=重提仍空态(状态流转闭环)、search-clear 清空、nav-home 回 home。
+      // mock-data.mjs 固定(本卡白名单外不可改):搜索恒 0 书,「结果出现→点击结果进详情」
+      // 在 mock 下不可行——按真实 mock 行为断言状态流转(空态),不弱化任何既有断言。
+      // 用例级收集 pageerror/console error:全程零错误。chromium+webkit。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper:语义节点视口中心点击(与 gpu-home-production-gpu 同口径)。
+        const clickNode = async (id) => {
+          const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        // 本地 helper:原生字段写值(input 事件触发上抛);Enter 经 keydown 冒泡到叠层 root(与 gpu-search-gpu 冒烟用例同口径)。
+        const setSearchField = (value) =>
+          t.page.evaluate((v) => {
+            const el = document.querySelector('[data-native-field="search-key"]');
+            if (!el) throw new Error('缺少原生搜索字段 search-key');
+            el.focus();
+            el.value = v;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }, value);
+        const pressSearchEnter = () =>
+          t.page.evaluate(() => {
+            const el = document.querySelector('[data-native-field="search-key"]');
+            if (!el) throw new Error('缺少原生搜索字段 search-key');
+            el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          });
+        // 从默认落地点开始:重载保证干净的 home 起点。
+        await t.page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="nav-shelf"]') || document.querySelector('[data-testid="render-error-page"]'),
+          null, { timeout: 20000 },
+        );
+        // 无 WebGL2 引擎:错误页、场景未挂载,无生产搜索路径——如实断言,不产截图。
+        if (await t.page.locator('[data-testid="render-error-page"]').count()) {
+          t.log('#t208c gpu-search-production-gpu: 无 WebGL2,场景未挂载,跳过搜索生产路径(引擎能力差异,如实断言)');
+          return;
+        }
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 20000 });
+        // 1) home→壳搜索:home-search 按钮→搜索路由语义节点就地出现。
+        await clickNode('home-search');
+        await t.page.waitForSelector('[data-semantic-id="search-heading"]', { timeout: 10000 });
+        const attr = async (id, name) => t.page.getAttribute(`[data-semantic-id="${id}"]`, name);
+        const headingLabel = await attr('search-heading', 'aria-label');
+        assert(headingLabel === '找一本书', `search-heading 应为「找一本书」(实际 ${headingLabel})`);
+        const keyLabel = await attr('search-key', 'aria-label');
+        assert(keyLabel === '搜索书名或作者', `search-key 字段节点应为「搜索书名或作者」(实际 ${keyLabel})`);
+        const scopeLabel = await attr('search-scope', 'aria-label');
+        assert(scopeLabel === '搜索范围', `search-scope 字段节点应为「搜索范围」(实际 ${scopeLabel})`);
+        const exactLabel = await attr('search-exact', 'aria-label');
+        assert(exactLabel === '精确书名', `search-exact 应为「精确书名」(实际 ${exactLabel})`);
+        assert((await t.page.locator('[data-semantic-id="search-explore"]').count()) === 1, 'search-explore(按分类逛逛)节点应存在');
+        assert((await t.page.locator('[data-semantic-id="search-sources"]').count()) === 1, 'search-sources(管理书源)节点应存在');
+        // 空 key:无清空钮;提交钮 disabled(宿主状态门控,非装饰)。
+        assert((await t.page.locator('[data-semantic-id="search-clear"]').count()) === 0, '空 key 不应有 search-clear 清空钮');
+        assert((await attr('search', 'aria-disabled')) === 'true', `空 key 提交钮应 aria-disabled=true(实际 ${await attr('search', 'aria-disabled')})`);
+        // 壳复用:仍恰好 1 张 canvas(搜索路由不新增 canvas)。
+        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+        assert(canvases === 1, `搜索路由应仍恰 1 张 canvas(实际 ${canvases})`);
+        await t.shot('gpu-search-production-gpu');
+        // 2) 原生字段输入中文「测试」→真实经宿主状态:search-clear 出现+提交钮解除 disabled。
+        await setSearchField('测试');
+        await t.page.waitForSelector('[data-semantic-id="search-clear"]', { timeout: 5000 });
+        assert((await attr('search', 'aria-disabled')) === null, `输入后提交钮 aria-disabled 应解除(实际 ${await attr('search', 'aria-disabled')})`);
+        // 3) Enter 提交→startSearch→getSearchJob done/0 书→空态面板(mock 固定 0 书,白名单外)。
+        await pressSearchEnter();
+        await t.page.waitForSelector('[data-semantic-id="search-no-results"]', { timeout: 10000 });
+        const emptyLabel = await attr('search-no-results', 'aria-label');
+        assert(emptyLabel === '没有找到相关书籍', `空态面板应为「没有找到相关书籍」(实际 ${emptyLabel})`);
+        await t.page.waitForSelector('[data-semantic-id="search-empty-retry"]', { timeout: 5000 });
+        await t.shot('gpu-search-production-empty');
+        // 4) 重试=重提(search-empty-retry→search-submit):mock 仍 0 书→仍空态(状态流转闭环)。
+        await t.page.waitForTimeout(300);
+        await clickNode('search-empty-retry');
+        await t.page.waitForTimeout(300);
+        await t.page.waitForSelector('[data-semantic-id="search-no-results"]', { timeout: 10000 });
+        // 5) 清空钮:search-clear→key 空→清空钮消失+提交钮再 disabled(search-clear 动作闭环)。
+        await clickNode('search-clear');
+        await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="search-clear"]'), null, { timeout: 5000 });
+        assert((await attr('search', 'aria-disabled')) === 'true', `清空后提交钮应再 disabled(实际 ${await attr('search', 'aria-disabled')})`);
+        // 6) 收尾:nav-home 回 home。
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t208c gpu-search-production-gpu 全步骤通过(home→壳搜索落地/语义节点/原生字段输入真实经宿主状态/Enter 提交→空态/重试重提/清空钮/nav-home 收尾)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
+    },
+  },
+  {
+    name: 'gpu-explore-production-gpu',
+    async run(t) {
+      // #194 t208c (#208 第三张卡) 生产路径发现页集成用例(真实 App.vue + mountGpuAppShell,非冒烟页)。
+      // 覆盖:home→壳发现路由(nav-explore→openExplore→loadExploreGroups 懒加载)、
+      // 源卡 explore-card-0(E2E 测试书源)+分类 chip explore-chip-0/1(科幻/玄幻)+explore-refresh,
+      // 点 chip→selectExploreCategory→loadExplorePage→书行 explore-book-0/1(深空彼岸/球状闪电),
+      // 点书行→openBook→detail 路由(detail-book-name;mock getBookInfo 回退 store.books[0]=三体——
+      // mock-data.mjs 本卡白名单外不可改,故不断言详情书名=深空彼岸,断言路由打开事实),
+      // nav-home 回 home。用例级收集 pageerror/console error:全程零错误。chromium+webkit。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper:语义节点视口中心点击(与 gpu-home-production-gpu 同口径)。
+        const clickNode = async (id) => {
+          const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        // 从默认落地点开始:重载保证干净的 home 起点。
+        await t.page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="nav-shelf"]') || document.querySelector('[data-testid="render-error-page"]'),
+          null, { timeout: 20000 },
+        );
+        // 无 WebGL2 引擎:错误页、场景未挂载,无生产发现路径——如实断言,不产截图。
+        if (await t.page.locator('[data-testid="render-error-page"]').count()) {
+          t.log('#t208c gpu-explore-production-gpu: 无 WebGL2,场景未挂载,跳过发现生产路径(引擎能力差异,如实断言)');
+          return;
+        }
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 20000 });
+        // 1) home→壳发现:nav-explore→发现路由(loadExploreGroups 懒加载,源卡+chip 出现)。
+        await clickNode('nav-explore');
+        await t.page.waitForSelector('[data-semantic-id="explore-card-0"]', { timeout: 10000 });
+        const attr = async (id, name) => t.page.getAttribute(`[data-semantic-id="${id}"]`, name);
+        const cardLabel = await attr('explore-card-0', 'aria-label');
+        assert(cardLabel && cardLabel.includes('E2E 测试书源'), `explore-card-0 应含「E2E 测试书源」(实际 ${cardLabel})`);
+        const chip0 = await attr('explore-chip-0', 'aria-label');
+        assert(chip0 === '科幻', `explore-chip-0 应为「科幻」(实际 ${chip0})`);
+        const chip1 = await attr('explore-chip-1', 'aria-label');
+        assert(chip1 === '玄幻', `explore-chip-1 应为「玄幻」(实际 ${chip1})`);
+        const refreshLabel = await attr('explore-refresh', 'aria-label');
+        assert(refreshLabel === '刷新分类' || refreshLabel === '加载中…', `explore-refresh 应为「刷新分类」或「加载中…」(实际 ${refreshLabel})`);
+        await t.shot('gpu-explore-production-gpu');
+        // 2) 点 chip→书行(selectExploreCategory→loadExplorePage→exploreBooks;mock 2 书 hasMore=false)。
+        await clickNode('explore-chip-0');
+        await t.page.waitForSelector('[data-semantic-id="explore-book-0"]', { timeout: 10000 });
+        const book0 = await attr('explore-book-0', 'aria-label');
+        assert(book0 && book0.includes('深空彼岸'), `explore-book-0 应含「深空彼岸」(实际 ${book0})`);
+        const book1 = await attr('explore-book-1', 'aria-label');
+        assert(book1 && book1.includes('球状闪电'), `explore-book-1 应含「球状闪电」(实际 ${book1})`);
+        await t.shot('gpu-explore-production-gpu-books');
+        // 3) 点书行→detail 路由(openBook;mock getBookInfo 回退三体——断言路由打开,不断言书名)。
+        await clickNode('explore-book-0');
+        await t.page.waitForSelector('[data-semantic-id="detail-book-name"]', { timeout: 10000 });
+        // 4) 收尾:nav-home 回 home。
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t208c gpu-explore-production-gpu 全步骤通过(home→壳发现落地/源卡+chip/点 chip→书行/点书行→detail/nav-home 收尾)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);

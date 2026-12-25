@@ -59,6 +59,7 @@ const {
   EXPLORE_BOOK_ROW_HEIGHT,
   EXPLORE_BOOK_ROW_GAP,
   EXPLORE_BOOK_COVER_WIDTH,
+  buildExploreView,
 } = await import('../dist/test/gpu-explore-bindings.js')
 
 const shellMod = await import('../dist/test/gpu-app-shell.js')
@@ -385,4 +386,56 @@ test('hitTestControls:发现页 home 控件命中(滚动平移/主区裁剪)', (
   assert.equal(shellMod.hitTestControls(controls, main, 0, 400, 444)?.id, 'explore-book-0')
   // main=null → 永不命中。
   assert.equal(shellMod.hitTestControls(controls, null, 0, 402, 316), null)
+})
+
+// ---- #194/t208c:buildExploreView 宿主接线纯函数 ----
+
+test('buildExploreView:null 入参 → 全字段 undefined、active 归 null(缺省安全)', () => {
+  const v = buildExploreView(null)
+  assert.equal(v.sources, undefined)
+  assert.equal(v.loading, undefined)
+  assert.equal(v.books, undefined)
+  assert.equal(v.active, null)
+  assert.equal(v.query, undefined)
+  // 归一函数消费不炸(场景挂载路径)。
+  const n = normalizeExploreView(v)
+  assert.deepEqual(n.sources, [])
+  assert.equal(n.active, null)
+})
+
+test('buildExploreView:字段 1:1 映射(旧 refs 口径)', () => {
+  const sources = [{ bookSourceUrl: 'https://a.test', bookSourceName: '源A' }]
+  const groups = [{ source: sources[0], categories: [{ name: '玄幻', url: 'https://a.test/cat/1' }], error: '' }]
+  const active = { sourceUrl: 'https://a.test', sourceName: '源A', name: '玄幻', url: 'https://a.test/cat/1' }
+  const books = [{ name: '测试书', bookUrl: 'https://a.test/book/1', lastChapter: '第 1 章' }]
+  const v = buildExploreView({
+    sources,
+    loading: true,
+    groups,
+    active,
+    books,
+    page: 2,
+    hasMore: true,
+    busy: true,
+    error: '错误文案',
+    query: '玄幻',
+    expanded: ['https://a.test'],
+  })
+  assert.equal(v.sources, sources)
+  assert.equal(v.loading, true)
+  assert.equal(v.groups, groups)
+  assert.equal(v.active, active)
+  assert.equal(v.books, books)
+  assert.equal(v.page, 2)
+  assert.equal(v.hasMore, true)
+  assert.equal(v.busy, true)
+  assert.equal(v.error, '错误文案')
+  assert.equal(v.query, '玄幻')
+  assert.deepEqual(v.expanded, ['https://a.test'])
+})
+
+test('buildExploreView:active 缺省归 null(未选分类口径)', () => {
+  const v = buildExploreView({ query: '词' })
+  assert.equal(v.active, null)
+  assert.equal(v.query, '词')
 })

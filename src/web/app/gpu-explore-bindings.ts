@@ -236,6 +236,57 @@ export function normalizeExploreView(view: GpuExploreView | null | undefined): G
   }
 }
 
+// ---------------------------------------------------------------------------
+// 宿主接线(#194 t208c):ExploreBindingsInput → buildExploreView 纯函数
+// ---------------------------------------------------------------------------
+
+/**
+ * 发现页宿主侧输入(App.vue exploreBindingsInput() 收集的原始值)。
+ * 字段与旧 refs/computed 一一对应;buildExploreView 1:1 映射为 GpuExploreView。
+ */
+export interface ExploreBindingsInput {
+  /** 可发现书源(旧 exploreSources)。 */
+  sources?: GpuExploreSource[]
+  /** 分类加载中(旧 exploreLoading)。 */
+  loading?: boolean
+  /** 每源分类结果(旧 exploreGroups)。 */
+  groups?: GpuExploreGroup[]
+  /** 当前选中分类(旧 exploreActive;null=未选)。 */
+  active?: GpuExploreActive | null
+  /** 结果书目(旧 exploreBooks)。 */
+  books?: GpuExploreBook[]
+  /** 页码(旧 explorePage;0=未加载)。 */
+  page?: number
+  /** 还有下一页(旧 exploreHasMore)。 */
+  hasMore?: boolean
+  /** 书目加载中(旧 exploreBusy)。 */
+  busy?: boolean
+  /** 错误文案(旧 exploreError;空串=无错误)。 */
+  error?: string
+  /** 筛选词(旧 exploreQuery)。 */
+  query?: string
+  /** 已展开全部分类的 sourceUrl(旧 exploreExpanded Set;数组口径)。 */
+  expanded?: string[]
+}
+
+/** 发现页宿主视图构造(#194 t208c):纯函数,字段 1:1 映射。 */
+export function buildExploreView(input: ExploreBindingsInput | null | undefined): GpuExploreView {
+  const i = input ?? {}
+  return {
+    sources: i.sources,
+    loading: i.loading,
+    groups: i.groups,
+    active: i.active ?? null,
+    books: i.books,
+    page: i.page,
+    hasMore: i.hasMore,
+    busy: i.busy,
+    error: i.error,
+    query: i.query,
+    expanded: i.expanded,
+  }
+}
+
 /**
  * 分组派生(旧 exploreSections=groupExploreBySourceGroup(groups, g=>g.source?.bookSourceGroup)):
  * 按 bookSourceGroup trim 分组,空/空白 →「未分组」;「未分组」移末尾;组内保持传入顺序。

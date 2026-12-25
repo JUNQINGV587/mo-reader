@@ -39,6 +39,7 @@ const {
   searchBookAriaLabel,
   searchResultRows,
   SEARCH_RESULT_ROW_HEIGHT,
+  buildSearchView,
 } = await import('../dist/test/gpu-search-bindings.js')
 
 test('字段常量', () => {
@@ -238,4 +239,89 @@ test('searchResultRows:x 原点平移(#t208a-fix:结果行须按 homeContent.lef
   assert.equal(rel.rows[0].rect.x, 0)
   assert.equal(rel.rows[0].cover.x, 12)
   assert.equal(rel.rows[0].textX, 80)
+})
+
+// ---- #194/t208c:buildSearchView 宿主接线纯函数 ----
+
+test('buildSearchView:null 入参 → 全字段 undefined、scopeOptions 不派生(缺省安全)', () => {
+  const v = buildSearchView(null)
+  assert.equal(v.key, undefined)
+  assert.equal(v.searching, undefined)
+  assert.equal(v.books, undefined)
+  assert.equal(v.scope, undefined)
+  assert.equal(v.scopeOptions, undefined)
+  // 归一函数消费不炸(场景挂载路径)。
+  const n = normalizeSearchView(v)
+  assert.equal(n.key, '')
+  assert.deepEqual(n.scopeOptions, [])
+})
+
+test('buildSearchView:字段 1:1 映射(旧 refs/computed 口径)', () => {
+  const books = [{ name: '测试书', bookUrl: 'https://a.test/book/1' }]
+  const errors = [{ sourceName: '源A', bookSourceUrl: 'https://a.test' }]
+  const v = buildSearchView({
+    key: '测试',
+    searching: true,
+    searchFinished: false,
+    failure: '中断原因',
+    job: { doneSources: 1, totalSources: 2, bookCount: 3, failures: [] },
+    progressText: '已搜 1/2 源、已得 3 本、失败 0 源',
+    books,
+    errors,
+    failuresOpen: true,
+    skipped: [{ sourceName: '跳过源' }],
+    scope: 'group:文学',
+    exact: true,
+    history: ['测试', '旧词'],
+    retryableCount: 2,
+    scopeGroups: ['文学'],
+    scopeSources: [{ bookSourceUrl: 'https://a.test', bookSourceName: '源A' }],
+    enabledSourceCount: 5,
+    sourceNames: { 'https://a.test': '源A' },
+  })
+  assert.equal(v.key, '测试')
+  assert.equal(v.searching, true)
+  assert.equal(v.searchFinished, false)
+  assert.equal(v.failure, '中断原因')
+  assert.deepEqual(v.job, { doneSources: 1, totalSources: 2, bookCount: 3, failures: [] })
+  assert.equal(v.progressText, '已搜 1/2 源、已得 3 本、失败 0 源')
+  assert.equal(v.books, books)
+  assert.equal(v.errors, errors)
+  assert.equal(v.failuresOpen, true)
+  assert.deepEqual(v.skipped, [{ sourceName: '跳过源' }])
+  assert.equal(v.scope, 'group:文学')
+  assert.equal(v.exact, true)
+  assert.deepEqual(v.history, ['测试', '旧词'])
+  assert.equal(v.retryableCount, 2)
+  assert.equal(v.enabledSourceCount, 5)
+  assert.deepEqual(v.sourceNames, { 'https://a.test': '源A' })
+})
+
+test('buildSearchView:scopeOptions 缺省时按 scopeGroups/scopeSources 派生(旧 select 拍平口径)', () => {
+  const v = buildSearchView({
+    scopeGroups: ['文学', '技术'],
+    scopeSources: [
+      { bookSourceUrl: 'https://a.test', bookSourceName: '源A' },
+      { bookSourceUrl: 'https://b.test' },
+    ],
+  })
+  assert.deepEqual(v.scopeOptions, [
+    { value: '', label: '全部启用源' },
+    { value: 'group:文学', label: '分组：文学' },
+    { value: 'group:技术', label: '分组：技术' },
+    { value: 'source:https://a.test', label: '书源：源A' },
+    { value: 'source:https://b.test', label: '书源：https://b.test' },
+  ])
+})
+
+test('buildSearchView:显式 scopeOptions 优先于派生', () => {
+  const explicit = [{ value: '', label: '自定义' }]
+  const v = buildSearchView({ scopeOptions: explicit, scopeGroups: ['文学'] })
+  assert.equal(v.scopeOptions, explicit)
+})
+
+test('buildSearchView:groups/sources 全缺省时 scopeOptions 保持 undefined', () => {
+  const v = buildSearchView({ key: '词' })
+  assert.equal(v.scopeOptions, undefined)
+  assert.equal(v.key, '词')
 })

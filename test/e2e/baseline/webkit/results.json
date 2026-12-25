@@ -2681,37 +2681,6 @@
       }
     },
     {
-      "name": "gpu-home-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 7467,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 7458,
-        "frameCount": 360,
-        "avgFrameMs": 20.7,
-        "p50FrameMs": 16,
-        "p95FrameMs": 73,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
       "name": "gpu-shelf-gpu",
       "kind": "normal",
       "status": "pass",
@@ -2766,37 +2735,6 @@
         "avgFrameMs": 34.31,
         "p50FrameMs": 16,
         "p95FrameMs": 166,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "nav-pages",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 5435,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 7058,
-        "frameCount": 345,
-        "avgFrameMs": 20.42,
-        "p50FrameMs": 16,
-        "p95FrameMs": 59,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
@@ -3012,6 +2950,130 @@
         "avgFrameMs": 17.93,
         "p50FrameMs": 16,
         "p95FrameMs": 27,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "nav-pages",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 5405,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 5842,
+        "frameCount": 250,
+        "avgFrameMs": 23.34,
+        "p50FrameMs": 16,
+        "p95FrameMs": 79,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-home-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 7982,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 7959,
+        "frameCount": 417,
+        "avgFrameMs": 19.08,
+        "p50FrameMs": 16,
+        "p95FrameMs": 40,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-search-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2474,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 2461,
+        "frameCount": 128,
+        "avgFrameMs": 19.18,
+        "p50FrameMs": 16,
+        "p95FrameMs": 41,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-explore-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 1866,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 1854,
+        "frameCount": 86,
+        "avgFrameMs": 21.51,
+        "p50FrameMs": 16,
+        "p95FrameMs": 71,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0

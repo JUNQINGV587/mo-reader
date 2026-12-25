@@ -15,6 +15,10 @@ import type { GpuShelfInput } from './gpu-shelf-bindings'
 import { buildDetailView, detailTocDisplayOrder } from './gpu-detail-host'
 import type { GpuDetailHostInput } from './gpu-detail-host'
 import type { GpuDetailAction } from './gpu-detail-bindings'
+import { buildSearchView } from './gpu-search-bindings'
+import type { GpuSearchAction, SearchBindingsInput } from './gpu-search-bindings'
+import { buildExploreView } from './gpu-explore-bindings'
+import type { GpuExploreAction, ExploreBindingsInput } from './gpu-explore-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
@@ -141,7 +145,6 @@ import {
   lowContrastWarning,
 } from '../../core/reader/reader-details'
 import { parseQrSource, parseSourceJs } from '../../core/source/source-import'
-import { groupExploreBySourceGroup } from '../../core/source/group'
 import { dedupeSearchResults } from '../../core/source/search-results'
 
 const props = defineProps<{ remote?: any; layout?: any }>()
@@ -567,16 +570,6 @@ const retryableSourceUrls = computed<string[]>(() => {
   }
   return urls
 })
-const searchSkippedText = computed(() =>
-  searchSkipped.value
-    .map((item: any) => String(item?.sourceName || item?.bookSourceUrl || '').trim())
-    .filter(Boolean)
-    .join('、'),
-)
-/** 搜完仍是 0 本、且没有失败源：这才是真正的「没有找到」。 */
-const searchEmpty = computed(
-  () => searchFinished.value && !searching.value && !searchFailure.value && books.value.length === 0 && searchErrors.value.length === 0,
-)
 /** 搜完仍是 0 本、但有源失败：显示错误态，不能误报「没有找到」。 */
 const searchAllFailed = computed(
   () => searchFinished.value && !searching.value && books.value.length === 0 && searchErrors.value.length > 0,
@@ -596,9 +589,6 @@ const inlineErrorVisible = computed(() => {
 
 const exploreSources = ref<any[]>([])
 const exploreGroups = ref<Array<{ source: any; categories: any[]; error: string }>>([])
-const exploreSections = computed(() =>
-  groupExploreBySourceGroup(exploreGroups.value, (group) => group.source?.bookSourceGroup),
-)
 const exploreLoading = ref(false)
 const exploreActive = ref<any>(null)
 const exploreBooks = ref<any[]>([])
@@ -610,20 +600,6 @@ const exploreError = ref('')
 const exploreQuery = ref('')
 /** 单个书源展开全部分类（默认只露前 8 个）。 */
 const exploreExpanded = ref<Set<string>>(new Set())
-const exploreFilteredSections = computed(() => {
-  const query = exploreQuery.value.trim().toLowerCase()
-  if (!query) return exploreSections.value
-  return exploreSections.value
-    .map((section) => ({
-      ...section,
-      items: section.items.filter((group: any) => {
-        const name = String(group.source?.bookSourceName || '').toLowerCase()
-        if (name.includes(query)) return true
-        return (group.categories || []).some((category: any) => String(category.name || '').toLowerCase().includes(query))
-      }),
-    }))
-    .filter((section) => section.items.length > 0)
-})
 function toggleExploreExpand(url: string) {
   const next = new Set(exploreExpanded.value)
   if (next.has(url)) next.delete(url)
@@ -2065,15 +2041,6 @@ const scopedSourceUrls = computed<string[] | null>(() => {
   }
   if (searchScope.value.startsWith('source:')) return [searchScope.value.slice(7)]
   return null
-})
-const searchScopeLabel = computed(() => {
-  if (searchScope.value.startsWith('group:')) return `分组「${searchScope.value.slice(6)}」`
-  if (searchScope.value.startsWith('source:')) {
-    const url = searchScope.value.slice(7)
-    const source = sources.value.find((item) => item.bookSourceUrl === url)
-    return source?.bookSourceName || url
-  }
-  return `${enabledSources.value.length} 个启用源`
 })
 
 const TOC_REVERSED_KEY = 'mo-reader-toc-reversed'
@@ -5455,13 +5422,6 @@ async function loadExploreGroups(force = false) {
   } finally {
     exploreLoading.value = false
   }
-}
-
-function isActiveCategory(group: any, category: any) {
-  return (
-    exploreActive.value?.sourceUrl === group.source.bookSourceUrl &&
-    exploreActive.value?.url === category.url
-  )
 }
 
 async function selectExploreCategory(group: any, category: any) {
@@ -9191,9 +9151,12 @@ let savedShelfScroll = 0
 // #194 t207c:详情路由复用同一壳;详情离开到非壳路由销毁壳,滚存宿主自记,
 // 重挂(initialRoute='detail')时经 initialScrollOffset 还原。
 let savedDetailScroll = 0
-/** 壳路由判定(#194 t207c:home/shelf/detail 三路由共用同一壳)。 */
-function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' {
-  return v === 'home' || v === 'shelf' || v === 'detail'
+// #194 t208c:搜索/发现路由同样复用壳;滚存宿主自记,重挂时经 initialScrollOffset 还原。
+let savedSearchScroll = 0
+let savedExploreScroll = 0
+/** 壳路由判定(#194 t208c:home/shelf/detail/search/explore 五路由共用同一壳)。 */
+function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' | 'search' | 'explore' {
+  return v === 'home' || v === 'shelf' || v === 'detail' || v === 'search' || v === 'explore'
 }
 // #t205b-fix2 B2：最近一次挂载/重挂载传给壳的版本标签（homeVersionLabel 口径）。
 // watch(version) 据此判断是否需要重挂：标签未变（如仅空白差异）不重挂，避免无谓销毁重建。
@@ -9539,17 +9502,31 @@ async function mountHomeShell(): Promise<void> {
   const mountedVersion = homeVersionLabel(version.value)
   let handle: GpuAppShellHandle
   try {
-    const startRoute: 'home' | 'shelf' | 'detail' =
-      view.value === 'shelf' ? 'shelf' : view.value === 'detail' ? 'detail' : 'home'
+    const startRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' =
+      view.value === 'shelf' ? 'shelf'
+        : view.value === 'detail' ? 'detail'
+          : view.value === 'search' ? 'search'
+            : view.value === 'explore' ? 'explore'
+              : 'home'
     handle = await mountGpuAppShell(host, {
       home: buildHomeView(homeBindingsInput()),
       // #t206e:传入 shelf 即启用书库路由;直挂书库时滚存还原。
       shelf: buildShelfView(shelfBindingsInput()),
       // #194 t207c:传入 detail 即启用详情路由;直挂详情时滚存还原。
       detail: buildDetailView(detailBindingsInput()),
+      // #194 t208c:传入 search/explore 即启用搜索/发现路由;直挂时滚存还原。
+      search: buildSearchView(searchBindingsInput()),
+      explore: buildExploreView(exploreBindingsInput()),
       onDetailAction: (action: GpuDetailAction, payload?: string) => runDetailAction(action, payload),
+      onSearchAction: (action: GpuSearchAction, payload?: string) => runSearchAction(action, payload),
+      onExploreAction: (action: GpuExploreAction, payload?: string) => runExploreAction(action, payload),
       initialRoute: startRoute,
-      initialScrollOffset: startRoute === 'shelf' ? savedShelfScroll : startRoute === 'detail' ? savedDetailScroll : savedHomeScroll,
+      initialScrollOffset:
+        startRoute === 'shelf' ? savedShelfScroll
+          : startRoute === 'detail' ? savedDetailScroll
+            : startRoute === 'search' ? savedSearchScroll
+              : startRoute === 'explore' ? savedExploreScroll
+                : savedHomeScroll,
       version: mountedVersion,
       onNavigate: (next) => {
         // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
@@ -9577,6 +9554,8 @@ async function mountHomeShell(): Promise<void> {
   handle.updateHome(buildHomeView(homeBindingsInput()))
   handle.updateShelf(buildShelfView(shelfBindingsInput()))
   handle.updateDetail(buildDetailView(detailBindingsInput()))
+  handle.updateSearch(buildSearchView(searchBindingsInput()))
+  handle.updateExplore(buildExploreView(exploreBindingsInput()))
   const state = handle.statePublic()
   homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
@@ -9586,6 +9565,8 @@ async function mountHomeShell(): Promise<void> {
   if (homeVersionLabel(version.value) !== mountedVersion) {
     if (view.value === 'shelf') savedShelfScroll = handle.scrollOffset()
     else if (view.value === 'detail') savedDetailScroll = handle.scrollOffset()
+    else if (view.value === 'search') savedSearchScroll = handle.scrollOffset()
+    else if (view.value === 'explore') savedExploreScroll = handle.scrollOffset()
     else savedHomeScroll = handle.scrollOffset()
     destroyHomeShell()
     void mountHomeShell()
@@ -9703,6 +9684,209 @@ watch(detailShellView, (nextView) => {
   if (!handle) return
   handle.updateDetail(nextView)
 })
+
+// ---- #194 t208c:搜索/发现路由壳接线(视图推送 + 动作分派) ----
+
+/** 动作 payload 解析:非法 JSON/非对象一律返回 {}(忽略而非抛错;调用方逐字段校验)。 */
+function parseActionPayload(payload?: string): Record<string, unknown> {
+  if (!payload) return {}
+  try {
+    const parsed = JSON.parse(payload)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 搜索页宿主输入(旧搜索 DOM 的 refs/computed 收集口径;scopeOptions 由 buildSearchView 派生)。 */
+function searchBindingsInput(): SearchBindingsInput {
+  return {
+    key: searchKey.value,
+    searching: searching.value,
+    searchFinished: searchFinished.value,
+    failure: searchFailure.value,
+    job: searchJob.value,
+    // 旧模板仅 searchJob && searching 时显示进度行;无作业时留空(场景不显示)。
+    progressText: searchJob.value ? searchProgressText(searchJob.value) : '',
+    books: books.value,
+    errors: searchErrors.value,
+    failuresOpen: searchFailuresOpen.value,
+    skipped: searchSkipped.value,
+    scope: searchScope.value,
+    exact: searchExact.value,
+    history: searchHistory.value,
+    retryableCount: retryableSourceUrls.value.length,
+    scopeGroups: sourceGroups.value,
+    scopeSources: enabledSources.value.map((source: any) => ({
+      bookSourceUrl: String(source?.bookSourceUrl ?? ''),
+      bookSourceName: source?.bookSourceName === undefined ? undefined : String(source.bookSourceName),
+    })),
+    enabledSourceCount: enabledSources.value.length,
+    sourceNames: Object.fromEntries(
+      sources.value
+        .map((source: any) => [String(source?.bookSourceUrl ?? ''), String(source?.bookSourceName ?? '')] as const)
+        .filter(([url]) => url !== ''),
+    ),
+  }
+}
+
+const searchShellView = computed(() => buildSearchView(searchBindingsInput()))
+watch(searchShellView, (nextView) => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateSearch(nextView)
+})
+
+/** 搜索语义动作 → 宿主既有函数(旧搜索 DOM @click/v-model 绑定的等价分派)。 */
+function runSearchAction(action: GpuSearchAction, payload?: string): void {
+  switch (action) {
+    case 'search-field': {
+      // 旧 v-model:每键同步;payload 非法(非字符串)忽略,不清空已输入词。
+      const key = parseActionPayload(payload).key
+      if (typeof key === 'string') searchKey.value = key
+      return
+    }
+    case 'search-submit':
+      // 旧 Enter/按钮→search():自读 searchKey(search-field 已同步);payload 不覆盖。
+      void search()
+      return
+    case 'search-clear':
+      searchKey.value = ''
+      return
+    case 'search-scope-change': {
+      const scope = parseActionPayload(payload).scope
+      if (typeof scope === 'string') searchScope.value = scope
+      return
+    }
+    case 'search-exact-toggle':
+      searchExact.value = !searchExact.value
+      return
+    case 'search-cancel':
+      void cancelSearch()
+      return
+    case 'use-history': {
+      const key = parseActionPayload(payload).key
+      if (typeof key === 'string') useHistory(key)
+      return
+    }
+    case 'retry-search':
+      retrySearch()
+      return
+    case 'retry-failed':
+      void retryFailedSources()
+      return
+    case 'search-failures-toggle':
+      searchFailuresOpen.value = !searchFailuresOpen.value
+      return
+    case 'search-explore':
+      openExplore()
+      return
+    case 'search-sources':
+      navTo('sources')
+      return
+    case 'open-book': {
+      // 旧结果按钮 @click=openBook(book):index 取元素;index 非法时按 bookUrl 反查;越界/查无忽略。
+      const p = parseActionPayload(payload)
+      const index = Number(p.index)
+      let book: any
+      if (Number.isInteger(index) && index >= 0 && index < books.value.length) book = books.value[index]
+      else if (typeof p.bookUrl === 'string') book = books.value.find((item: any) => item?.bookUrl === p.bookUrl)
+      if (book) void openBook(book)
+      return
+    }
+  }
+}
+
+/** 发现页宿主输入(旧发现 DOM 的 refs/computed 收集口径)。 */
+function exploreBindingsInput(): ExploreBindingsInput {
+  return {
+    sources: exploreSources.value,
+    loading: exploreLoading.value,
+    groups: exploreGroups.value,
+    active: exploreActive.value,
+    books: exploreBooks.value,
+    page: explorePage.value,
+    hasMore: exploreHasMore.value,
+    busy: exploreBusy.value,
+    error: exploreError.value,
+    query: exploreQuery.value,
+    expanded: [...exploreExpanded.value],
+  }
+}
+
+const exploreShellView = computed(() => buildExploreView(exploreBindingsInput()))
+watch(exploreShellView, (nextView) => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateExplore(nextView)
+})
+
+/** 发现语义动作 → 宿主既有函数(旧发现 DOM @click/v-model 绑定的等价分派)。 */
+function runExploreAction(action: GpuExploreAction, payload?: string): void {
+  switch (action) {
+    case 'explore-refresh':
+      void loadExploreGroups(true)
+      return
+    case 'explore-retry-groups':
+      // 旧发现 DOM 错误态按钮同口径:loadExploreGroups(true)。
+      void loadExploreGroups(true)
+      return
+    case 'explore-goto-sources':
+      navTo('sources')
+      return
+    case 'explore-query': {
+      // 旧 v-model:每键同步;payload 非法(非字符串)忽略。
+      const query = parseActionPayload(payload).query
+      if (typeof query === 'string') exploreQuery.value = query
+      return
+    }
+    case 'explore-select-category': {
+      // 旧 chip @click=selectExploreCategory(group,category):双 url 命中才分派,查无忽略。
+      const p = parseActionPayload(payload)
+      const sourceUrl = typeof p.sourceUrl === 'string' ? p.sourceUrl : ''
+      const categoryUrl = typeof p.categoryUrl === 'string' ? p.categoryUrl : ''
+      const group = exploreGroups.value.find((item) => item.source?.bookSourceUrl === sourceUrl)
+      const category = group?.categories.find((item: any) => item?.url === categoryUrl)
+      if (group && category) void selectExploreCategory(group, category)
+      return
+    }
+    case 'explore-toggle-expand': {
+      const sourceUrl = parseActionPayload(payload).sourceUrl
+      if (typeof sourceUrl === 'string') toggleExploreExpand(sourceUrl)
+      return
+    }
+    case 'explore-clear-filter':
+      exploreQuery.value = ''
+      return
+    case 'explore-close-category':
+      closeExploreCategory()
+      return
+    case 'explore-load-more': {
+      // 旧按钮 @click=loadExplorePage(explorePage + 1, false):壳按视图页码 +1 上抛;非法忽略。
+      const page = Number(parseActionPayload(payload).page)
+      if (Number.isFinite(page) && page >= 1) void loadExplorePage(Math.trunc(page), false)
+      return
+    }
+    case 'explore-books-retry':
+    case 'explore-books-empty-retry': {
+      // 旧按钮口径 loadExplorePage(explorePage || 1, true);壳上抛页码优先,非法回退宿主当前页。
+      const page = Number(parseActionPayload(payload).page)
+      void loadExplorePage(Number.isFinite(page) && page >= 1 ? Math.trunc(page) : explorePage.value || 1, true)
+      return
+    }
+    case 'explore-open-book': {
+      // 旧结果按钮 @click=openBook(book):index 取元素;index 非法时按 bookUrl 反查;越界/查无忽略。
+      const p = parseActionPayload(payload)
+      const index = Number(p.index)
+      let book: any
+      if (Number.isInteger(index) && index >= 0 && index < exploreBooks.value.length) book = exploreBooks.value[index]
+      else if (typeof p.bookUrl === 'string') book = exploreBooks.value.find((item: any) => item?.bookUrl === p.bookUrl)
+      if (book) void openBook(book)
+      return
+    }
+  }
+}
+
 /** 壳语义动作 → 宿主既有函数(旧详情 DOM @click 绑定的等价分派)。 */
 function runDetailAction(action: GpuDetailAction, payload?: string): void {
   switch (action) {
@@ -9891,7 +10075,7 @@ watch([status, statusAlert, busy], () => {
 })
 watch(view, (next, prev) => {
   if (prev === next) return
-  // #t206e/#194 t207c:壳路由(home/shelf/detail)互切只 setRoute 不重挂(壳内自动保持各路由滚存)。
+  // #t206e/#194 t207c/#t208c:壳路由(home/shelf/detail/search/explore)互切只 setRoute 不重挂(壳内自动保持各路由滚存)。
   const prevShell = isShellRoute(prev)
   const nextShell = isShellRoute(next)
   if (prevShell && nextShell) {
@@ -9908,6 +10092,8 @@ watch(view, (next, prev) => {
   if (prevShell && !nextShell && homeShellHandle) {
     if (prev === 'shelf') savedShelfScroll = homeShellHandle.scrollOffset()
     else if (prev === 'detail') savedDetailScroll = homeShellHandle.scrollOffset()
+    else if (prev === 'search') savedSearchScroll = homeShellHandle.scrollOffset()
+    else if (prev === 'explore') savedExploreScroll = homeShellHandle.scrollOffset()
     else savedHomeScroll = homeShellHandle.scrollOffset()
     destroyHomeShell()
   }
@@ -9923,6 +10109,8 @@ watch(version, () => {
   if (homeVersionLabel(version.value) === mountedHomeVersionLabel) return
   if (view.value === 'shelf') savedShelfScroll = homeShellHandle.scrollOffset()
   else if (view.value === 'detail') savedDetailScroll = homeShellHandle.scrollOffset()
+  else if (view.value === 'search') savedSearchScroll = homeShellHandle.scrollOffset()
+  else if (view.value === 'explore') savedExploreScroll = homeShellHandle.scrollOffset()
   else savedHomeScroll = homeShellHandle.scrollOffset()
   destroyHomeShell()
   void mountHomeShell()
@@ -10020,7 +10208,7 @@ onMounted(async () => {
       <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
     </svg>
     <div
-      v-if="view === 'home' || view === 'shelf' || view === 'detail'"
+      v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore'"
       ref="homeHost"
       class="mo-gpu-home-host"
       :data-testid="view === 'detail' ? 'gpu-detail-host' : 'gpu-home-host'"
@@ -10062,7 +10250,8 @@ onMounted(async () => {
       />
       <input ref="bookEditCoverInput" type="file" accept="image/*" @change="onBookCoverPicked" />
     </div>
-    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail'">
+    <!-- #194 t208c:搜索/发现路由由 GPU 壳接管(场景自带品牌/导航),旧头不再渲染。 -->
+    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore'">
       <header class="mo-head">
         <button class="mo-brand" type="button" aria-label="回到首页" @click="navTo('home')">
           <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
@@ -10091,7 +10280,8 @@ onMounted(async () => {
       </header>
     </template>
 
-    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
+    <!-- #194 t208c:搜索/发现路由由 GPU 壳接管,旧壳容器不再渲染。 -->
+    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
       <nav v-if="view !== 'reader'" class="mo-nav" aria-label="主要页面">
         <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="navTo('shelf')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书库</span></button>
         <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-compass" /></svg><span class="mo-nav-label">发现</span></button>
@@ -10099,348 +10289,6 @@ onMounted(async () => {
         <button :class="{ on: navOn('profile') }" data-testid="nav-profile" @click="navTo('profile')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-person" /></svg><span class="mo-nav-label">我的</span></button>
       </nav>
     <main class="mo-body" tabindex="-1" :class="{ 'mo-body-reader': view === 'reader' }">
-
-      <section v-if="view === 'search'" class="mo-pane mo-search-pane">
-        <header class="mo-page-head">
-          <div class="mo-page-title">
-            <h2>找一本书</h2>
-            <p class="mo-page-sub">在 {{ searchScopeLabel }} 里检索</p>
-          </div>
-        </header>
-
-        <div class="mo-search-hero">
-          <label class="mo-search-big">
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
-            <input
-              v-model="searchKey"
-              data-testid="search-key"
-              placeholder="输入书名或作者"
-              aria-label="搜索书名或作者"
-              @keyup.enter="search"
-            />
-            <button v-if="searchKey" type="button" class="mo-icon-btn" aria-label="清空" @click="searchKey = ''">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
-            </button>
-          </label>
-          <button class="mo-btn primary mo-btn-lg" :disabled="searching || !searchKey.trim()" data-testid="search" @click="search">
-            {{ searching ? '搜索中…' : '搜索' }}
-          </button>
-        </div>
-
-        <div class="mo-search-options">
-          <label class="mo-select-wrap" aria-label="搜索范围">
-            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-folder" /></svg>
-            <select v-model="searchScope" class="mo-select">
-              <option value="">全部启用源</option>
-              <optgroup label="按分组">
-                <option v-for="group in sourceGroups" :key="`g-${group}`" :value="`group:${group}`">分组：{{ group }}</option>
-              </optgroup>
-              <optgroup label="按书源">
-                <option v-for="source in enabledSources" :key="`s-${source.id}`" :value="`source:${source.bookSourceUrl}`">
-                  书源：{{ source.bookSourceName || source.bookSourceUrl }}
-                </option>
-              </optgroup>
-            </select>
-          </label>
-          <label class="mo-check"><input v-model="searchExact" type="checkbox" />精确书名</label>
-          <button v-if="searching" class="mo-btn ghost" data-testid="search-cancel" @click="cancelSearch">取消</button>
-        </div>
-        <p v-if="searchJob && searching" class="mo-progress" data-testid="search-progress">{{ searchProgressText(searchJob) }}</p>
-
-        <div v-if="searchHistory.length" class="mo-history">
-          <span class="mo-kicker">最近搜索</span>
-          <button v-for="item in searchHistory" :key="item" class="mo-chip" @click="useHistory(item)">{{ item }}</button>
-        </div>
-
-        <div v-if="!searching && !searchFinished && !books.length" class="mo-search-landing">
-          <p class="mo-search-landing-text">输入书名或作者，一次检索全部启用书源；结果会按来源合并。</p>
-          <div class="mo-search-links">
-            <button class="mo-link-btn" @click="openExplore">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-spark" /></svg>
-              按分类逛逛
-            </button>
-            <button class="mo-link-btn" @click="view = 'sources'">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-book" /></svg>
-              管理书源
-            </button>
-          </div>
-        </div>
-
-        <div v-if="books.length" class="mo-results-block">
-          <div class="mo-result-head">
-            <h3>搜索结果</h3>
-            <span class="muted">{{ books.length }} 本</span>
-          </div>
-          <div class="mo-results">
-            <button v-for="book in books" :key="book.origin + book.bookUrl" class="mo-result" data-testid="book" @click="openBook(book)">
-              <span class="mo-result-cover" :style="coverStyle(book)">
-                <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
-                <span v-else>{{ String(book.name || '书').slice(0, 1) }}</span>
-              </span>
-              <span class="mo-result-main">
-                <span class="mo-result-name">{{ book.name }}</span>
-                <span class="muted">{{ book.author || '未知作者' }} · {{ book.kind || '小说' }}</span>
-                <span class="muted">
-                  <template v-if="(book.sourceCount || 1) > 1">{{ book.sourceCount }} 个来源 · </template>{{ book.originName || book.origin }}
-                </span>
-              </span>
-              <svg class="mo-result-arrow mo-i" aria-hidden="true"><use href="#mo-i-right" /></svg>
-            </button>
-          </div>
-        </div>
-
-        <StatePanel v-if="searchFailure" kind="error" glyph="!" title="搜索中断" :message="searchFailure" data-testid="search-error">
-          <button class="mo-btn" data-testid="search-error-retry" :disabled="searching" @click="retrySearch">
-            {{ searching ? '重试中…' : '重试' }}
-          </button>
-        </StatePanel>
-        <StatePanel
-          v-else-if="searchAllFailed"
-          kind="error"
-          glyph="!"
-          title="没有成功获取书目"
-          :message="`${searchErrors.length} 个书源检索失败，可在下方展开查看原因，只重试失败源。`"
-          data-testid="search-all-failed"
-        >
-          <button
-            class="mo-btn"
-            data-testid="search-all-failed-retry"
-            :disabled="searching || retryableSourceUrls.length === 0"
-            @click="retryFailedSources"
-          >
-            {{ searching ? '重试中…' : '重试失败源' }}
-          </button>
-        </StatePanel>
-        <StatePanel
-          v-else-if="searchEmpty"
-          glyph="寻"
-          title="没有找到相关书籍"
-          :message="`没有在${searchScopeLabel}里找到「${searchKey.trim()}」，换个关键词或扩大范围再试。`"
-          data-testid="search-no-results"
-        >
-          <button class="mo-btn" data-testid="search-empty-retry" :disabled="searching" @click="search">
-            {{ searching ? '搜索中…' : '重试' }}
-          </button>
-        </StatePanel>
-
-        <div v-if="searchErrors.length || searchSkipped.length" class="mo-errors">
-          <template v-if="searchErrors.length">
-            <div class="mo-failure-head">
-              <p class="muted" data-testid="search-failure-count">{{ searchErrors.length }} 个书源检索失败</p>
-              <button class="mo-btn tiny" data-testid="search-failures-toggle" @click="searchFailuresOpen = !searchFailuresOpen">
-                {{ searchFailuresOpen ? '收起' : '展开' }}
-              </button>
-              <button
-                v-if="!searching && !searchFailure && !searchAllFailed && retryableSourceUrls.length"
-                class="mo-btn tiny"
-                data-testid="search-retry"
-                @click="retryFailedSources"
-              >
-                重试失败源
-              </button>
-            </div>
-            <ul v-if="searchFailuresOpen" class="mo-failure-list">
-              <li
-                v-for="(error, index) in searchErrors"
-                :key="error.bookSourceUrl || error.sourceUrl || error.sourceName || index"
-                class="muted"
-                data-testid="search-failure"
-              >
-                {{ error.sourceName || error.bookSourceUrl || error.sourceUrl }}：{{ error.error || error.message || '未知错误' }}
-              </li>
-            </ul>
-          </template>
-          <p v-if="searchSkipped.length" class="muted" data-testid="search-skipped">
-            已跳过 {{ searchSkipped.length }} 个不可用书源：{{ searchSkippedText }}
-          </p>
-        </div>
-      </section>
-
-      <section v-if="view === 'explore'" class="mo-pane mo-explore-pane">
-        <header class="mo-page-head">
-          <div class="mo-page-title">
-            <h2>按分类找书</h2>
-            <p class="mo-page-sub">{{ exploreSources.length }} 个书源可发现</p>
-          </div>
-          <div class="mo-page-actions">
-            <button class="mo-btn ghost" :disabled="exploreLoading" data-testid="explore-refresh" @click="loadExploreGroups(true)">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
-              {{ exploreLoading ? '加载中…' : '刷新分类' }}
-            </button>
-          </div>
-        </header>
-
-        <StatePanel
-          v-if="exploreError && exploreSources.length > 0 && !exploreActive"
-          kind="error"
-          glyph="!"
-          title="发现加载失败"
-          :message="exploreError"
-          data-testid="explore-load-error"
-        >
-          <button class="mo-btn" :disabled="exploreLoading" data-testid="explore-error-retry" @click="loadExploreGroups(true)">
-            {{ exploreLoading ? '重试中…' : '重试' }}
-          </button>
-        </StatePanel>
-
-        <div v-if="exploreLoading && exploreGroups.length === 0" class="mo-empty small">
-          <p class="muted" role="status">正在加载分类…</p>
-        </div>
-
-        <StatePanel
-          v-else-if="exploreSources.length === 0 && exploreError"
-          kind="error"
-          glyph="!"
-          title="发现加载失败"
-          :message="exploreError"
-          data-testid="explore-load-error-empty"
-        >
-          <button class="mo-btn" :disabled="exploreLoading" data-testid="explore-error-retry-empty" @click="loadExploreGroups(true)">
-            {{ exploreLoading ? '重试中…' : '重试' }}
-          </button>
-        </StatePanel>
-
-        <StatePanel
-          v-else-if="exploreSources.length === 0"
-          glyph="源"
-          title="还没有可发现的源"
-          message="书源开启「发现」并填写发现地址后，这里就能按分类找书。"
-          data-testid="explore-empty"
-        >
-          <button class="mo-btn" data-testid="explore-goto-sources" @click="view = 'sources'">去书源</button>
-          <button class="mo-btn" :disabled="exploreLoading" data-testid="explore-empty-retry" @click="loadExploreGroups(true)">
-            {{ exploreLoading ? '重试中…' : '重新检查' }}
-          </button>
-        </StatePanel>
-
-        <template v-else-if="!exploreActive">
-          <div class="mo-explore-tools">
-            <label class="mo-field mo-field-search">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
-              <input v-model="exploreQuery" placeholder="找书源或分类" aria-label="筛选书源分类" />
-            </label>
-            <span class="muted">共 {{ exploreFilteredSections.reduce((total, section) => total + section.items.length, 0) }} 个源</span>
-          </div>
-
-          <div v-for="section in exploreFilteredSections" :key="section.name" class="mo-explore-section">
-            <div class="mo-explore-section-head">
-              <h3>{{ section.name }}</h3>
-              <span class="muted">{{ section.items.length }} 个源</span>
-            </div>
-            <div class="mo-source-grid">
-              <article v-for="group in section.items" :key="group.source.bookSourceUrl" class="mo-explore-card">
-                <header class="mo-explore-head">
-                  <div>
-                    <h4>{{ group.source.bookSourceName || group.source.bookSourceUrl }}</h4>
-                    <p class="muted">{{ group.source.bookSourceGroup || '未分组' }}</p>
-                  </div>
-                  <span class="mo-explore-count">{{ group.categories.length }}</span>
-                </header>
-                <p v-if="group.error" class="muted mo-explore-error">{{ group.error }}</p>
-                <p v-else-if="group.categories.length === 0" class="muted">这个源没有分类</p>
-                <div v-else class="mo-explore-chips">
-                  <button
-                    v-for="category in (exploreExpanded.has(group.source.bookSourceUrl) ? group.categories : group.categories.slice(0, 8))"
-                    :key="category.url"
-                    class="mo-chip"
-                    :class="{ on: isActiveCategory(group, category) }"
-                    @click="selectExploreCategory(group, category)"
-                  >
-                    {{ category.name }}
-                  </button>
-                  <button
-                    v-if="group.categories.length > 8"
-                    type="button"
-                    class="mo-chip mo-chip-more"
-                    @click="toggleExploreExpand(group.source.bookSourceUrl)"
-                  >
-                    {{ exploreExpanded.has(group.source.bookSourceUrl) ? '收起' : `更多 ${group.categories.length - 8}` }}
-                  </button>
-                </div>
-              </article>
-            </div>
-          </div>
-
-          <StatePanel
-            v-if="exploreFilteredSections.length === 0"
-            glyph="寻"
-            title="没有匹配的书源"
-            message="换个关键词，或清空筛选看看全部分类。"
-          >
-            <button class="mo-btn" @click="exploreQuery = ''">清空筛选</button>
-          </StatePanel>
-        </template>
-
-        <div v-else class="mo-explore-result">
-          <header class="mo-result-head">
-            <div class="mo-result-head-title">
-              <p class="mo-kicker">{{ exploreActive.sourceName }}</p>
-              <h3>{{ exploreActive.name }}</h3>
-            </div>
-            <button class="mo-btn ghost" @click="closeExploreCategory">换个分类</button>
-          </header>
-          <p class="mo-page-sub">
-            {{ exploreBooks.length }} 本<span v-if="explorePage"> · 第 {{ explorePage }} 页</span>
-          </p>
-
-          <div v-if="exploreBusy && exploreBooks.length === 0" class="mo-empty small">
-            <p class="muted" role="status">正在加载书目…</p>
-          </div>
-          <div v-else-if="exploreBooks.length" class="mo-results">
-            <button
-              v-for="book in exploreBooks"
-              :key="book.origin + book.bookUrl"
-              class="mo-result"
-              data-testid="explore-book"
-              @click="openBook(book)"
-            >
-              <span class="mo-result-cover" :style="coverStyle(book)">
-                <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
-                <span v-else>{{ String(book.name || '书').slice(0, 1) }}</span>
-              </span>
-              <span class="mo-result-main">
-                <span class="mo-result-name">{{ book.name }}</span>
-                <span class="muted">{{ book.author || '未知作者' }} · {{ book.kind || '小说' }}</span>
-                <span v-if="book.lastChapter" class="muted">最新：{{ book.lastChapter }}</span>
-                <span class="muted">{{ book.originName || book.origin }}</span>
-              </span>
-              <svg class="mo-result-arrow mo-i" aria-hidden="true"><use href="#mo-i-right" /></svg>
-            </button>
-          </div>
-          <StatePanel
-            v-if="exploreError"
-            kind="error"
-            glyph="!"
-            compact
-            title="书目加载失败"
-            :message="exploreError"
-            data-testid="explore-books-error"
-          >
-            <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-books-retry" @click="loadExplorePage(explorePage || 1, true)">
-              {{ exploreBusy ? '重试中…' : '重试' }}
-            </button>
-          </StatePanel>
-          <StatePanel
-            v-else-if="!exploreBusy && exploreBooks.length === 0"
-            compact
-            glyph="空"
-            title="这个分类暂时没有书"
-            message="换个分类，或稍后再试。"
-            data-testid="explore-books-empty"
-          >
-            <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-books-empty-retry" @click="loadExplorePage(explorePage || 1, true)">
-              重试
-            </button>
-          </StatePanel>
-
-          <div v-if="exploreHasMore && !exploreError" class="mo-explore-more">
-            <button class="mo-btn" :disabled="exploreBusy" data-testid="explore-more" @click="loadExplorePage(explorePage + 1, false)">
-              {{ exploreBusy ? '加载中…' : '加载更多' }}
-            </button>
-          </div>
-          <p v-else-if="!exploreError && exploreBooks.length" class="muted mo-explore-note">没有更多了</p>
-        </div>
-      </section>
 
       <section v-if="view === 'sources'" class="mo-pane mo-sources-pane">
         <header class="mo-page-head">

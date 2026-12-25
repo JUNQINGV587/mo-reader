@@ -232,6 +232,88 @@ export function normalizeSearchView(view: GpuSearchView | null | undefined): Gpu
   }
 }
 
+// ---------------------------------------------------------------------------
+// 宿主接线(#194 t208c):SearchBindingsInput → buildSearchView 纯函数
+// ---------------------------------------------------------------------------
+
+/**
+ * 搜索页宿主侧输入(App.vue searchBindingsInput() 收集的原始值)。
+ * 字段与旧 refs/computed 一一对应;buildSearchView 1:1 映射为 GpuSearchView。
+ */
+export interface SearchBindingsInput {
+  /** 搜索词(旧 searchKey)。 */
+  key?: string
+  /** 搜索进行中(旧 searching)。 */
+  searching?: boolean
+  /** 本轮搜索已结束(旧 searchFinished)。 */
+  searchFinished?: boolean
+  /** 中断原因(旧 searchFailure;空串=无中断)。 */
+  failure?: string
+  /** 进度作业(旧 searchJob;null=无)。 */
+  job?: GpuSearchProgressJob | null
+  /** 宿主已格式化的进度文案(旧 searchProgressText(searchJob) 口径;空时场景按 job 派生)。 */
+  progressText?: string
+  /** 结果书目(旧 books)。 */
+  books?: GpuSearchBook[]
+  /** 失败源(旧 searchErrors)。 */
+  errors?: GpuSearchError[]
+  /** 失败源列表展开(旧 searchFailuresOpen)。 */
+  failuresOpen?: boolean
+  /** 跳过源(旧 searchSkipped)。 */
+  skipped?: GpuSearchSkipped[]
+  /** 当前范围值(旧 searchScope;''=全部启用源)。 */
+  scope?: string
+  /** 精确书名(旧 searchExact)。 */
+  exact?: boolean
+  /** 最近搜索词(旧 searchHistory)。 */
+  history?: string[]
+  /** 可重试源数(旧 retryableSourceUrls.length;0 时「重试失败源」禁用)。 */
+  retryableCount?: number
+  /** 范围选项(旧 select 拍平;缺省时 buildSearchView 按 scopeGroups/scopeSources 派生)。 */
+  scopeOptions?: GpuSearchScopeOption[]
+  /** 分组名列表(旧 sourceGroups)。 */
+  scopeGroups?: string[]
+  /** 启用书源列表(旧 enabledSources)。 */
+  scopeSources?: Array<{ bookSourceUrl: string; bookSourceName?: string }>
+  /** 启用源数(旧 enabledSources.length)。 */
+  enabledSourceCount?: number
+  /** source:<url> → 源名映射(scopeLabel 用)。 */
+  sourceNames?: Record<string, string>
+}
+
+/**
+ * 搜索页宿主视图构造(#194 t208c):纯函数,字段 1:1 映射。
+ * scopeOptions 缺省时按 scopeGroups/scopeSources 派生(与旧 select 拍平同口径);
+ * 全部缺省时留 undefined(场景按缺省安全口径处理)。
+ */
+export function buildSearchView(input: SearchBindingsInput | null | undefined): GpuSearchView {
+  const i = input ?? {}
+  const scopeOptions =
+    i.scopeOptions ??
+    (i.scopeGroups || i.scopeSources ? searchScopeOptions(i.scopeGroups, i.scopeSources) : undefined)
+  return {
+    key: i.key,
+    searching: i.searching,
+    searchFinished: i.searchFinished,
+    failure: i.failure,
+    job: i.job,
+    progressText: i.progressText,
+    books: i.books,
+    errors: i.errors,
+    failuresOpen: i.failuresOpen,
+    skipped: i.skipped,
+    scope: i.scope,
+    exact: i.exact,
+    history: i.history,
+    retryableCount: i.retryableCount,
+    scopeOptions,
+    scopeGroups: i.scopeGroups,
+    scopeSources: i.scopeSources,
+    enabledSourceCount: i.enabledSourceCount,
+    sourceNames: i.sourceNames,
+  }
+}
+
 /** 旧 searchScopeLabel:group:→「分组「g」」;source:→源名||url;''→「N 个启用源」。 */
 export function searchScopeLabel(scope: string, enabledCount: number, sourceNames?: Record<string, string>): string {
   if (scope.startsWith('group:')) return `分组「${scope.slice(6)}」`
