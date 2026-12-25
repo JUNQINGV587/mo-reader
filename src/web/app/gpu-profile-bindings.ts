@@ -308,7 +308,7 @@ export function profileCompactDuration(ms: number): string {
   if (!ms) return ''
   const minutes = Math.round(ms / 60_000)
   if (minutes < 60) return `${minutes} 分`
-  const hours = minutes / 60
+  const hours = ms / 3_600_000
   return hours >= 10 ? `${Math.round(hours)} 时` : `${hours.toFixed(1)} 时`
 }
 

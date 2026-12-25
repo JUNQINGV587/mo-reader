@@ -130,6 +130,10 @@ test('profileCompactDuration 边界', () => {
   assert.equal(profileCompactDuration(30_000), '1 分')
   assert.equal(profileCompactDuration(90 * 60_000), '1.5 时')
   assert.equal(profileCompactDuration(600 * 60_000), '10 时')
+  // #t211a-fix:小时分母与旧 App.vue@c46d098 L3397 逐字一致(ms / 3_600_000),
+  // 不是 minutes / 60—— minutes 先取整再除 60 会在 9.75/9.99 时这类值上偏出旧口径。
+  assert.equal(profileCompactDuration(35_070_000), '9.7 时')
+  assert.equal(profileCompactDuration(35_970_000), '10.0 时')
 })
 
 test('profileFormatBytes 边界', () => {

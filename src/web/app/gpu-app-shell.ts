@@ -12719,7 +12719,7 @@ class GpuAppShellScene implements RenderScene {
       const w = data.week
       card(w.card)
       dt(PROFILE_WEEK_TITLE, w.title, 15, C.ink)
-      dt(`近 30 天 ${profileShortDuration(v.last30Ms)}`, w.last30, 12.5, C.ink3, 'right')
+      dt(`近 30 天 ${formatReadingDuration(v.last30Ms)}`, w.last30, 12.5, C.ink3, 'right')
       w.cols.forEach((col, i) => {
         const day = v.last7Days[i]
         d.roundRect(col.track.x, col.track.y - off, col.track.width, col.track.height, 4, rgba(THEME.line, 60), 1)
