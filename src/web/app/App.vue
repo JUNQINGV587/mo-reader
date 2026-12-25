@@ -45,6 +45,9 @@ import type { GpuRssAction, RssBindingsInput } from './gpu-rss-bindings'
 // #194 t211f1:阅读足迹路由由 GPU 壳接管(旧 profile DOM 已删)——homeHost 列表补 profile。
 import { buildProfileView } from './gpu-profile-bindings'
 import type { ProfileAction, ProfileViewInput } from './gpu-profile-bindings'
+// #194 t211f2:存储页由 GPU 壳接管(旧 storage DOM 已删)——homeHost 列表补 storage。
+import { buildStorageView } from './gpu-storage-bindings'
+import type { GpuStorageAction, StorageViewInput } from './gpu-storage-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
@@ -9042,9 +9045,11 @@ let savedSourcesScroll = 0
 let savedRssScroll = 0
 // #194 t211f1:足迹路由同样复用壳;滚存宿主自记,重挂(initialRoute='profile')时经 initialScrollOffset 还原。
 let savedProfileScroll = 0
-/** 壳路由判定(#194 t210b:home/shelf/detail/search/explore/sources/rss 七路由共用同一壳;#194 t211f1 补 profile)。 */
-function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' {
-  return v === 'home' || v === 'shelf' || v === 'detail' || v === 'search' || v === 'explore' || v === 'sources' || v === 'rss' || v === 'profile'
+// #194 t211f2:存储路由同样复用壳;滚存宿主自记,重挂(initialRoute='storage')时经 initialScrollOffset 还原。
+let savedStorageScroll = 0
+/** 壳路由判定(#194 t210b:home/shelf/detail/search/explore/sources/rss 七路由共用同一壳;#194 t211f1 补 profile;t211f2 补 storage)。 */
+function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | 'storage' {
+  return v === 'home' || v === 'shelf' || v === 'detail' || v === 'search' || v === 'explore' || v === 'sources' || v === 'rss' || v === 'profile' || v === 'storage'
 }
 // #t205b-fix2 B2：最近一次挂载/重挂载传给壳的版本标签（homeVersionLabel 口径）。
 // watch(version) 据此判断是否需要重挂：标签未变（如仅空白差异）不重挂，避免无谓销毁重建。
@@ -9390,7 +9395,7 @@ async function mountHomeShell(): Promise<void> {
   const mountedVersion = homeVersionLabel(version.value)
   let handle: GpuAppShellHandle
   try {
-    const startRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' =
+    const startRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | 'storage' =
       view.value === 'shelf' ? 'shelf'
         : view.value === 'detail' ? 'detail'
           : view.value === 'search' ? 'search'
@@ -9398,7 +9403,8 @@ async function mountHomeShell(): Promise<void> {
               : view.value === 'sources' ? 'sources'
                 : view.value === 'rss' ? 'rss'
                   : view.value === 'profile' ? 'profile'
-                    : 'home'
+                    : view.value === 'storage' ? 'storage'
+                      : 'home'
     handle = await mountGpuAppShell(host, {
       home: buildHomeView(homeBindingsInput()),
       // #t206e:传入 shelf 即启用书库路由;直挂书库时滚存还原。
@@ -9414,12 +9420,15 @@ async function mountHomeShell(): Promise<void> {
       rss: buildRssView(rssBindingsInput()),
       // #194 t211f1:传入 profile 即启用阅读足迹路由;直挂时滚存还原。
       profile: buildProfileView(profileBindingsInput()),
+      // #194 t211f2:传入 storage 即启用存储路由;直挂时滚存还原。
+      storage: buildStorageView(storageBindingsInput()),
       onDetailAction: (action: GpuDetailAction, payload?: string) => runDetailAction(action, payload),
       onSearchAction: (action: GpuSearchAction, payload?: string) => runSearchAction(action, payload),
       onExploreAction: (action: GpuExploreAction, payload?: string) => runExploreAction(action, payload),
       onSourcesAction: (action: GpuSourcesAction, payload?: string) => runSourcesAction(action, payload),
       onRssAction: (action: GpuRssAction, payload?: string) => runRssAction(action, payload),
       onProfileAction: (action: ProfileAction, payload?: string) => runProfileAction(action, payload),
+      onStorageAction: (action: GpuStorageAction, payload?: string) => runStorageAction(action, payload),
       initialRoute: startRoute,
       initialScrollOffset:
         startRoute === 'shelf' ? savedShelfScroll
@@ -9429,7 +9438,8 @@ async function mountHomeShell(): Promise<void> {
                 : startRoute === 'sources' ? savedSourcesScroll
                   : startRoute === 'rss' ? savedRssScroll
                     : startRoute === 'profile' ? savedProfileScroll
-                      : savedHomeScroll,
+                      : startRoute === 'storage' ? savedStorageScroll
+                        : savedHomeScroll,
       version: mountedVersion,
       onNavigate: (next) => {
         // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
@@ -9462,6 +9472,7 @@ async function mountHomeShell(): Promise<void> {
   handle.updateSources(buildSourcesView(sourcesBindingsInput()))
   handle.updateRss(buildRssView(rssBindingsInput()))
   handle.updateProfile(buildProfileView(profileBindingsInput()))
+  handle.updateStorage(buildStorageView(storageBindingsInput()))
   const state = handle.statePublic()
   homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
@@ -9476,6 +9487,7 @@ async function mountHomeShell(): Promise<void> {
     else if (view.value === 'sources') savedSourcesScroll = handle.scrollOffset()
     else if (view.value === 'rss') savedRssScroll = handle.scrollOffset()
     else if (view.value === 'profile') savedProfileScroll = handle.scrollOffset()
+    else if (view.value === 'storage') savedStorageScroll = handle.scrollOffset()
     else savedHomeScroll = handle.scrollOffset()
     destroyHomeShell()
     void mountHomeShell()
@@ -10773,6 +10785,123 @@ function runProfileAction(action: ProfileAction, payload?: string): void {
   }
 }
 
+/**
+ * #194 t211f2:存储页 bindings 输入(旧 storage DOM 绑定 refs 的同口径镜像;
+ * 输出 clearAll←输入 clearAllCaches*、clearMedia←输入 clearAll* 的映射在 bindings 内,
+ * 这里按输入字段名直传)。
+ */
+function storageBindingsInput(): StorageViewInput {
+  return {
+    busy: storageBusy.value,
+    message: storageMessage.value,
+    usage: storageUsage.value,
+    exportFiles: exportFiles.value,
+    deleteTarget: exportDeleteTarget.value,
+    deleting: exportDeleting.value,
+    quotaDraft: quotaDraft.value,
+    quotaSaving: quotaSaving.value,
+    clearBook: storageClearBook.value,
+    clearing: storageClearing.value,
+    clearAllOpen: storageClearAllOpen.value,
+    clearAllBusy: storageClearAllBusy.value,
+    clearAllCachesOpen: storageClearAllCachesOpen.value,
+    clearAllCachesBusy: storageClearAllCachesBusy.value,
+  }
+}
+
+const storageShellView = computed(() => buildStorageView(storageBindingsInput()))
+watch(storageShellView, (nextView) => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateStorage(nextView)
+})
+
+/**
+ * #194 t211f2 payload 解码(壳 payload 为 JSON {name}/{bookId}/{value};
+ * 非法忽略,与 decodeProfilePayload 同口径;局部 helper,不进 bindings)。
+ */
+function decodeStoragePayload(payload?: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(String(payload ?? '{}')) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+function decodeStorageName(payload?: string): string {
+  const name = decodeStoragePayload(payload).name
+  return typeof name === 'string' ? name : ''
+}
+function decodeStorageBookId(payload?: string): string {
+  const bookId = decodeStoragePayload(payload).bookId
+  return typeof bookId === 'string' ? bookId : ''
+}
+
+/**
+ * 存储语义动作 → 宿主既有函数(旧 storage DOM @click 绑定的等价分派)。
+ * #194 t211f2:覆盖全部 14 个 STORAGE_ACTIONS;payload 解码({name}/{bookId}/{value});
+ * quota-save 先写宿主 quotaDraft 再保存(saveMediaQuota 内部读 quotaDraft.value 并校验)。
+ */
+function runStorageAction(action: GpuStorageAction, payload?: string): void {
+  switch (action) {
+    case 'storage-refresh':
+      void loadStorageUsage()
+      return
+    case 'export-delete-open': {
+      const name = decodeStorageName(payload)
+      if (name) exportDeleteTarget.value = name
+      return
+    }
+    case 'export-delete-confirm': {
+      const name = decodeStorageName(payload)
+      if (name) void deleteExportFile(name)
+      return
+    }
+    case 'export-delete-cancel':
+      exportDeleteTarget.value = ''
+      return
+    case 'quota-save': {
+      // 壳传字符串 {value}(NativeFieldSpec 无 number 类型)——宿主 Number() 解析(卡口径);
+      // 非法/空落 0(=默认配额),saveMediaQuota 内部再校验。
+      const value = decodeStoragePayload(payload).value
+      quotaDraft.value = Number(value) || 0
+      void saveMediaQuota()
+      return
+    }
+    case 'clear-book-open': {
+      const bookId = decodeStorageBookId(payload)
+      if (bookId) storageClearBook.value = bookId
+      return
+    }
+    case 'clear-book-confirm': {
+      const bookId = decodeStorageBookId(payload)
+      if (bookId) void clearStorageForBook(bookId)
+      return
+    }
+    case 'clear-book-cancel':
+      storageClearBook.value = ''
+      return
+    case 'clear-all-caches-open':
+      storageClearAllCachesOpen.value = true
+      return
+    case 'clear-all-caches-confirm':
+      void clearAllCachesStorage()
+      return
+    case 'clear-all-caches-cancel':
+      storageClearAllCachesOpen.value = false
+      return
+    case 'clear-all-media-open':
+      storageClearAllOpen.value = true
+      return
+    case 'clear-all-media-confirm':
+      void clearAllMediaStorage()
+      return
+    case 'clear-all-media-cancel':
+      storageClearAllOpen.value = false
+      return
+  }
+}
+
 /** 壳语义动作 → 宿主既有函数(旧详情 DOM @click 绑定的等价分派)。 */
 function runDetailAction(action: GpuDetailAction, payload?: string): void {
   switch (action) {
@@ -10983,6 +11112,7 @@ watch(view, (next, prev) => {
     else if (prev === 'sources') savedSourcesScroll = homeShellHandle.scrollOffset()
     else if (prev === 'rss') savedRssScroll = homeShellHandle.scrollOffset()
     else if (prev === 'profile') savedProfileScroll = homeShellHandle.scrollOffset()
+    else if (prev === 'storage') savedStorageScroll = homeShellHandle.scrollOffset()
     else savedHomeScroll = homeShellHandle.scrollOffset()
     destroyHomeShell()
   }
@@ -11003,6 +11133,7 @@ watch(version, () => {
   else if (view.value === 'sources') savedSourcesScroll = homeShellHandle.scrollOffset()
   else if (view.value === 'rss') savedRssScroll = homeShellHandle.scrollOffset()
   else if (view.value === 'profile') savedProfileScroll = homeShellHandle.scrollOffset()
+  else if (view.value === 'storage') savedStorageScroll = homeShellHandle.scrollOffset()
   else savedHomeScroll = homeShellHandle.scrollOffset()
   destroyHomeShell()
   void mountHomeShell()
@@ -11099,9 +11230,9 @@ onMounted(async () => {
       <symbol id="mo-i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" /><path d="M14.6 9.4l-1.5 3.5-3.7 1.5 1.5-3.6z" /></symbol>
       <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
     </svg>
-    <!-- #194 t210b:订阅路由同样由 GPU 壳接管(旧订阅 DOM 已删)——homeHost 列表补 rss;#194 t211f1 足迹路由补 profile。 -->
+    <!-- #194 t210b:订阅路由同样由 GPU 壳接管(旧订阅 DOM 已删)——homeHost 列表补 rss;#194 t211f1 足迹路由补 profile;#194 t211f2 存储路由补 storage。 -->
     <div
-      v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore' || view === 'sources' || view === 'rss' || view === 'profile'"
+      v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore' || view === 'sources' || view === 'rss' || view === 'profile' || view === 'storage'"
       ref="homeHost"
       class="mo-gpu-home-host"
       :data-testid="view === 'detail' ? 'gpu-detail-host' : 'gpu-home-host'"
@@ -11152,7 +11283,7 @@ onMounted(async () => {
     <!-- #194 t209d:书源路由同口径——壳接管后旧头不再渲染。 -->
     <!-- #194 t210b:订阅路由同口径——壳接管后旧头不再渲染。 -->
     <!-- #194 t211f1:足迹路由同口径——壳接管后旧头不再渲染。 -->
-    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss' && view !== 'profile'">
+    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss' && view !== 'profile' && view !== 'storage'">
       <header class="mo-head">
         <button class="mo-brand" type="button" aria-label="回到首页" @click="navTo('home')">
           <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
@@ -11185,7 +11316,8 @@ onMounted(async () => {
     <!-- #194 t209d:书源路由同口径——旧壳容器不再渲染。 -->
     <!-- #194 t210b:订阅路由同口径——旧壳容器不再渲染。 -->
     <!-- #194 t211f1:足迹路由同口径——旧壳容器不再渲染。 -->
-    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss' && view !== 'profile'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
+    <!-- #194 t211f2:存储路由同口径——旧壳容器不再渲染。 -->
+    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss' && view !== 'profile' && view !== 'storage'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
       <nav v-if="view !== 'reader'" class="mo-nav" aria-label="主要页面">
         <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="navTo('shelf')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书库</span></button>
         <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-compass" /></svg><span class="mo-nav-label">发现</span></button>
@@ -11195,193 +11327,6 @@ onMounted(async () => {
     <main class="mo-body" tabindex="-1" :class="{ 'mo-body-reader': view === 'reader' }">
 
 
-      <section v-if="view === 'storage'" class="mo-pane" data-testid="storage-pane">
-        <header class="mo-page-head">
-          <div class="mo-page-title">
-            <h2>空间去哪了</h2>
-            <p class="mo-page-sub">文字缓存 · 媒体缓存 · 导出文件</p>
-          </div>
-          <div class="mo-page-actions">
-            <button class="mo-btn ghost" :disabled="storageBusy" data-testid="storage-refresh" @click="loadStorageUsage">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
-              刷新
-            </button>
-          </div>
-        </header>
-        <p v-if="storageBusy && !storageUsage" class="muted">统计中…</p>
-        <p v-if="storageMessage" class="muted" data-testid="storage-message">{{ storageMessage }}</p>
-        <p v-if="storageQuotaWarning" class="muted" data-testid="quota-warning">{{ storageQuotaWarning }}</p>
-
-        <div class="mo-card mo-storage-card" data-testid="storage-overview">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">占用总览</h3>
-            <span class="muted">{{ formatBytes(storageUsage?.total?.bytes || 0) }} · {{ storageUsage?.total?.files || 0 }} 个文件</span>
-          </div>
-          <div class="mo-storage-grid">
-            <div class="mo-storage-item">
-              <span class="mo-storage-label">文字缓存</span>
-              <strong class="mo-storage-value">{{ formatBytes(storageUsage?.text?.bytes || 0) }}</strong>
-              <span class="mo-storage-bar" aria-hidden="true"><span :style="{ width: `${storagePercent(storageUsage?.text?.bytes)}%` }" /></span>
-              <span class="muted">{{ storageUsage?.text?.files || 0 }} 个文件</span>
-            </div>
-            <div class="mo-storage-item">
-              <span class="mo-storage-label">媒体缓存</span>
-              <strong class="mo-storage-value">{{ formatBytes(storageUsage?.media?.bytes || 0) }}</strong>
-              <span class="mo-storage-bar" aria-hidden="true"><span :style="{ width: `${storagePercent(storageUsage?.media?.bytes)}%` }" /></span>
-              <span class="muted">{{ storageUsage?.media?.entries || 0 }} 章 · {{ storageUsage?.media?.books || 0 }} 本</span>
-            </div>
-            <div class="mo-storage-item">
-              <span class="mo-storage-label">导出文件</span>
-              <strong class="mo-storage-value">{{ formatBytes(storageUsage?.exports?.bytes || 0) }}</strong>
-              <span class="mo-storage-bar" aria-hidden="true"><span :style="{ width: `${storagePercent(storageUsage?.exports?.bytes)}%` }" /></span>
-              <span class="muted">{{ storageUsage?.exports?.files || 0 }} 个文件</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="mo-card" data-testid="storage-exports">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">导出文件</h3>
-            <span class="muted">{{ exportFiles.length }} 个 · {{ formatBytes(exportFilesTotal) }}</span>
-          </div>
-          <p v-if="exportFiles.length === 0" class="muted">还没有导出文件。导出完成后会出现在这里。</p>
-          <div
-            v-for="file in exportFiles"
-            :key="file.name"
-            class="mo-storage-book"
-            :data-testid="`export-file-${file.name}`"
-          >
-            <span class="mo-storage-name">{{ file.displayName }}</span>
-            <span class="muted">{{ formatBytes(file.size) }} · {{ formatExportTime(file.mtimeMs) }}</span>
-            <template v-if="exportDeleteTarget === file.name">
-              <span class="muted">删后不能恢复</span>
-              <button
-                class="mo-btn danger"
-                :disabled="exportDeleting === file.name"
-                :data-testid="`export-file-confirm-${file.name}`"
-                @click="deleteExportFile(file.name)"
-              >
-                {{ exportDeleting === file.name ? '删除中…' : '确认删除' }}
-              </button>
-              <button
-                class="mo-btn"
-                :disabled="exportDeleting === file.name"
-                :data-testid="`export-file-cancel-${file.name}`"
-                @click="exportDeleteTarget = ''"
-              >
-                取消
-              </button>
-            </template>
-            <button
-              v-else
-              class="mo-btn"
-              :disabled="!file.deletable"
-              :title="file.reason || '删除这个文件'"
-              :data-testid="`export-file-delete-${file.name}`"
-              @click="exportDeleteTarget = file.name"
-            >
-              删除
-            </button>
-            <span v-if="!file.deletable" class="muted">{{ file.reason }}</span>
-          </div>
-        </div>
-
-        <div class="mo-card" data-testid="storage-quota">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">媒体配额</h3>
-            <span class="mo-tag" data-testid="quota-source">{{ quotaSourceText }}</span>
-          </div>
-          <p class="muted">当前生效 {{ formatBytes(storageUsage?.quota?.bytes || 0) }}，超过后按最久未读整本清理。</p>
-          <div class="mo-row">
-            <input v-model.number="quotaDraft" type="number" min="0" step="1" data-testid="quota-input" aria-label="媒体配额（GB）" />
-            <span class="muted">GB</span>
-            <button class="mo-btn primary" :disabled="quotaSaving" data-testid="quota-save" @click="saveMediaQuota">
-              {{ quotaSaving ? '保存中…' : '保存' }}
-            </button>
-            <span class="muted">填 0 用默认或环境变量</span>
-          </div>
-        </div>
-
-        <div class="mo-card" data-testid="storage-books">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">按书清理</h3>
-            <span class="muted">{{ storageBooks.length }} 本有缓存</span>
-          </div>
-          <p v-if="storageBooks.length === 0" class="muted">还没有缓存内容。</p>
-          <div
-            v-for="book in storageBooks"
-            :key="book.bookId"
-            class="mo-storage-book"
-            :data-testid="`storage-book-${book.bookId}`"
-          >
-            <span class="mo-storage-name">
-              {{ book.name }}
-              <span v-if="book.pinned" class="mo-tag soft">置顶</span>
-            </span>
-            <span class="muted">文字 {{ formatBytes(book.textBytes) }} · {{ book.textCount }} 章</span>
-            <span class="muted">媒体 {{ formatBytes(book.mediaBytes) }} · {{ book.mediaCount }} 章</span>
-            <template v-if="storageClearBook === book.bookId">
-              <button
-                class="mo-btn danger"
-                :disabled="storageClearing === book.bookId"
-                :data-testid="`clear-book-confirm-${book.bookId}`"
-                @click="clearStorageForBook(book.bookId)"
-              >
-                {{ storageClearing === book.bookId ? '清理中…' : '确认清理' }}
-              </button>
-              <button class="mo-btn" :disabled="storageClearing === book.bookId" @click="storageClearBook = ''">取消</button>
-            </template>
-            <button
-              v-else
-              class="mo-btn"
-              :data-testid="`clear-book-${book.bookId}`"
-              @click="storageClearBook = book.bookId"
-            >
-              清理
-            </button>
-          </div>
-        </div>
-
-        <div class="mo-card" data-testid="storage-clear-all">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">全部缓存</h3>
-            <span class="muted">文字与媒体一起清空，书架不受影响</span>
-          </div>
-          <div v-if="storageClearAllCachesOpen" class="mo-row">
-            <span class="muted">会删掉全部文字与媒体缓存，包括没有索引的旧文件，确认吗？</span>
-            <button
-              class="mo-btn danger"
-              :disabled="storageClearAllCachesBusy"
-              data-testid="clear-all-caches-confirm"
-              @click="clearAllCachesStorage"
-            >
-              {{ storageClearAllCachesBusy ? '清理中…' : '确认清空' }}
-            </button>
-            <button class="mo-btn" :disabled="storageClearAllCachesBusy" @click="storageClearAllCachesOpen = false">取消</button>
-          </div>
-          <button v-else class="mo-btn danger" data-testid="clear-all-caches" @click="storageClearAllCachesOpen = true">清空全部</button>
-        </div>
-
-        <div class="mo-card" data-testid="storage-clear-media">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">清空媒体</h3>
-            <span class="muted">文字缓存与书架不受影响</span>
-          </div>
-          <div v-if="storageClearAllOpen" class="mo-row">
-            <span class="muted">会删掉全部媒体文件与索引，确认吗？</span>
-            <button
-              class="mo-btn danger"
-              :disabled="storageClearAllBusy"
-              data-testid="clear-all-media-confirm"
-              @click="clearAllMediaStorage"
-            >
-              {{ storageClearAllBusy ? '清理中…' : '确认清空' }}
-            </button>
-            <button class="mo-btn" :disabled="storageClearAllBusy" @click="storageClearAllOpen = false">取消</button>
-          </div>
-          <button v-else class="mo-btn danger" data-testid="clear-all-media" @click="storageClearAllOpen = true">清空媒体</button>
-        </div>
-      </section>
       <section
         v-if="view === 'reader'"
         class="mo-reader"
@@ -13738,36 +13683,6 @@ onMounted(async () => {
   margin: 0 0 10px;
   font: 600 16px/1.3 'Songti SC', 'Noto Serif SC', serif;
 }
-/* 存储页：分项与按书明细用网格对齐，窄屏自动折行。 */
-.mo-storage-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
-  margin: 8px 0 0;
-}
-.mo-storage-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.mo-storage-item strong {
-  font-size: 15px;
-}
-.mo-storage-book {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 0;
-  border-top: 1px solid var(--mo-line);
-}
-.mo-storage-name {
-  flex: 1 1 160px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-}
 .mo-card-head {
   display: flex;
   align-items: center;
@@ -15826,8 +15741,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   overflow-x: clip;
 }
 .mo .mo-pane,
-.mo .mo-pane.mo-profile,
-.mo .mo-pane.mo-storage {
+.mo .mo-pane.mo-profile {
   box-sizing: border-box;
   width: 100%;
 }
@@ -17298,61 +17212,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-ink-3);
 }
 
-/* ---------- 存储 ---------- */
-.mo .mo-storage-card .mo-storage-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-.mo .mo-storage-item {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 14px 16px;
-  border: 1px solid var(--mo-line);
-  border-radius: var(--mo-radius-sm);
-  background: var(--mo-paper);
-}
-.mo .mo-storage-label {
-  font: 600 10.5px/1 var(--mo-sans);
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: var(--mo-ink-3);
-}
-.mo .mo-storage-value {
-  font: 600 21px/1.2 var(--mo-serif);
-}
-.mo .mo-storage-bar {
-  display: block;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--mo-line);
-  overflow: hidden;
-}
-.mo .mo-storage-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: var(--mo-accent);
-}
-.mo .mo-storage-book {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 10px 0;
-  border-top: 1px solid var(--mo-line);
-}
-.mo .mo-storage-name {
-  flex: 1;
-  min-width: 120px;
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* ---------- 弹层 ---------- */
 .mo .mo-sheet-mask {
   position: fixed;
@@ -17972,9 +17831,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   }
   .mo .mo-stat-summary .mo-stat-tile:first-child {
     grid-column: 1 / -1;
-  }
-  .mo .mo-storage-card .mo-storage-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
   .mo .mo-hero {
     display: grid;
