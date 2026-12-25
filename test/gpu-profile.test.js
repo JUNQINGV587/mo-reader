@@ -1673,14 +1673,14 @@ test('#t211f1 App.vue:backupImportInput 保留并移到根层(profile 路由隐�
   assert.match(window, /style="display: none"/)
 })
 
-test('#t211f1 App.vue:旧头/旧壳容器条件排除 profile(壳接管后不再渲染)', () => {
-  // 旧头 template 与 mo-shell div 的条件都要排除 profile(与 sources/rss 同口径)。
-  const headCond = APP_VUE_SOURCE.match(/<template v-if="([^"]*)">\s*<header class="mo-head">/)
-  assert.ok(headCond, '旧头 template 应存在')
-  assert.match(headCond[1], /view !== 'profile'/)
+test('#t212a App.vue:旧头/旧壳容器已删,mo-shell 只剩阅读页宿主(#194 #212 t212a 收口)', () => {
+  // t211f1 时代的「旧头 template 排除 profile」已过期:9 壳路由全部由 GPU 壳接管后,
+  // 旧头/旧导航 DOM 与旧壳容器整体删除(t212a),mo-shell 仅在 reader 渲染。
+  assert.doesNotMatch(APP_VUE_SOURCE, /<header class="mo-head">/, '旧头 DOM 应已删除')
+  assert.doesNotMatch(APP_VUE_SOURCE, /class="mo-nav"/, '旧导航 DOM 应已删除')
   const shellCond = APP_VUE_SOURCE.match(/<div v-if="([^"]*)" class="mo-shell"/)
   assert.ok(shellCond, 'mo-shell 容器应存在')
-  assert.match(shellCond[1], /view !== 'profile'/)
+  assert.equal(shellCond[1].trim(), "view === 'reader'")
 })
 
 test('#t211f1 App.vue:watch(view)/watch(version) 滚存链含 profile 分支', () => {
