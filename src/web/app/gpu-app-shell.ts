@@ -344,7 +344,9 @@ import {
   rssTotalUnread,
   rssVisibleSources,
   filterRssArticles,
-  rssFeedTitle,
+  rssArticleDateText,
+  rssArticleMetaText,
+  rssMainTitleText,
   rssSourceMark,
   rssSourceMeta,
   RSS_PAGE_TITLE,
@@ -9038,7 +9040,8 @@ class GpuAppShellScene implements RenderScene {
       })
     } else {
       // 文章卡(旧 L10758–10808:头 标题+meta+刷新+全部已读 / 筛选排序 / 状态行 / 文章行)。
-      const titleText = rssFeedTitle(v.feedTitle, activeSource)
+      // #t210b-fix: feedTitle/sourceName 双空兜底「未命名订阅源」(旧口径 name 为空)
+      const titleText = rssMainTitleText(v.feedTitle, activeSource)
       const metaText = `${articles.length} 篇 · ${unreadCount} 未读`
       const refreshW2 = 72
       const markAllW = 88
@@ -9080,7 +9083,8 @@ class GpuAppShellScene implements RenderScene {
             const id = `rss-article-${i}`
             const read = a.read === true
             const titleStr = str(a.title) || '（无标题）'
-            const dateStr = `${str(a.date)}${read ? '' : ' · 未读'}`
+            // #t210b-fix: 无日期兜底非空(旧口径 date 空且已读时 name 为空)
+            const dateStr = rssArticleDateText(a.date, read)
             controls.push({ id, role: 'listitem', name: titleStr, focusable: false, rect: r.row, region: 'home', action: null })
             controls.push({
               id: `rss-article-favorite-${i}`, role: 'button', name: a.favorite === true ? '取消收藏' : '收藏', focusable: true,
@@ -9193,7 +9197,8 @@ class GpuAppShellScene implements RenderScene {
       const al = rssArticleSheetLayout({ main: mainRect, hasLink, hasError })
       const titleStr = art ? (str(art.title) || '（无标题）') : '（无标题）'
       const authorStr = art ? str(art.author) : ''
-      const metaStr = `${art ? str(art.date) : ''}${authorStr ? ` · ${authorStr}` : ''}`
+      // #t210b-fix: date/author 双空兜底非空(旧口径双空时 name 为空)
+      const metaStr = rssArticleMetaText(art ? art.date : '', authorStr)
       const loadingStr = v.articleSheet.loading === true ? rssArticleLoadingText() : ''
       const contentStr = art && str(art.content) ? str(art.content) : ''
       const summaryStr = art ? (str(art.summary) || '（无摘要）') : '（无摘要）'

@@ -1037,3 +1037,49 @@ export function decodeRssFilePayload(payload?: string | null): { name: string; t
   if (typeof r.name !== 'string' || r.name === '' || typeof r.text !== 'string') return null
   return { name: r.name, text: r.text }
 }
+
+// ---------------------------------------------------------------------------
+// #t210b-fix 壳侧语义节点空名兜底(#210)
+// 真实订阅源文章可无日期/无作者、订阅源可无 feedTitle/sourceName;旧壳
+// 直接拼这些值作语义节点 name,SemanticRegistry.upsert 对空 name 抛错
+// (ui-semantic.ts 校验),该帧语义节点整批中断。以下助手保证非空:
+// 有值时口径与旧壳逐字一致(基线零变化),仅双空时给非空兜底。
+// 兜底文案约定(壳、单测、本注释三处一致,改动需同步):
+// - 无日期:已读「无日期」,未读「无日期 · 未读」(保留「 · 未读」后缀口径);
+// - 元信息双空:「无日期」;非空部分以「 · 」连接,无前导分隔符;
+// - 主标题双空:「未命名订阅源」。
+// ---------------------------------------------------------------------------
+
+/**
+ * #t210b-fix 文章行日期文本(gpu-app-shell.ts rss-article-date-* 节点 name)。
+ * 有日期与旧壳逐字一致:`${date}`(已读)/ `${date} · 未读`(未读);
+ * 无日期(rssShellArticle 归一 date/publishedAt 双缺为 '')兜底非空。
+ */
+export function rssArticleDateText(date: string | null | undefined, read: boolean): string {
+  const d = str(date)
+  if (d === '') return read ? '无日期' : '无日期 · 未读'
+  return `${d}${read ? '' : ' · 未读'}`
+}
+
+/**
+ * #t210b-fix 文章弹层元信息(gpu-app-shell.ts rss-article-meta 节点 name)。
+ * date/author 非空部分以「 · 」连接(有 date 无 author = date,与旧口径一致);
+ * 双空(含 art 为 null)兜底「无日期」。
+ */
+export function rssArticleMetaText(date: string | null | undefined, author: string | null | undefined): string {
+  const parts: string[] = []
+  const d = str(date)
+  const a = str(author)
+  if (d !== '') parts.push(d)
+  if (a !== '') parts.push(a)
+  return parts.length === 0 ? '无日期' : parts.join(' · ')
+}
+
+/**
+ * #t210b-fix 主区标题(gpu-app-shell.ts rss-main-title 节点 name)。
+ * 口径与 rssFeedTitle 一致(feedTitle 优先,回退 sourceName);双空兜底
+ * 「未命名订阅源」——rssFeedTitle 本身契约不变(都空仍归空串,既有单测不动)。
+ */
+export function rssMainTitleText(feedTitle: string | null | undefined, source: GpuRssSource | null | undefined): string {
+  return rssFeedTitle(feedTitle, source) || '未命名订阅源'
+}

@@ -88,6 +88,10 @@ const {
   rssModalFieldGate,
   buildRssView,
   rssShellArticle,
+  // #t210b-fix 壳侧语义节点空名兜底(红阶段先引用,助手实现在 bindings 追加)
+  rssArticleDateText,
+  rssArticleMetaText,
+  rssMainTitleText,
   parseRssPayload,
   decodeRssValue,
   decodeRssId,
@@ -733,4 +737,68 @@ test('buildRssView:articleSheet.article 同口径归一;null 文章保持 null',
   assert.equal(w.articleSheet.article, null)
   const u = buildRssView({})
   assert.equal(u.articleSheet.article, null)
+})
+
+// ---------------------------------------------------------------------------
+// #t210b-fix 壳侧语义节点空名兜底(#210:真实订阅源无日期/无作者时,
+// gpu-app-shell.ts rss 段生成空 name → SemanticRegistry.upsert 抛错,
+// 该帧语义节点整批中断)。三个纯函数助手保证 name 非空:
+// - rssArticleDateText(文章行 rss-article-date-* 日期文本);
+// - rssArticleMetaText(文章弹层 rss-article-meta 元信息);
+// - rssMainTitleText(主区 rss-main-title 标题)。
+// 口径:有日期/有源名时与旧壳逐字一致(基线零变化);仅双空时兜底。
+// 兜底文案约定(写死,改动需同步壳与单测):
+// - 无日期:已读「无日期」,未读「无日期 · 未读」(保留「 · 未读」后缀口径);
+// - 元信息双空:「无日期」;date/author 非空部分以「 · 」连接(无前导分隔符);
+// - 主标题双空:「未命名订阅源」(rssFeedTitle 本身契约不变,都空仍归空串)。
+// ---------------------------------------------------------------------------
+
+test('rssArticleDateText:有日期口径逐字不变(已读=日期,未读=日期 · 未读)', () => {
+  assert.equal(rssArticleDateText('2026-12-25', true), '2026-12-25', '已读只留日期')
+  assert.equal(rssArticleDateText('2026-12-25', false), '2026-12-25 · 未读', '未读保留「 · 未读」后缀')
+})
+
+test('rssArticleDateText:无日期非空兜底(已读=无日期,未读=无日期 · 未读)', () => {
+  assert.equal(rssArticleDateText('', true), '无日期')
+  assert.equal(rssArticleDateText('', false), '无日期 · 未读')
+  assert.equal(rssArticleDateText(null, true), '无日期', 'null 同空')
+  assert.equal(rssArticleDateText(undefined, false), '无日期 · 未读', 'undefined 同空')
+})
+
+test('rssArticleMetaText:有 date 口径不变;date+author 以「 · 」连接', () => {
+  assert.equal(rssArticleMetaText('2026-12-25', ''), '2026-12-25', '有 date 无 author=现口径')
+  assert.equal(rssArticleMetaText('2026-12-25', '作者甲'), '2026-12-25 · 作者甲')
+})
+
+test('rssArticleMetaText:无 date 有 author → author(非空部分连接,无前导分隔符)', () => {
+  assert.equal(rssArticleMetaText('', '作者甲'), '作者甲')
+  assert.equal(rssArticleMetaText(null, '作者甲'), '作者甲')
+})
+
+test('rssArticleMetaText:双空非空兜底「无日期」', () => {
+  assert.equal(rssArticleMetaText('', ''), '无日期')
+  assert.equal(rssArticleMetaText(null, undefined), '无日期')
+})
+
+test('rssMainTitleText:双空兜底「未命名订阅源」;feedTitle/sourceName 口径不变', () => {
+  assert.equal(rssMainTitleText('', null), '未命名订阅源', '双空兜底')
+  assert.equal(rssMainTitleText('', { id: 's', sourceName: '' }), '未命名订阅源', 'sourceName 空同兜底')
+  assert.equal(rssMainTitleText('Feed 名', { id: 's', sourceName: '源名' }), 'Feed 名', 'feedTitle 优先')
+  assert.equal(rssMainTitleText('', { id: 's', sourceName: '源名' }), '源名', '回退 sourceName')
+  assert.equal(rssMainTitleText(null, null), '未命名订阅源')
+})
+
+test('buildRssView 归一后无日期文章 + 助手仍非空(端到端兜底链)', () => {
+  const v = buildRssView({
+    sources: [{ id: 's1', sourceName: '源', sourceUrl: 'https://a.example/rss' }],
+    activeSourceId: 's1',
+    articles: [{ id: 'a1', title: '无日期文章' }],
+  })
+  assert.equal(v.articles[0].date, '', 'date/publishedAt 双缺 → 空串(t210b 口径)')
+  const row = v.articles[0]
+  assert.notEqual(rssArticleDateText(row.date, row.read === true).trim(), '', '行日期 name 非空')
+  const sheet = buildRssView({ articleSheet: { open: true, article: { id: 'a2', title: 't' } } })
+  const art = sheet.articleSheet.article
+  assert.notEqual(rssArticleMetaText(art.date, art.author).trim(), '', '弹层元信息 name 非空')
+  assert.notEqual(rssMainTitleText(v.feedTitle, null).trim(), '', '主标题 name 非空')
 })
