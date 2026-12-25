@@ -24311,6 +24311,312 @@ await openBookFromShelf(t.page, '三体');
       }
     },
   },
+  {
+    name: 'gpu-profile-gpu',
+    async run(t) {
+      const { createServer } = await import('node:http');
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-profile-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-profile-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-profile-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-profile-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-profile-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      const onConsole = (msg) => { const text = msg.text(); if (msg.type() !== 'error') return; consoleErrs.push(text.slice(0, 200)); };
+      const onPageError = (err) => { pageErrors.push(String((err && err.message) || err).slice(0, 200)); };
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const profState = () => t.page.evaluate(() => window.__PROFILE__.state());
+      const profEvents = () => t.page.evaluate(() => window.__PROFILE__.events());
+      const profClearEvents = () => t.page.evaluate(() => window.__PROFILE__.clearEvents());
+      const profWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      const profWaitNode = (id, present = true) =>
+        profWait(({ id, present }) => {
+          const sd = window.__PROFILE__.semanticDom();
+          const nodes = sd && sd.container ? sd.container.nodes : [];
+          return present === nodes.some((n) => n.id === id);
+        }, { id, present }).catch((e) => { throw new Error(`profWaitNode(${id}, present=${present}) 超时: ${(e && e.message) || e}`); });
+      const profNodes = () => t.page.evaluate(() => { const sd = window.__PROFILE__.semanticDom(); return sd && sd.container ? sd.container.nodes : []; });
+      const profNodeMap = async () => Object.fromEntries((await profNodes()).map((n) => [n.id, n]));
+      const assertOnScreen = (n, id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        assert(n.width > 0 && n.height > 0, `节点 ${id} 应有正尺寸(实际 ${JSON.stringify(n)})`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= vp.width && n.top + n.height <= vp.height,
+          `节点 ${id} 应完整在屏内(视口 ${vp.width}×${vp.height},实际 rect ${JSON.stringify({ l: n.left, t: n.top, w: n.width, h: n.height })})`);
+      };
+      const profScrollIntoView = async (id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        await t.page.mouse.move(vp.width / 2, Math.min(120, Math.max(60, Math.floor(vp.height / 2))));
+        const st = await profState();
+        const bandTop = (st.layout && st.layout.main && st.layout.main.y) || 0;
+        const step = Math.max(60, Math.floor(vp.height / 3));
+        for (let i = 0; i < 40; i++) {
+          const nodes = await profNodes();
+          const n = nodes.find((x) => x.id === id);
+          if (!n) throw new Error(`语义节点 ${id} 不存在`);
+          if (n.top >= bandTop && n.top + n.height <= vp.height) return n;
+          await t.page.mouse.wheel(0, n.top < bandTop ? -step : step);
+          await t.page.waitForTimeout(120);
+        }
+        const nodes = await profNodes();
+        const n = nodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      const profClickNode = async (id) => {
+        const n = await profScrollIntoView(id);
+        assertOnScreen(n, id);
+        await t.page.mouse.click(n.left + n.width / 2, n.top + n.height / 2);
+        await t.page.waitForTimeout(120);
+      };
+      const assertLastAction = async (action) => {
+        const evs = await profEvents();
+        const last = evs.length ? evs[evs.length - 1] : null;
+        assert(last && last.type === 'profile-action', `最后事件应为 profile-action(实际 ${JSON.stringify(last)})`);
+        assert(last.action === action, `最后动作应为 ${action}(实际 ${last.action})`);
+      };
+      const profRegionInk = (x, y, w, h) => t.page.evaluate(([x, y, w, h]) => window.__PROFILE__.regionInk(x, y, w, h), [x, y, w, h]);
+      const profFocusCanvas = () => t.page.evaluate(() => { const c = document.querySelector('canvas'); if (c) c.focus(); });
+      const profWaitFocus = (id) => profWait((id) => window.__PROFILE__.state().focusId === id, id, 5000)
+        .catch((e) => { throw new Error(`profWaitFocus(${id}) 超时: ${(e && e.message) || e}`); });
+
+      try {
+        // ================= 步骤 1:落地(profile 路由 + 语义节点 + 像素 + desktop 截图) =================
+        await t.page.goto(smokeUrl);
+        await t.page.waitForFunction(() => window.__PROFILE__ && window.__PROFILE__.ready, undefined, { timeout: 15000 });
+        await t.page.evaluate(() => window.__PROFILE__.open());
+        await t.page.waitForTimeout(300);
+        const st = await profState();
+        assert(st.opened === true, `壳应挂载(实际 ${st.opened})`);
+        assert(st.route === 'profile', `初始路由应为 profile(实际 ${st.route})`);
+        const rs = await t.page.evaluate(() => window.__PROFILE__.rendererState());
+        assert(rs && rs.webgl2 === true, `应使用 WebGL2(实际 ${JSON.stringify(rs)})`);
+        await profWaitNode('profile-heading');
+        let byId = await profNodeMap();
+        // 页头 / 副标 / 刷新钮
+        assert(byId['profile-heading'] && byId['profile-heading'].role === 'heading' && byId['profile-heading'].name === '阅读足迹',
+          `profile-heading 应为 heading「阅读足迹」(实际 ${JSON.stringify(byId['profile-heading'])})`);
+        assert(byId['profile-sub'] && byId['profile-sub'].role === 'status' && byId['profile-sub'].name === '读了多久、读了哪本，都在这里',
+          `profile-sub 应为 status 副标(实际 ${JSON.stringify(byId['profile-sub'])})`);
+        assert(byId['profile-refresh'] && byId['profile-refresh'].role === 'button' && byId['profile-refresh'].name === '刷新',
+          `profile-refresh 应为 button「刷新」(实际 ${JSON.stringify(byId['profile-refresh'])})`);
+        // 快捷 4 钮(name 含数字/单位)
+        assert(byId['profile-shortcut-sources'] && byId['profile-shortcut-sources'].role === 'button'
+          && String(byId['profile-shortcut-sources'].name).includes('书源') && String(byId['profile-shortcut-sources'].name).includes('5'),
+          `profile-shortcut-sources 应为 button 含「书源」「5」(实际 ${JSON.stringify(byId['profile-shortcut-sources'])})`);
+        assert(byId['profile-shortcut-storage'] && byId['profile-shortcut-storage'].role === 'button' && String(byId['profile-shortcut-storage'].name).includes('存储'),
+          `profile-shortcut-storage 应为 button 含「存储」(实际 ${JSON.stringify(byId['profile-shortcut-storage'])})`);
+        assert(byId['profile-shortcut-search'] && byId['profile-shortcut-search'].role === 'button' && String(byId['profile-shortcut-search'].name).includes('搜索'),
+          `profile-shortcut-search 应为 button 含「搜索」(实际 ${JSON.stringify(byId['profile-shortcut-search'])})`);
+        assert(byId['profile-shortcut-rss'] && byId['profile-shortcut-rss'].role === 'button'
+          && String(byId['profile-shortcut-rss'].name).includes('订阅') && String(byId['profile-shortcut-rss'].name).includes('4'),
+          `profile-shortcut-rss 应为 button 含「订阅」「4」(实际 ${JSON.stringify(byId['profile-shortcut-rss'])})`);
+        // 摘要 3 格(role status,name 拼可读)
+        assert(byId['profile-stats-today'] && byId['profile-stats-today'].role === 'status'
+          && String(byId['profile-stats-today'].name).includes('今日') && String(byId['profile-stats-today'].name).includes('2 小时'),
+          `profile-stats-today 应为 status 含「今日」「2 小时」(实际 ${JSON.stringify(byId['profile-stats-today'])})`);
+        assert(byId['profile-stats-week7'] && byId['profile-stats-week7'].role === 'status' && String(byId['profile-stats-week7'].name).includes('最近七天'),
+          `profile-stats-week7 应为 status 含「最近七天」(实际 ${JSON.stringify(byId['profile-stats-week7'])})`);
+        assert(byId['profile-stats-total'] && byId['profile-stats-total'].role === 'status' && String(byId['profile-stats-total'].name).includes('累计'),
+          `profile-stats-total 应为 status 含「累计」(实际 ${JSON.stringify(byId['profile-stats-total'])})`);
+        // 热力 / 近 7 天 / 时段 aria
+        assert(byId['profile-stats-heat'] && byId['profile-stats-heat'].role === 'img'
+          && String(byId['profile-stats-heat'].name).includes('近一年阅读热力') && String(byId['profile-stats-heat'].name).includes('连续 12 天'),
+          `profile-stats-heat 应为 img「近一年阅读热力，连续 12 天」(实际 ${JSON.stringify(byId['profile-stats-heat'])})`);
+        assert(byId['profile-stats-week'] && byId['profile-stats-week'].role === 'img' && String(byId['profile-stats-week'].name).includes('近 7 天阅读'),
+          `profile-stats-week 应为 img 含「近 7 天阅读」(实际 ${JSON.stringify(byId['profile-stats-week'])})`);
+        assert(byId['profile-stats-hours'] && byId['profile-stats-hours'].role === 'img' && byId['profile-stats-hours'].name === '按小时统计的阅读时长',
+          `profile-stats-hours 应为 img「按小时统计的阅读时长」(实际 ${JSON.stringify(byId['profile-stats-hours'])})`);
+        // 排行:50 行折叠 + more 钮
+        assert(byId['profile-books'] && byId['profile-books'].role === 'list' && byId['profile-books'].name === '按书排行',
+          `profile-books 应为 list「按书排行」(实际 ${JSON.stringify(byId['profile-books'])})`);
+        let bookRows = Object.keys(byId).filter((k) => k.startsWith('profile-book-'));
+        assert(bookRows.length === 50, `折叠态排行应 50 行(实际 ${bookRows.length})`);
+        for (const k of bookRows) {
+          assert(byId[k].role === 'listitem', `排行行 ${k} 应为 listitem(实际 ${byId[k].role})`);
+          assert(String(byId[k].name || '').length > 0, `排行行 ${k} name 应非空(实际 ${JSON.stringify(byId[k].name)})`);
+        }
+        assert(byId['profile-book-2'] && String(byId['profile-book-2'].name).includes('已删除'),
+          `排行行 2 应含「已删除」(实际 ${JSON.stringify(byId['profile-book-2'])})`);
+        assert(byId['profile-book-0'] && String(byId['profile-book-0'].name).includes('测试书目 1'),
+          `排行行 0 应含「测试书目 1」(实际 ${JSON.stringify(byId['profile-book-0'])})`);
+        assert(!byId['profile-book-50'], `折叠态不应有第 51 行(实际 ${JSON.stringify(byId['profile-book-50'])})`);
+        assert(byId['profile-stats-more'] && byId['profile-stats-more'].role === 'button' && byId['profile-stats-more'].name === '展开其余 5 本',
+          `profile-stats-more 应为 button「展开其余 5 本」(实际 ${JSON.stringify(byId['profile-stats-more'])})`);
+        // 最近会话:8 行(slice 8)
+        assert(byId['profile-sessions'] && byId['profile-sessions'].role === 'list' && byId['profile-sessions'].name === '最近的阅读',
+          `profile-sessions 应为 list「最近的阅读」(实际 ${JSON.stringify(byId['profile-sessions'])})`);
+        let sessionRows = Object.keys(byId).filter((k) => k.startsWith('profile-session-'));
+        assert(sessionRows.length === 8, `会话应 slice 8 行(实际 ${sessionRows.length})`);
+        for (const k of sessionRows) {
+          assert(byId[k].role === 'listitem', `会话行 ${k} 应为 listitem(实际 ${byId[k].role})`);
+          assert(String(byId[k].name || '').length > 0, `会话行 ${k} name 应非空(实际 ${JSON.stringify(byId[k].name)})`);
+        }
+        assert(!byId['profile-session-8'], `slice 8 后不应有第 9 行(实际 ${JSON.stringify(byId['profile-session-8'])})`);
+        assert(byId['profile-session-3'] && String(byId['profile-session-3'].name).includes('未知书目'),
+          `会话行 3(空书名)应回退「未知书目」(实际 ${JSON.stringify(byId['profile-session-3'])})`);
+        // hasStats 态不应出现 loading/error/空态节点
+        const emptyKeys = Object.keys(byId).filter((k) => /loading|error|empty|retry/i.test(k));
+        assert(emptyKeys.length === 0, `hasStats 态不应有 loading/error/empty/retry 节点(实际 ${JSON.stringify(emptyKeys)})`);
+        // 像素墨迹:页头区域有绘制(绘制与语义一致,防坐标停 0)
+        const head = byId['profile-heading'];
+        const headInk = await profRegionInk(head.left, head.top, head.width, head.height);
+        assert(headInk !== null && headInk >= 3, `页头区域应有墨迹(实际 ${headInk})—防坐标停相对 0/被裁剪`);
+        await t.shot('gpu-profile-gpu-desktop');
+        t.log('#t211a 步骤1:profile 路由落地/标题+副标+刷新/快捷4钮/摘要3格/热力+周+时段 aria/50行排行+more/8行会话/像素墨迹/desktop 截图');
+
+        // ================= 步骤 2:滚动深点 stats-more(滚动后命中)→ stats-more 动作 =================
+        await profClearEvents();
+        await profClickNode('profile-stats-more');
+        await assertLastAction('stats-more');
+        t.log('#t211a 步骤2:滚动至深部 stats-more 命中并点击 → stats-more 动作上抛(滚动后命中与绘制一致)');
+
+        // ================= 步骤 3:排行展开/折叠(50↔55 行 + more aria-label/aria-expanded) =================
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ booksExpanded: true }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('profile-book-54');
+        byId = await profNodeMap();
+        bookRows = Object.keys(byId).filter((k) => k.startsWith('profile-book-'));
+        assert(bookRows.length === 55, `展开后应 55 行(实际 ${bookRows.length})`);
+        assert(byId['profile-book-54'] && String(byId['profile-book-54'].name || '').length > 0, `展开后行 54 应存在且 name 非空(实际 ${JSON.stringify(byId['profile-book-54'])})`);
+        assert(byId['profile-stats-more'] && byId['profile-stats-more'].name === '收起其余书目',
+          `展开后 more aria 应为「收起其余书目」(实际 ${JSON.stringify(byId['profile-stats-more'])})`);
+        assert(byId['profile-stats-more'].expanded === 'true', `展开后 more aria-expanded 应为 true(实际 ${JSON.stringify(byId['profile-stats-more'])})`);
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ booksExpanded: false }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('profile-book-54', false);
+        byId = await profNodeMap();
+        bookRows = Object.keys(byId).filter((k) => k.startsWith('profile-book-'));
+        assert(bookRows.length === 50, `折叠后应 50 行(实际 ${bookRows.length})`);
+        assert(byId['profile-stats-more'] && byId['profile-stats-more'].name === '展开其余 5 本',
+          `折叠后 more aria 应为「展开其余 5 本」(实际 ${JSON.stringify(byId['profile-stats-more'])})`);
+        t.log('#t211a 步骤3:排行展开 55 行/折叠 50 行 + more aria-label 与 aria-expanded 切换');
+
+        // ================= 步骤 4:快捷 4 钮各触发对应动作 =================
+        await profClearEvents();
+        await profClickNode('profile-shortcut-sources');
+        await assertLastAction('profile-shortcut-sources');
+        await profClickNode('profile-shortcut-storage');
+        await assertLastAction('profile-shortcut-storage');
+        await profClickNode('profile-shortcut-search');
+        await assertLastAction('profile-shortcut-search');
+        await profClickNode('profile-shortcut-rss');
+        await assertLastAction('profile-shortcut-rss');
+        t.log('#t211a 步骤4:快捷 4 钮(sources/storage/search/rss)各触发对应 profile-action');
+
+        // ================= 步骤 5:刷新钮触发 profile-refresh =================
+        await profClearEvents();
+        await profClickNode('profile-refresh');
+        await assertLastAction('profile-refresh');
+        t.log('#t211a 步骤5:刷新钮触发 profile-refresh');
+
+        // ================= 步骤 6:键盘 Tab/Enter/Space =================
+        await profClearEvents();
+        await profFocusCanvas();
+        let reached = false;
+        for (let i = 0; i < 40; i++) {
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(60);
+          const fid = (await profState()).focusId;
+          if (fid === 'profile-refresh') { reached = true; break; }
+        }
+        assert(reached, 'Tab 应能循环聚焦到 profile-refresh');
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(120);
+        await assertLastAction('profile-refresh');
+        await t.page.keyboard.press('Tab');
+        await profWaitFocus('profile-shortcut-sources');
+        await t.page.keyboard.press(' ');
+        await t.page.waitForTimeout(120);
+        await assertLastAction('profile-shortcut-sources');
+        t.log('#t211a 步骤6:键盘 Tab 循环至 profile-refresh → Enter 触发 / Tab 至 shortcut-sources → Space 触发');
+
+        // ================= 步骤 7:加载态(busy && !hasStats → stats-loading + refresh disabled) =================
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ busy: true, hasStats: false }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('profile-stats-loading');
+        byId = await profNodeMap();
+        assert(byId['profile-stats-loading'] && byId['profile-stats-loading'].role === 'status' && byId['profile-stats-loading'].name === '统计加载中…',
+          `profile-stats-loading 应为 status「统计加载中…」(实际 ${JSON.stringify(byId['profile-stats-loading'])})`);
+        assert(byId['profile-refresh'] && byId['profile-refresh'].disabled === 'true',
+          `加载态刷新钮应 disabled(实际 ${JSON.stringify(byId['profile-refresh'])})`);
+        assert(!byId['profile-stats-heat'] && !byId['profile-books'], `加载态不应渲染主体(实际 heat=${!!byId['profile-stats-heat']} books=${!!byId['profile-books']})`);
+        t.log('#t211a 步骤7:加载态 busy&&!hasStats → stats-loading status + refresh disabled + 无主体');
+
+        // ================= 步骤 8:错误态(error → stats-error alert + retry → stats-retry) =================
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ busy: false, hasStats: false, error: '统计读取失败：网络错误' }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('profile-stats-error');
+        byId = await profNodeMap();
+        assert(byId['profile-stats-error'] && byId['profile-stats-error'].role === 'alert' && String(byId['profile-stats-error'].name).includes('统计读取失败'),
+          `profile-stats-error 应为 alert 含错误文案(实际 ${JSON.stringify(byId['profile-stats-error'])})`);
+        assert(byId['profile-stats-retry'] && byId['profile-stats-retry'].role === 'button' && byId['profile-stats-retry'].name === '重试',
+          `profile-stats-retry 应为 button「重试」(实际 ${JSON.stringify(byId['profile-stats-retry'])})`);
+        await profClearEvents();
+        await profClickNode('profile-stats-retry');
+        await assertLastAction('stats-retry');
+        t.log('#t211a 步骤8:错误态 stats-error alert + retry 钮触发 stats-retry');
+
+        // ================= 步骤 9:恢复 hasStats + 窄屏 375×667 / 320×640 零横向溢出 + mobile 截图 =================
+        await t.page.evaluate(() => window.__PROFILE__.updateProfile({ busy: false, hasStats: true, error: '' }));
+        await t.page.waitForTimeout(250);
+        await profWaitNode('profile-stats-heat');
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__PROFILE__.flush());
+        let narrowNodes = await profNodes();
+        let overflow375 = 0;
+        for (const n of narrowNodes) { if (n.left < -0.5 || n.left + n.width > 375.5) overflow375++; }
+        assert(overflow375 === 0, `窄屏 375×667 profile 节点应零横向溢出(溢出 ${overflow375})`);
+        await t.shot('gpu-profile-gpu-mobile');
+        await t.page.setViewportSize({ width: 320, height: 640 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__PROFILE__.flush());
+        narrowNodes = await profNodes();
+        let overflow320 = 0;
+        for (const n of narrowNodes) { if (n.left < -0.5 || n.left + n.width > 320.5) overflow320++; }
+        assert(overflow320 === 0, `窄屏 320×640 profile 节点应零横向溢出(溢出 ${overflow320})`);
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        await t.page.evaluate(() => window.__PROFILE__.flush());
+        t.log('#t211a 步骤9:恢复 hasStats/窄屏 375×667+320×640 零横向溢出/mobile 截图');
+
+        // ================= 步骤 10:destroy 清场 + 零错误 =================
+        await t.page.evaluate(() => window.__PROFILE__.destroy());
+        const sdEnd = await t.page.evaluate(() => window.__PROFILE__.semanticDom());
+        assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');
+        assert(sdEnd.canvas === null, 'destroy 后 canvas 应移除');
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页应无 canvas');
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t211a gpu-profile-gpu 全步骤通过(profile 落地/摘要+aria/50行排行+展开折叠/快捷/刷新/键盘/加载/错误重试/窄屏/destroy 清场)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------

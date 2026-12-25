@@ -391,6 +391,61 @@ import {
   type RssArticleFilter,
   type RssArticleSort,
 } from './gpu-rss-bindings'
+import {
+  buildProfileView,
+  formatReadingDuration,
+  profileBarPercent,
+  profileBookItemName,
+  profileCompactDuration,
+  profileHeatAria,
+  profileHeatLevel,
+  profileHeatTitle,
+  profileHeatWeeks,
+  profileHourTitle,
+  profileLast7DailyAvgMs,
+  profileLast7MaxMs,
+  profileLast7TotalMs,
+  profileMoreAriaLabel,
+  profileMoreText,
+  profileSessionItemName,
+  profileSessionList,
+  profileSessionRange,
+  profileShortcutNames,
+  profileShortDuration,
+  profileStatDate,
+  profileStatsHours,
+  profileStatsHoursMax,
+  profileSummaryTileName,
+  profileVisibleBooks,
+  profileWeekTrackTitle,
+  PROFILE_BOOKS_EMPTY,
+  PROFILE_BOOKS_TITLE,
+  PROFILE_HEAT_TITLE,
+  PROFILE_HOURS_ARIA,
+  PROFILE_HOURS_EMPTY,
+  PROFILE_HOURS_SUB,
+  PROFILE_HOURS_TITLE,
+  PROFILE_HOUR_LABEL_EVERY,
+  PROFILE_LOADING_TEXT,
+  PROFILE_NODE,
+  PROFILE_PAGE_SUBTITLE,
+  PROFILE_PAGE_TITLE,
+  PROFILE_REFRESH_LABEL,
+  PROFILE_RANK_LIMIT,
+  PROFILE_RETRY_LABEL,
+  PROFILE_SESSIONS_EMPTY,
+  PROFILE_SESSIONS_SUB,
+  PROFILE_SESSIONS_TITLE,
+  PROFILE_TILE_TODAY,
+  PROFILE_TILE_TODAY_HINT,
+  PROFILE_TILE_TOTAL,
+  PROFILE_TILE_WEEK7,
+  PROFILE_WEEK_TITLE,
+  type GpuProfileView,
+  type NormalizedProfileView,
+  type ProfileAction,
+  type ProfileHeatDay,
+} from './gpu-profile-bindings'
 import { pickNativeFile } from '../render/native-input'
 import jsQR from 'jsqr'
 import {
@@ -663,11 +718,15 @@ export interface GpuAppShellOptions {
   rss?: GpuRssView
   /** #t210a RSS 订阅动作回调;payload 见 gpu-rss-bindings GpuRssAction。 */
   onRssAction?(action: GpuRssAction, payload?: string): void
+  /** #t211a 阅读足迹视图;传入即启用 profile 路由(initialRoute 缺省 'home')。 */
+  profile?: GpuProfileView
+  /** #t211a 阅读足迹动作回调;payload 见 gpu-profile-bindings PROFILE_ACTIONS。 */
+  onProfileAction?(action: ProfileAction): void
   /** #t209b 文件选择缝(导入「选择文件」/扫码「选二维码图片」);缺省 pickNativeFile。
    *  冒烟/E2E 注入夹具 File 模拟用户选择;生产路径不变。 */
   onPickFile?(accept: string): Promise<File | null>
-  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search'/'sources'/'rss' 不依赖 shelf 数据。 */
-  initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'
+  /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search'/'sources'/'rss'/'profile' 不依赖 shelf 数据。 */
+  initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'
   initialScrollOffset?: number
   onNavigate(view: GpuAppView): void
   onHomeAction(action: GpuHomeAction, bookId?: string): void
@@ -771,6 +830,11 @@ export interface GpuRssGeomView {
   contentHeight: number
 }
 
+/** #t211a 阅读足迹几何内容高度(滚动范围=E2E 滚动回归断言口径)。 */
+export interface GpuProfileGeomView {
+  contentHeight: number
+}
+
 export interface GpuAppShellStateView {
   route: GpuAppView
   home: GpuHomeView
@@ -800,6 +864,10 @@ export interface GpuAppShellStateView {
   rss: NormalizedRssView | null
   /** #t210a RSS 订阅几何内容高度;仅 route==='rss' 且可布局时非 null。 */
   rssGeom: GpuRssGeomView | null
+  /** #t211a 阅读足迹视图(未传 profile 时 null;buildProfileView 产物,全字段必填)。 */
+  profile: NormalizedProfileView | null
+  /** #t211a 阅读足迹几何内容高度;仅 route==='profile' 且可布局时非 null。 */
+  profileGeom: GpuProfileGeomView | null
   focusId: string | null
   focusRing: { id: string; x: number; y: number; width: number; height: number } | null
   scrollOffset: number
@@ -1322,6 +1390,74 @@ interface RssGeomData {
   } | null
 }
 
+/** #t211a 阅读足迹几何(单列卡;draw/rebuild 共用;rect 均 main 坐标,绘制时减 scrollOffset)。 */
+interface ProfileGeomData {
+  contentHeight: number
+  /** 页头 h2「阅读足迹」。 */
+  heading: SemanticRect
+  /** 刷新钮(88×36,right)。 */
+  refresh: SemanticRect
+  /** 副标「读了多久、读了哪本，都在这里」。 */
+  subtitle: SemanticRect
+  /** 快捷 4 钮(书源/存储/搜索/订阅),顺序即此。 */
+  shortcutRects: SemanticRect[]
+  /** 摘要 3 格(今日/最近七天/累计),顺序即此。 */
+  tileRects: SemanticRect[]
+  /** busy&&!hasStats 时的加载行。 */
+  loading: SemanticRect | null
+  /** error 卡(含 alert 文本区与重试钮)。 */
+  error: { card: SemanticRect; text: SemanticRect; retry: SemanticRect } | null
+  /** 热力卡(hasStats 时)。 */
+  heat: {
+    card: SemanticRect
+    title: SemanticRect
+    streak: SemanticRect
+    cells: Array<{ rect: SemanticRect; day: ProfileHeatDay | null }>
+    ariaLabel: string
+    legendLow: SemanticRect
+    legendCells: SemanticRect[]
+    legendHigh: SemanticRect
+  } | null
+  /** 近 7 天卡。 */
+  week: {
+    card: SemanticRect
+    title: SemanticRect
+    last30: SemanticRect
+    grid: SemanticRect
+    ariaLabel: string
+    cols: Array<{ value: SemanticRect; track: SemanticRect; bar: SemanticRect; label: SemanticRect }>
+  } | null
+  /** 时段卡(24 列;rawMax≤0 时 empty)。 */
+  hours: {
+    card: SemanticRect
+    title: SemanticRect
+    sub: SemanticRect
+    empty: SemanticRect | null
+    grid: SemanticRect | null
+    ariaLabel: string
+    cols: Array<{ track: SemanticRect; bar: SemanticRect; label: SemanticRect }>
+  } | null
+  /** 按书排行卡(可见行;more 钮仅 books>50)。 */
+  books: {
+    card: SemanticRect
+    title: SemanticRect
+    count: SemanticRect
+    list: SemanticRect | null
+    empty: SemanticRect | null
+    rows: SemanticRect[]
+    more: SemanticRect | null
+  } | null
+  /** 最近会话卡(最多 8 行)。 */
+  sessions: {
+    card: SemanticRect
+    title: SemanticRect
+    sub: SemanticRect
+    list: SemanticRect | null
+    empty: SemanticRect | null
+    rows: SemanticRect[]
+  } | null
+}
+
 /** #t208b StatePanel 式面板几何(标题/文案/动作钮;search buildState 同口径)。 */
 interface ExplorePanelGeom {
   card: SemanticRect
@@ -1520,6 +1656,8 @@ export interface GpuAppShellHandle {
   updateSources(view: GpuSourcesView): void
   /** #t210a 更新 RSS 订阅视图;保留当前路由滚动(内容变短时 clamp)。 */
   updateRss(view: GpuRssView): void
+  /** #t211a 更新阅读足迹视图;保留当前路由滚动(内容变短时 clamp)。 */
+  updateProfile(view: GpuProfileView): void
   /** #t207b 滚动文件 sheet(钳 [0,maxScroll];sheet 未开/未建几何时忽略)。 */
   scrollFilesTo(offset: number): void
   /** #t207d 滚动换源弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
@@ -1527,7 +1665,7 @@ export interface GpuAppShellHandle {
   /** #t207d 滚动模拟阅读弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
   scrollSimulateTo(offset: number): void
   /** 宿主直接切换路由(不回调 onNavigate)。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'): void
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'): void
   setStatus(text: string, alert?: boolean): void
   /** 底部居中提示,约 1600ms 自动消失。 */
   showToast(text: string): void
@@ -2013,7 +2151,7 @@ class GpuAppShellScene implements RenderScene {
   private home: GpuHomeView
   /** #t206a 书库:视图/route/滚动/品牌标题/几何/封面相位(卡 §3.2)。 */
   private shelf: GpuShelfView | null
-  private route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'
+  private route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'
   private homeScroll = 0
   private shelfScroll = 0
   /** #t207a 详情:视图/滚动/菜单与简介开合/目录分页镜像/几何/标题节点。 */
@@ -2149,9 +2287,13 @@ class GpuAppShellScene implements RenderScene {
   private rssEditUrlMirror = ''
   private rssEditEnabledMirror = true
   private lastRssHost: string | null = null
+  /** #t211a 阅读足迹:视图/滚动/几何(宿主 view 为准;无输入镜像,统计区只读)。 */
+  private profile: NormalizedProfileView | null
+  private profileScroll = 0
+  private profileGeomData: ProfileGeomData | null = null
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
-  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | null = null
+  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' | null = null
   /** #t206b 工具菜单/工具折展开态镜像(焦点迁移用)+ 输入框本地镜像(原生输入用)。 */
   private prevShelfTools = { toolsOpen: false, toolboxOpen: false, rulesOpen: false, groupsOpen: false }
   private toolsInputs = { importUrl: '', remoteListUrl: '' }
@@ -2234,7 +2376,9 @@ class GpuAppShellScene implements RenderScene {
                 ? 'sources'
                 : options.rss && options.initialRoute === 'rss'
                   ? 'rss'
-                  : 'home'
+                  : options.profile && options.initialRoute === 'profile'
+                    ? 'profile'
+                    : 'home'
     this.shelf = options.shelf ?? null
     this.detail = options.detail ? normalizeDetailView(options.detail) : null
     // #t208a:'search' 不依赖 shelf 数据(view 经 options.search / updateSearch 传入)。
@@ -2279,9 +2423,11 @@ class GpuAppShellScene implements RenderScene {
       this.adoptRssEditorMirrors(this.rss)
       this.lastRssHost = this.rssHostKey(this.rss)
     }
+    // #t211a:'profile' 不依赖 shelf 数据(view 经 options.profile / updateProfile 传入)。
+    this.profile = options.profile ? buildProfileView(options.profile) : null
     // #t206c 初始视图若带规则/分组字段,构造期即采纳(与 setShelf 同守卫)。
     if (this.shelf) this.adoptRulesGroups(this.shelf)
-    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : this.route === 'rss' ? '订阅' : '墨读 首页'
+    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : this.route === 'sources' ? '书源' : this.route === 'rss' ? '订阅' : this.route === 'profile' ? '我的' : '墨读 首页'
     this.version = options.version ?? ''
     this.scrollOffset = clamp(options.initialScrollOffset ?? 0, 0, Number.MAX_SAFE_INTEGER)
   }
@@ -2296,7 +2442,7 @@ class GpuAppShellScene implements RenderScene {
   // #t206a 书库路由与数据
   // -------------------------------------------------------------------------
 
-  getRoute(): 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' {
+  getRoute(): 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' {
     return this.route
   }
 
@@ -2444,7 +2590,7 @@ class GpuAppShellScene implements RenderScene {
   }
 
   /** 宿主直接切换路由(不回调 onNavigate);保留各路由滚动偏移。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'): void {
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'): void {
     if (route === this.route) return
     if (this.route === 'home') this.homeScroll = this.scrollOffset
     else if (this.route === 'shelf') this.shelfScroll = this.scrollOffset
@@ -2452,9 +2598,10 @@ class GpuAppShellScene implements RenderScene {
     else if (this.route === 'explore') this.exploreScroll = this.scrollOffset
     else if (this.route === 'sources') this.sourcesScroll = this.scrollOffset
     else if (this.route === 'rss') this.rssScroll = this.scrollOffset
+    else if (this.route === 'profile') this.profileScroll = this.scrollOffset
     else this.detailScroll = this.scrollOffset
     this.route = route
-    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : route === 'explore' ? '发现' : route === 'sources' ? '书源' : route === 'rss' ? '订阅' : '墨读 首页'
+    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : route === 'explore' ? '发现' : route === 'sources' ? '书源' : route === 'rss' ? '订阅' : route === 'profile' ? '我的' : '墨读 首页'
     this.scrollOffset =
       route === 'home'
         ? this.homeScroll
@@ -2468,7 +2615,9 @@ class GpuAppShellScene implements RenderScene {
                 ? this.sourcesScroll
                 : route === 'rss'
                   ? this.rssScroll
-                  : this.detailScroll
+                  : route === 'profile'
+                    ? this.profileScroll
+                    : this.detailScroll
     if (route !== 'detail') this.detailMoreOpen = false
     this.geomDirty = true
     this.requestFrame()
@@ -4070,6 +4219,10 @@ class GpuAppShellScene implements RenderScene {
       if (this.options.rss && view === 'rss') {
         this.setRoute(view)
       }
+      // #t211a:传入 profile 时阅读足迹路由本地切换(同一壳同一画布);否则仅回调宿主。
+      if (this.options.profile && view === 'profile') {
+        this.setRoute(view)
+      }
       this.options.onNavigate(view)
     } catch {
       /* 隔离 */
@@ -4111,6 +4264,7 @@ class GpuAppShellScene implements RenderScene {
     else if (this.route === 'explore') this.drawExplore(env, layout)
     else if (this.route === 'sources') this.drawSources(env, layout)
     else if (this.route === 'rss') this.drawRss(env, layout)
+    else if (this.route === 'profile') this.drawProfile(env, layout)
     else this.drawHome(env, layout)
     // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
     if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
@@ -4237,6 +4391,12 @@ class GpuAppShellScene implements RenderScene {
     // #t210a:RSS 路由——顶栏/导航控件已入 controls;订阅几何独立构建,不建 home 几何。
     if (this.route === 'rss') {
       this.rebuildRssGeometry(layout, controls, measure)
+      return
+    }
+
+    // #t211a:阅读足迹路由——顶栏/导航控件已入 controls;足迹几何独立构建,不建 home 几何。
+    if (this.route === 'profile') {
+      this.rebuildProfileGeometry(layout, controls, measure)
       return
     }
 
@@ -5890,6 +6050,31 @@ class GpuAppShellScene implements RenderScene {
       this.rssAction('rss-import-file', JSON.stringify({ name: file.name ?? '', text }))
     } catch {
       /* 隔离:读取失败不抛壳外 */
+    }
+  }
+
+  /** #t211a 更新阅读足迹视图(宿主 updateProfile / options.profile);统计区只读,无输入镜像。 */
+  setProfile(view: GpuProfileView): void {
+    this.profile = buildProfileView(view)
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  getProfileView(): NormalizedProfileView | null {
+    return this.profile
+  }
+
+  getProfileGeom(): GpuProfileGeomView | null {
+    const sd = this.profileGeomData
+    return sd ? { contentHeight: sd.contentHeight } : null
+  }
+
+  /** #t211a 阅读足迹动作上抛(隔离:宿主回调异常不得打断壳层)。 */
+  private profileAction(action: ProfileAction): void {
+    try {
+      this.options.onProfileAction?.(action)
+    } catch {
+      /* 隔离 */
     }
   }
 
@@ -9334,6 +9519,292 @@ class GpuAppShellScene implements RenderScene {
     this.builtRoute = this.route
   }
 
+  /**
+   * #t211a 阅读足迹几何(单列全宽卡;口径对齐旧 App.vue @c46d098 L10817–10971)。
+   * 段落序:页头(标题+刷新)→副标→快捷 4 钮→摘要 3 格→状态(加载/错误/统计主体)。
+   * 统计主体:热力卡→近 7 天卡→时段卡→按书排行卡→最近会话卡。
+   * 语义节点仅建卡 §33 列出的 id;卡标题/计数 span 只绘制不建节点(避免空 name)。
+   */
+  private rebuildProfileGeometry(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+  ): void {
+    const v = this.profile ?? buildProfileView(null)
+    const cx = layout.homeContent.left
+    const cw = layout.homeContent.width
+    const pad = 16
+    const cardGap = 14
+    void measure
+    let y = layout.main.y + (layout.navMode === 'side' ? 24 : 16)
+
+    // -- 页头:h2「阅读足迹」+ 刷新钮(旧 L10817–10825 口径)--
+    const refreshW = 88
+    const head: SemanticRect = { x: cx, y, width: Math.max(120, cw - refreshW - 12), height: 30 }
+    controls.push({ id: PROFILE_NODE.heading, role: 'heading', name: PROFILE_PAGE_TITLE, focusable: false, rect: head, region: 'home', action: null })
+    const refreshRect: SemanticRect = { x: cx + cw - refreshW, y: y - 3, width: refreshW, height: 36 }
+    controls.push({
+      id: PROFILE_NODE.refresh, role: 'button', name: PROFILE_REFRESH_LABEL, focusable: true,
+      rect: refreshRect, region: 'home', states: { disabled: v.busy },
+      action: () => this.profileAction('profile-refresh'),
+    })
+    y += 34
+
+    // -- 副标「读了多久、读了哪本，都在这里」--
+    const subtitle: SemanticRect = { x: cx, y, width: cw, height: 18 }
+    controls.push({ id: PROFILE_NODE.sub, role: 'status', name: PROFILE_PAGE_SUBTITLE, focusable: false, rect: subtitle, region: 'home', action: null })
+    y += 26
+
+    // -- 快捷 4 钮(书源/存储/搜索/订阅;旧 L10827–10852 口径)--
+    const scGap = 10
+    const scW = (cw - scGap * 3) / 4
+    const scNames = profileShortcutNames(v.shortcuts)
+    const scDefs: Array<{ id: string; name: string; action: ProfileAction }> = [
+      { id: PROFILE_NODE.shortcutSources, name: scNames.sources, action: 'profile-shortcut-sources' },
+      { id: PROFILE_NODE.shortcutStorage, name: scNames.storage, action: 'profile-shortcut-storage' },
+      { id: PROFILE_NODE.shortcutSearch, name: scNames.search, action: 'profile-shortcut-search' },
+      { id: PROFILE_NODE.shortcutRss, name: scNames.rss, action: 'profile-shortcut-rss' },
+    ]
+    const shortcutRects: SemanticRect[] = []
+    for (let i = 0; i < scDefs.length; i++) {
+      const r: SemanticRect = { x: cx + i * (scW + scGap), y, width: scW, height: 60 }
+      shortcutRects.push(r)
+      controls.push({ id: scDefs[i].id, role: 'button', name: scDefs[i].name, focusable: true, rect: r, region: 'home', action: () => this.profileAction(scDefs[i].action) })
+    }
+    y += 60 + cardGap
+
+    // -- 摘要 3 格(今日/最近七天/累计;旧 L10854–10876 口径)--
+    const tGap = 10
+    const tW = (cw - tGap * 2) / 3
+    const last7Total = profileLast7TotalMs(v.last7Days)
+    const tileDefs: Array<{ id: string; name: string }> = [
+      { id: PROFILE_NODE.statsToday, name: profileSummaryTileName(PROFILE_TILE_TODAY, formatReadingDuration(v.todayMs), PROFILE_TILE_TODAY_HINT) },
+      { id: PROFILE_NODE.statsWeek7, name: profileSummaryTileName(PROFILE_TILE_WEEK7, profileShortDuration(last7Total), `日均可读 ${formatReadingDuration(profileLast7DailyAvgMs(last7Total))}`) },
+      { id: PROFILE_NODE.statsTotal, name: profileSummaryTileName(PROFILE_TILE_TOTAL, profileShortDuration(v.totalMs), `近 30 天 ${formatReadingDuration(v.last30Ms)}`) },
+    ]
+    const tileRects: SemanticRect[] = []
+    for (let i = 0; i < tileDefs.length; i++) {
+      const r: SemanticRect = { x: cx + i * (tW + tGap), y, width: tW, height: 86 }
+      tileRects.push(r)
+      controls.push({ id: tileDefs[i].id, role: 'status', name: tileDefs[i].name, focusable: false, rect: r, region: 'home', action: null })
+    }
+    y += 86 + cardGap
+
+    // -- 状态分支(与旧 v-if/v-else-if 链一致):busy&&!hasStats→加载;error→错误卡;hasStats→主体 --
+    let loading: SemanticRect | null = null
+    let error: ProfileGeomData['error'] = null
+    let heat: ProfileGeomData['heat'] = null
+    let week: ProfileGeomData['week'] = null
+    let hours: ProfileGeomData['hours'] = null
+    let books: ProfileGeomData['books'] = null
+    let sessions: ProfileGeomData['sessions'] = null
+
+    if (v.busy && !v.hasStats) {
+      loading = { x: cx, y, width: cw, height: 22 }
+      controls.push({ id: PROFILE_NODE.statsLoading, role: 'status', name: PROFILE_LOADING_TEXT, focusable: false, rect: loading, region: 'home', action: null })
+      y += 22 + cardGap
+    } else if (v.error) {
+      const cardH = 64
+      const card: SemanticRect = { x: cx, y, width: cw, height: cardH }
+      const textRect: SemanticRect = { x: cx + pad, y: y + 14, width: Math.max(80, cw - pad * 2 - 88), height: 36 }
+      const retryRect: SemanticRect = { x: cx + cw - pad - 76, y: y + 14, width: 76, height: 36 }
+      error = { card, text: textRect, retry: retryRect }
+      controls.push({ id: PROFILE_NODE.statsError, role: 'alert', name: v.error, focusable: false, rect: card, region: 'home', action: null })
+      controls.push({ id: PROFILE_NODE.statsRetry, role: 'button', name: PROFILE_RETRY_LABEL, focusable: true, rect: retryRect, region: 'home', action: () => this.profileAction('stats-retry') })
+      y += cardH + cardGap
+    } else if (v.hasStats) {
+      // -- 热力卡(全宽;周为列 7 行;旧 L10880–10905 口径)--
+      const heatWeeks = profileHeatWeeks(v.heat)
+      const cellSize = 14
+      const cellGap = 4
+      const pitch = cellSize + cellGap
+      const headH = 26
+      const legendH = 14
+      const gridH = heatWeeks.length > 0 ? heatWeeks.length * pitch - cellGap : cellSize
+      const gridW = heatWeeks.length > 0 ? heatWeeks.length * pitch - cellGap : cellSize
+      const cardH = pad + headH + 10 + gridH + 12 + legendH + pad
+      const heatCard: SemanticRect = { x: cx, y, width: cw, height: cardH }
+      const heatTitleRect: SemanticRect = { x: cx + pad, y: y + pad, width: Math.max(60, cw * 0.5), height: 20 }
+      const streakRect: SemanticRect = { x: cx + cw - pad - 130, y: y + pad, width: 130, height: 20 }
+      const gx = cx + pad
+      const gy = y + pad + headH + 10
+      const cells: Array<{ rect: SemanticRect; day: ProfileHeatDay | null }> = []
+      heatWeeks.forEach((wk, wi) => {
+        wk.forEach((day, di) => {
+          cells.push({ rect: { x: gx + wi * pitch, y: gy + di * pitch, width: cellSize, height: cellSize }, day })
+        })
+      })
+      const gridRect: SemanticRect = { x: gx, y: gy, width: Math.max(cellSize, gridW), height: Math.max(cellSize, gridH) }
+      const legendY = gy + gridH + 12
+      const legendCell = 10
+      const legendCellGap = 3
+      const legendLow: SemanticRect = { x: gx, y: legendY, width: 16, height: 14 }
+      const legendCells: SemanticRect[] = []
+      for (let i = 0; i < 5; i++) legendCells.push({ x: gx + 20 + i * (legendCell + legendCellGap), y: legendY, width: legendCell, height: legendCell })
+      const legendHigh: SemanticRect = { x: gx + 20 + 5 * (legendCell + legendCellGap), y: legendY, width: 16, height: 14 }
+      const heatAria = profileHeatAria(v.streak)
+      heat = { card: heatCard, title: heatTitleRect, streak: streakRect, cells, ariaLabel: heatAria, legendLow, legendCells, legendHigh }
+      controls.push({ id: PROFILE_NODE.statsHeat, role: 'image', name: heatAria, focusable: false, rect: gridRect, region: 'home', action: null })
+      y += cardH + cardGap
+
+      // -- 近 7 天卡(7 列柱;旧 L10907–10930 口径)--
+      const last7 = v.last7Days
+      const last7Max = profileLast7MaxMs(last7)
+      const headH2 = 26
+      const valueH = 16
+      const trackH = 90
+      const labelH = 16
+      const colGap = 8
+      const colW = (cw - pad * 2 - colGap * 6) / 7
+      const gridTop = y + pad + headH2 + 8
+      const cardH2 = pad + headH2 + 8 + valueH + 4 + trackH + 4 + labelH + pad
+      const weekCard: SemanticRect = { x: cx, y, width: cw, height: cardH2 }
+      const weekTitleRect: SemanticRect = { x: cx + pad, y: y + pad, width: Math.max(60, cw * 0.5), height: 20 }
+      const last30Rect: SemanticRect = { x: cx + cw - pad - 150, y: y + pad, width: 150, height: 20 }
+      const cols: Array<{ value: SemanticRect; track: SemanticRect; bar: SemanticRect; label: SemanticRect }> = []
+      for (let i = 0; i < 7; i++) {
+        const day = last7[i]
+        const colX = cx + pad + i * (colW + colGap)
+        const value: SemanticRect = { x: colX, y: gridTop, width: colW, height: valueH }
+        const track: SemanticRect = { x: colX, y: gridTop + valueH + 4, width: colW, height: trackH }
+        const ms = day ? day.ms : 0
+        const pct = profileBarPercent(ms, last7Max)
+        const barH = pct > 0 ? Math.max(2, Math.round((trackH * pct) / 100)) : 0
+        const bar: SemanticRect = { x: colX, y: track.y + trackH - barH, width: colW, height: barH }
+        const label: SemanticRect = { x: colX, y: track.y + trackH + 4, width: colW, height: labelH }
+        cols.push({ value, track, bar, label })
+      }
+      const weekGrid: SemanticRect = { x: cx + pad, y: gridTop, width: cw - pad * 2, height: valueH + 4 + trackH + 4 + labelH }
+      const weekAria = `近 7 天阅读 ${formatReadingDuration(profileLast7TotalMs(last7))}`
+      week = { card: weekCard, title: weekTitleRect, last30: last30Rect, grid: weekGrid, ariaLabel: weekAria, cols }
+      controls.push({ id: PROFILE_NODE.statsWeek, role: 'image', name: weekAria, focusable: false, rect: weekGrid, region: 'home', action: null })
+      y += cardH2 + cardGap
+
+      // -- 时段卡(24 列;rawMax≤0→空文案,使 profile-hourly-empty 可达;旧 L10932–10950 口径)--
+      const hours24 = v.hours
+      const rawMax = hours24.reduce((m, x) => Math.max(m, x), 0)
+      const hoursEmptyFlag = rawMax <= 0
+      const headH3 = 26
+      const hourTrackH = 70
+      const hourLabelH = 16
+      const cardH3 = pad + headH3 + 8 + (hoursEmptyFlag ? 20 : hourTrackH + 4 + hourLabelH) + pad
+      const hoursCard: SemanticRect = { x: cx, y, width: cw, height: cardH3 }
+      const hoursTitleRect: SemanticRect = { x: cx + pad, y: y + pad, width: Math.max(60, cw * 0.55), height: 20 }
+      const hoursSubRect: SemanticRect = { x: cx + cw - pad - 80, y: y + pad, width: 80, height: 20 }
+      let hoursEmptyRect: SemanticRect | null = null
+      let hoursGrid: SemanticRect | null = null
+      const hourCols: Array<{ track: SemanticRect; bar: SemanticRect; label: SemanticRect }> = []
+      if (hoursEmptyFlag) {
+        hoursEmptyRect = { x: cx + pad, y: y + pad + headH3 + 8, width: cw - pad * 2, height: 20 }
+        controls.push({ id: PROFILE_NODE.hourlyEmpty, role: 'status', name: PROFILE_HOURS_EMPTY, focusable: false, rect: hoursEmptyRect, region: 'home', action: null })
+      } else {
+        const gridTop3 = y + pad + headH3 + 8
+        const colW3 = (cw - pad * 2) / 24
+        for (let i = 0; i < 24; i++) {
+          const colX = cx + pad + i * colW3
+          const track: SemanticRect = { x: colX + colW3 / 2 - 5, y: gridTop3, width: 10, height: hourTrackH }
+          const ms = hours24[i]
+          const pct = profileBarPercent(ms, rawMax)
+          const barH = pct > 0 ? Math.max(2, Math.round((hourTrackH * pct) / 100)) : 0
+          const bar: SemanticRect = { x: colX + colW3 / 2 - 5, y: track.y + hourTrackH - barH, width: 10, height: barH }
+          const label: SemanticRect = { x: colX, y: track.y + hourTrackH + 4, width: colW3, height: hourLabelH }
+          hourCols.push({ track, bar, label })
+        }
+        hoursGrid = { x: cx + pad, y: gridTop3, width: cw - pad * 2, height: hourTrackH + 4 + hourLabelH }
+        controls.push({ id: PROFILE_NODE.statsHours, role: 'image', name: PROFILE_HOURS_ARIA, focusable: false, rect: hoursGrid, region: 'home', action: null })
+      }
+      hours = { card: hoursCard, title: hoursTitleRect, sub: hoursSubRect, empty: hoursEmptyRect, grid: hoursGrid, ariaLabel: PROFILE_HOURS_ARIA, cols: hourCols }
+      y += cardH3 + cardGap
+
+      // -- 按书排行卡(可见行;books>50 才有 more 钮;旧 L10952–10975 口径)--
+      const allBooks = v.books
+      const visibleBooks = profileVisibleBooks(allBooks, v.booksExpanded)
+      const rowH = 56
+      const rowGap = 8
+      const headH4 = 26
+      const listH = visibleBooks.length > 0 ? visibleBooks.length * rowH + (visibleBooks.length - 1) * rowGap : 20
+      const moreH = allBooks.length > PROFILE_RANK_LIMIT ? 44 : 0
+      const cardH4 = pad + headH4 + 10 + listH + moreH + pad
+      const booksCard: SemanticRect = { x: cx, y, width: cw, height: cardH4 }
+      const booksTitleRect: SemanticRect = { x: cx + pad, y: y + pad, width: Math.max(60, cw * 0.5), height: 20 }
+      const countRect: SemanticRect = { x: cx + cw - pad - 60, y: y + pad, width: 60, height: 20 }
+      const listY = y + pad + headH4 + 10
+      let booksListRect: SemanticRect | null = null
+      let booksEmptyRect: SemanticRect | null = null
+      const bookRows: SemanticRect[] = []
+      if (allBooks.length === 0) {
+        booksEmptyRect = { x: cx + pad, y: listY, width: cw - pad * 2, height: 20 }
+        controls.push({ id: PROFILE_NODE.booksEmpty, role: 'status', name: PROFILE_BOOKS_EMPTY, focusable: false, rect: booksEmptyRect, region: 'home', action: null })
+      } else {
+        booksListRect = { x: cx + pad, y: listY, width: cw - pad * 2, height: listH }
+        controls.push({ id: PROFILE_NODE.books, role: 'list', name: PROFILE_BOOKS_TITLE, focusable: false, rect: booksListRect, region: 'home', action: null })
+        visibleBooks.forEach((book, i) => {
+          const r: SemanticRect = { x: cx + pad, y: listY + i * (rowH + rowGap), width: cw - pad * 2, height: rowH }
+          bookRows.push(r)
+          controls.push({ id: `${PROFILE_NODE.bookPrefix}${i}`, role: 'listitem', name: profileBookItemName(book), focusable: false, rect: r, region: 'home', action: null })
+        })
+      }
+      let moreRect: SemanticRect | null = null
+      if (allBooks.length > PROFILE_RANK_LIMIT) {
+        moreRect = { x: cx + (cw - 120) / 2, y: listY + listH + 8, width: 120, height: 36 }
+        controls.push({ id: PROFILE_NODE.statsMore, role: 'button', name: profileMoreAriaLabel(allBooks.length, v.booksExpanded), focusable: true, rect: moreRect, region: 'home', states: { expanded: v.booksExpanded }, action: () => this.profileAction('stats-more') })
+      }
+      books = { card: booksCard, title: booksTitleRect, count: countRect, list: booksListRect, empty: booksEmptyRect, rows: bookRows, more: moreRect }
+      y += cardH4 + cardGap
+
+      // -- 最近会话卡(最多 8 行;旧 L10977–11000 口径)--
+      const sessList = profileSessionList(v.sessions)
+      const sRowH = 48
+      const sRowGap = 6
+      const headH5 = 26
+      const sListH = sessList.length > 0 ? sessList.length * sRowH + (sessList.length - 1) * sRowGap : 20
+      const cardH5 = pad + headH5 + 10 + sListH + pad
+      const sessCard: SemanticRect = { x: cx, y, width: cw, height: cardH5 }
+      const sessTitleRect: SemanticRect = { x: cx + pad, y: y + pad, width: Math.max(60, cw * 0.5), height: 20 }
+      const sessSubRect: SemanticRect = { x: cx + cw - pad - 110, y: y + pad, width: 110, height: 20 }
+      const listY5 = y + pad + headH5 + 10
+      let sessListRect: SemanticRect | null = null
+      let sessEmptyRect: SemanticRect | null = null
+      const sessRows: SemanticRect[] = []
+      if (sessList.length === 0) {
+        sessEmptyRect = { x: cx + pad, y: listY5, width: cw - pad * 2, height: 20 }
+        controls.push({ id: PROFILE_NODE.sessionsEmpty, role: 'status', name: PROFILE_SESSIONS_EMPTY, focusable: false, rect: sessEmptyRect, region: 'home', action: null })
+      } else {
+        sessListRect = { x: cx + pad, y: listY5, width: cw - pad * 2, height: sListH }
+        controls.push({ id: PROFILE_NODE.sessions, role: 'list', name: PROFILE_SESSIONS_TITLE, focusable: false, rect: sessListRect, region: 'home', action: null })
+        sessList.forEach((session, i) => {
+          const r: SemanticRect = { x: cx + pad, y: listY5 + i * (sRowH + sRowGap), width: cw - pad * 2, height: sRowH }
+          sessRows.push(r)
+          controls.push({ id: `${PROFILE_NODE.sessionPrefix}${i}`, role: 'listitem', name: profileSessionItemName(session), focusable: false, rect: r, region: 'home', action: null })
+        })
+      }
+      sessions = { card: sessCard, title: sessTitleRect, sub: sessSubRect, list: sessListRect, empty: sessEmptyRect, rows: sessRows }
+      y += cardH5 + cardGap
+    }
+
+    const contentHeight = Math.max(0, y - cardGap - layout.main.y + 24)
+    this.profileGeomData = {
+      contentHeight,
+      heading: head,
+      refresh: refreshRect,
+      subtitle,
+      shortcutRects,
+      tileRects,
+      loading,
+      error,
+      heat,
+      week,
+      hours,
+      books,
+      sessions,
+    }
+    this.maxScroll = layout.maxScrollFor(contentHeight)
+    this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
+    this.controls = controls
+    if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
+    this.builtRoute = this.route
+  }
+
   /** #t210a 文章弹层当前文章:宿主经 articleSheet.article 回填(旧 article ref;
    *  点开文章时宿主把该条写入视图,壳层不自行猜测)。 */
   private rssSheetArticle(v: NormalizedRssView): GpuRssArticle | null {
@@ -12127,6 +12598,226 @@ class GpuAppShellScene implements RenderScene {
     text.flushQuads(env)
   }
 
+  /**
+   * #t211a 阅读足迹绘制(镜像 rebuildProfileGeometry 的 rect;可见文字对齐旧 DOM)。
+   * 语义 name 已在几何阶段建好;此处只绘制 + drawPressedAndRing('home')。
+   */
+  private drawProfile(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const data = this.profileGeomData
+    if (!data) return
+    const d = env.draw
+    const text = this.text!
+    const off = this.scrollOffset
+    const v = this.profile ?? buildProfileView(null)
+    text.flushQuads(env)
+    d.pushClip(layout.main.x, layout.main.y, layout.main.width, layout.main.height)
+
+    // 热力 5 档(0=空,1–4=绿阶;绘制专用,不进 bindings)。
+    const HEAT_RGB: UiRgb[] = [
+      [228, 230, 224],
+      [198, 227, 193],
+      [143, 199, 142],
+      [92, 163, 105],
+      [39, 114, 70],
+    ]
+    const dt = (label: string, r: SemanticRect, fs: number, color: string, align: 'left' | 'center' | 'right' = 'left'): void => {
+      if (!label) return
+      const x = align === 'center' ? r.x + r.width / 2 : align === 'right' ? r.x + r.width : r.x
+      text.drawText(env, label, x, centerY(r.y - off, r.height, fs), fs, color, { align, maxWidth: r.width })
+    }
+    const card = (r: SemanticRect, radius = 14): void => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, radius, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, radius, THEME.line, THEME.paper2)
+    }
+
+    // -- 页头:标题 + 刷新钮 --
+    dt(PROFILE_PAGE_TITLE, data.heading, 22, C.ink)
+    {
+      const r = data.refresh
+      const y0 = r.y - off
+      if (v.busy) {
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2, 110), 1)
+        dt(PROFILE_REFRESH_LABEL, r, 13, C.ink3, 'center')
+      } else {
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper2)
+        dt(PROFILE_REFRESH_LABEL, r, 13, C.ink2, 'center')
+      }
+    }
+    dt(PROFILE_PAGE_SUBTITLE, data.subtitle, 13, C.ink3)
+
+    // -- 快捷 4 钮 --
+    const scNames = profileShortcutNames(v.shortcuts)
+    const scTexts = [scNames.sources, scNames.storage, scNames.search, scNames.rss]
+    data.shortcutRects.forEach((r, i) => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper2)
+      dt(scTexts[i] ?? '', r, 12.5, C.ink2, 'center')
+    })
+
+    // -- 摘要 3 格(标签/值/hint 三行)--
+    const last7Total = profileLast7TotalMs(v.last7Days)
+    const tileDraw = [
+      { label: PROFILE_TILE_TODAY, value: formatReadingDuration(v.todayMs), hint: PROFILE_TILE_TODAY_HINT },
+      { label: PROFILE_TILE_WEEK7, value: profileShortDuration(last7Total), hint: `日均可读 ${formatReadingDuration(profileLast7DailyAvgMs(last7Total))}` },
+      { label: PROFILE_TILE_TOTAL, value: profileShortDuration(v.totalMs), hint: `近 30 天 ${formatReadingDuration(v.last30Ms)}` },
+    ]
+    data.tileRects.forEach((r, i) => {
+      const y0 = r.y - off
+      d.roundRect(r.x, y0, r.width, r.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 12, THEME.line, THEME.paper2)
+      const t = tileDraw[i]
+      if (!t) return
+      text.drawText(env, t.label, r.x + r.width / 2, y0 + 10, 12, C.ink3, { align: 'center', maxWidth: r.width - 8 })
+      text.drawText(env, t.value, r.x + r.width / 2, y0 + 28, 18, C.ink, { align: 'center', maxWidth: r.width - 8 })
+      text.drawText(env, t.hint, r.x + r.width / 2, y0 + 56, 11, C.ink3, { align: 'center', maxWidth: r.width - 8 })
+    })
+
+    // -- 加载 / 错误分支 --
+    if (data.loading) dt(PROFILE_LOADING_TEXT, data.loading, 13, C.ink3)
+    if (data.error) {
+      const e = data.error
+      const y0 = e.card.y - off
+      d.roundRect(e.card.x, y0, e.card.width, e.card.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, e.card.x, y0, e.card.width, e.card.height, 12, THEME.line, THEME.paper2)
+      dt(v.error, e.text, 13, C.danger)
+      const rr = e.retry
+      const ry0 = rr.y - off
+      d.roundRect(rr.x, ry0, rr.width, rr.height, 10, rgba(THEME.accent), 1)
+      dt(PROFILE_RETRY_LABEL, rr, 13, C.paper, 'center')
+    }
+
+    // -- 热力卡 --
+    if (data.heat) {
+      const h = data.heat
+      card(h.card)
+      dt(PROFILE_HEAT_TITLE, h.title, 15, C.ink)
+      dt(`连续 ${v.streak} 天`, h.streak, 12.5, C.ink3, 'right')
+      for (const cell of h.cells) {
+        if (!cell.day) continue
+        const level = profileHeatLevel(cell.day.ms)
+        d.roundRect(cell.rect.x, cell.rect.y - off, cell.rect.width, cell.rect.height, 3, rgba(HEAT_RGB[level] ?? HEAT_RGB[0]), 1)
+      }
+      // 图例:少 [5 格] 多(装饰)
+      const cells = h.legendCells
+      if (cells.length > 0) {
+        const first = cells[0]
+        const last = cells[cells.length - 1]
+        const ly = first.y - off
+        text.drawText(env, '少', first.x - 6, centerY(ly, first.height, 11), 11, C.ink3, { align: 'right' })
+        cells.forEach((cr, i) => {
+          d.roundRect(cr.x, cr.y - off, cr.width, cr.height, 2, rgba(HEAT_RGB[i] ?? HEAT_RGB[0]), 1)
+        })
+        text.drawText(env, '多', last.x + last.width + 6, centerY(ly, last.height, 11), 11, C.ink3)
+      }
+    }
+
+    // -- 近 7 天卡 --
+    if (data.week) {
+      const w = data.week
+      card(w.card)
+      dt(PROFILE_WEEK_TITLE, w.title, 15, C.ink)
+      dt(`近 30 天 ${profileShortDuration(v.last30Ms)}`, w.last30, 12.5, C.ink3, 'right')
+      w.cols.forEach((col, i) => {
+        const day = v.last7Days[i]
+        d.roundRect(col.track.x, col.track.y - off, col.track.width, col.track.height, 4, rgba(THEME.line, 60), 1)
+        if (col.bar.height > 0) d.roundRect(col.bar.x, col.bar.y - off, col.bar.width, col.bar.height, 4, rgba(THEME.accent), 1)
+        if (day) {
+          dt(profileCompactDuration(day.ms), col.value, 11, C.ink3, 'center')
+          dt(day.label, col.label, 11, C.ink3, 'center')
+        }
+      })
+    }
+
+    // -- 时段卡 --
+    if (data.hours) {
+      const hc = data.hours
+      card(hc.card)
+      dt(PROFILE_HOURS_TITLE, hc.title, 15, C.ink)
+      dt(PROFILE_HOURS_SUB, hc.sub, 12.5, C.ink3, 'right')
+      if (hc.empty) {
+        dt(PROFILE_HOURS_EMPTY, hc.empty, 13, C.ink3)
+      } else {
+        hc.cols.forEach((col, hour) => {
+          d.roundRect(col.track.x, col.track.y - off, col.track.width, col.track.height, 3, rgba(THEME.line, 60), 1)
+          if (col.bar.height > 0) d.roundRect(col.bar.x, col.bar.y - off, col.bar.width, col.bar.height, 3, rgba(THEME.accent), 1)
+          if (hour % PROFILE_HOUR_LABEL_EVERY === 0) dt(String(hour), col.label, 10, C.ink3, 'center')
+        })
+      }
+    }
+
+    // -- 排行卡 --
+    if (data.books) {
+      const b = data.books
+      card(b.card)
+      dt(PROFILE_BOOKS_TITLE, b.title, 15, C.ink)
+      dt(`${v.books.length} 本`, b.count, 12.5, C.ink3, 'right')
+      if (b.empty) {
+        dt(PROFILE_BOOKS_EMPTY, b.empty, 13, C.ink3)
+      } else {
+        const visible = profileVisibleBooks(v.books, v.booksExpanded)
+        b.rows.forEach((r, i) => {
+          const book = visible[i]
+          if (!book) return
+          const y0 = r.y - off
+          d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper), 1)
+          this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper)
+          const nameX = r.x + 12
+          const nameMax = r.width - 120
+          text.drawText(env, book.name, nameX, y0 + 9, 14, book.deleted ? C.ink3 : C.ink, { maxWidth: nameMax })
+          if (book.deleted) {
+            const nameW = text.measure(book.name, 14)
+            const badgeX = nameX + Math.min(nameW + 6, nameMax)
+            d.roundRect(badgeX, y0 + 9, 52, 18, 5, rgba(THEME.danger, 40), 1)
+            text.drawText(env, '已删除', badgeX + 26, centerY(y0 + 9, 18, 11), 11, C.danger, { align: 'center' })
+          }
+          text.drawText(env, formatReadingDuration(book.readMs), r.x + r.width - 12, y0 + 9, 13, C.ink2, { align: 'right' })
+          const chapter = book.chapterTitle || `第 ${book.chapterIndex + 1} 章`
+          text.drawText(env, `${book.percent}% · ${chapter}`, nameX, y0 + 32, 12, C.ink3, { maxWidth: r.width - 150 })
+          if (book.lastReadAt) text.drawText(env, `最后阅读 ${profileStatDate(book.lastReadAt)}`, r.x + r.width - 12, y0 + 32, 12, C.ink3, { align: 'right' })
+        })
+      }
+      if (b.more) {
+        const mr = b.more
+        const my0 = mr.y - off
+        d.roundRect(mr.x, my0, mr.width, mr.height, 999, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, mr.x, my0, mr.width, mr.height, 999, THEME.line, THEME.paper2)
+        dt(profileMoreText(v.booksExpanded), mr, 13, C.ink2, 'center')
+      }
+    }
+
+    // -- 会话卡 --
+    if (data.sessions) {
+      const s = data.sessions
+      card(s.card)
+      dt(PROFILE_SESSIONS_TITLE, s.title, 15, C.ink)
+      dt(PROFILE_SESSIONS_SUB, s.sub, 12.5, C.ink3, 'right')
+      if (s.empty) {
+        dt(PROFILE_SESSIONS_EMPTY, s.empty, 13, C.ink3)
+      } else {
+        const list = profileSessionList(v.sessions)
+        s.rows.forEach((r, i) => {
+          const sess = list[i]
+          if (!sess) return
+          const y0 = r.y - off
+          d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper), 1)
+          this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, THEME.line, THEME.paper)
+          text.drawText(env, sess.bookName || '未知书目', r.x + 12, y0 + 8, 14, C.ink, { maxWidth: r.width - 110 })
+          text.drawText(env, formatReadingDuration(sess.ms), r.x + r.width - 12, y0 + 8, 13, C.ink2, { align: 'right' })
+          const range = profileSessionRange(sess)
+          const chapter = sess.chapterTitle ? ` · ${sess.chapterTitle}` : ''
+          text.drawText(env, `${range}${chapter}`, r.x + 12, y0 + 28, 12, C.ink3, { maxWidth: r.width - 24 })
+        })
+      }
+    }
+
+    d.popClip()
+    this.drawPressedAndRing(env, 'home')
+    text.flushQuads(env)
+  }
+
   private headingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
 
   private drawTopbar(env: SceneEnv, layout: GpuAppShellLayout): void {
@@ -13548,6 +14239,9 @@ export async function mountGpuAppShell(
         // #t210a:rss/rssGeom 仅 route==='rss' 且可布局时非 null。
         rss: route === 'rss' ? scene?.getRssView() ?? null : null,
         rssGeom: route === 'rss' ? scene?.getRssGeom() ?? null : null,
+        // #t211a:profile/profileGeom 仅 route==='profile' 且可布局时非 null。
+        profile: route === 'profile' ? scene?.getProfileView() ?? null : null,
+        profileGeom: route === 'profile' ? scene?.getProfileGeom() ?? null : null,
       }
     },
     updateHome(view: GpuHomeView): void {
@@ -13582,6 +14276,11 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setRss(view)
     },
+    /** #t211a 阅读足迹视图更新(宿主 profile 推送;镜像采纳宿主值)。 */
+    updateProfile(view: GpuProfileView): void {
+      if (destroyed) return
+      scene?.setProfile(view)
+    },
     /** #t207b 文件 sheet 滚动(钳 [0,maxScroll];未开忽略)。 */
     scrollFilesTo(offset: number): void {
       if (destroyed) return
@@ -13597,7 +14296,7 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setDetailSimulateScroll(offset)
     },
-    setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss'): void {
+    setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile'): void {
       if (destroyed) return
       scene?.setRoute(route)
     },
