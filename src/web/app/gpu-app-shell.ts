@@ -34,6 +34,7 @@ import {
   type SemanticRole,
   type SemanticStates,
 } from '../render/ui-semantic'
+import { mapClientToLogical } from '../render/coords'
 import { coverCrop, imagePhase, type ImagePhase } from '../render/ui-image'
 import {
   NativeInputLayer,
@@ -226,12 +227,53 @@ import {
   sourcesGroupRemovePayload,
   sourcesGroupNewPayload,
   sourcesPagePayload,
+  SOURCE_IMPORT_TEXT_FIELD,
+  SOURCE_IMPORT_JS_TEXT_FIELD,
+  SOURCE_EDIT_NAME_FIELD,
+  SOURCE_EDIT_URL_FIELD,
+  SOURCE_EDIT_GROUP_FIELD,
+  SOURCE_EDIT_TYPE_FIELD,
+  SOURCE_EDIT_ENABLED_FIELD,
+  SOURCE_EDIT_EXPLORE_FIELD,
+  SOURCE_EDIT_JSON_FIELD,
+  SOURCE_DEBUG_TYPE_FIELD,
+  SOURCE_DEBUG_INPUT_FIELD,
+  SOURCES_TYPE_OPTIONS,
+  SOURCES_DEBUG_TYPE_OPTIONS,
+  SOURCES_IMPORT_HINT_TEXT,
+  SOURCES_QR_HINT_TEXT,
+  SOURCES_EDIT_HINT_TEXT,
+  SOURCES_DEBUG_HINT_TEXT,
+  SOURCES_QR_CAMERA_GAP_TEXT,
+  sourcesDebugCountText,
+  sourcesDebugHeadText,
+  sourcesDebugErrorLabel,
+  sourcesDebugErrorText,
+  sourcesDebugStackText,
+  sourcesDebugText,
+  sourcesDebugRequestText,
+  sourcesDebugLogsText,
+  sourcesDebugFoldLabel,
+  sourcesDebugFoldsDefault,
+  sourcesValuePayload,
+  sourcesImportSheetLayout,
+  sourcesQrSheetLayout,
+  sourcesEditorLayout,
+  sourcesModalFieldGate,
+  sourcesFieldEmitsValue,
+  type GpuDebugResult,
+  type GpuSourcesDebug,
+  type GpuSourcesEditor,
+  type GpuSourcesImportSheet,
+  type SourcesDebugFolds,
   type GpuSourcesAction,
   type GpuSourcesRow,
   type GpuSourcesSort,
   type GpuSourcesLogin,
   type GpuSourcesView,
 } from './gpu-sources-bindings'
+import { pickNativeFile } from '../render/native-input'
+import jsQR from 'jsqr'
 import {
   SHELF_GROUP_NEW_NAME_FIELD,
   SHELF_RULE_ACTIONS,
@@ -498,6 +540,9 @@ export interface GpuAppShellOptions {
   sources?: GpuSourcesView
   /** #t209a 书源列表动作回调;payload 见 gpu-sources-bindings GpuSourcesAction。 */
   onSourcesAction?(action: GpuSourcesAction, payload?: string): void
+  /** #t209b 文件选择缝(导入「选择文件」/扫码「选二维码图片」);缺省 pickNativeFile。
+   *  冒烟/E2E 注入夹具 File 模拟用户选择;生产路径不变。 */
+  onPickFile?(accept: string): Promise<File | null>
   /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search'/'sources' 不依赖 shelf 数据。 */
   initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources'
   initialScrollOffset?: number
@@ -889,6 +934,76 @@ interface SourcesGeomData {
     notice: SemanticRect | null
     /** 说明句 rect(旧 hint <p> 常在)。 */
     hint: SemanticRect
+  } | null
+  /** #t209b 导入书源弹层(importSheet.open 才有;视口覆盖 sheet)。 */
+  importSheet: {
+    mask: SemanticRect
+    panel: SemanticRect
+    header: SemanticRect
+    close: SemanticRect
+    hint: SemanticRect
+    textarea: SemanticRect
+    row: { file: SemanticRect; submit: SemanticRect; qr: SemanticRect }
+    message: SemanticRect | null
+    messageText: string | null
+    js: {
+      toggle: SemanticRect
+      textarea: SemanticRect | null
+      submit: SemanticRect | null
+      message: SemanticRect | null
+      messageText: string | null
+    }
+  } | null
+  /** #t209b 扫码导入弹层(importSheet.qrOpen 才有;视口覆盖 sheet,预览为相机占位)。 */
+  qrSheet: {
+    mask: SemanticRect
+    panel: SemanticRect
+    header: SemanticRect
+    close: SemanticRect
+    preview: SemanticRect
+    image: SemanticRect
+    status: SemanticRect | null
+    statusText: string | null
+    hint: SemanticRect
+  } | null
+  /** #t209b 书源编辑器卡(editor.open 才有;列表之后、整路由滚动流内)。 */
+  editor: {
+    card: SemanticRect
+    title: SemanticRect
+    titleText: string
+    fields: {
+      name: SemanticRect
+      url: SemanticRect
+      group: SemanticRect
+      type: SemanticRect
+      enabled: SemanticRect
+      explore: SemanticRect
+    }
+    json: SemanticRect
+    actions: { save: SemanticRect; close: SemanticRect }
+    hint: SemanticRect
+    debug: { type: SemanticRect; input: SemanticRect; run: SemanticRect; hint: SemanticRect }
+    report: {
+      card: SemanticRect
+      head: SemanticRect
+      headText: string
+      request: SemanticRect | null
+      requestText: string | null
+      requestBody: { toggle: SemanticRect; toggleText: string; text: SemanticRect | null; textStr: string } | null
+      error: {
+        line: SemanticRect
+        lineText: string
+        msg: SemanticRect
+        msgText: string
+        stackToggle: SemanticRect | null
+        stackToggleText: string
+        stackText: SemanticRect | null
+        stackTextStr: string
+      } | null
+      logs: { toggle: SemanticRect; toggleText: string; text: SemanticRect | null; textStr: string } | null
+      result: { toggle: SemanticRect; toggleText: string; text: SemanticRect | null; textStr: string } | null
+      raw: { toggle: SemanticRect; toggleText: string; text: SemanticRect | null; textStr: string } | null
+    } | null
   } | null
 }
 
@@ -1675,6 +1790,22 @@ class GpuAppShellScene implements RenderScene {
   private sourcesNewGroupMirror = ''
   private sourcesGroupDrafts: Record<string, string> = {}
   private lastSourcesHost: string | null = null
+  /** #t209b 导入弹层文本镜像(旧 importText/sourceJsText;宿主 view 为准,壳持草稿)。 */
+  private sourcesImportTextMirror = ''
+  private sourcesImportJsTextMirror = ''
+  /** #t209b 编辑器字段镜像(旧 editing.*;宿主 view.editor 为准,壳持草稿)。 */
+  private sourcesEditNameMirror = ''
+  private sourcesEditUrlMirror = ''
+  private sourcesEditGroupMirror = ''
+  private sourcesEditTypeMirror = 0
+  private sourcesEditEnabledMirror = true
+  private sourcesEditExploreMirror = false
+  private sourcesEditJsonMirror = ''
+  /** #t209b 调试区镜像(旧 debugType/debugInput)。 */
+  private sourcesDebugTypeMirror: NonNullable<GpuSourcesDebug['type']> = 'search'
+  private sourcesDebugInputMirror = ''
+  /** #t209b 调试报告折叠状态(壳本地;默认仅解析结果展开,对齐旧 details open)。 */
+  private sourcesDebugFolds: SourcesDebugFolds = sourcesDebugFoldsDefault()
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
   private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | null = null
@@ -1787,6 +1918,7 @@ class GpuAppShellScene implements RenderScene {
       this.sourcesNewGroupMirror = this.sources.groupManager?.newName ?? ''
       this.sourcesGroupDrafts = {}
       for (const r of this.sources.groupManager?.rows ?? []) this.sourcesGroupDrafts[r.id] = r.draft ?? r.name ?? ''
+      this.adoptSourcesSheetMirrors(this.sources)
       this.lastSourcesHost = this.sourcesHostKey(this.sources)
     }
     // #t206c 初始视图若带规则/分组字段,构造期即采纳(与 setShelf 同守卫)。
@@ -2072,34 +2204,72 @@ class GpuAppShellScene implements RenderScene {
     } else if (rec.fieldId === SOURCE_FILTER_FIELD) {
       // #t209a 书源筛选输入:落镜像 + 上抛(旧 v-model sourceFilter);重建几何。
       this.sourcesFilterMirror = v
-      this.sourcesAction('sources-filter', sourcesFilterPayload(v))
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-filter', sourcesFilterPayload(v))
     } else if (rec.fieldId === SOURCE_GROUP_FILTER_FIELD) {
       // #t209a 分组筛选 select:落镜像 + 上抛(旧 v-model sourceGroupFilter)。
       this.sourcesGroupFilterMirror = v
-      this.sourcesAction('sources-group-filter', sourcesFilterPayload(v))
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-group-filter', sourcesFilterPayload(v))
     } else if (rec.fieldId === SOURCE_DOMAIN_FILTER_FIELD) {
       // #t209a 域名筛选 select:落镜像 + 上抛(旧 v-model sourceDomainFilter)。
       this.sourcesDomainFilterMirror = v
-      this.sourcesAction('sources-domain-filter', sourcesFilterPayload(v))
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-domain-filter', sourcesFilterPayload(v))
     } else if (rec.fieldId === SOURCE_SORT_FIELD) {
       // #t209a 排序 select:落镜像 + 上抛(旧 v-model sourceSort)。
       this.sourcesSortMirror = normalizeSourcesSortValue(v)
-      this.sourcesAction('sources-sort', sourcesFilterPayload(v))
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-sort', sourcesFilterPayload(v))
     } else if (rec.fieldId === SOURCE_LOGIN_FILTER_FIELD) {
       // #t209a 登录筛选 select:落镜像 + 上抛(旧登录 select)。
       this.sourcesLoginMirror = normalizeSourcesLoginValue(v)
-      this.sourcesAction('sources-login-filter', sourcesFilterPayload(v))
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-login-filter', sourcesFilterPayload(v))
     } else if (rec.fieldId === SOURCE_GROUP_NEW_FIELD) {
       // #t209a 新建分组名(分组管理弹层):落镜像 + 上抛(旧 v-model newGroupName)。
       this.sourcesNewGroupMirror = v
-      this.sourcesAction('sources-group-new', sourcesGroupNewPayload(v))
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-group-new', sourcesGroupNewPayload(v))
     } else if (rec.fieldId.startsWith(SOURCE_GROUP_DRAFT_PREFIX)) {
       // #t209a 分组行草稿输入(完整 id=前缀+分组 id):落草稿镜像 + 上抛(旧 groupDrafts)。
       const gid = rec.fieldId.slice(SOURCE_GROUP_DRAFT_PREFIX.length)
       if (gid) {
         this.sourcesGroupDrafts[gid] = v
-        this.sourcesAction('sources-group-draft', sourcesGroupDraftPayload(gid, v))
+        if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-group-draft', sourcesGroupDraftPayload(gid, v))
       }
+    } else if (rec.fieldId === SOURCE_IMPORT_TEXT_FIELD) {
+      // #t209b 导入弹层 JSON/地址 textarea:落镜像 + 上抛(旧 v-model importText)。
+      this.sourcesImportTextMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-import-text', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === SOURCE_IMPORT_JS_TEXT_FIELD) {
+      // #t209b JS 导入 textarea:落镜像 + 上抛(旧 v-model sourceJsText)。
+      this.sourcesImportJsTextMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-import-js-text', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === SOURCE_EDIT_NAME_FIELD) {
+      // #t209b 编辑器名称 input:落镜像 + 上抛(旧 v-model editing.bookSourceName)。
+      this.sourcesEditNameMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-edit-name', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === SOURCE_EDIT_URL_FIELD) {
+      // #t209b 编辑器地址 input:落镜像 + 上抛(旧 v-model editing.bookSourceUrl)。
+      this.sourcesEditUrlMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-edit-url', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === SOURCE_EDIT_GROUP_FIELD) {
+      // #t209b 编辑器分组 input:落镜像 + 上抛(旧 v-model editing.group)。
+      this.sourcesEditGroupMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-edit-group', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === SOURCE_EDIT_TYPE_FIELD) {
+      // #t209b 编辑器类型 select(0-4):落镜像 + 上抛(旧 v-model.number bookSourceType)。
+      const n = Number.parseInt(v, 10)
+      this.sourcesEditTypeMirror = Number.isFinite(n) ? n : 0
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-edit-type', JSON.stringify({ value: this.sourcesEditTypeMirror }))
+    } else if (rec.fieldId === SOURCE_EDIT_JSON_FIELD) {
+      // #t209b 编辑器 JSON textarea:落镜像 + 上抛(旧 v-model editingJson)。
+      this.sourcesEditJsonMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-edit-json', JSON.stringify({ value: v }))
+    } else if (rec.fieldId === SOURCE_DEBUG_TYPE_FIELD) {
+      // #t209b 调试类型 select:落镜像 + 上抛(旧 v-model debugType);非法值归 search。
+      const dbgType = SOURCES_DEBUG_TYPE_OPTIONS.find((o) => o.value === v)?.value ?? 'search'
+      this.sourcesDebugTypeMirror = dbgType
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-debug-type', JSON.stringify({ value: dbgType }))
+    } else if (rec.fieldId === SOURCE_DEBUG_INPUT_FIELD) {
+      // #t209b 调试输入 input:落镜像 + 上抛(旧 v-model debugInput)。
+      this.sourcesDebugInputMirror = v
+      if (sourcesFieldEmitsValue(rec.fieldId, rec.type)) this.sourcesAction('sources-debug-input', JSON.stringify({ value: v }))
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -2121,6 +2291,16 @@ class GpuAppShellScene implements RenderScene {
     if (fieldId === SOURCE_LOGIN_FILTER_FIELD) return this.sourcesLoginMirror
     if (fieldId === SOURCE_GROUP_NEW_FIELD) return this.sourcesNewGroupMirror
     if (fieldId.startsWith(SOURCE_GROUP_DRAFT_PREFIX)) return this.sourcesGroupDrafts[fieldId.slice(SOURCE_GROUP_DRAFT_PREFIX.length)] ?? ''
+    // #t209b 导入弹层/编辑器/调试字段。
+    if (fieldId === SOURCE_IMPORT_TEXT_FIELD) return this.sourcesImportTextMirror
+    if (fieldId === SOURCE_IMPORT_JS_TEXT_FIELD) return this.sourcesImportJsTextMirror
+    if (fieldId === SOURCE_EDIT_NAME_FIELD) return this.sourcesEditNameMirror
+    if (fieldId === SOURCE_EDIT_URL_FIELD) return this.sourcesEditUrlMirror
+    if (fieldId === SOURCE_EDIT_GROUP_FIELD) return this.sourcesEditGroupMirror
+    if (fieldId === SOURCE_EDIT_TYPE_FIELD) return String(this.sourcesEditTypeMirror)
+    if (fieldId === SOURCE_EDIT_JSON_FIELD) return this.sourcesEditJsonMirror
+    if (fieldId === SOURCE_DEBUG_TYPE_FIELD) return this.sourcesDebugTypeMirror
+    if (fieldId === SOURCE_DEBUG_INPUT_FIELD) return this.sourcesDebugInputMirror
     return ''
   }
 
@@ -2326,7 +2506,14 @@ class GpuAppShellScene implements RenderScene {
     if (!sd) return []
     const v = this.sources
     const off = this.scrollOffset
-    const specs: NativeFieldSpec[] = [
+    // #t209b 模态遮挡口径:模态覆盖层打开时只供给该模态自己的原生字段。
+    // NativeInputLayer 的 DOM 浮在 canvas 之上、不参与语义命中;工具栏/列表/编辑器
+    // 字段残留会几何盖住模态按钮吞点击(E2E 实测:扫码弹层开时排序 select 盖住
+    // 扫码关闭钮中心,点关闭被吞并 focus 上抛 sources-sort)。优先级与 hitTestControls
+    // 的 dialog 逆序(后声明在上)一致:扫码 > 导入 > 分组。
+    const gate = sourcesModalFieldGate(sd)
+    if (gate === 'qr') return []
+    const specs: NativeFieldSpec[] = gate === null ? [
       {
         id: SOURCE_FILTER_FIELD,
         name: '筛选书源',
@@ -2371,8 +2558,8 @@ class GpuAppShellScene implements RenderScene {
         value: this.sourcesSortMirror,
         options: (v?.sortOptions ?? SOURCES_SORT_OPTIONS).map((o) => ({ value: o.value, label: o.label })),
       },
-    ]
-    if (sd.toolbar.moreRow) {
+    ] : []
+    if (gate === null && sd.toolbar.moreRow) {
       specs.push({
         id: SOURCE_LOGIN_FILTER_FIELD,
         name: '登录要求',
@@ -2386,7 +2573,8 @@ class GpuAppShellScene implements RenderScene {
       })
     }
     // 分组管理弹层:行草稿输入(原生 input)+ 新建分组名(原生 input)。
-    if (sd.groupSheet) {
+    // #t209b 门控:仅分组弹层自己打开时供给(无模态时 groupSheet 必为 null)。
+    if ((gate === null || gate === 'group') && sd.groupSheet) {
       for (const r of sd.groupSheet.rows) {
         specs.push({
           id: `${SOURCE_GROUP_DRAFT_PREFIX}${r.id}`,
@@ -2413,6 +2601,119 @@ class GpuAppShellScene implements RenderScene {
         placeholder: '新分组名',
       })
     }
+    // #t209b 导入弹层:JSON/地址 textarea + JS textarea(视口固定,region=dialog 不减 off)。
+    // #t209b 门控:仅导入弹层自己打开时供给(扫码弹层盖在其上时 gate='qr',整组不供给;
+    // 无模态时 importSheet 必为 null)。
+    if ((gate === null || gate === 'import') && sd.importSheet) {
+      specs.push({
+        id: SOURCE_IMPORT_TEXT_FIELD,
+        name: '书源 JSON 或地址',
+        kind: 'textarea',
+        x: sd.importSheet.textarea.x,
+        y: sd.importSheet.textarea.y,
+        width: sd.importSheet.textarea.width,
+        height: sd.importSheet.textarea.height,
+        value: this.sourcesImportTextMirror,
+        placeholder: 'https://…/sources.json 或 [{"bookSourceUrl":"https://…","bookSourceName":"…"}]',
+      })
+      if (sd.importSheet.js.textarea) {
+        specs.push({
+          id: SOURCE_IMPORT_JS_TEXT_FIELD,
+          name: 'JS 书源',
+          kind: 'textarea',
+          x: sd.importSheet.js.textarea.x,
+          y: sd.importSheet.js.textarea.y,
+          width: sd.importSheet.js.textarea.width,
+          height: sd.importSheet.js.textarea.height,
+          value: this.sourcesImportJsTextMirror,
+          placeholder: 'var bookSource = {"bookSourceName":"…","bookSourceUrl":"https://…"}',
+        })
+      }
+    }
+    // #t209b 编辑器卡 + 调试区(整路由滚动流内,y 减 off,与列表字段同口径)。
+    // #t209b 门控:编辑器在滚动流内非模态,仅无模态时供给。
+    if (gate === null && sd.editor) {
+      const f = sd.editor.fields
+      specs.push(
+        {
+          id: SOURCE_EDIT_NAME_FIELD,
+          name: '名称',
+          kind: 'input',
+          x: f.name.x,
+          y: f.name.y - off,
+          width: f.name.width,
+          height: f.name.height,
+          value: this.sourcesEditNameMirror,
+          placeholder: '名称',
+        },
+        {
+          id: SOURCE_EDIT_URL_FIELD,
+          name: '地址',
+          kind: 'input',
+          x: f.url.x,
+          y: f.url.y - off,
+          width: f.url.width,
+          height: f.url.height,
+          value: this.sourcesEditUrlMirror,
+          placeholder: '地址',
+        },
+        {
+          id: SOURCE_EDIT_GROUP_FIELD,
+          name: '分组',
+          kind: 'input',
+          x: f.group.x,
+          y: f.group.y - off,
+          width: f.group.width,
+          height: f.group.height,
+          value: this.sourcesEditGroupMirror,
+          placeholder: '分组',
+        },
+        {
+          id: SOURCE_EDIT_TYPE_FIELD,
+          name: '类型',
+          kind: 'select',
+          x: f.type.x,
+          y: f.type.y - off,
+          width: f.type.width,
+          height: f.type.height,
+          value: String(this.sourcesEditTypeMirror),
+          options: SOURCES_TYPE_OPTIONS.map((o) => ({ value: String(o.value), label: o.label })),
+        },
+        {
+          id: SOURCE_EDIT_JSON_FIELD,
+          name: 'JSON',
+          kind: 'textarea',
+          x: sd.editor.json.x,
+          y: sd.editor.json.y - off,
+          width: sd.editor.json.width,
+          height: sd.editor.json.height,
+          value: this.sourcesEditJsonMirror,
+          placeholder: '{}',
+        },
+        {
+          id: SOURCE_DEBUG_TYPE_FIELD,
+          name: '调试类型',
+          kind: 'select',
+          x: sd.editor.debug.type.x,
+          y: sd.editor.debug.type.y - off,
+          width: sd.editor.debug.type.width,
+          height: sd.editor.debug.type.height,
+          value: this.sourcesDebugTypeMirror,
+          options: SOURCES_DEBUG_TYPE_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+        },
+        {
+          id: SOURCE_DEBUG_INPUT_FIELD,
+          name: '调试输入',
+          kind: 'input',
+          x: sd.editor.debug.input.x,
+          y: sd.editor.debug.input.y - off,
+          width: sd.editor.debug.input.width,
+          height: sd.editor.debug.input.height,
+          value: this.sourcesDebugInputMirror,
+          placeholder: '搜索词（默认「测试」）',
+        },
+      )
+    }
     return specs
   }
 
@@ -2424,6 +2725,7 @@ class GpuAppShellScene implements RenderScene {
     // #t208b 发现路由:只挂发现搜索框字段(原生输入叠层)。
     if (this.route === 'explore') return this.exploreFieldSpecs()
     // #t209a 书源路由:挂筛选/分组/域名/排序(+更多行登录/弹层草稿/新建分组名)。
+    // #t209b:模态(扫码/导入/分组)打开时只挂该模态自己的字段(sourcesModalFieldGate)。
     if (this.route === 'sources') return this.sourcesFieldSpecs()
     if (this.route !== 'shelf') return []
     // #t206d 模态展开:只挂弹窗四字段——其余原生输入被遮罩盖住,卸下避免 DOM
@@ -2824,6 +3126,10 @@ class GpuAppShellScene implements RenderScene {
           this.detailFilesScrollBy(ev.deltaY)
           break
         }
+        // #t209b 书源模态(扫码/导入/分组 sheet)打开:遮罩盖全屏,滚轮不进 main 滚动
+        // (与 detail 文件 sheet 同口径);原生字段滚轮由 mount 层转发至此,同样被拦。
+        if (this.route === 'sources' && this.sourcesGeomData &&
+          (this.sourcesGeomData.qrSheet || this.sourcesGeomData.importSheet || this.sourcesGeomData.groupSheet)) break
         const main = this.layout?.main
         if (!main) break
         if (ev.x >= main.x && ev.x <= main.x + main.width && ev.y >= main.y && ev.y <= main.y + main.height) {
@@ -4708,6 +5014,25 @@ class GpuAppShellScene implements RenderScene {
 
   // -- #t209a 书源路由 ----------------------------------------------------------------
 
+  /** #t209b 采纳导入弹层/编辑器字段镜像(宿主指纹变化时调;view 已 normalize)。 */
+  private adoptSourcesSheetMirrors(v: GpuSourcesView): void {
+    const is = v.importSheet
+    this.sourcesImportTextMirror = is?.text ?? ''
+    this.sourcesImportJsTextMirror = is?.jsText ?? ''
+    const ed = v.editor
+    if (ed) {
+      this.sourcesEditNameMirror = ed.name ?? ''
+      this.sourcesEditUrlMirror = ed.url ?? ''
+      this.sourcesEditGroupMirror = ed.group ?? ''
+      this.sourcesEditTypeMirror = typeof ed.type === 'number' ? ed.type : 0
+      this.sourcesEditEnabledMirror = ed.enabled !== false
+      this.sourcesEditExploreMirror = ed.enabledExplore === true
+      this.sourcesEditJsonMirror = ed.json ?? ''
+      this.sourcesDebugTypeMirror = ed.debug?.type ?? 'search'
+      this.sourcesDebugInputMirror = ed.debug?.input ?? ''
+    }
+  }
+
   /** #t209a 宿主更新书源列表视图:采纳守卫(lastSourcesHost 记录上次采纳的宿主来源
    *  JSON;宿主输入值未变时不覆盖本地镜像,防输入中被 stale view 冲掉,
    *  沿 t208a setSearch 模式)。 */
@@ -4724,6 +5049,7 @@ class GpuAppShellScene implements RenderScene {
       this.sourcesNewGroupMirror = v.groupManager?.newName ?? ''
       this.sourcesGroupDrafts = {}
       for (const r of v.groupManager?.rows ?? []) this.sourcesGroupDrafts[r.id] = r.draft ?? r.name ?? ''
+      this.adoptSourcesSheetMirrors(v)
       this.lastSourcesHost = key
     }
     this.geomDirty = true
@@ -4740,6 +5066,18 @@ class GpuAppShellScene implements RenderScene {
       v.loginFilter ?? 'all',
       v.groupManager?.newName ?? '',
       (v.groupManager?.rows ?? []).map((r) => [r.id, r.draft ?? '']),
+      // #t209b 导入弹层/编辑器/调试输入字段(宿主输入变化才采纳镜像)。
+      v.importSheet?.text ?? '',
+      v.importSheet?.jsText ?? '',
+      v.editor?.name ?? '',
+      v.editor?.url ?? '',
+      v.editor?.group ?? '',
+      typeof v.editor?.type === 'number' ? v.editor.type : '',
+      v.editor?.enabled !== false,
+      v.editor?.enabledExplore === true,
+      v.editor?.json ?? '',
+      v.editor?.debug?.type ?? '',
+      v.editor?.debug?.input ?? '',
     ])
   }
 
@@ -4764,6 +5102,50 @@ class GpuAppShellScene implements RenderScene {
   /** #t209a 行级动作上抛(payload={index,id?};id 空省略)。 */
   private sourcesRowAction(action: GpuSourcesAction, index: number, id?: string): void {
     this.sourcesAction(action, sourcesRowPayload(index, id))
+  }
+
+  /** #t209b 调试报告折叠块开合(壳内本地状态;默认仅解析结果展开,其余收起)。 */
+  private toggleSourcesDebugFold(kind: keyof SourcesDebugFolds): void {
+    this.sourcesDebugFolds = { ...this.sourcesDebugFolds, [kind]: this.sourcesDebugFolds[kind] !== true }
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  /** #t209b 导入弹层「选择文件」:原生文件选择器读文本后上抛 {name,text}(取消不抛)。 */
+  private async sourcesPickImportFile(): Promise<void> {
+    try {
+      const pick = this.options.onPickFile ?? pickNativeFile
+      const file = await pick('application/json,.json')
+      if (!file) return
+      const text = await file.text()
+      this.sourcesAction('sources-import-file', JSON.stringify({ name: file.name ?? '', text }))
+    } catch {
+      /* 隔离:读取失败不抛壳外 */
+    }
+  }
+
+  /** #t209b 扫码弹层「选二维码图片」:jsQR 解码(createImageBitmap+离屏 canvas,
+   *  沿 App.vue onQrImagePicked 口径);成功上抛 {text},无码/失败上抛 {error}。 */
+  private async sourcesPickQrImage(): Promise<void> {
+    try {
+      const pick = this.options.onPickFile ?? pickNativeFile
+      const file = await pick('image/*')
+      if (!file) return
+      const bitmap = await createImageBitmap(file)
+      const canvas = document.createElement('canvas')
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('无法读取图片')
+      ctx.drawImage(bitmap, 0, 0)
+      const data = ctx.getImageData(0, 0, bitmap.width, bitmap.height)
+      const code = jsQR(data.data, data.width, data.height)
+      if (!code?.data) throw new Error('图片里没有识别到二维码')
+      this.sourcesAction('sources-qr-image', JSON.stringify({ text: code.data }))
+    } catch (error) {
+      const msg = error instanceof Error && error.message ? error.message : '识别失败'
+      this.sourcesAction('sources-qr-image', JSON.stringify({ error: msg }))
+    }
   }
 
   /**
@@ -6736,6 +7118,201 @@ class GpuAppShellScene implements RenderScene {
     })
     y += 36 + 16
 
+    // -- #t209b 书源编辑器卡(editor.open 才有;列表之后、整路由滚动流内;
+    //    t209c 字典区将插在列表与本卡之间,布局顺序:列表 → 字典区 → 编辑器)--
+    const ed = v?.editor
+    let editorGeom: SourcesGeomData['editor'] = null
+    if (ed?.open) {
+      const el = sourcesEditorLayout({ x: cx, width: cw, startY: y, editor: ed, folds: this.sourcesDebugFolds })
+      if (el) {
+        const busyEd = v?.busy === true
+        const dbg = ed.debug ?? {}
+        const dbgBusy = dbg.busy === true
+        const runLabel = dbgBusy ? '调试中…' : '调试'
+        const edType = typeof ed.type === 'number' ? ed.type : 0
+        const typeLabel = SOURCES_TYPE_OPTIONS.find((o) => o.value === edType)?.label ?? '文本'
+        const dbgType = dbg.type ?? 'search'
+        const dbgTypeLabel = SOURCES_DEBUG_TYPE_OPTIONS.find((o) => o.value === dbgType)?.label ?? '搜索'
+        const titleText = ed.title ?? `编辑书源：${ed.name || ed.url || ''}`
+        editorGeom = {
+          card: el.card,
+          title: el.title,
+          titleText,
+          fields: el.fields,
+          json: el.json,
+          actions: el.actions,
+          hint: el.hint,
+          debug: el.debug,
+          report: null,
+        }
+        // 容器 + 标题(旧 h3「编辑书源：…」)。容器先声明,字段/钮后声明→命中优先。
+        controls.push({
+          id: 'sources-editor', role: 'status', name: titleText, focusable: false,
+          rect: el.card, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'sources-editor-title', role: 'heading', name: titleText, focusable: false,
+          rect: el.title, region: 'home', action: null,
+        })
+        // 字段语义节点(输入语义;原生字段同 id 挂叠层,enabled/explore 为 checkbox 钮)。
+        controls.push({ id: SOURCE_EDIT_NAME_FIELD, role: 'status', name: '名称', focusable: false, rect: el.fields.name, region: 'home', action: null })
+        controls.push({ id: SOURCE_EDIT_URL_FIELD, role: 'status', name: '地址', focusable: false, rect: el.fields.url, region: 'home', action: null })
+        controls.push({ id: SOURCE_EDIT_GROUP_FIELD, role: 'status', name: '分组', focusable: false, rect: el.fields.group, region: 'home', action: null })
+        controls.push({ id: SOURCE_EDIT_TYPE_FIELD, role: 'status', name: `类型 ${typeLabel}`, focusable: false, rect: el.fields.type, region: 'home', action: null })
+        controls.push({
+          id: SOURCE_EDIT_ENABLED_FIELD, role: 'button', name: '启用', focusable: true,
+          rect: el.fields.enabled, region: 'home',
+          states: { checked: ed.enabled !== false },
+          action: () => this.sourcesAction('sources-edit-enabled'),
+        })
+        controls.push({
+          id: SOURCE_EDIT_EXPLORE_FIELD, role: 'button', name: '发现', focusable: true,
+          rect: el.fields.explore, region: 'home',
+          states: { checked: ed.enabledExplore === true },
+          action: () => this.sourcesAction('sources-edit-explore'),
+        })
+        controls.push({ id: SOURCE_EDIT_JSON_FIELD, role: 'status', name: 'JSON', focusable: false, rect: el.json, region: 'home', action: null })
+        // 保存/收起(旧无 disabled,与旧一致)。
+        controls.push({
+          id: 'sources-edit-save', role: 'button', name: '保存', focusable: true,
+          rect: el.actions.save, region: 'home',
+          action: () => this.sourcesAction('sources-edit-save'),
+        })
+        controls.push({
+          id: 'sources-edit-close', role: 'button', name: '收起', focusable: true,
+          rect: el.actions.close, region: 'home',
+          action: () => this.sourcesAction('sources-edit-close'),
+        })
+        controls.push({
+          id: 'sources-edit-hint', role: 'status', name: SOURCES_EDIT_HINT_TEXT, focusable: false,
+          rect: el.hint, region: 'home', action: null,
+        })
+        // 调试区(类型 select/输入 input/运行钮;运行 disabled=debugBusy)。
+        controls.push({ id: SOURCE_DEBUG_TYPE_FIELD, role: 'status', name: `调试类型 ${dbgTypeLabel}`, focusable: false, rect: el.debug.type, region: 'home', action: null })
+        controls.push({ id: SOURCE_DEBUG_INPUT_FIELD, role: 'status', name: '调试输入', focusable: false, rect: el.debug.input, region: 'home', action: null })
+        controls.push({
+          id: 'sources-debug-run', role: 'button', name: runLabel, focusable: true,
+          rect: el.debug.run, region: 'home',
+          states: { disabled: dbgBusy || busyEd },
+          action: () => this.sourcesAction('sources-debug-run'),
+        })
+        controls.push({
+          id: 'sources-debug-hint', role: 'status', name: SOURCES_DEBUG_HINT_TEXT, focusable: false,
+          rect: el.debug.hint, region: 'home', action: null,
+        })
+        // 报告(result 非空才布局;文本一律绑定纯函数产出)。
+        const res = dbg.result
+        if (el.report && res && typeof res === 'object') {
+          const rp = el.report
+          const headText = sourcesDebugHeadText(res)
+          const requestText = res.request && typeof res.request === 'object' ? sourcesDebugRequestText(res.request) : null
+          const report: NonNullable<NonNullable<SourcesGeomData['editor']>['report']> = {
+            card: rp.card,
+            head: rp.head,
+            headText,
+            request: rp.request,
+            requestText,
+            requestBody: null,
+            error: null,
+            logs: null,
+            result: null,
+            raw: null,
+          }
+          editorGeom.report = report
+          controls.push({
+            id: 'sources-debug-report', role: 'status', name: '调试报告', focusable: false,
+            rect: rp.card, region: 'home', action: null,
+          })
+          controls.push({
+            id: 'sources-debug-head', role: 'status', name: headText, focusable: false,
+            rect: rp.head, region: 'home', action: null,
+          })
+          if (rp.request) {
+            controls.push({
+              id: 'sources-debug-request', role: 'status', name: requestText ?? '', focusable: false,
+              rect: rp.request, region: 'home', action: null,
+            })
+          }
+          // 折叠块:toggle 恒在;展开时挂 text 节点。fold 状态壳本地。
+          const fold = (
+            kind: keyof SourcesDebugFolds,
+            geom: { toggle: SemanticRect; text: SemanticRect | null },
+            toggleId: string,
+            textId: string,
+            textStr: string,
+            toggleText: string,
+          ): void => {
+            controls.push({
+              id: toggleId, role: 'button', name: toggleText, focusable: true,
+              rect: geom.toggle, region: 'home',
+              states: { expanded: this.sourcesDebugFolds[kind] === true },
+              action: () => this.toggleSourcesDebugFold(kind),
+            })
+            if (geom.text) {
+              controls.push({
+                id: textId, role: 'status', name: textStr, focusable: false,
+                rect: geom.text, region: 'home', action: null,
+              })
+            }
+          }
+          if (rp.requestBody) {
+            const bodyStr = sourcesDebugText(res.request?.body)
+            const t = sourcesDebugFoldLabel('requestBody', res)
+            report.requestBody = { toggle: rp.requestBody.toggle, toggleText: t, text: rp.requestBody.text, textStr: bodyStr }
+            fold('requestBody', rp.requestBody, 'sources-debug-request-body-toggle', 'sources-debug-request-body-text', bodyStr, t)
+          }
+          if (rp.error) {
+            const lineText = sourcesDebugErrorLabel(res)
+            const msgText = sourcesDebugErrorText(res.error)
+            const stackStr = sourcesDebugStackText(res)
+            const stackT = sourcesDebugFoldLabel('stack', res)
+            report.error = {
+              line: rp.error.line, lineText, msg: rp.error.msg, msgText,
+              stackToggle: rp.error.stackToggle, stackToggleText: stackT,
+              stackText: rp.error.stackText, stackTextStr: stackStr,
+            }
+            controls.push({
+              id: 'sources-debug-error', role: 'status', name: lineText, focusable: false,
+              rect: rp.error.line, region: 'home', action: null,
+            })
+            if (rp.error.stackToggle) {
+              controls.push({
+                id: 'sources-debug-stack-toggle', role: 'button', name: stackT, focusable: true,
+                rect: rp.error.stackToggle, region: 'home',
+                states: { expanded: this.sourcesDebugFolds.stack === true },
+                action: () => this.toggleSourcesDebugFold('stack'),
+              })
+            }
+            if (rp.error.stackText) {
+              controls.push({
+                id: 'sources-debug-stack-text', role: 'status', name: stackStr, focusable: false,
+                rect: rp.error.stackText, region: 'home', action: null,
+              })
+            }
+          }
+          if (rp.logs) {
+            const logsStr = sourcesDebugLogsText(res.logs)
+            const t = sourcesDebugFoldLabel('logs', res)
+            report.logs = { toggle: rp.logs.toggle, toggleText: t, text: rp.logs.text, textStr: logsStr }
+            fold('logs', rp.logs, 'sources-debug-logs-toggle', 'sources-debug-logs-text', logsStr, t)
+          }
+          if (rp.result) {
+            const resultStr = sourcesDebugText(res.result)
+            const t = sourcesDebugFoldLabel('result', res)
+            report.result = { toggle: rp.result.toggle, toggleText: t, text: rp.result.text, textStr: resultStr }
+            fold('result', rp.result, 'sources-debug-result-toggle', 'sources-debug-result-text', resultStr, t)
+          }
+          if (rp.raw) {
+            const rawStr = sourcesDebugText(res.raw)
+            const t = sourcesDebugFoldLabel('raw', res)
+            report.raw = { toggle: rp.raw.toggle, toggleText: t, text: rp.raw.text, textStr: rawStr }
+            fold('raw', rp.raw, 'sources-debug-raw-toggle', 'sources-debug-raw-text', rawStr, t)
+          }
+        }
+        y = el.endY + 16
+      }
+    }
+
     // -- 分组管理弹层(groupManager.open 才有;遮罩+面板,视口固定不随滚动;
     //    region='dialog' 不减 off,与 simulate/bookEdit 弹窗同口径)--
     const gm = v?.groupManager
@@ -6830,6 +7407,158 @@ class GpuAppShellScene implements RenderScene {
       })
     }
 
+    // -- #t209b 导入书源弹层(importSheet.open 才有;视口覆盖 sheet,region=dialog,
+    //    遮罩覆盖 main→弹层开时 home 内容节点暂停命中,同分组管理弹层口径)--
+    const isheet = v?.importSheet
+    let importSheetGeom: SourcesGeomData['importSheet'] = null
+    if (isheet?.open) {
+      const sheet = sourcesImportSheetLayout({ main: layout.main, sheet: isheet })
+      const messageText = typeof isheet.message === 'string' && isheet.message !== '' ? isheet.message : null
+      const jsMessageText = typeof isheet.jsMessage === 'string' && isheet.jsMessage !== '' ? isheet.jsMessage : null
+      importSheetGeom = {
+        mask: sheet.mask,
+        panel: sheet.panel,
+        header: sheet.header,
+        close: sheet.close,
+        hint: sheet.hint,
+        textarea: sheet.textarea,
+        row: sheet.row,
+        message: sheet.message,
+        messageText,
+        js: {
+          toggle: sheet.js.toggle,
+          textarea: sheet.js.textarea,
+          submit: sheet.js.submit,
+          message: sheet.js.message,
+          messageText: jsMessageText,
+        },
+      }
+      // 遮罩(点击关闭;旧 mask @click.self)。
+      controls.push({
+        id: 'sources-import-mask', role: 'button', name: '关闭', focusable: false,
+        rect: sheet.mask, region: 'dialog', action: () => this.sourcesAction('sources-import-close'),
+      })
+      controls.push({
+        id: 'sources-import-sheet', role: 'dialog', name: '导入书源', focusable: false,
+        rect: sheet.panel, region: 'dialog', states: { modal: true }, action: null,
+      })
+      controls.push({
+        id: 'sources-import-close', role: 'button', name: '关闭', focusable: true,
+        rect: sheet.close, region: 'dialog', states: { modal: true },
+        action: () => this.sourcesAction('sources-import-close'),
+      })
+      controls.push({
+        id: 'sources-import-hint', role: 'status', name: SOURCES_IMPORT_HINT_TEXT, focusable: false,
+        rect: sheet.hint, region: 'dialog', action: null,
+      })
+      controls.push({
+        id: SOURCE_IMPORT_TEXT_FIELD, role: 'status', name: '书源 JSON 或地址', focusable: false,
+        rect: sheet.textarea, region: 'dialog', action: null,
+      })
+      controls.push({
+        id: 'sources-import-file', role: 'button', name: '选择文件', focusable: true,
+        rect: sheet.row.file, region: 'dialog',
+        action: () => { void this.sourcesPickImportFile() },
+      })
+      controls.push({
+        id: 'sources-import-submit', role: 'button', name: '导入', focusable: true,
+        rect: sheet.row.submit, region: 'dialog',
+        states: { disabled: busy || (this.sourcesImportTextMirror ?? '').trim() === '' },
+        action: () => this.sourcesAction('sources-import-submit'),
+      })
+      controls.push({
+        id: 'sources-import-qr', role: 'button', name: '扫码导入', focusable: true,
+        rect: sheet.row.qr, region: 'dialog',
+        action: () => this.sourcesAction('sources-qr-open'),
+      })
+      if (sheet.message && messageText) {
+        controls.push({
+          id: 'sources-import-message', role: 'status', name: messageText, focusable: false,
+          rect: sheet.message, region: 'dialog', action: null,
+        })
+      }
+      // JS 导入折叠(默认收起;旧 details.mo-source-js)。
+      controls.push({
+        id: 'sources-import-js-toggle', role: 'button', name: 'JS 导入', focusable: true,
+        rect: sheet.js.toggle, region: 'dialog',
+        states: { expanded: isheet.jsOpen === true },
+        action: () => this.sourcesAction('sources-import-js-toggle'),
+      })
+      if (sheet.js.textarea) {
+        controls.push({
+          id: SOURCE_IMPORT_JS_TEXT_FIELD, role: 'status', name: 'JS 书源', focusable: false,
+          rect: sheet.js.textarea, region: 'dialog', action: null,
+        })
+      }
+      if (sheet.js.submit) {
+        controls.push({
+          id: 'sources-import-js-submit', role: 'button', name: '解析并导入', focusable: true,
+          rect: sheet.js.submit, region: 'dialog',
+          states: { disabled: (this.sourcesImportJsTextMirror ?? '').trim() === '' },
+          action: () => this.sourcesAction('sources-import-js-submit'),
+        })
+      }
+      if (sheet.js.message && jsMessageText) {
+        controls.push({
+          id: 'sources-import-js-message', role: 'status', name: jsMessageText, focusable: false,
+          rect: sheet.js.message, region: 'dialog', action: null,
+        })
+      }
+    }
+
+    // -- #t209b 扫码导入弹层(importSheet.qrOpen 才有;视口覆盖,预览为相机占位;
+    //    后于导入弹层声明→同开时扫码在最上,命中优先)--
+    let qrSheetGeom: SourcesGeomData['qrSheet'] = null
+    if (isheet?.qrOpen) {
+      const hasStatus = typeof isheet.qrStatus === 'string' && isheet.qrStatus !== ''
+      const sheet = sourcesQrSheetLayout({ main: layout.main, hasStatus })
+      const statusText = hasStatus ? isheet.qrStatus ?? null : null
+      qrSheetGeom = {
+        mask: sheet.mask,
+        panel: sheet.panel,
+        header: sheet.header,
+        close: sheet.close,
+        preview: sheet.preview,
+        image: sheet.row.image,
+        status: sheet.status,
+        statusText,
+        hint: sheet.hint,
+      }
+      controls.push({
+        id: 'sources-qr-mask', role: 'button', name: '关闭', focusable: false,
+        rect: sheet.mask, region: 'dialog', action: () => this.sourcesAction('sources-qr-close'),
+      })
+      controls.push({
+        id: 'sources-qr-sheet', role: 'dialog', name: '扫码导入', focusable: false,
+        rect: sheet.panel, region: 'dialog', states: { modal: true }, action: null,
+      })
+      controls.push({
+        id: 'sources-qr-close', role: 'button', name: '关闭', focusable: true,
+        rect: sheet.close, region: 'dialog', states: { modal: true },
+        action: () => this.sourcesAction('sources-qr-close'),
+      })
+      // 相机占位(本卡不做相机取景;画 gap 提示,语义节点同文)。
+      controls.push({
+        id: 'sources-qr-preview', role: 'status', name: SOURCES_QR_CAMERA_GAP_TEXT, focusable: false,
+        rect: sheet.preview, region: 'dialog', action: null,
+      })
+      controls.push({
+        id: 'sources-qr-image', role: 'button', name: '选二维码图片', focusable: true,
+        rect: sheet.row.image, region: 'dialog',
+        action: () => { void this.sourcesPickQrImage() },
+      })
+      if (sheet.status && statusText) {
+        controls.push({
+          id: 'sources-qr-status', role: 'status', name: statusText, focusable: false,
+          rect: sheet.status, region: 'dialog', action: null,
+        })
+      }
+      controls.push({
+        id: 'sources-qr-hint', role: 'status', name: SOURCES_QR_HINT_TEXT, focusable: false,
+        rect: sheet.hint, region: 'dialog', action: null,
+      })
+    }
+
     const contentHeight = Math.max(0, y - layout.main.y + 24)
     this.sourcesGeomData = {
       contentHeight,
@@ -6852,6 +7581,9 @@ class GpuAppShellScene implements RenderScene {
       checkReport: checkReportGeom,
       onlineReport: onlineReportGeom,
       groupSheet: groupSheetGeom,
+      importSheet: importSheetGeom,
+      qrSheet: qrSheetGeom,
+      editor: editorGeom,
     }
     this.maxScroll = layout.maxScrollFor(contentHeight)
     this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
@@ -8898,6 +9630,105 @@ class GpuAppShellScene implements RenderScene {
       disabled: v?.busy === true || v?.onlineCheckBusy === true || (v?.onlineCheckTargetsCount ?? 0) === 0,
     })
 
+    // -- #t209b 书源编辑器卡(editor.open 才有;整路由滚动流内,y 减 off)--
+    if (data.editor) {
+      const ed = data.editor
+      d.roundRect(ed.card.x, ed.card.y - off, ed.card.width, ed.card.height, 14, rgba(THEME.paper), 1)
+      this.strokeRoundRect(env, ed.card.x, ed.card.y - off, ed.card.width, ed.card.height, 14, THEME.line, THEME.paper)
+      text.drawText(env, ed.titleText, ed.title.x, centerY(ed.title.y - off, ed.title.height, 16), 16, C.ink, { maxWidth: ed.title.width })
+      // 单行输入框(名称/地址/分组/调试输入):值或占位。
+      const drawInput = (r: SemanticRect, val: string, ph: string): void => {
+        const y0 = r.y - off
+        d.roundRect(r.x, y0, r.width, r.height, 8, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, r.x, y0, r.width, r.height, 8, THEME.line, THEME.paper2)
+        text.drawText(env, val || ph, r.x + 10, centerY(y0, r.height, 13), 13, val ? C.ink : C.ink3, { maxWidth: r.width - 20 })
+      }
+      // 多行文本(顶对齐,按高度截行数):JSON/折叠内容。
+      const drawMulti = (r: SemanticRect, str: string): void => {
+        const y0 = r.y - off
+        const fs = 12
+        const lh = fs * 1.5
+        let ly = y0 + 8
+        for (const ln of str.split('\n')) {
+          if (ly + lh > y0 + r.height - 2) break
+          text.drawText(env, ln, r.x + 10, ly, fs, C.ink2, { maxWidth: r.width - 20 })
+          ly += lh
+        }
+      }
+      // checkbox 行(启用/发现):22×22 勾选框 + 标签。
+      const drawCheckRow = (r: SemanticRect, checked: boolean, label: string): void => {
+        drawCheck({ x: r.x, y: r.y + (r.height - 22) / 2, width: 22, height: 22 }, checked)
+        text.drawText(env, label, r.x + 30, centerY(r.y - off, r.height, 13), 13, C.ink2)
+      }
+      drawInput(ed.fields.name, this.sourcesEditNameMirror, '名称')
+      drawInput(ed.fields.url, this.sourcesEditUrlMirror, '地址')
+      drawInput(ed.fields.group, this.sourcesEditGroupMirror, '分组')
+      const edTypeLabel = SOURCES_TYPE_OPTIONS.find((o) => o.value === this.sourcesEditTypeMirror)?.label ?? '文本'
+      drawSelectBox(ed.fields.type, edTypeLabel)
+      drawCheckRow(ed.fields.enabled, this.sourcesEditEnabledMirror, '启用')
+      drawCheckRow(ed.fields.explore, this.sourcesEditExploreMirror, '发现')
+      // JSON textarea。
+      const jy = ed.json.y - off
+      d.roundRect(ed.json.x, jy, ed.json.width, ed.json.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, ed.json.x, jy, ed.json.width, ed.json.height, 8, THEME.line, THEME.paper2)
+      drawMulti(ed.json, this.sourcesEditJsonMirror || '{}')
+      drawBtn(ed.actions.save, '保存', { fontSize: 13 })
+      drawBtn(ed.actions.close, '收起', { fontSize: 13 })
+      text.drawText(env, SOURCES_EDIT_HINT_TEXT, ed.hint.x, centerY(ed.hint.y - off, ed.hint.height, 12), 12, C.ink3, { maxWidth: ed.hint.width })
+      // 调试区。
+      const dbgTypeLabel = SOURCES_DEBUG_TYPE_OPTIONS.find((o) => o.value === this.sourcesDebugTypeMirror)?.label ?? '搜索'
+      drawSelectBox(ed.debug.type, dbgTypeLabel)
+      drawInput(ed.debug.input, this.sourcesDebugInputMirror, '搜索词（默认「测试」）')
+      const dbgBusy = v?.editor?.debug?.busy === true
+      drawBtn(ed.debug.run, dbgBusy ? '调试中…' : '调试', { disabled: dbgBusy, fontSize: 13 })
+      text.drawText(env, SOURCES_DEBUG_HINT_TEXT, ed.debug.hint.x, centerY(ed.debug.hint.y - off, ed.debug.hint.height, 12), 12, C.ink3, { maxWidth: ed.debug.hint.width })
+      // 调试报告(result 非空才画;折叠块 text 非空=展开)。
+      if (ed.report) {
+        const rp = ed.report
+        d.roundRect(rp.card.x, rp.card.y - off, rp.card.width, rp.card.height, 12, rgba(THEME.paper2), 1)
+        this.strokeRoundRect(env, rp.card.x, rp.card.y - off, rp.card.width, rp.card.height, 12, THEME.line, THEME.paper2)
+        text.drawText(env, rp.headText, rp.head.x, centerY(rp.head.y - off, rp.head.height, 13), 13, C.ink, { maxWidth: rp.head.width })
+        if (rp.request && rp.requestText) {
+          text.drawText(env, rp.requestText, rp.request.x, centerY(rp.request.y - off, rp.request.height, 12), 12, C.ink3, { maxWidth: rp.request.width })
+        }
+        const drawFold = (
+          geom: { toggle: SemanticRect; text: SemanticRect | null },
+          toggleText: string,
+          textStr: string,
+        ): void => {
+          const open = geom.text !== null
+          const ty0 = geom.toggle.y - off
+          const ax = geom.toggle.x + 2
+          const acy = centerY(ty0, geom.toggle.height, 12)
+          if (open) {
+            d.line(ax, acy - 2, ax + 5, acy + 3, 2, rgba(THEME.ink3), 1)
+            d.line(ax + 5, acy + 3, ax + 10, acy - 2, 2, rgba(THEME.ink3), 1)
+          } else {
+            d.line(ax + 2, acy - 5, ax + 7, acy, 2, rgba(THEME.ink3), 1)
+            d.line(ax + 7, acy, ax + 2, acy + 5, 2, rgba(THEME.ink3), 1)
+          }
+          text.drawText(env, toggleText, geom.toggle.x + 16, centerY(ty0, geom.toggle.height, 12), 12, C.ink2, { maxWidth: geom.toggle.width - 20 })
+          if (geom.text) {
+            const tyy0 = geom.text.y - off
+            d.roundRect(geom.text.x, tyy0, geom.text.width, geom.text.height, 6, rgba(THEME.paper), 1)
+            this.strokeRoundRect(env, geom.text.x, tyy0, geom.text.width, geom.text.height, 6, THEME.line, THEME.paper)
+            drawMulti(geom.text, textStr)
+          }
+        }
+        if (rp.requestBody) drawFold(rp.requestBody, rp.requestBody.toggleText, rp.requestBody.textStr)
+        if (rp.error) {
+          text.drawText(env, rp.error.lineText, rp.error.line.x, centerY(rp.error.line.y - off, rp.error.line.height, 12), 12, C.danger, { maxWidth: rp.error.line.width })
+          if (rp.error.msg) {
+            text.drawText(env, rp.error.msgText, rp.error.msg.x, centerY(rp.error.msg.y - off, rp.error.msg.height, 12), 12, C.danger, { maxWidth: rp.error.msg.width })
+          }
+          if (rp.error.stackToggle) drawFold({ toggle: rp.error.stackToggle, text: rp.error.stackText }, rp.error.stackToggleText, rp.error.stackTextStr)
+        }
+        if (rp.logs) drawFold(rp.logs, rp.logs.toggleText, rp.logs.textStr)
+        if (rp.result) drawFold(rp.result, rp.result.toggleText, rp.result.textStr)
+        if (rp.raw) drawFold(rp.raw, rp.raw.toggleText, rp.raw.textStr)
+      }
+    }
+
     d.popClip()
 
     // -- 分组管理弹层(视口固定,不随滚动;画在 clip 外) --
@@ -8932,6 +9763,121 @@ class GpuAppShellScene implements RenderScene {
       }
       // 说明句(旧 hint <p class="muted"> 常在;不随 notice)。
       text.drawText(env, SOURCES_GROUP_HINT_TEXT, gs.hint.x, centerY(gs.hint.y, gs.hint.height, 12.5), 12.5, C.ink3)
+    }
+
+    // -- #t209b 视口空间绘制辅助(导入/扫码弹层;不减 off,画在 clip 外)--
+    const sheetBtn = (
+      r: SemanticRect,
+      label: string,
+      opts: { stroke?: UiRgb; color?: string; fontSize?: number; disabled?: boolean } = {},
+    ): void => {
+      const fontSize = opts.fontSize ?? 13
+      if (opts.disabled) {
+        d.roundRect(r.x, r.y, r.width, r.height, 10, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(r.y, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, r.y, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 10, opts.stroke ?? THEME.line, THEME.paper2)
+      text.drawText(env, label, r.x + r.width / 2, centerY(r.y, r.height, fontSize), fontSize, opts.color ?? C.ink2, { align: 'center' })
+    }
+    const sheetPrimary = (r: SemanticRect, label: string, opts: { disabled?: boolean; fontSize?: number } = {}): void => {
+      const fontSize = opts.fontSize ?? 14
+      if (opts.disabled) {
+        d.roundRect(r.x, r.y, r.width, r.height, 999, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(r.y, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, r.y, r.width, r.height, 999, rgba(THEME.accent), 1)
+      text.drawText(env, label, r.x + r.width / 2, centerY(r.y, r.height, fontSize), fontSize, C.paper, { align: 'center' })
+    }
+    const sheetTextarea = (r: SemanticRect, val: string, ph: string): void => {
+      d.roundRect(r.x, r.y, r.width, r.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 8, THEME.line, THEME.paper2)
+      const shown = val || ph
+      const color = val ? C.ink : C.ink3
+      const fs = 12
+      const lh = fs * 1.5
+      let ly = r.y + 8
+      for (const ln of shown.split('\n')) {
+        if (ly + lh > r.y + r.height - 2) break
+        text.drawText(env, ln, r.x + 10, ly, fs, color, { maxWidth: r.width - 20 })
+        ly += lh
+      }
+    }
+    const sheetClose = (r: SemanticRect): void => {
+      d.roundRect(r.x, r.y, r.width, r.height, 8, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, r.y, r.width, r.height, 8, THEME.line, THEME.paper2)
+      const ccx = r.x + r.width / 2
+      const ccy = r.y + r.height / 2
+      d.line(ccx - 5, ccy - 5, ccx + 5, ccy + 5, 2, rgba(THEME.ink2), 1)
+      d.line(ccx + 5, ccy - 5, ccx - 5, ccy + 5, 2, rgba(THEME.ink2), 1)
+    }
+    const sheetMask = (): void => {
+      d.rect(0, 0, layout.width, layout.height, rgba(THEME.ink, 82))
+    }
+
+    // -- #t209b 导入书源弹层(视口固定覆盖;画在 clip 外,不随滚动)--
+    if (data.importSheet) {
+      const is = data.importSheet
+      sheetMask()
+      d.rect(is.panel.x + 2, is.panel.y + 6, is.panel.width, is.panel.height, rgba(THEME.ink, 46))
+      d.roundRect(is.panel.x, is.panel.y, is.panel.width, is.panel.height, 16, rgba(THEME.paper), 1)
+      text.drawText(env, '导入书源', is.header.x, centerY(is.header.y, is.header.height, 16), 16, C.ink)
+      sheetClose(is.close)
+      text.drawText(env, SOURCES_IMPORT_HINT_TEXT, is.hint.x, centerY(is.hint.y, is.hint.height, 12.5), 12.5, C.ink3, { maxWidth: is.hint.width })
+      sheetTextarea(is.textarea, this.sourcesImportTextMirror, 'https://…/sources.json 或 [{"bookSourceUrl":"https://…","bookSourceName":"…"}]')
+      sheetBtn(is.row.file, '选择文件', { fontSize: 13 })
+      sheetPrimary(is.row.submit, '导入', { disabled: v?.busy === true || (this.sourcesImportTextMirror ?? '').trim() === '', fontSize: 13 })
+      sheetBtn(is.row.qr, '扫码导入', { fontSize: 13 })
+      if (is.message && is.messageText) {
+        text.drawText(env, is.messageText, is.message.x, centerY(is.message.y, is.message.height, 12.5), 12.5, C.ink3, { maxWidth: is.message.width })
+      }
+      // JS 导入折叠(展开=js.textarea 非空;旧 details.mo-source-js)。
+      const jsOpen = is.js.textarea !== null
+      const jsAcx = is.js.toggle.x + 4
+      const jsAcyy = centerY(is.js.toggle.y, is.js.toggle.height, 13)
+      if (jsOpen) {
+        d.line(jsAcx, jsAcyy - 2, jsAcx + 6, jsAcyy + 4, 2, rgba(THEME.ink3), 1)
+        d.line(jsAcx + 6, jsAcyy + 4, jsAcx + 12, jsAcyy - 2, 2, rgba(THEME.ink3), 1)
+      } else {
+        d.line(jsAcx + 2, jsAcyy - 6, jsAcx + 8, jsAcyy, 2, rgba(THEME.ink3), 1)
+        d.line(jsAcx + 8, jsAcyy, jsAcx + 2, jsAcyy + 6, 2, rgba(THEME.ink3), 1)
+      }
+      text.drawText(env, 'JS 导入', is.js.toggle.x + 18, jsAcyy, 13, C.ink2)
+      if (is.js.textarea) {
+        sheetTextarea(is.js.textarea, this.sourcesImportJsTextMirror, 'var bookSource = {"bookSourceName":"…","bookSourceUrl":"https://…"}')
+      }
+      if (is.js.submit) {
+        sheetPrimary(is.js.submit, '解析并导入', { disabled: (this.sourcesImportJsTextMirror ?? '').trim() === '', fontSize: 13 })
+      }
+      if (is.js.message && is.js.messageText) {
+        text.drawText(env, is.js.messageText, is.js.message.x, centerY(is.js.message.y, is.js.message.height, 12.5), 12.5, C.ink3, { maxWidth: is.js.message.width })
+      }
+    }
+
+    // -- #t209b 扫码导入弹层(视口覆盖;后于导入弹层声明→画在最上)--
+    if (data.qrSheet) {
+      const qs = data.qrSheet
+      sheetMask()
+      d.rect(qs.panel.x + 2, qs.panel.y + 6, qs.panel.width, qs.panel.height, rgba(THEME.ink, 46))
+      d.roundRect(qs.panel.x, qs.panel.y, qs.panel.width, qs.panel.height, 16, rgba(THEME.paper), 1)
+      text.drawText(env, '扫码导入', qs.header.x, centerY(qs.header.y, qs.header.height, 16), 16, C.ink)
+      sheetClose(qs.close)
+      // 相机占位(暗盒 + gap 提示,居中;本卡不做相机取景)。
+      d.roundRect(qs.preview.x, qs.preview.y, qs.preview.width, qs.preview.height, 12, rgba(THEME.ink, 200), 1)
+      this.strokeRoundRect(env, qs.preview.x, qs.preview.y, qs.preview.width, qs.preview.height, 12, THEME.line, THEME.ink)
+      const gapLines = SOURCES_QR_CAMERA_GAP_TEXT.split(/[,，]/)
+      let gly = centerY(qs.preview.y, qs.preview.height, 13) - (gapLines.length - 1) * 9
+      for (const gl of gapLines) {
+        text.drawText(env, gl, qs.preview.x + qs.preview.width / 2, gly, 13, C.paper, { align: 'center', maxWidth: qs.preview.width - 16 })
+        gly += 18
+      }
+      sheetBtn(qs.image, '选二维码图片', { fontSize: 13 })
+      if (qs.status && qs.statusText) {
+        text.drawText(env, qs.statusText, qs.status.x, centerY(qs.status.y, qs.status.height, 12.5), 12.5, C.ink3, { maxWidth: qs.status.width })
+      }
+      text.drawText(env, SOURCES_QR_HINT_TEXT, qs.hint.x, centerY(qs.hint.y, qs.hint.height, 12.5), 12.5, C.ink3, { maxWidth: qs.hint.width })
     }
 
     this.drawPressedAndRing(env, 'home')
@@ -10207,6 +11153,8 @@ export async function mountGpuAppShell(
   // Enter 在叠层 root 上监听(NativeInputLayer 不处理 keydown)。
   let nativeLayer: NativeInputLayer | null = null
   let onToolFieldKeydown: ((e: KeyboardEvent) => void) | null = null
+  // #t209b 原生字段宿主级滚轮转发(reader-settings #t201b9 同口径,见下方挂载处注释)。
+  let onNativeWheel: ((ev: WheelEvent) => void) | null = null
   if (hasGL) {
     nativeLayer = new NativeInputLayer({
       container: host,
@@ -10256,6 +11204,27 @@ export async function mountGpuAppShell(
       canvas: canvas ?? undefined,
       canvasLabel: '墨读',
     })
+    // #t209b 原生字段宿主级滚轮转发(reader-settings #t201b9 同口径):场景滚轮监听在
+    // canvas 上(render/input.ts),NativeInputLayer 的 DOM 字段(pointer-events:auto)
+    // 浮在其上;滚动使字段扫过滚轮落点时,后续 wheel 事件目标变为字段、不再经过 canvas,
+    // 路由滚动停在中途(E2E 实测:书源编辑器 JSON textarea 扫过滚轮点 (640,120),
+    // 滚动停在 offset=1064,调试区折叠钮无法滚入视口)。目标在原生层内的 wheel 事件
+    // preventDefault(阻断字段/页面原生滚动)后按 canvas 同坐标转发给场景滚轮处理,
+    // 场景内既有守卫(模态/弹窗/main 区判定/路由分流)全部照常生效。
+    onNativeWheel = (ev: WheelEvent): void => {
+      const root = nativeLayer?.root
+      if (!root || !scene || !canvas) return
+      if (!(ev.target instanceof Node) || !root.contains(ev.target)) return
+      ev.preventDefault()
+      const rs = renderer.state()
+      const dpr = rs.dpr || 1
+      const p = mapClientToLogical(
+        canvas.getBoundingClientRect(), ev.clientX, ev.clientY,
+        rs.canvasWidth / dpr, rs.canvasHeight / dpr,
+      )
+      scene.onInput({ type: 'wheel', x: p.x, y: p.y, deltaX: ev.deltaX, deltaY: ev.deltaY })
+    }
+    host.addEventListener('wheel', onNativeWheel, { passive: false })
   }
 
   await twoFrames()
@@ -10388,6 +11357,15 @@ export async function mountGpuAppShell(
     destroy(): void {
       if (destroyed) return
       destroyed = true
+      // #t209b 先摘宿主级滚轮转发再销毁叠层(与键盘监听同序)。
+      if (onNativeWheel) {
+        try {
+          host.removeEventListener('wheel', onNativeWheel)
+        } catch {
+          /* 幂等 */
+        }
+        onNativeWheel = null
+      }
       // #t206b 先摘键盘监听再销毁叠层(NativeInputLayer.destroy 会移除自身监听)。
       if (nativeLayer && onToolFieldKeydown) {
         try {

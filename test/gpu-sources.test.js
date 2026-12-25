@@ -72,6 +72,39 @@ const {
   sourcesGroupRemovePayload,
   sourcesGroupNewPayload,
   sourcesPagePayload,
+  // #t209b 新增(卡 spec194-t209b §交付1/§测试):
+  SOURCE_IMPORT_TEXT_FIELD,
+  SOURCE_IMPORT_JS_TEXT_FIELD,
+  SOURCE_EDIT_NAME_FIELD,
+  SOURCE_EDIT_URL_FIELD,
+  SOURCE_EDIT_GROUP_FIELD,
+  SOURCE_EDIT_TYPE_FIELD,
+  SOURCE_EDIT_ENABLED_FIELD,
+  SOURCE_EDIT_EXPLORE_FIELD,
+  SOURCE_EDIT_JSON_FIELD,
+  SOURCE_DEBUG_TYPE_FIELD,
+  SOURCE_DEBUG_INPUT_FIELD,
+  SOURCES_TYPE_OPTIONS,
+  SOURCES_DEBUG_TYPE_OPTIONS,
+  SOURCES_IMPORT_HINT_TEXT,
+  SOURCES_QR_HINT_TEXT,
+  SOURCES_EDIT_HINT_TEXT,
+  SOURCES_DEBUG_HINT_TEXT,
+  sourcesDebugCountText,
+  sourcesDebugHeadText,
+  sourcesDebugErrorLabel,
+  sourcesDebugErrorText,
+  sourcesDebugText,
+  sourcesDebugRequestText,
+  sourcesDebugLogsText,
+  sourcesDebugFoldLabel,
+  sourcesDebugFoldsDefault,
+  sourcesValuePayload,
+  sourcesImportSheetLayout,
+  sourcesQrSheetLayout,
+  sourcesEditorLayout,
+  sourcesModalFieldGate,
+  sourcesFieldEmitsValue,
 } = await import('../dist/test/gpu-sources-bindings.js')
 
 // ---------- 字段常量 ----------
@@ -494,4 +527,359 @@ test('payload 构造:JSON 格式与非法回退', () => {
   assert.equal(sourcesPagePayload(3), '{"page":3}')
   assert.equal(sourcesPagePayload(0), '{"page":1}')
   assert.equal(sourcesPagePayload('x'), '{"page":1}')
+})
+
+// ---------- #t209b 导入弹层/扫码/编辑器与调试报告(卡 spec194-t209b) ----------
+
+test('#t209b 字段常量与类型选项逐字对齐卡口径', () => {
+  assert.equal(SOURCE_IMPORT_TEXT_FIELD, 'sources-import-text')
+  assert.equal(SOURCE_IMPORT_JS_TEXT_FIELD, 'sources-import-js-text')
+  assert.equal(SOURCE_EDIT_NAME_FIELD, 'sources-edit-name')
+  assert.equal(SOURCE_EDIT_URL_FIELD, 'sources-edit-url')
+  assert.equal(SOURCE_EDIT_GROUP_FIELD, 'sources-edit-group')
+  assert.equal(SOURCE_EDIT_TYPE_FIELD, 'sources-edit-type')
+  assert.equal(SOURCE_EDIT_ENABLED_FIELD, 'sources-edit-enabled')
+  assert.equal(SOURCE_EDIT_EXPLORE_FIELD, 'sources-edit-explore')
+  assert.equal(SOURCE_EDIT_JSON_FIELD, 'sources-edit-json')
+  assert.equal(SOURCE_DEBUG_TYPE_FIELD, 'sources-debug-type')
+  assert.equal(SOURCE_DEBUG_INPUT_FIELD, 'sources-debug-input')
+  assert.deepEqual(SOURCES_TYPE_OPTIONS, [
+    { value: 0, label: '文本' },
+    { value: 1, label: '音频' },
+    { value: 2, label: '图片' },
+    { value: 3, label: '文件' },
+    { value: 4, label: '视频' },
+  ])
+  assert.deepEqual(SOURCES_DEBUG_TYPE_OPTIONS, [
+    { value: 'search', label: '搜索' },
+    { value: 'explore', label: '发现' },
+    { value: 'bookInfo', label: '详情' },
+    { value: 'toc', label: '目录' },
+    { value: 'content', label: '正文' },
+  ])
+  // 说明句逐字对齐旧 DOM(卡 L10-12)。
+  assert.equal(SOURCES_IMPORT_HINT_TEXT, '粘贴书源 JSON 或地址，也可选 .json 文件。')
+  assert.equal(SOURCES_QR_HINT_TEXT, '二维码里可以是书源 JSON，也可以是书源地址。')
+  assert.equal(SOURCES_EDIT_HINT_TEXT, '全字段可改 JSON；名称/地址/分组/类型以表单为准。')
+  assert.equal(SOURCES_DEBUG_HINT_TEXT, '调试使用已保存的书源，改完先保存；发现不填地址时取第一个分类。')
+})
+
+test('#t209b normalizeSourcesView:importSheet/editor 缺省安全与非法归一', () => {
+  // 缺省:无 importSheet/editor 字段 → 关闭态、editor null。
+  const d = normalizeSourcesView({})
+  assert.deepEqual(d.importSheet, { open: false, text: '', jsOpen: false, jsText: '' })
+  assert.equal(d.editor, null)
+  const n = normalizeSourcesView(null)
+  assert.deepEqual(n.importSheet, { open: false, text: '', jsOpen: false, jsText: '' })
+  assert.equal(n.editor, null)
+  // 合法透传。
+  const v = normalizeSourcesView({
+    importSheet: {
+      open: true, text: '[{"a":1}]', message: '导入 1 条', jsOpen: true,
+      jsText: 'var bookSource = {}', jsMessage: 'ok', qrOpen: true, qrStatus: '识别成功',
+    },
+    editor: {
+      open: true, title: '编辑书源:站内源 A', name: '站内源 A', url: 'https://a', group: '科幻',
+      type: 2, enabled: false, enabledExplore: true, json: '{"x":1}',
+      debug: { type: 'toc', input: 'https://a/toc', busy: true, result: { kind: 'toc', count: 3 } },
+    },
+  })
+  assert.equal(v.importSheet.open, true)
+  assert.equal(v.importSheet.text, '[{"a":1}]')
+  assert.equal(v.importSheet.message, '导入 1 条')
+  assert.equal(v.importSheet.jsOpen, true)
+  assert.equal(v.importSheet.jsText, 'var bookSource = {}')
+  assert.equal(v.importSheet.jsMessage, 'ok')
+  assert.equal(v.importSheet.qrOpen, true)
+  assert.equal(v.importSheet.qrStatus, '识别成功')
+  assert.equal(v.editor.open, true)
+  assert.equal(v.editor.name, '站内源 A')
+  assert.equal(v.editor.type, 2)
+  assert.equal(v.editor.enabled, false)
+  assert.equal(v.editor.debug.type, 'toc')
+  assert.equal(v.editor.debug.busy, true)
+  assert.equal(v.editor.debug.result.count, 3)
+  // 非法归一:type 越界/非数 → 0;debug.type 非法 → 'search';busy 非布尔 → false;
+  // result 非法(非对象)→ null;editor 非对象 → null。
+  const b = normalizeSourcesView({
+    importSheet: 'x',
+    editor: { type: 7, debug: { type: 'zzz', busy: 'yes', result: 5 } },
+  })
+  assert.deepEqual(b.importSheet, { open: false, text: '', jsOpen: false, jsText: '' })
+  assert.equal(b.editor.type, 0)
+  assert.equal(b.editor.debug.type, 'search')
+  assert.equal(b.editor.debug.busy, false)
+  assert.equal(b.editor.debug.result, null)
+  assert.equal(normalizeSourcesView({ editor: 5 }).editor, null)
+})
+
+test('#t209b sourcesDebugCountText 逐字对齐旧 debugCountText', () => {
+  assert.equal(sourcesDebugCountText({ kind: 'search', count: 5 }), '命中 5')
+  assert.equal(sourcesDebugCountText({ kind: 'explore' }), '命中 0')
+  assert.equal(sourcesDebugCountText({ kind: 'toc', count: 3 }), '章节 3')
+  assert.equal(sourcesDebugCountText({ kind: 'content', count: 7 }), '条目 7')
+  assert.equal(sourcesDebugCountText({ type: 'toc', count: 2 }), '章节 2')
+  assert.equal(sourcesDebugCountText({}), '条目 0')
+  assert.equal(sourcesDebugCountText(null), '条目 0')
+})
+
+test('#t209b sourcesDebugHeadText 组合口径(头/成败/count/耗时/HTTP/截断)', () => {
+  assert.equal(
+    sourcesDebugHeadText({ label: '目录', kind: 'toc', count: 5, elapsedMs: 123, status: 200 }),
+    '目录 成功 章节 5 耗时 123 毫秒 HTTP 200',
+  )
+  // 无 label → kind;无 status → 无 HTTP 段;无 elapsedMs → 0。
+  assert.equal(sourcesDebugHeadText({ kind: 'content', count: 0 }), 'content 成功 条目 0 耗时 0 毫秒')
+  // rawTruncated → 尾部「原始返回已截断」。
+  assert.equal(
+    sourcesDebugHeadText({ label: '搜索', status: 200, rawTruncated: true }),
+    '搜索 成功 条目 0 耗时 0 毫秒 HTTP 200 原始返回已截断',
+  )
+  // error → 失败;全空 → 调试。
+  assert.equal(sourcesDebugHeadText({ error: { message: 'x' } }), '调试 失败 条目 0 耗时 0 毫秒')
+  assert.equal(sourcesDebugHeadText(null), '调试 成功 条目 0 耗时 0 毫秒')
+})
+
+test('#t209b sourcesDebugErrorLabel/ErrorText 逐字对齐旧口径', () => {
+  assert.equal(sourcesDebugErrorLabel({ label: '正文', kind: 'content' }), '失败环节：正文')
+  assert.equal(sourcesDebugErrorLabel({ kind: 'toc' }), '失败环节：toc')
+  assert.equal(sourcesDebugErrorLabel({}), '失败环节：未知')
+  assert.equal(sourcesDebugErrorText(null), '')
+  assert.equal(sourcesDebugErrorText('字符串错误'), '字符串错误')
+  assert.equal(sourcesDebugErrorText({ message: 'm' }), 'm')
+  assert.equal(sourcesDebugErrorText({}), '')
+})
+
+test('#t209b sourcesDebugText 对齐旧 debugText(字符串原样/JSON 两格/超限截断)', () => {
+  assert.equal(sourcesDebugText('纯文本'), '纯文本')
+  assert.equal(sourcesDebugText({ a: 1 }), '{\n  "a": 1\n}')
+  assert.equal(sourcesDebugText(undefined), '')
+  const long = 'x'.repeat(20001)
+  const t = sourcesDebugText(long)
+  assert.equal(t.length, 20000 + '\n…（已截断）'.length)
+  assert.ok(t.endsWith('\n…（已截断）'))
+  assert.equal(sourcesDebugText('x'.repeat(20001), 10), 'xxxxxxxxxx\n…（已截断）')
+})
+
+test('#t209b sourcesDebugRequestText/LogsText/FoldLabel/FoldsDefault', () => {
+  assert.equal(sourcesDebugRequestText({ method: 'GET', url: 'https://a/b' }), '请求 GET https://a/b')
+  assert.equal(sourcesDebugRequestText(null), '')
+  assert.equal(sourcesDebugLogsText(['l1', 'l2']), 'l1\nl2')
+  assert.equal(sourcesDebugLogsText([]), '')
+  assert.equal(sourcesDebugFoldLabel('requestBody'), '请求体')
+  assert.equal(sourcesDebugFoldLabel('stack'), '错误栈')
+  assert.equal(sourcesDebugFoldLabel('logs', { logs: ['a', 'b', 'c'] }), '规则日志 3')
+  assert.equal(sourcesDebugFoldLabel('result'), '解析结果')
+  assert.equal(sourcesDebugFoldLabel('raw', { rawLength: 123 }), '原始返回 123 字')
+  assert.equal(sourcesDebugFoldLabel('raw', {}), '原始返回 0 字')
+  // 折叠默认口径:仅解析结果展开,其余收起(对齐旧 details open)。
+  assert.deepEqual(sourcesDebugFoldsDefault(), { requestBody: false, stack: false, logs: false, result: true, raw: false })
+})
+
+test('#t209b sourcesValuePayload:数字透传/其余转字符串', () => {
+  assert.equal(sourcesValuePayload('abc'), '{"value":"abc"}')
+  assert.equal(sourcesValuePayload(''), '{"value":""}')
+  assert.equal(sourcesValuePayload(2), '{"value":2}')
+  assert.equal(sourcesValuePayload(0), '{"value":0}')
+  assert.equal(sourcesValuePayload(undefined), '{"value":""}')
+  assert.equal(sourcesValuePayload(null), '{"value":""}')
+  assert.equal(sourcesValuePayload('x', 3), '{"value":"x"}')
+})
+
+test('#t209b sourcesImportSheetLayout:遮罩/面板/元素顺序/jsOpen 分支', () => {
+  const main = { x: 0, y: 60, width: 1280, height: 700 }
+  const s = sourcesImportSheetLayout({ main, sheet: { jsOpen: false } })
+  assert.deepEqual(s.mask, main)
+  // 面板在 main 内、居中、不超宽。
+  assert.ok(s.panel.x >= main.x && s.panel.x + s.panel.width <= main.x + main.width)
+  assert.ok(s.panel.y >= main.y && s.panel.y + s.panel.height <= main.y + main.height)
+  assert.ok(s.panel.width <= main.width - 32)
+  // 元素顺序:头 → 说明 → textarea → 动作行 → JS 折叠;均在面板内。
+  assert.ok(s.close.y < s.hint.y)
+  assert.ok(s.hint.y < s.textarea.y)
+  assert.ok(s.textarea.y < s.row.file.y)
+  assert.ok(s.row.file.y < s.js.toggle.y)
+  const inPanel = (r) => r.x >= s.panel.x && r.x + r.width <= s.panel.x + s.panel.width && r.y >= s.panel.y && r.y + r.height <= s.panel.y + s.panel.height
+  for (const r of [s.header, s.close, s.hint, s.textarea, s.row.file, s.row.submit, s.row.qr, s.js.toggle]) {
+    assert.ok(inPanel(r), '元素在面板内')
+  }
+  // 动作行三钮从左到右:选择文件/导入/扫码导入。
+  assert.ok(s.row.file.x < s.row.submit.x)
+  assert.ok(s.row.submit.x < s.row.qr.x)
+  // jsOpen=false → js textarea/submit 为 null;message 缺省 null。
+  assert.equal(s.js.textarea, null)
+  assert.equal(s.js.submit, null)
+  assert.equal(s.message, null)
+  // jsOpen=true + 双消息 → js 分支全在,toggle 之下依次 textarea/submit/message。
+  const s2 = sourcesImportSheetLayout({ main, sheet: { jsOpen: true, message: '导入 1 条', jsMessage: 'ok' } })
+  assert.ok(s2.js.textarea && s2.js.submit && s2.js.message && s2.message)
+  assert.ok(s2.js.toggle.y < s2.js.textarea.y)
+  assert.ok(s2.js.textarea.y < s2.js.submit.y)
+  assert.ok(s2.js.submit.y < s2.js.message.y)
+  assert.ok(s2.message.y < s2.js.toggle.y, 'importMessage 在 JS 折叠之上')
+  assert.ok(s2.panel.height > s.panel.height, '展开+消息的面板更高')
+  // 窄 main:面板宽钳制。
+  const s3 = sourcesImportSheetLayout({ main: { x: 0, y: 0, width: 300, height: 400 }, sheet: {} })
+  assert.ok(s3.panel.width <= 300)
+  assert.ok(s3.panel.x >= 0)
+})
+
+test('#t209b sourcesQrSheetLayout:预览/选图钮/状态/说明', () => {
+  const main = { x: 0, y: 60, width: 1280, height: 700 }
+  const s = sourcesQrSheetLayout({ main, hasStatus: false })
+  assert.deepEqual(s.mask, main)
+  assert.ok(s.panel.x >= main.x && s.panel.y >= main.y)
+  assert.ok(s.panel.width <= main.width - 32)
+  assert.ok(s.close.y < s.preview.y, '关闭在预览之上')
+  assert.ok(s.preview.y < s.row.image.y, '预览在选图钮之上')
+  assert.ok(s.row.image.y < s.hint.y, '选图钮在说明之上')
+  assert.equal(s.status, null)
+  const s2 = sourcesQrSheetLayout({ main, hasStatus: true })
+  assert.ok(s2.status)
+  assert.ok(s2.row.image.y < s2.status.y)
+  assert.ok(s2.status.y < s2.hint.y)
+  assert.ok(s2.panel.height > s.panel.height)
+})
+
+test('#t209b sourcesEditorLayout:字段顺序/调试区/报告折叠高度/endY', () => {
+  const folds = sourcesDebugFoldsDefault()
+  const editor = {
+    open: true, title: '编辑书源:站内源 A', name: '站内源 A', url: 'https://a', group: '科幻',
+    type: 0, enabled: true, enabledExplore: false, json: '{}',
+    debug: { type: 'search', input: '', busy: false, result: null },
+  }
+  // 无报告:基本结构。
+  const l = sourcesEditorLayout({ x: 100, width: 800, startY: 2000, editor, folds })
+  assert.ok(l.card.y === 2000 || Math.abs(l.card.y - 2000) <= 1)
+  assert.ok(l.title.y < l.fields.name.y)
+  assert.ok(l.fields.name.y < l.fields.url.y, '名称在地址之上(单列流式)')
+  assert.ok(l.fields.url.y < l.fields.group.y)
+  assert.ok(l.fields.group.y < l.fields.type.y)
+  assert.ok(l.fields.type.y < l.fields.enabled.y)
+  assert.ok(l.fields.enabled.y < l.fields.explore.y)
+  assert.ok(l.fields.explore.y < l.json.y)
+  assert.ok(l.json.y < l.actions.save.y)
+  assert.ok(l.actions.save.y < l.hint.y)
+  assert.ok(l.hint.y < l.debug.type.y, '编辑器提示在调试区之上')
+  assert.ok(l.debug.type.y < l.debug.hint.y)
+  assert.ok(l.debug.hint.y < l.endY)
+  assert.equal(l.report, null)
+  assert.ok(l.endY > l.debug.hint.y + l.debug.hint.height)
+  // 元素横向:调试行 type/input/run 从左到右。
+  assert.ok(l.debug.type.x < l.debug.input.x)
+  assert.ok(l.debug.input.x < l.debug.run.x)
+  // 有报告:头/请求/各折叠;默认仅解析结果展开(text 在),其余收起(text null)。
+  const editor2 = {
+    ...editor,
+    debug: {
+      type: 'toc', input: 'https://a/toc', busy: false,
+      result: {
+        label: '目录', kind: 'toc', status: 200, elapsedMs: 90, count: 4,
+        request: { method: 'GET', url: 'https://a/toc', body: '{"k":1}' },
+        logs: ['l1', 'l2'], result: { chapters: ['c'] }, raw: 'rawtext', rawLength: 7,
+      },
+    },
+  }
+  const l2 = sourcesEditorLayout({ x: 100, width: 800, startY: 2000, editor: editor2, folds })
+  assert.ok(l2.report, '有 result → report 块')
+  const rep = l2.report
+  assert.ok(rep.head.y < rep.request.y)
+  assert.ok(rep.request.y < rep.requestBody.toggle.y)
+  assert.equal(rep.requestBody.text, null, '请求体默认收起 → text null')
+  assert.equal(rep.result.text !== null, true, '解析结果默认展开 → text 在')
+  assert.equal(rep.logs.text, null, '规则日志默认收起')
+  assert.equal(rep.raw.text, null, '原始返回默认收起')
+  assert.ok(rep.endY > l.endY, '报告把 endY 推低')
+  // 全展开 → 更高;错误块存在(error 时)。
+  const allOpen = { requestBody: true, stack: true, logs: true, result: true, raw: true }
+  const l3 = sourcesEditorLayout({ x: 100, width: 800, startY: 2000, editor: editor2, folds: allOpen })
+  assert.ok(l3.report.requestBody.text && l3.report.logs.text && l3.report.raw.text)
+  assert.ok(l3.endY > l2.endY, '全展开更高')
+  // 错误结果:错误区(失败环节/消息/栈折叠)。
+  const editorErr = {
+    ...editor,
+    debug: { type: 'content', input: '', busy: false, result: { kind: 'content', error: { message: '超时', stack: 'st' } } },
+  }
+  const l4 = sourcesEditorLayout({ x: 0, width: 600, startY: 0, editor: editorErr, folds: allOpen })
+  assert.ok(l4.report.error.line && l4.report.error.msg)
+  assert.ok(l4.report.error.stackToggle && l4.report.error.stackText)
+  // 非法入参 → null。
+  assert.equal(sourcesEditorLayout({ x: 0, width: 600, startY: 0, editor: null, folds }), null)
+  assert.equal(sourcesEditorLayout({ x: 0, width: 600, startY: 0, editor: 'x', folds: null }), null)
+})
+
+// ---------- #t209b 模态原生字段门控(防回归:弹层开时只供给弹层自己的字段) ----------
+// 根因(t209b E2E 实测,close-overlap 探针):扫码弹层打开时工具栏「排序」select 的
+// NativeInputLayer DOM 浮在 canvas 之上、不参与语义命中,几何盖住扫码关闭钮中心
+// (922,279 ∈ rect 880,243 253×44),点击被吞并 focus 上抛 sources-sort。
+// 门控契约:模态开时场景只供给该模态自己的原生字段——
+//   'qr' → 不供给任何字段(扫码弹层无原生字段);
+//   'import' → 只供给导入 JSON/地址 textarea + JS textarea(jsOpen 时);
+//   'group' → 只供给分组行草稿 + 新建分组名;
+//   null → 无模态,按常态供给全部字段(工具栏/更多行/编辑器卡)。
+// 优先级与 hitTestControls dialog 逆序(后声明在上)一致:扫码 > 导入 > 分组。
+
+test('#t209b sourcesModalFieldGate:扫码弹层开 → qr(不供给任何原生字段)', () => {
+  assert.equal(sourcesModalFieldGate({ qrSheet: { panel: {} }, importSheet: { panel: {} }, groupSheet: null }), 'qr')
+  assert.equal(sourcesModalFieldGate({ qrSheet: {}, importSheet: null, groupSheet: null }), 'qr')
+})
+
+test('#t209b sourcesModalFieldGate:导入弹层开(无扫码)→ import(只供给导入字段)', () => {
+  assert.equal(sourcesModalFieldGate({ qrSheet: null, importSheet: { panel: {} }, groupSheet: null }), 'import')
+})
+
+test('#t209b sourcesModalFieldGate:导入+扫码同开 → 扫码优先(qr)', () => {
+  assert.equal(sourcesModalFieldGate({ qrSheet: { panel: {} }, importSheet: { panel: {} }, groupSheet: null }), 'qr')
+})
+
+test('#t209b sourcesModalFieldGate:分组管理弹层开 → group(只供给草稿+新建)', () => {
+  assert.equal(sourcesModalFieldGate({ qrSheet: null, importSheet: null, groupSheet: { panel: {} } }), 'group')
+})
+
+test('#t209b sourcesModalFieldGate:导入+分组同开 → 导入优先(import,与命中顺序一致)', () => {
+  assert.equal(sourcesModalFieldGate({ qrSheet: null, importSheet: { panel: {} }, groupSheet: { panel: {} } }), 'import')
+})
+
+test('#t209b sourcesModalFieldGate:无模态 → null(常态供给全部字段)', () => {
+  assert.equal(sourcesModalFieldGate({ qrSheet: null, importSheet: null, groupSheet: null }), null)
+  assert.equal(sourcesModalFieldGate({}), null)
+})
+
+test('#t209b sourcesModalFieldGate:null/undefined/非法入参缺省安全', () => {
+  assert.equal(sourcesModalFieldGate(null), null)
+  assert.equal(sourcesModalFieldGate(undefined), null)
+  assert.equal(sourcesModalFieldGate('x'), null)
+  assert.equal(sourcesModalFieldGate({ qrSheet: 0, importSheet: false, groupSheet: '' }), null)
+})
+
+test('#t209b sourcesFieldEmitsValue:文本字段只认 input,change-on-blur/focus/blur 不上抛', () => {
+  // 回归:E2E 点击 sources-debug-raw-toggle 时先前聚焦的调试输入失焦,派生 blur 与
+  // change-on-blur 记录;若一并上抛会在「折叠切换不上抛 host 动作」窗口泄漏幽灵动作。
+  const textFields = [
+    SOURCE_FILTER_FIELD, SOURCE_GROUP_NEW_FIELD, SOURCE_GROUP_DRAFT_PREFIX + 'g1',
+    SOURCE_IMPORT_TEXT_FIELD, SOURCE_IMPORT_JS_TEXT_FIELD,
+    SOURCE_EDIT_NAME_FIELD, SOURCE_EDIT_URL_FIELD, SOURCE_EDIT_GROUP_FIELD, SOURCE_EDIT_JSON_FIELD,
+    SOURCE_DEBUG_INPUT_FIELD,
+  ]
+  for (const id of textFields) {
+    assert.equal(sourcesFieldEmitsValue(id, 'input'), true, `${id} input 应上抛`)
+    assert.equal(sourcesFieldEmitsValue(id, 'change'), false, `${id} change-on-blur 不上抛`)
+    assert.equal(sourcesFieldEmitsValue(id, 'focus'), false, `${id} focus 不上抛`)
+    assert.equal(sourcesFieldEmitsValue(id, 'blur'), false, `${id} blur 不上抛`)
+    assert.equal(sourcesFieldEmitsValue(id, 'select'), false, `${id} select 不上抛`)
+    assert.equal(sourcesFieldEmitsValue(id, 'compositionend'), false, `${id} compositionend 不上抛`)
+  }
+})
+
+test('#t209b sourcesFieldEmitsValue:select 字段只认 change(真实交互 input+change 不双抛)', () => {
+  const selectFields = [
+    SOURCE_GROUP_FILTER_FIELD, SOURCE_DOMAIN_FILTER_FIELD, SOURCE_SORT_FIELD,
+    SOURCE_LOGIN_FILTER_FIELD, SOURCE_EDIT_TYPE_FIELD, SOURCE_DEBUG_TYPE_FIELD,
+  ]
+  for (const id of selectFields) {
+    assert.equal(sourcesFieldEmitsValue(id, 'change'), true, `${id} change 应上抛`)
+    assert.equal(sourcesFieldEmitsValue(id, 'input'), false, `${id} input 不双抛`)
+    assert.equal(sourcesFieldEmitsValue(id, 'focus'), false, `${id} focus 不上抛`)
+    assert.equal(sourcesFieldEmitsValue(id, 'blur'), false, `${id} blur 不上抛`)
+  }
 })

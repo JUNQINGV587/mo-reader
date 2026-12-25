@@ -84,6 +84,41 @@ let lastRoot: HTMLElement | null = null
 let eventLog: EventEntry[] = []
 let openError: string | null = null
 
+/** #t209b 文件选择夹具:点击「选择文件」/「选二维码图片」时 onPickFile 返回此 File(模拟用户选择)。
+ *  text=UTF-8 文本内容(JSON 导入);dataUrl=base64 数据 URL(图片,二维码解码用);二选一。 */
+export interface PickFileSpec {
+  name: string
+  text?: string
+  type?: string
+  dataUrl?: string
+}
+let pickFileSpec: PickFileSpec | null = null
+
+/** #t209b 注入下一次文件选择结果(null=取消/无文件);在 open 或点击前调用。 */
+function setPickFile(spec: PickFileSpec | null): void {
+  pickFileSpec = spec
+}
+
+/** 按夹具 spec 构造 File(text 按 UTF-8;dataUrl 解 base64 为字节;E2E 经 page.evaluate 传 JSON-serializable spec)。 */
+function buildPickFile(): File | null {
+  if (!pickFileSpec) return null
+  const { name, text, type, dataUrl } = pickFileSpec
+  if (dataUrl) {
+    const comma = dataUrl.indexOf(',')
+    const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl
+    const bin = atob(b64)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return new File([bytes], name, { type: type ?? 'image/png' })
+  }
+  return new File([text ?? ''], name, { type: type ?? 'application/json' })
+}
+
+/** #t209b E2E 探针:验证夹具 File 是否就绪(构造但不消费 spec;供选图前置断言)。 */
+function probePickFile(): boolean {
+  return buildPickFile() !== null
+}
+
 function close(): { rootExists: boolean } {
   if (handle) {
     lastRoot = handle.root
@@ -99,6 +134,7 @@ async function open(
   close()
   eventLog = []
   openError = null
+  pickFileSpec = null
   const sourcesOverrides = overrides?.sources
   lastSourcesView = fixtureSources(sourcesOverrides ?? undefined)
   const rest = { ...(overrides ?? {}) } as Record<string, unknown>
@@ -115,6 +151,8 @@ async function open(
       eventLog.push({ type: 'home-action', action, bookId: bookId ?? null }),
     onSourcesAction: (action, payload) =>
       eventLog.push({ type: 'sources-action', action, payload: payload ?? null }),
+    // #t209b 文件选择缝:点击「选择文件」/「选二维码图片」时返回夹具 File(模拟用户选择)。
+    onPickFile: async () => buildPickFile(),
   }
   const options: GpuAppShellOptions = { ...base, ...(rest as Partial<GpuAppShellOptions>) }
   try {
@@ -309,6 +347,8 @@ const api = {
   setRoute,
   setStatus,
   scrollTo,
+  setPickFile,
+  probePickFile,
   fixtureSources,
   fixtureRows,
   rendererState,

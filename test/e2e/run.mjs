@@ -21069,6 +21069,255 @@ await openBookFromShelf(t.page, '三体');
         await t.page.evaluate(() => window.__SOURCES__.flush());
         t.log('#t209a 步骤12:375 无水平越界 + 移动截图');
 
+        // ================= 步骤12b:#t209b 导入弹层 / 扫码 / 编辑器 + 调试报告 =================
+        // 语义节点 + 几何(在屏/墨迹)+ 动作上抛 + 原生字段 + 截图;弹层 region=dialog 视口固定。
+        const waitNativeField = async (fieldId) => {
+          await t.page.waitForFunction(
+            (id) => Boolean(document.querySelector(`[data-native-field="${id}"]`)),
+            fieldId, { timeout: 5000 },
+          );
+        };
+
+        // -- 12b-1 导入弹层:开 → 语义齐 → 命中暂停(遮罩拦截)→ 输入 JSON → 提交 → JS 折叠/提交 --
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          importSheet: { open: true, text: '', jsOpen: false, jsText: '' },
+        }));
+        await sourcesWaitNode('sources-import-sheet');
+        for (const id of ['sources-import-mask', 'sources-import-close', 'sources-import-hint',
+          'sources-import-text', 'sources-import-file', 'sources-import-submit',
+          'sources-import-qr', 'sources-import-js-toggle']) {
+          await sourcesWaitNode(id);
+        }
+        byId = await sourcesNodeMap();
+        assertOnScreen(byId['sources-import-sheet'], 'sources-import-sheet');
+        const impPanel = byId['sources-import-sheet'];
+        const impInk = await sourcesRegionInk(impPanel.left, impPanel.top, impPanel.width, impPanel.height);
+        assert(impInk !== null && impInk > 0, `导入弹层面板上应有墨迹(实际 ${impInk})`);
+        // 空文本 → 提交钮禁用。
+        await sourcesWaitAttr('sources-import-submit', 'disabled', 'true');
+        // 命中暂停:遮罩覆盖内容区(main),面板居中;取遮罩内、面板外一点点击 →
+        // 应命中遮罩 → sources-import-close(内容层不响应;宿主未回写 → 弹层仍在)。
+        const impMask = byId['sources-import-mask'];
+        const hitX = impMask.left + 8;
+        const hitY = impMask.top + 8;
+        const inPanel = hitX >= impPanel.left && hitX <= impPanel.left + impPanel.width
+          && hitY >= impPanel.top && hitY <= impPanel.top + impPanel.height;
+        assert(!inPanel, `hit 点应落在遮罩(面板外)(hit=${hitX},${hitY} panel=${impPanel.left},${impPanel.top},${impPanel.width},${impPanel.height})`);
+        await sourcesClearEvents();
+        await t.page.mouse.click(hitX, hitY);
+        await t.page.waitForTimeout(150);
+        await assertLastAction('sources-import-close', undefined);
+        await sourcesWaitNode('sources-import-sheet');
+        // 原生 textarea 输入 JSON → 上抛 + 提交钮解禁 → 提交。
+        await waitNativeField('sources-import-text');
+        await setSourcesFieldInput('sources-import-text', '[{"bookSourceUrl":"https://x.example"}]');
+        await assertLastAction('sources-import-text', { value: '[{"bookSourceUrl":"https://x.example"}]' });
+        await sourcesWaitAttr('sources-import-submit', 'disabled', null);
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-import-submit');
+        await assertLastAction('sources-import-submit', undefined);
+        // 宿主回写消息。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          importSheet: { open: true, text: '[{"bookSourceUrl":"https://x.example"}]', jsOpen: false, jsText: '', message: '已导入 1 个书源' },
+        }));
+        await sourcesWaitAttr('sources-import-message', 'name', '已导入 1 个书源');
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        await t.shot('gpu-sources-import-gpu');
+        // JS 导入折叠:展开 → JS textarea + 解析并导入(空文本禁用)→ 输入 → 提交。
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-import-js-toggle');
+        await assertLastAction('sources-import-js-toggle', undefined);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          importSheet: { open: true, text: '[{"bookSourceUrl":"https://x.example"}]', jsOpen: true, jsText: '' },
+        }));
+        await sourcesWaitNode('sources-import-js-text');
+        await sourcesWaitNode('sources-import-js-submit');
+        await sourcesWaitAttr('sources-import-js-submit', 'disabled', 'true');
+        await waitNativeField('sources-import-js-text');
+        await setSourcesFieldInput('sources-import-js-text', 'var bookSourceUrl = "https://y.example"');
+        await assertLastAction('sources-import-js-text', { value: 'var bookSourceUrl = "https://y.example"' });
+        await sourcesWaitAttr('sources-import-js-submit', 'disabled', null);
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-import-js-submit');
+        await assertLastAction('sources-import-js-submit', undefined);
+        t.log('#t209b 步骤12b-1:导入弹层 语义/几何/墨迹 + 空文本禁用 + 遮罩命中暂停 + 输入上抛 + 提交 + 消息 + JS 折叠/提交 + 截图');
+
+        // -- 12b-2 扫码弹层:开 → 语义/几何/墨迹 + 相机 gap 文案 → 选图(1x1 PNG→错误路径)→ 关 --
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-import-qr');
+        await assertLastAction('sources-qr-open', undefined);
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          importSheet: { open: true, text: '[{"bookSourceUrl":"https://x.example"}]', jsOpen: true, jsText: 'var bookSourceUrl = "https://y.example"', qrOpen: true },
+        }));
+        await sourcesWaitNode('sources-qr-sheet');
+        for (const id of ['sources-qr-mask', 'sources-qr-close', 'sources-qr-preview', 'sources-qr-image', 'sources-qr-hint']) {
+          await sourcesWaitNode(id);
+        }
+        byId = await sourcesNodeMap();
+        assertOnScreen(byId['sources-qr-sheet'], 'sources-qr-sheet');
+        const qrInk = await sourcesRegionInk(byId['sources-qr-sheet'].left, byId['sources-qr-sheet'].top, byId['sources-qr-sheet'].width, byId['sources-qr-sheet'].height);
+        assert(qrInk !== null && qrInk > 0, `扫码弹层面板上应有墨迹(实际 ${qrInk})`);
+        assert(String(byId['sources-qr-preview'].name).includes('相机'),
+          `相机 gap 文案应含「相机」(实际 ${JSON.stringify(byId['sources-qr-preview'].name)})`);
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        await t.shot('gpu-sources-qr-gpu');
+        // 选二维码图片:1x1 合法 PNG(jsQR 解不出 → 错误路径,确定性);经 onPickFile 缝模拟选择。
+        await t.page.evaluate(() => window.__SOURCES__.setPickFile({
+          name: 'tiny.png', type: 'image/png',
+          dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==',
+        }));
+        await sourcesClearEvents();
+        const preClickEv = await sourcesEvents();
+        const pickProbe = await t.page.evaluate(() => {
+          // 探针:经「选择文件」同源缝验证夹具 File 是否就绪(不消费,仅探活)。
+          return window.__SOURCES__.probePickFile ? window.__SOURCES__.probePickFile() : 'no-probe';
+        });
+        // 诊断:js-text textarea(NativeInputLayer DOM 叠层,恒在 canvas 之上)是否与 QR 钮重叠吞点击。
+        const overlap = await t.page.evaluate((qr) => {
+          const el = document.querySelector('[data-native-field="sources-import-js-text"]');
+          if (!el) return { found: false };
+          const r = el.getBoundingClientRect();
+          const cx = qr.left + qr.width / 2, cy = qr.top + qr.height / 2;
+          return {
+            found: true,
+            rect: { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+            qrCenter: { cx: Math.round(cx), cy: Math.round(cy) },
+            contains: cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom,
+          };
+        }, byId['sources-qr-image']);
+        t.log(`12b-2 probe: preClick=${JSON.stringify(preClickEv)} pickFileReady=${pickProbe} overlap=${JSON.stringify(overlap)}`);
+        await sourcesClickNode('sources-qr-image');
+        const postClickEv = await sourcesEvents();
+        t.log(`12b-2 post-click events: ${JSON.stringify(postClickEv)}`);
+        // 异步解码(createImageBitmap+jsQR):等 sources-qr-image 事件落地;超时则回吐诊断。
+        try {
+          await t.page.waitForFunction(
+            () => window.__SOURCES__.events().some((e) => e.type === 'sources-action' && e.action === 'sources-qr-image'),
+            undefined, { timeout: 5000 },
+          );
+        } catch (e) {
+          const dbg = await t.page.evaluate(() => ({
+            events: window.__SOURCES__.events(),
+            qrNodes: ((window.__SOURCES__.semanticDom().container || {}).nodes || []).filter((n) => String(n.id).startsWith('sources-qr')).map((n) => n.id),
+            pickSet: Boolean(window.__SOURCES__.setPickFile),
+          }));
+          throw new Error(`QR 解码等待失败:${(e && e.message) || e}; events=${JSON.stringify(dbg.events)} qrNodes=${JSON.stringify(dbg.qrNodes)} pickSet=${dbg.pickSet}`);
+        }
+        const qrEv = (await sourcesEvents()).find((e) => e.type === 'sources-action' && e.action === 'sources-qr-image');
+        const qrPayload = qrEv && qrEv.payload ? JSON.parse(qrEv.payload) : null;
+        assert(qrPayload && typeof qrPayload.error === 'string' && qrPayload.error.includes('二维码'),
+          `1x1 图应走错误路径含「二维码」(实际 ${JSON.stringify(qrPayload)})`);
+        await sourcesClearEvents();
+        // 诊断:扫码弹层「关闭」钮中心被哪些 NativeInputLayer 原生字段(DOM 叠层)覆盖吞点击。
+        const closeOverlap = await t.page.evaluate((close) => {
+          const cx = close.left + close.width / 2, cy = close.top + close.height / 2;
+          const fields = [...document.querySelectorAll('[data-native-field]')].map((el) => {
+            const r = el.getBoundingClientRect();
+            return { id: el.getAttribute('data-native-field'), contains: cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom, rect: { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) } };
+          }).filter((f) => f.contains);
+          return { closeCenter: { cx: Math.round(cx), cy: Math.round(cy) }, overlappingFields: fields };
+        }, byId['sources-qr-close']);
+        t.log(`12b-2 close-overlap: ${JSON.stringify(closeOverlap)}`);
+        await sourcesClickNode('sources-qr-close');
+        await assertLastAction('sources-qr-close', undefined);
+        t.log('#t209b 步骤12b-2:扫码弹层 语义/几何/墨迹 + 相机 gap + 选图错误路径 + 关');
+
+        // -- 12b-3 关闭导入弹层 --
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          importSheet: { open: false, text: '', jsOpen: false, jsText: '', qrOpen: false },
+        }));
+        await sourcesWaitNode('sources-import-sheet', false);
+        await sourcesWaitNode('sources-qr-sheet', false);
+        t.log('#t209b 步骤12b-3:导入/扫码弹层关闭');
+
+        // -- 12b-4 书源编辑器卡:开 → 语义/几何 → 字段输入/选择/checkbox → 保存 → 收起 --
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          editor: { open: true, title: '编辑书源：站内源 A', name: '站内源 A', url: 'https://src-a.example', group: '科幻', type: 0, enabled: true, enabledExplore: true, json: '{"bookSourceName":"站内源 A"}' },
+        }));
+        await sourcesWaitNode('sources-editor');
+        for (const id of ['sources-editor-title', 'sources-edit-name', 'sources-edit-url', 'sources-edit-group',
+          'sources-edit-type', 'sources-edit-enabled', 'sources-edit-explore', 'sources-edit-json',
+          'sources-edit-save', 'sources-edit-close', 'sources-edit-hint',
+          'sources-debug-type', 'sources-debug-input', 'sources-debug-run', 'sources-debug-hint']) {
+          await sourcesWaitNode(id);
+        }
+        await sourcesScrollIntoView('sources-editor');
+        byId = await sourcesNodeMap();
+        assertOnScreen(byId['sources-editor'], 'sources-editor');
+        assert(String(byId['sources-editor-title'].name).includes('编辑书源'),
+          `编辑器标题应含「编辑书源」(实际 ${JSON.stringify(byId['sources-editor-title'].name)})`);
+        await waitNativeField('sources-edit-name');
+        await setSourcesFieldInput('sources-edit-name', '新源名');
+        await assertLastAction('sources-edit-name', { value: '新源名' });
+        await setSourcesFieldSelect('sources-edit-type', '1');
+        await assertLastAction('sources-edit-type', { value: 1 });
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-edit-enabled');
+        await assertLastAction('sources-edit-enabled', undefined);
+        await waitNativeField('sources-edit-json');
+        await setSourcesFieldInput('sources-edit-json', '{"bookSourceName":"新源名","bookSourceUrl":"https://src-a.example"}');
+        await assertLastAction('sources-edit-json', { value: '{"bookSourceName":"新源名","bookSourceUrl":"https://src-a.example"}' });
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-edit-save');
+        await assertLastAction('sources-edit-save', undefined);
+        t.log('#t209b 步骤12b-4:编辑器卡 语义/几何 + 名称/类型/JSON 输入上抛 + 启用 checkbox + 保存');
+
+        // -- 12b-5 调试区 + 报告:运行(busy)→ 输入 → 报告(头/请求/请求体/错误/栈/日志/结果/原始)→ 折叠默认 + 切换 --
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          editor: { open: true, title: '编辑书源：新源名', name: '新源名', url: 'https://src-a.example', group: '科幻', type: 1, enabled: true, enabledExplore: true, json: '{}', debug: { type: 'search', input: '测试关键词', busy: true } },
+        }));
+        await sourcesWaitAttr('sources-debug-run', 'name', '调试中…');
+        await sourcesWaitAttr('sources-debug-run', 'disabled', 'true');
+        await waitNativeField('sources-debug-input');
+        await setSourcesFieldInput('sources-debug-input', '测试关键词2');
+        await assertLastAction('sources-debug-input', { value: '测试关键词2' });
+        // 报告:失败样例(error 含 stack)+ 请求/请求体/日志/解析结果/原始全字段 → 各折叠块齐备。
+        await t.page.evaluate(() => window.__SOURCES__.updateSources({
+          editor: {
+            open: true, title: '编辑书源：新源名', name: '新源名', url: 'https://src-a.example', group: '科幻', type: 1, enabled: true, enabledExplore: true, json: '{}',
+            debug: {
+              type: 'search', input: '测试关键词2', busy: false,
+              result: {
+                label: '搜索', kind: 'text', type: 'search', count: 3, status: 200, elapsedMs: 120,
+                request: { method: 'GET', url: 'https://src-a.example/search?key=测试关键词2', body: '{"q":"测试关键词2"}' },
+                error: { message: '解析超时', stack: 'Error: 解析超时\n    at search (src-a.js:42)' },
+                logs: ['开始调试', '请求已发出', '解析完成'],
+                result: { books: ['书名1', '书名2', '书名3'] },
+                raw: '{"books":["书名1","书名2","书名3"]} ',
+              },
+            },
+          },
+        }));
+        await sourcesWaitNode('sources-debug-report');
+        for (const id of ['sources-debug-head', 'sources-debug-request', 'sources-debug-request-body-toggle',
+          'sources-debug-error', 'sources-debug-stack-toggle', 'sources-debug-logs-toggle',
+          'sources-debug-result-toggle', 'sources-debug-result-text', 'sources-debug-raw-toggle']) {
+          await sourcesWaitNode(id);
+        }
+        byId = await sourcesNodeMap();
+        assert(String(byId['sources-debug-head'].name).includes('搜索') && String(byId['sources-debug-head'].name).includes('失败'),
+          `报告头应含「搜索」「失败」(实际 ${JSON.stringify(byId['sources-debug-head'].name)})`);
+        assert(String(byId['sources-debug-error'].name).includes('失败环节'),
+          `错误环节行应含「失败环节」(实际 ${JSON.stringify(byId['sources-debug-error'].name)})`);
+        // 默认折叠口径:仅「解析结果」展开(result-text 在,raw-text 不在)。
+        assert(byId['sources-debug-result-text'], '默认应展开「解析结果」(result-text 应在)');
+        assert(!byId['sources-debug-raw-text'], '默认应收起「原始返回」(raw-text 不应在)');
+        // 切「原始返回」折叠 → raw-text 出现 + expanded=true;折叠是壳本地态,不上抛 host。
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-debug-raw-toggle');
+        await sourcesWaitNode('sources-debug-raw-text');
+        await sourcesWaitAttr('sources-debug-raw-toggle', 'expanded', 'true');
+        const foldEvents = (await sourcesEvents()).filter((e) => e.type === 'sources-action');
+        assert(foldEvents.length === 0, `折叠切换不应上抛 host 动作(实际 ${JSON.stringify(foldEvents)})`);
+        await sourcesScrollIntoView('sources-debug-report');
+        await t.page.evaluate(() => window.__SOURCES__.flush());
+        await t.shot('gpu-sources-editor-debug-gpu');
+        // 收起编辑器。
+        await sourcesClearEvents();
+        await sourcesClickNode('sources-edit-close');
+        await assertLastAction('sources-edit-close', undefined);
+        t.log('#t209b 步骤12b-5:调试区 busy/输入 + 报告 头/请求/请求体/错误/栈/日志/结果/原始 + 默认折叠口径(仅结果展开)+ 切原始折叠(本地态)+ 截图 + 收起');
+
         // ================= 步骤13:destroy 清场 + 零错误 =================
         await t.page.evaluate(() => window.__SOURCES__.destroy());
         const sdEnd = await t.page.evaluate(() => window.__SOURCES__.semanticDom());
