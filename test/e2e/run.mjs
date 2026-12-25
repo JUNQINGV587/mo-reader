@@ -977,14 +977,11 @@ const CASES = [
       // 我的
       await semNodeClick(t.page, 'nav-profile');
       await t.page.waitForTimeout(600);
-      assert(await t.page.locator('[data-testid="profile-pane"]').count(), '我的页应渲染 profile-pane');
+      // #194 t211f1:profile 页由壳接管——旧 profile-pane DOM 已删,挂载判据=壳语义节点 profile-heading。
+      await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
       await t.shot('nav-profile');
-      // 书源/存储:走「我的」页快捷入口(profile-shortcuts)
-      const shortcuts = t.page.locator('[data-testid="profile-shortcuts"]');
-      assert(await shortcuts.count(), '我的页应有 profile-shortcuts');
-      const sourcesEntry = shortcuts.locator('button', { hasText: '书源' }).first();
-      assert(await sourcesEntry.count(), '找不到「书源」入口');
-      await sourcesEntry.click();
+      // 书源/存储:走「我的」页快捷入口(壳语义节点 profile-shortcut-sources / profile-shortcut-storage)
+      await semNodeClick(t.page, 'profile-shortcut-sources');
       await t.page.waitForTimeout(600);
       // #194 t209d:旧 .mo-sources-pane DOM 已删——书源页变 GPU 壳路由,挂载判据=壳语义节点 sources-tablist。
       assert(await t.page.locator('[data-semantic-id="sources-tablist"]').count(), '书源页应渲染 sources 壳语义节点(sources-tablist)');
@@ -992,10 +989,10 @@ const CASES = [
       // #194 t209d:sources 为壳路由,旧 [data-testid="nav-profile"] 不渲染——回「我的」走壳语义节点 nav-profile。
       await semNodeClick(t.page, 'nav-profile');
       await t.page.waitForTimeout(400);
-      const storageEntry = t.page.locator('[data-testid="profile-shortcuts"] button', { hasText: '存储' }).first();
-      assert(await storageEntry.count(), '找不到「存储/设置」入口');
-      await storageEntry.click();
+      await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
+      await semNodeClick(t.page, 'profile-shortcut-storage');
       await t.page.waitForTimeout(600);
+      // #194 t211f1:storage 仍是旧 DOM 页(t211f2 才接壳)——判据保留 [data-testid="storage-pane"]。
       assert(await t.page.locator('[data-testid="storage-pane"]').count(), '存储页应渲染 storage-pane');
       await t.shot('nav-storage');
       await gotoShelf(t.page);
@@ -23773,7 +23770,8 @@ await openBookFromShelf(t.page, '三体');
         assertIncludes(rssSource0Home || '', 'E2E 测试订阅', 'nav-rss→rss: 订阅页应列出 mock 订阅源(语义节点 rss-source-main-0)');
         await brandHome('nav-rss→rss');
         await clickNode('nav-profile');
-        await t.page.waitForSelector('[data-testid="profile-pane"]', { timeout: 5000 });
+        // #194 t211f1:profile 变壳路由——旧 profile-pane DOM 已删,挂载判据改壳语义节点 profile-heading。
+        await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 5000 });
         await brandHome('nav-profile→profile');
         await clickNode('nav-shelf');
         // #t206e:书库路由挂 GPU 场景(旧 [data-testid="shelf-book"] 已删)——等场景语义节点(标题+书卡 aria-label),覆盖不削弱。
@@ -23787,7 +23785,8 @@ await openBookFromShelf(t.page, '三体');
         await clickNode('nav-home');
         await assertHomeAgain('nav-shelf→shelf');
         await clickNode('home-today');
-        await t.page.waitForSelector('[data-testid="profile-pane"]', { timeout: 5000 });
+        // #194 t211f1:home-today 进壳 profile——判据改壳语义节点 profile-heading。
+        await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 5000 });
         await brandHome('home-today→profile');
         await clickNode('home-book-0');
         // #194 t207c: 旧 .mo-detail-pane 已删;详情挂载判据=detail-title 语义节点。
@@ -24305,6 +24304,123 @@ await openBookFromShelf(t.page, '三体');
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
         assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
         t.log('#t210b gpu-rss-production-gpu 全步骤通过(home→壳订阅落地/标题+副标题口径+mock 源行/搜索→空态→恢复/点源→文章列表+主标题回退/筛选排序 select→过滤排序→还原/点文章→弹层→关闭/编辑弹层名称字段→取消/导入弹层开合/nav-home 收尾零错误)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
+    },
+  },
+  {
+    name: 'gpu-profile-production-gpu',
+    async run(t) {
+      // #194 t211f1 (#211 第六张卡) 生产路径「我的」页集成用例(真实 App.vue + mountGpuAppShell,非冒烟页)。
+      // 覆盖:home→壳 profile 路由(profile-heading「阅读足迹」/副标题口径/旧 profile-pane·profile-shortcuts·
+      // note-edit-mask DOM 全 0/恰 1 张 WebGL2 canvas)、home-today→profile、四快捷入口(书源→sources-tablist/
+      // 搜索→search-key/订阅→rss-heading/存储→旧 storage-pane,t211f2 再改壳语义)、nav-profile 回各路由、
+      // 桌面+移动截图、全程零 pageerror/console error。
+      // mock:getReadingStats {todayMs:0,streak:0}/listAllNotes []/getBackupJob null/getWebdavConfig 空配置——不断言真实网络。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper:语义节点视口中心点击(与 gpu-rss-production-gpu 同口径)+
+        // t207a 教训:点击前确保节点滚入视口(语义层 pointer-events:none,命中走 canvas 坐标;
+        // 节点在视口外时先滚轮滚动——壳内滚,语义节点 DOM 位置随动)。
+        const clickNode = async (id) => {
+          const vh = t.page.viewportSize()?.height ?? 800;
+          let box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
+          for (let i = 0; i < 10; i++) {
+            if (box.y >= 4 && box.y + box.height <= vh - 4) break;
+            const delta = box.y < 4 ? -(4 - box.y) : box.y + box.height - vh + 4;
+            await t.page.mouse.move(640, Math.round(vh / 2));
+            await t.page.mouse.wheel(0, Math.round(delta));
+            await t.page.waitForTimeout(120);
+            box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+            assert(box, `GPU 壳语义节点 ${id} 滚动后应有矩形`);
+          }
+          assert(box.y >= 0 && box.y + box.height <= vh, `语义节点 ${id} 应能滚入视口(y=${box.y} h=${box.height} vh=${vh})`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        const attr = async (id, name) => t.page.getAttribute(`[data-semantic-id="${id}"]`, name);
+        // 旧 DOM 残留计数(profile-pane/profile-shortcuts/note-edit-mask;本卡删净后应恒 0)。
+        const oldDomCount = () => t.page.evaluate(() =>
+          document.querySelectorAll('[data-testid="profile-pane"],[data-testid="profile-shortcuts"],[data-testid="note-edit-mask"]').length);
+        // WebGL2 canvas 计数(壳路由应恰 1 张)。
+        const glCount = () => t.page.evaluate(() => {
+          const all = [...document.querySelectorAll('canvas')];
+          let webgl2 = 0;
+          for (const c of all) { try { if (c.getContext('webgl2')) webgl2++; } catch {} }
+          return { total: all.length, webgl2 };
+        });
+        // 从默认落地点开始:重载保证干净的 home 起点。
+        await t.page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="nav-shelf"]') || document.querySelector('[data-testid="render-error-page"]'),
+          null, { timeout: 20000 },
+        );
+        // 无 WebGL2 引擎:错误页、场景未挂载,无生产 profile 路径——如实断言,不产截图。
+        if (await t.page.locator('[data-testid="render-error-page"]').count()) {
+          t.log('#t211f1 gpu-profile-production-gpu: 无 WebGL2,场景未挂载,跳过 profile 生产路径(引擎能力差异,如实断言)');
+          return;
+        }
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 20000 });
+        // 1) home→壳 profile:nav-profile → profile 路由落地(标题「阅读足迹」;旧 DOM 全 0;恰 1 张 WebGL2 canvas)。
+        await clickNode('nav-profile');
+        await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
+        const headingLabel = await attr('profile-heading', 'aria-label');
+        assert(headingLabel === '阅读足迹', `profile-heading 应为「阅读足迹」(实际 ${headingLabel})`);
+        const oldN = await oldDomCount();
+        assert(oldN === 0, `旧 profile DOM 应删净(profile-pane/profile-shortcuts/note-edit-mask 实际残留 ${oldN} 个)`);
+        const subLabel = await attr('profile-sub', 'aria-label');
+        assert(subLabel === '读了多久、读了哪本，都在这里', `profile-sub 应为副标题口径(实际 ${subLabel})`);
+        let gl = await glCount();
+        assert(gl.total === 1 && gl.webgl2 === 1, `profile 路由应恰 1 张 WebGL2 canvas(实际 ${JSON.stringify(gl)})`);
+        await t.shot('gpu-profile-production-gpu');
+        // 1b) 移动视口截图(375x667,同 gpu-detail-mobile 口径),截完还原 1280x800。
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400);
+        await t.shot('gpu-profile-production-gpu-mobile');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        // 2) home-today→profile:nav-home 回 home,点「今天」统计入口→profile。
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
+        await clickNode('home-today');
+        await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
+        // 3) 快捷入口书源:profile-shortcut-sources → sources 壳路由(sources-tablist);nav-profile 回 profile。
+        await clickNode('profile-shortcut-sources');
+        await t.page.waitForSelector('[data-semantic-id="sources-tablist"]', { timeout: 10000 });
+        await clickNode('nav-profile');
+        await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
+        // 4) 快捷入口搜索:profile-shortcut-search → search 壳路由(search-key 语义节点);nav-profile 回 profile。
+        await clickNode('profile-shortcut-search');
+        await t.page.waitForSelector('[data-semantic-id="search-key"]', { timeout: 10000 });
+        await clickNode('nav-profile');
+        await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
+        // 5) 快捷入口订阅:profile-shortcut-rss → rss 壳路由(rss-heading);nav-profile 回 profile。
+        await clickNode('profile-shortcut-rss');
+        await t.page.waitForSelector('[data-semantic-id="rss-heading"]', { timeout: 10000 });
+        await clickNode('nav-profile');
+        await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
+        // 6) 快捷入口存储:profile-shortcut-storage → 旧 storage DOM 页(t211f2 才接壳);旧头 nav-profile 回 profile。
+        await clickNode('profile-shortcut-storage');
+        await t.page.waitForSelector('[data-testid="storage-pane"]', { timeout: 10000 });
+        await t.page.click('[data-testid="nav-profile"]');
+        await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
+        // 7) 收尾:nav-home 回 home、canvas 恰 1 张 WebGL2、全程零错误。
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
+        gl = await glCount();
+        assert(gl.total === 1 && gl.webgl2 === 1, `回 home 后应恰 1 张 WebGL2 canvas(实际 ${JSON.stringify(gl)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t211f1 gpu-profile-production-gpu 全步骤通过(home→壳 profile 落地/标题+副标题口径/旧 DOM 全 0/恰 1 张 WebGL2 canvas/桌面+移动截图/home-today→profile/四快捷入口书源·搜索·订阅·旧 storage→nav-profile 回/nav-home 收尾零错误)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);

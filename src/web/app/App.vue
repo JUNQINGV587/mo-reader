@@ -42,6 +42,9 @@ import {
   decodeRssValue,
 } from './gpu-rss-bindings'
 import type { GpuRssAction, RssBindingsInput } from './gpu-rss-bindings'
+// #194 t211f1:阅读足迹路由由 GPU 壳接管(旧 profile DOM 已删)——homeHost 列表补 profile。
+import { buildProfileView } from './gpu-profile-bindings'
+import type { ProfileAction, ProfileViewInput } from './gpu-profile-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
 import { testReplaceRules } from '../../core/reader/replace-rules'
@@ -9037,9 +9040,11 @@ let savedExploreScroll = 0
 let savedSourcesScroll = 0
 // #194 t210b:订阅路由同样复用壳;滚存宿主自记,重挂(initialRoute='rss')时经 initialScrollOffset 还原。
 let savedRssScroll = 0
-/** 壳路由判定(#194 t210b:home/shelf/detail/search/explore/sources/rss 七路由共用同一壳)。 */
-function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' {
-  return v === 'home' || v === 'shelf' || v === 'detail' || v === 'search' || v === 'explore' || v === 'sources' || v === 'rss'
+// #194 t211f1:足迹路由同样复用壳;滚存宿主自记,重挂(initialRoute='profile')时经 initialScrollOffset 还原。
+let savedProfileScroll = 0
+/** 壳路由判定(#194 t210b:home/shelf/detail/search/explore/sources/rss 七路由共用同一壳;#194 t211f1 补 profile)。 */
+function isShellRoute(v: string): v is 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' {
+  return v === 'home' || v === 'shelf' || v === 'detail' || v === 'search' || v === 'explore' || v === 'sources' || v === 'rss' || v === 'profile'
 }
 // #t205b-fix2 B2：最近一次挂载/重挂载传给壳的版本标签（homeVersionLabel 口径）。
 // watch(version) 据此判断是否需要重挂：标签未变（如仅空白差异）不重挂，避免无谓销毁重建。
@@ -9385,14 +9390,15 @@ async function mountHomeShell(): Promise<void> {
   const mountedVersion = homeVersionLabel(version.value)
   let handle: GpuAppShellHandle
   try {
-    const startRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' =
+    const startRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | 'sources' | 'rss' | 'profile' =
       view.value === 'shelf' ? 'shelf'
         : view.value === 'detail' ? 'detail'
           : view.value === 'search' ? 'search'
             : view.value === 'explore' ? 'explore'
               : view.value === 'sources' ? 'sources'
                 : view.value === 'rss' ? 'rss'
-                  : 'home'
+                  : view.value === 'profile' ? 'profile'
+                    : 'home'
     handle = await mountGpuAppShell(host, {
       home: buildHomeView(homeBindingsInput()),
       // #t206e:传入 shelf 即启用书库路由;直挂书库时滚存还原。
@@ -9406,11 +9412,14 @@ async function mountHomeShell(): Promise<void> {
       sources: buildSourcesView(sourcesBindingsInput()),
       // #194 t210b:传入 rss 即启用订阅路由;直挂时滚存还原。
       rss: buildRssView(rssBindingsInput()),
+      // #194 t211f1:传入 profile 即启用阅读足迹路由;直挂时滚存还原。
+      profile: buildProfileView(profileBindingsInput()),
       onDetailAction: (action: GpuDetailAction, payload?: string) => runDetailAction(action, payload),
       onSearchAction: (action: GpuSearchAction, payload?: string) => runSearchAction(action, payload),
       onExploreAction: (action: GpuExploreAction, payload?: string) => runExploreAction(action, payload),
       onSourcesAction: (action: GpuSourcesAction, payload?: string) => runSourcesAction(action, payload),
       onRssAction: (action: GpuRssAction, payload?: string) => runRssAction(action, payload),
+      onProfileAction: (action: ProfileAction, payload?: string) => runProfileAction(action, payload),
       initialRoute: startRoute,
       initialScrollOffset:
         startRoute === 'shelf' ? savedShelfScroll
@@ -9419,7 +9428,8 @@ async function mountHomeShell(): Promise<void> {
               : startRoute === 'explore' ? savedExploreScroll
                 : startRoute === 'sources' ? savedSourcesScroll
                   : startRoute === 'rss' ? savedRssScroll
-                    : savedHomeScroll,
+                    : startRoute === 'profile' ? savedProfileScroll
+                      : savedHomeScroll,
       version: mountedVersion,
       onNavigate: (next) => {
         // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
@@ -9451,6 +9461,7 @@ async function mountHomeShell(): Promise<void> {
   handle.updateExplore(buildExploreView(exploreBindingsInput()))
   handle.updateSources(buildSourcesView(sourcesBindingsInput()))
   handle.updateRss(buildRssView(rssBindingsInput()))
+  handle.updateProfile(buildProfileView(profileBindingsInput()))
   const state = handle.statePublic()
   homeNoWebgl2.value = !state.webgl2 || state.rendererStatus === 'no-webgl2'
   handle.setStatus(homeShellStatus(busy.value, status.value, statusAlert.value), statusAlert.value.trim() !== '')
@@ -9464,6 +9475,7 @@ async function mountHomeShell(): Promise<void> {
     else if (view.value === 'explore') savedExploreScroll = handle.scrollOffset()
     else if (view.value === 'sources') savedSourcesScroll = handle.scrollOffset()
     else if (view.value === 'rss') savedRssScroll = handle.scrollOffset()
+    else if (view.value === 'profile') savedProfileScroll = handle.scrollOffset()
     else savedHomeScroll = handle.scrollOffset()
     destroyHomeShell()
     void mountHomeShell()
@@ -10401,6 +10413,366 @@ function runRssAction(action: GpuRssAction, payload?: string): void {
   }
 }
 
+// ---- #194 t211f1 阅读足迹:把旧 profile DOM 的全部状态映射进 ProfileViewInput ----
+function profileBindingsInput(): ProfileViewInput {
+  return {
+    busy: statsBusy.value,
+    error: statsError.value,
+    hasStats: stats.value != null,
+    todayMs: todayReadingMs.value,
+    totalMs: stats.value?.totalMs ?? 0,
+    last30Ms: stats.value?.last30Ms ?? 0,
+    streak: statsStreak.value,
+    hours: statsHours.value,
+    last7Days: stats.value?.last7Days ?? [],
+    heat: stats.value?.heat ?? [],
+    books: statsBooks.value,
+    booksExpanded: statsExpanded.value,
+    sessions: stats.value?.sessions ?? [],
+    shortcuts: {
+      sourcesCount: sources.value.length,
+      storageBytes: Number(storageUsage.value?.total?.bytes ?? 0),
+      rssUnread: rssUnreadCount.value,
+    },
+    notes: { list: allNotes.value, busy: allNotesBusy.value, error: allNotesError.value },
+    noteEditor: {
+      open: editingNote.value != null,
+      noteId: editingNote.value?.id ?? '',
+      text: editingNoteText.value,
+      quote: editingNote.value?.quote ?? '',
+      busy: editingNoteBusy.value,
+    },
+    settings: {
+      storageSummary: storageProfileSummary.value,
+      quotaWarning: storageQuotaWarning.value,
+      version: version.value,
+      dataDir: dataDir.value,
+      theme: settings.value.theme,
+    },
+    autoTask: {
+      enabled: autoTask.value.enabled,
+      intervalMinutes: autoTask.value.intervalMinutes,
+      target: autoTask.value.target,
+      busy: autoTaskBusy.value,
+      notice: autoTaskNotice.value,
+      lastAt: autoTask.value.lastAt,
+      lastMessage: autoTask.value.lastMessage,
+    },
+    statsClear: { open: statsClearOpen.value, busy: statsClearBusy.value },
+    backup: {
+      job: backupJob.value,
+      busy: backupBusy.value,
+      message: backupMessage.value,
+      password: backupPassword.value,
+      download: backupDownload.value,
+      fontCount: customFonts.value.length,
+    },
+    backupImport: {
+      job: backupImportJob.value,
+      busy: backupImportBusy.value,
+      uploading: backupImportUploading.value,
+      message: backupImportMessage.value,
+      password: backupImportPassword.value,
+    },
+    webdav: {
+      config: webdavConfig.value,
+      draft: {
+        url: webdavDraft.value.url,
+        username: webdavDraft.value.username,
+        password: webdavDraft.value.password,
+        allowPrivate: webdavDraft.value.allowPrivate,
+      },
+      saving: webdavSaving.value,
+      busy: webdavBusy.value,
+      message: webdavMessage.value,
+      error: webdavError.value,
+      clearOpen: webdavClearOpen.value,
+      test: webdavTest.value,
+      latestBackup: latestBackup.value,
+      transfer: {
+        job: webdavTransferJob.value,
+        busy: webdavTransferBusy.value,
+        message: webdavTransferMessage.value,
+      },
+      downloadName: webdavDownloadName.value,
+      downloadPassword: webdavImportPassword.value,
+    },
+  }
+}
+
+const profileShellView = computed(() => buildProfileView(profileBindingsInput()))
+watch(profileShellView, (nextView) => {
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateProfile(nextView)
+})
+
+/**
+ * #194 t211f1 payload 解码(壳 payload 为 JSON {id}/{value}/{name}/{checked};
+ * 非法忽略,与旧 parseActionPayload 同口径;局部 helper,不进 bindings)。
+ */
+function decodeProfilePayload(payload?: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(String(payload ?? '{}')) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+function decodeProfileId(payload?: string): string {
+  const id = decodeProfilePayload(payload).id
+  return typeof id === 'string' ? id : ''
+}
+function decodeProfileValue(payload?: string): string | null {
+  const value = decodeProfilePayload(payload).value
+  return typeof value === 'string' ? value : null
+}
+function decodeProfileName(payload?: string): string {
+  const name = decodeProfilePayload(payload).name
+  return typeof name === 'string' ? name : ''
+}
+function decodeProfileChecked(payload?: string): boolean | null {
+  const checked = decodeProfilePayload(payload).checked
+  return typeof checked === 'boolean' ? checked : null
+}
+
+/**
+ * 足迹语义动作 → 宿主既有函数(旧 profile DOM @click/v-model 绑定的等价分派)。
+ * #194 t211f1:覆盖全部 55 个 PROFILE_ACTIONS;行级动作按 id 查实体;
+ * 镜像字段经 payload 回写宿主 ref(壳 field 输入→payload→宿主 ref→view 回推)。
+ */
+function runProfileAction(action: ProfileAction, payload?: string): void {
+  switch (action) {
+    // ---- 刷新 / 重试 / 更多 ----
+    case 'profile-refresh':
+      void loadReadingStats()
+      return
+    case 'stats-retry':
+      void loadReadingStats()
+      return
+    case 'stats-more':
+      statsExpanded.value = !statsExpanded.value
+      return
+    // ---- 入口 ----
+    case 'profile-shortcut-sources':
+      view.value = 'sources'
+      return
+    case 'profile-shortcut-storage':
+      view.value = 'storage'
+      return
+    case 'profile-shortcut-search':
+      view.value = 'search'
+      return
+    case 'profile-shortcut-rss':
+      view.value = 'rss'
+      return
+    // ---- 笔记 ----
+    case 'notes-refresh':
+      void loadAllNotes()
+      return
+    case 'note-jump': {
+      const id = decodeProfileId(payload)
+      const note = allNotes.value.find((item: any) => String(item?.id ?? '') === id)
+      if (note) void jumpAllNote(note)
+      return
+    }
+    case 'note-edit': {
+      const id = decodeProfileId(payload)
+      const note = allNotes.value.find((item: any) => String(item?.id ?? '') === id)
+      if (note) openNoteEditor(note)
+      return
+    }
+    case 'note-remove': {
+      const id = decodeProfileId(payload)
+      const note = allNotes.value.find((item: any) => String(item?.id ?? '') === id)
+      if (note) removeNote(note)
+      return
+    }
+    case 'note-edit-text': {
+      const value = decodeProfileValue(payload)
+      if (value !== null) editingNoteText.value = value
+      return
+    }
+    case 'note-edit-save':
+      void saveNoteEdit()
+      return
+    case 'note-edit-cancel':
+      editingNote.value = null
+      return
+    // ---- 设置入口 / 自动任务 / 清空统计 ----
+    case 'profile-storage':
+      view.value = 'storage'
+      return
+    case 'profile-auto-task':
+      autoTaskNotice.value = ''
+      return
+    case 'profile-about':
+      void openAbout()
+      return
+    case 'profile-theme': {
+      const name = decodeProfileName(payload)
+      if (name) void selectTheme(name)
+      return
+    }
+    case 'auto-task-enabled': {
+      const checked = decodeProfileChecked(payload)
+      if (checked === null) return
+      autoTask.value.enabled = checked
+      void saveAutoTaskConfig()
+      return
+    }
+    case 'auto-task-interval': {
+      const value = decodeProfileValue(payload)
+      if (value === null) return
+      const minutes = Number(value)
+      if (!Number.isFinite(minutes)) return
+      autoTask.value.intervalMinutes = minutes
+      void saveAutoTaskConfig()
+      return
+    }
+    case 'auto-task-target': {
+      const value = decodeProfileValue(payload)
+      if (value === null) return
+      autoTask.value.target = value
+      void saveAutoTaskConfig()
+      return
+    }
+    case 'auto-task-run':
+      void runAutoTaskNow()
+      return
+    case 'stats-clear-open':
+      statsClearOpen.value = true
+      return
+    case 'stats-clear-confirm':
+      void clearReadingStats()
+      return
+    case 'stats-clear-cancel':
+      statsClearOpen.value = false
+      return
+    // ---- 备份卡 ----
+    case 'backup-start-full':
+      void startBackup(false)
+      return
+    case 'backup-start-light':
+      void startBackup(true)
+      return
+    case 'backup-cancel':
+      void cancelBackup()
+      return
+    case 'backup-retry':
+      void startBackup(!!backupJob.value?.light)
+      return
+    case 'backup-download':
+      void downloadBackup()
+      return
+    case 'backup-download-retry':
+      void regenerateBackupLink()
+      return
+    case 'backup-import-start':
+      startBackupImport()
+      return
+    case 'backup-import-retry':
+      void retryBackupImport()
+      return
+    case 'backup-import-cancel':
+      void cancelBackupImport()
+      return
+    case 'backup-import-confirm':
+      void confirmBackupImport()
+      return
+    case 'backup-import-dismiss':
+      void cancelBackupImport()
+      return
+    case 'backup-password': {
+      const value = decodeProfileValue(payload)
+      if (value === null) return
+      backupPassword.value = value
+      return
+    }
+    case 'backup-import-password': {
+      const value = decodeProfileValue(payload)
+      if (value === null) return
+      backupImportPassword.value = value
+      return
+    }
+    // ---- WebDAV 卡字段 ----
+    case 'webdav-url': {
+      const value = decodeProfileValue(payload)
+      if (value === null) return
+      webdavDraft.value.url = value
+      markWebdavTouched()
+      return
+    }
+    case 'webdav-username': {
+      const value = decodeProfileValue(payload)
+      if (value === null) return
+      webdavDraft.value.username = value
+      markWebdavTouched()
+      return
+    }
+    case 'webdav-password': {
+      const value = decodeProfileValue(payload)
+      if (value === null) return
+      webdavDraft.value.password = value
+      markWebdavTouched()
+      return
+    }
+    case 'webdav-download-name': {
+      const value = decodeProfileValue(payload)
+      if (value === null) return
+      webdavDownloadName.value = value
+      return
+    }
+    case 'webdav-download-password': {
+      const value = decodeProfileValue(payload)
+      if (value === null) return
+      webdavImportPassword.value = value
+      return
+    }
+    case 'webdav-allow-private': {
+      const checked = decodeProfileChecked(payload)
+      if (checked === null) return
+      webdavDraft.value.allowPrivate = checked
+      markWebdavTouched()
+      return
+    }
+    // ---- WebDAV 卡交互 ----
+    case 'webdav-save':
+      void saveWebdav()
+      return
+    case 'webdav-test':
+      void testWebdav()
+      return
+    case 'webdav-clear-open':
+      webdavClearOpen.value = true
+      return
+    case 'webdav-clear-confirm':
+      void clearWebdav()
+      return
+    case 'webdav-clear-cancel':
+      webdavClearOpen.value = false
+      return
+    case 'webdav-upload':
+      void startWebdavUpload()
+      return
+    case 'webdav-download':
+      void startWebdavDownload()
+      return
+    case 'webdav-transfer-cancel':
+      void cancelWebdavTransfer()
+      return
+    case 'webdav-transfer-confirm':
+      void confirmWebdavOverwrite()
+      return
+    case 'webdav-transfer-dismiss':
+      void cancelWebdavTransfer()
+      return
+    case 'webdav-transfer-retry':
+      void retryWebdavTransfer()
+      return
+  }
+}
+
 /** 壳语义动作 → 宿主既有函数(旧详情 DOM @click 绑定的等价分派)。 */
 function runDetailAction(action: GpuDetailAction, payload?: string): void {
   switch (action) {
@@ -10610,6 +10982,7 @@ watch(view, (next, prev) => {
     else if (prev === 'explore') savedExploreScroll = homeShellHandle.scrollOffset()
     else if (prev === 'sources') savedSourcesScroll = homeShellHandle.scrollOffset()
     else if (prev === 'rss') savedRssScroll = homeShellHandle.scrollOffset()
+    else if (prev === 'profile') savedProfileScroll = homeShellHandle.scrollOffset()
     else savedHomeScroll = homeShellHandle.scrollOffset()
     destroyHomeShell()
   }
@@ -10629,6 +11002,7 @@ watch(version, () => {
   else if (view.value === 'explore') savedExploreScroll = homeShellHandle.scrollOffset()
   else if (view.value === 'sources') savedSourcesScroll = homeShellHandle.scrollOffset()
   else if (view.value === 'rss') savedRssScroll = homeShellHandle.scrollOffset()
+  else if (view.value === 'profile') savedProfileScroll = homeShellHandle.scrollOffset()
   else savedHomeScroll = homeShellHandle.scrollOffset()
   destroyHomeShell()
   void mountHomeShell()
@@ -10725,9 +11099,9 @@ onMounted(async () => {
       <symbol id="mo-i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" /><path d="M14.6 9.4l-1.5 3.5-3.7 1.5 1.5-3.6z" /></symbol>
       <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
     </svg>
-    <!-- #194 t210b:订阅路由同样由 GPU 壳接管(旧订阅 DOM 已删)——homeHost 列表补 rss。 -->
+    <!-- #194 t210b:订阅路由同样由 GPU 壳接管(旧订阅 DOM 已删)——homeHost 列表补 rss;#194 t211f1 足迹路由补 profile。 -->
     <div
-      v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore' || view === 'sources' || view === 'rss'"
+      v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore' || view === 'sources' || view === 'rss' || view === 'profile'"
       ref="homeHost"
       class="mo-gpu-home-host"
       :data-testid="view === 'detail' ? 'gpu-detail-host' : 'gpu-home-host'"
@@ -10769,10 +11143,16 @@ onMounted(async () => {
       />
       <input ref="bookEditCoverInput" type="file" accept="image/*" @change="onBookCoverPicked" />
     </div>
+    <!-- #194 t211f1:GPU 足迹场景需要的隐藏 file input(backup-import-start 经宿主 handler 触发原生选择;旧 profile DOM 已删)。
+         放根层:mo-shell 在足迹路由不渲染,ref 必须始终存在。 -->
+    <div v-if="view === 'profile'" style="display: none">
+      <input ref="backupImportInput" type="file" data-testid="backup-import-input" @change="chooseBackupImport" />
+    </div>
     <!-- #194 t208c:搜索/发现路由由 GPU 壳接管(场景自带品牌/导航),旧头不再渲染。 -->
     <!-- #194 t209d:书源路由同口径——壳接管后旧头不再渲染。 -->
     <!-- #194 t210b:订阅路由同口径——壳接管后旧头不再渲染。 -->
-    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss'">
+    <!-- #194 t211f1:足迹路由同口径——壳接管后旧头不再渲染。 -->
+    <template v-if="view !== 'reader' && view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss' && view !== 'profile'">
       <header class="mo-head">
         <button class="mo-brand" type="button" aria-label="回到首页" @click="navTo('home')">
           <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
@@ -10804,7 +11184,8 @@ onMounted(async () => {
     <!-- #194 t208c:搜索/发现路由由 GPU 壳接管,旧壳容器不再渲染。 -->
     <!-- #194 t209d:书源路由同口径——旧壳容器不再渲染。 -->
     <!-- #194 t210b:订阅路由同口径——旧壳容器不再渲染。 -->
-    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
+    <!-- #194 t211f1:足迹路由同口径——旧壳容器不再渲染。 -->
+    <div v-if="view !== 'home' && view !== 'shelf' && view !== 'detail' && view !== 'search' && view !== 'explore' && view !== 'sources' && view !== 'rss' && view !== 'profile'" class="mo-shell" :class="{ 'mo-shell-reader': view === 'reader' }">
       <nav v-if="view !== 'reader'" class="mo-nav" aria-label="主要页面">
         <button :class="{ on: navOn('shelf') }" data-testid="nav-shelf" @click="navTo('shelf')"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-book" /></svg><span class="mo-nav-label">书库</span></button>
         <button :class="{ on: navOn('explore') }" data-testid="nav-explore" @click="openExplore"><svg class="mo-i mo-nav-i" aria-hidden="true"><use href="#mo-i-compass" /></svg><span class="mo-nav-label">发现</span></button>
@@ -10813,600 +11194,6 @@ onMounted(async () => {
       </nav>
     <main class="mo-body" tabindex="-1" :class="{ 'mo-body-reader': view === 'reader' }">
 
-
-      <section v-if="view === 'profile'" class="mo-pane mo-profile" data-testid="profile-pane">
-        <header class="mo-page-head">
-          <div class="mo-page-title">
-            <h2>阅读足迹</h2>
-            <p class="mo-page-sub">读了多久、读了哪本，都在这里</p>
-          </div>
-          <div class="mo-page-actions">
-            <button class="mo-btn ghost" :disabled="statsBusy" data-testid="stats-refresh" @click="loadReadingStats">
-              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-refresh" /></svg>
-              刷新
-            </button>
-          </div>
-        </header>
-
-        <div class="mo-shortcuts" data-testid="profile-shortcuts">
-          <button type="button" @click="view = 'sources'"><span>书源</span><b>{{ sources.length }} 个</b></button>
-          <button type="button" @click="view = 'storage'"><span>存储</span><b>{{ formatBytes(storageUsage?.total?.bytes ?? 0) }}</b></button>
-          <button type="button" @click="view = 'search'"><span>搜索</span><b>找一本书</b></button>
-          <button type="button" @click="view = 'rss'"><span>订阅</span><b>{{ rssUnreadCount }} 未读</b></button>
-        </div>
-
-        <div class="mo-stat-grid mo-stat-summary" data-testid="stats-summary">
-          <article class="mo-stat-tile">
-            <span class="mo-stat-label">今日</span>
-            <strong class="mo-stat-value" data-testid="stats-today">{{ formatReadingDuration(todayReadingMs) }}</strong>
-            <span class="mo-stat-hint">只算今天翻过的页</span>
-          </article>
-          <article class="mo-stat-tile">
-            <span class="mo-stat-label">最近七天</span>
-            <strong class="mo-stat-value">{{ shortDuration(last7TotalMs) }}</strong>
-            <span class="mo-stat-hint">日均可读 {{ formatReadingDuration(Math.round(last7TotalMs / 7)) }}</span>
-          </article>
-          <article class="mo-stat-tile">
-            <span class="mo-stat-label">累计</span>
-            <strong class="mo-stat-value" data-testid="stats-total">{{ shortDuration(stats?.totalMs || 0) }}</strong>
-            <span class="mo-stat-hint">近 30 天 {{ formatReadingDuration(stats?.last30Ms || 0) }}</span>
-          </article>
-        </div>
-
-        <p v-if="statsBusy && !stats" class="muted" role="status">统计加载中…</p>
-        <div v-else-if="statsError" class="mo-card mo-stats-error" role="alert">
-          <p class="muted">{{ statsError }}</p>
-          <button class="mo-btn" data-testid="stats-retry" @click="loadReadingStats">重试</button>
-        </div>
-        <template v-else-if="stats">
-          <section class="mo-card mo-heat-card" data-testid="stats-heat">
-            <div class="mo-card-head">
-              <h3 class="mo-card-title">读过的日子</h3>
-              <span class="muted">连续 {{ statsStreak }} 天</span>
-            </div>
-            <div class="mo-heat-scroll" ref="heatScrollRef">
-              <div class="mo-heat" role="img" :aria-label="`近一年阅读热力，连续 ${statsStreak} 天`">
-                <div v-for="(week, weekIndex) in heatWeeks" :key="weekIndex" class="mo-heat-week">
-                  <span
-                    v-for="(day, dayIndex) in week"
-                    :key="dayIndex"
-                    class="mo-heat-cell"
-                    :class="day ? `l${heatLevel(day.ms)}` : 'blank'"
-                    :title="day ? heatTitle(day) : ''"
-                  ></span>
-                </div>
-              </div>
-            </div>
-            <div class="mo-heat-legend" aria-hidden="true">
-              <span>少</span><i class="l0"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span>多</span>
-            </div>
-          </section>
-          <div class="mo-profile-grid">
-          <div class="mo-card" data-testid="stats-week">
-            <div class="mo-card-head">
-              <h3 class="mo-card-title">近 7 天</h3>
-              <span class="muted">近 30 天 {{ formatReadingDuration(stats.last30Ms) }}</span>
-            </div>
-            <div
-              class="mo-bars"
-              role="img"
-              :aria-label="`近 7 天阅读 ${formatReadingDuration(last7TotalMs)}`"
-            >
-              <div v-for="day in stats.last7Days" :key="day.date" class="mo-bar-col">
-                <span class="mo-bar-value">{{ compactDuration(day.ms) }}</span>
-                <div class="mo-bar-track" :title="`${day.date} ${formatReadingDuration(day.ms)}`">
-                  <div class="mo-bar" :style="{ height: statsBarHeight(day.ms) }"></div>
-                </div>
-                <span class="mo-bar-label">{{ day.label }}</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="mo-card" data-testid="stats-hours">
-            <div class="mo-card-head">
-              <h3 class="mo-card-title">一天里什么时候读</h3>
-              <span class="muted">0–23 点</span>
-            </div>
-            <p v-if="statsHoursMax <= 0" class="mo-chart-empty">读一会儿，这里会按时段亮起来。</p>
-            <div v-else class="mo-hours" role="img" aria-label="按小时统计的阅读时长">
-              <div v-for="(ms, hour) in statsHours" :key="hour" class="mo-hour-col">
-                <div class="mo-hour-track" :title="`${hour} 点 ${ms > 0 ? formatReadingDuration(ms) : '没读'}`">
-                  <div class="mo-hour-bar" :style="{ height: hourBarHeight(ms) }"></div>
-                </div>
-                <span class="mo-hour-label">{{ hour % 6 === 0 ? hour : '' }}</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="mo-card" data-testid="stats-books">
-            <div class="mo-card-head">
-              <h3 class="mo-card-title">按书排行</h3>
-              <span class="muted">{{ statsBooks.length }} 本</span>
-            </div>
-            <p v-if="statsBooks.length === 0" class="muted">还没有阅读时长，去书架挑一本吧。</p>
-            <ol v-else class="mo-rank">
-              <li v-for="book in visibleStatsBooks" :key="book.bookId" class="mo-rank-item">
-                <div class="mo-rank-head">
-                  <span class="mo-rank-name">
-                    {{ book.name }}
-                    <span v-if="book.deleted" class="mo-tag soft" data-testid="stats-deleted">已删除</span>
-                  </span>
-                  <strong>{{ formatReadingDuration(book.readMs) }}</strong>
-                </div>
-                <div class="mo-rank-meta">
-                  <span>{{ book.percent }}% · {{ book.chapterTitle || `第 ${book.chapterIndex + 1} 章` }}</span>
-                  <span>最后阅读 {{ formatStatDate(book.lastReadAt) }}</span>
-                </div>
-              </li>
-            </ol>
-            <button
-              v-if="statsBooks.length > PROFILE_RANK_LIMIT"
-              class="mo-btn mo-rank-more"
-              data-testid="stats-more"
-              :aria-label="statsExpanded ? '收起其余书目' : `展开其余 ${statsBooks.length - PROFILE_RANK_LIMIT} 本`"
-              @click="statsExpanded = !statsExpanded"
-            >{{ statsExpanded ? '收起' : '展开' }}</button>
-          </div>
-
-          <div class="mo-card mo-wide" data-testid="stats-sessions">
-            <div class="mo-card-head">
-              <h3 class="mo-card-title">最近的阅读</h3>
-              <span class="muted">按开始时间倒序</span>
-            </div>
-            <p v-if="statsSessions.length === 0" class="muted">还没有阅读记录，翻开一本书就有了。</p>
-            <ul v-else class="mo-sessions">
-              <li v-for="(session, index) in statsSessions" :key="`${session.bookId}-${session.start}-${index}`" class="mo-session">
-                <span class="mo-session-dot" aria-hidden="true"></span>
-                <div class="mo-session-main">
-                  <div class="mo-session-head">
-                    <strong>{{ session.bookName || '未知书目' }}</strong>
-                    <span class="muted">{{ formatReadingDuration(session.ms) }}</span>
-                  </div>
-                  <span class="mo-session-meta">{{ sessionRange(session) }}<template v-if="session.chapterTitle"> · {{ session.chapterTitle }}</template></span>
-                </div>
-              </li>
-            </ul>
-          </div>
-          </div>
-        </template>
-
-        <div class="mo-card" data-testid="notes-library">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">笔记与划线</h3>
-            <span class="muted">{{ allNotes.length }} 条</span>
-            <button class="mo-btn ghost tiny" :disabled="allNotesBusy" @click="loadAllNotes">
-              {{ allNotesBusy ? '加载中…' : '刷新' }}
-            </button>
-          </div>
-          <p v-if="allNotesError" class="muted" role="alert">{{ allNotesError }}</p>
-          <p v-else-if="!allNotesBusy && allNotes.length === 0" class="muted">
-            还没有笔记。阅读时长按选中文字，就能划线或写笔记。
-          </p>
-          <ul v-else class="mo-notes-library">
-            <li v-for="note in allNotes" :key="note.id" class="mo-note-row">
-              <div class="mo-note-main">
-                <span class="mo-note-tag">{{ note.type === 'underline' ? '划线' : '笔记' }}</span>
-                <p class="mo-note-quote">{{ note.quote || note.content || '（空）' }}</p>
-                <p v-if="note.type === 'note' && note.content" class="mo-note-body">{{ note.content }}</p>
-                <span class="mo-note-meta">{{ note.bookName || '未知书目' }} · {{ note.chapterTitle || `第 ${Number(note.chapterIndex) + 1} 章` }} · {{ formatStatDate(note.updatedAt || note.createdAt) }}</span>
-              </div>
-              <div class="mo-note-actions">
-                <button class="mo-btn tiny" data-testid="note-jump" @click="jumpAllNote(note)">原文</button>
-                <button class="mo-btn tiny" data-testid="note-edit" @click="openNoteEditor(note)">编辑</button>
-                <button class="mo-icon-btn" title="删除" data-testid="note-remove" @click="removeNote(note)">✕</button>
-              </div>
-            </li>
-          </ul>
-        </div>
-
-        <div class="mo-card" data-testid="backup-card">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">备份</h3>
-            <span class="muted">整包导出 · 一次性下载</span>
-          </div>
-          <p class="muted" data-testid="backup-note">
-            打包书目、进度、书签、笔记、书源、订阅历史与收藏、分组、设置（含朗读与 TXT 目录规则）、主题、替换规则、字典规则、封面和自定义字体。
-          </p>
-          <p v-if="!customFonts.length" class="muted" data-testid="backup-no-font">本机没有自定义字体，这次备份不会包含字体文件。</p>
-          <p class="muted">备份生成后提供一次性下载链接，10 分钟内有效，只能下载一次。</p>
-          <div class="mo-row">
-            <input
-              v-model="backupPassword"
-              class="mo-input"
-              type="password"
-              autocomplete="new-password"
-              placeholder="加密密码（留空不加密）"
-              data-testid="backup-password"
-            />
-            <span class="muted">书源含登录 Cookie 时必须设密码</span>
-          </div>
-          <div class="mo-row">
-            <button class="mo-btn primary" :disabled="backupBusy || isBackupRunning(backupJob)" data-testid="backup-start-full" @click="startBackup(false)">
-              {{ backupBusy ? '处理中…' : '完整备份' }}
-            </button>
-            <button class="mo-btn" :disabled="backupBusy || isBackupRunning(backupJob)" data-testid="backup-start-light" @click="startBackup(true)">
-              轻量备份
-            </button>
-            <span class="muted">轻量备份只含书目与阅读进度</span>
-          </div>
-
-          <p v-if="backupMessage" class="muted" data-testid="backup-message" role="status">{{ backupMessage }}</p>
-
-          <div class="mo-row">
-            <input
-              ref="backupImportInput"
-              type="file"
-              accept=".zip,.json,application/zip,application/json"
-              style="display: none"
-              data-testid="backup-import-input"
-              @change="chooseBackupImport"
-            />
-            <button
-              class="mo-btn"
-              :disabled="backupImportBusy || isBackupImportRunning(backupImportJob)"
-              data-testid="backup-import-start"
-              @click="startBackupImport"
-            >导入备份</button>
-            <span class="muted">支持墨读备份、阅读备份与旧书架 JSON</span>
-          </div>
-          <div class="mo-row">
-            <input
-              v-model="backupImportPassword"
-              class="mo-input"
-              type="password"
-              autocomplete="off"
-              placeholder="加密备份密码（未加密留空）"
-              data-testid="backup-import-password"
-            />
-          </div>
-
-          <p v-if="backupImportMessage" class="muted" data-testid="backup-import-message" role="status">{{ backupImportMessage }}</p>
-
-          <div v-if="backupImportJob" class="mo-backup-progress" data-testid="backup-import-progress">
-            <div class="mo-row">
-              <span class="mo-tag" :class="{ soft: !isBackupImportRunning(backupImportJob) }">{{ backupImportStatusText(backupImportJob) }}</span>
-              <span v-if="backupImportStageText(backupImportJob)" class="muted">{{ backupImportStageText(backupImportJob) }}</span>
-              <span class="muted">{{ backupImportPercent(backupImportJob) }}%</span>
-            </div>
-            <span class="mo-download-bar">
-              <span :style="{ width: `${backupImportPercent(backupImportJob)}%` }" />
-            </span>
-            <div v-if="backupImportJob.status === 'failed'" class="mo-row" data-testid="backup-import-error" role="alert">
-              <span class="muted">{{ backupImportJob.error || '导入失败' }}</span>
-              <button class="mo-btn" :disabled="backupImportBusy" data-testid="backup-import-retry" @click="retryBackupImport">重试</button>
-            </div>
-            <div v-else-if="isBackupImportRunning(backupImportJob)" class="mo-row">
-              <button class="mo-btn danger" :disabled="backupImportBusy && !backupImportUploading" data-testid="backup-import-cancel" @click="cancelBackupImport">取消</button>
-            </div>
-          </div>
-
-          <template v-if="backupJob">
-            <div class="mo-backup-progress" data-testid="backup-progress">
-              <div class="mo-row">
-                <span class="mo-tag" :class="{ soft: !isBackupRunning(backupJob) }">{{ backupStatusText(backupJob) }}</span>
-                <span class="muted">{{ backupJob.light ? '轻量备份' : '完整备份' }}</span>
-                <span v-if="backupStageText(backupJob)" class="muted" data-testid="backup-stage">{{ backupStageText(backupJob) }}</span>
-                <span class="muted">{{ backupPercent(backupJob) }}%</span>
-              </div>
-              <span class="mo-download-bar">
-                <span :style="{ width: `${backupPercent(backupJob)}%` }" />
-              </span>
-              <p v-if="backupCoverNote(backupJob)" class="muted" data-testid="backup-skipped-covers">{{ backupCoverNote(backupJob) }}</p>
-            </div>
-
-            <div v-if="backupJob.status === 'failed'" class="mo-row" data-testid="backup-error" role="alert">
-              <span class="muted">{{ backupJob.error || '备份失败，请重试' }}</span>
-              <button class="mo-btn" :disabled="backupBusy" data-testid="backup-retry" @click="startBackup(backupJob.light)">重试</button>
-            </div>
-            <div v-else-if="backupJob.status === 'cancelled'" class="mo-row">
-              <button class="mo-btn" :disabled="backupBusy" data-testid="backup-retry" @click="startBackup(backupJob.light)">重试</button>
-            </div>
-            <div v-else-if="isBackupRunning(backupJob)" class="mo-row">
-              <button class="mo-btn danger" :disabled="backupBusy" data-testid="backup-cancel" @click="cancelBackup">取消</button>
-            </div>
-            <div v-else-if="backupJob.status === 'done'" class="mo-row">
-              <button
-                v-if="backupDownload"
-                class="mo-btn primary"
-                :disabled="backupBusy"
-                data-testid="backup-download"
-                @click="downloadBackup"
-              >下载备份</button>
-              <button v-else class="mo-btn" :disabled="backupBusy" data-testid="backup-download-retry" @click="regenerateBackupLink">
-                重新生成下载链接
-              </button>
-              <span class="muted">{{ backupJob.fileName }}</span>
-            </div>
-          </template>
-        </div>
-
-        <div v-if="backupImportJob && backupImportJob.status === 'paused' && backupImportJob.preview" class="mo-sheet-mask" data-testid="backup-import-mask" @click.self="cancelBackupImport">
-          <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="导入备份预览" data-testid="backup-import-preview">
-            <div class="mo-sheet-head">
-              <strong>导入预览</strong>
-              <button class="mo-icon-btn" title="取消" :disabled="backupImportBusy" data-testid="backup-import-close" @click="cancelBackupImport">✕</button>
-            </div>
-            <p class="muted">先核对账目，点「开始导入」才会写进本机；取消不会改动任何数据。</p>
-            <p v-if="backupImportJob.fileName" class="muted">{{ backupImportJob.fileName }}</p>
-            <ul class="mo-import-list">
-              <li v-for="row in backupImportRows(backupImportJob)" :key="row.key">
-                <strong>{{ row.label }}</strong>
-                <span class="muted">新增 {{ row.added }} · 更新 {{ row.updated }} · 跳过 {{ row.skipped }}</span>
-              </li>
-              <li v-if="backupImportJob.preview.themes?.total">
-                <strong>自定义主题</strong>
-                <span class="muted">新增 {{ backupImportJob.preview.themes.added }} · 同名跳过 {{ backupImportJob.preview.themes.skipped }}</span>
-              </li>
-              <li v-if="backupImportJob.preview.covers">
-                <strong>封面</strong>
-                <span class="muted">{{ backupImportJob.preview.covers }} 张</span>
-              </li>
-              <li v-if="backupImportJob.preview.fonts">
-                <strong>自定义字体</strong>
-                <span class="muted">{{ backupImportJob.preview.fonts }} 个</span>
-              </li>
-              <li>
-                <strong>补齐设置</strong>
-                <span class="muted">{{ backupImportSettingLabels(backupImportJob).length ? backupImportSettingLabels(backupImportJob).join('、') : '没有缺项' }}</span>
-              </li>
-            </ul>
-            <p v-if="backupImportJob.preview.notIncluded?.length" class="muted" data-testid="backup-not-included">
-              未包含：{{ backupImportJob.preview.notIncluded.join('、') }}
-            </p>
-            <p v-for="warning in backupImportJob.preview.warnings || []" :key="warning" class="muted">· {{ warning }}</p>
-            <div class="mo-row">
-              <button class="mo-btn" :disabled="backupImportBusy" data-testid="backup-import-dismiss" @click="cancelBackupImport">取消</button>
-              <button class="mo-btn primary" :disabled="backupImportBusy" data-testid="backup-import-confirm" @click="confirmBackupImport">
-                {{ backupImportBusy ? '导入中…' : '开始导入' }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="mo-card" data-testid="webdav-card">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">WebDAV</h3>
-            <span class="muted">{{ webdavConfig?.url ? "已配置" : "未配置" }}</span>
-          </div>
-          <p class="muted">地址填网盘上的目录，例如 Nextcloud 的 /remote.php/dav/files/账号/墨读/；只支持 http 和 https。</p>
-          <div class="mo-webdav-form">
-            <label class="mo-webdav-field">
-              <span>地址</span>
-              <input
-                v-model="webdavDraft.url"
-                class="mo-input"
-                type="url"
-                inputmode="url"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="https://网盘地址/目录/"
-                data-testid="webdav-url"
-                @input="markWebdavTouched"
-              />
-            </label>
-            <label class="mo-webdav-field">
-              <span>账号</span>
-              <input
-                v-model="webdavDraft.username"
-                class="mo-input"
-                type="text"
-                autocomplete="username"
-                spellcheck="false"
-                placeholder="网盘账号"
-                data-testid="webdav-username"
-                @input="markWebdavTouched"
-              />
-            </label>
-            <label class="mo-webdav-field">
-              <span>密码</span>
-              <input
-                v-model="webdavDraft.password"
-                class="mo-input"
-                type="password"
-                autocomplete="new-password"
-                :placeholder="webdavConfig?.hasPassword ? '已设置，留空不改' : '网盘密码'"
-                data-testid="webdav-password"
-                @input="markWebdavTouched"
-              />
-            </label>
-          </div>
-          <label class="mo-webdav-allow">
-            <input
-              v-model="webdavDraft.allowPrivate"
-              type="checkbox"
-              data-testid="webdav-allow-private"
-              @change="markWebdavTouched"
-            />
-            <span>允许私网</span>
-          </label>
-          <p class="muted">只有自己的 NAS、内网网盘才需要打开；打开后允许访问本机和内网地址，公网地址不用开。</p>
-          <div class="mo-row">
-            <button class="mo-btn primary" :disabled="webdavSaving" data-testid="webdav-save" @click="saveWebdav">
-              {{ webdavSaving ? "保存中…" : "保存" }}
-            </button>
-            <button
-              class="mo-btn"
-              :disabled="webdavBusy || !webdavDraft.url"
-              data-testid="webdav-test"
-              @click="testWebdav"
-            >{{ webdavBusy ? "测试中…" : "测试连通" }}</button>
-            <button
-              v-if="!webdavClearOpen"
-              class="mo-btn danger"
-              :disabled="webdavSaving"
-              data-testid="webdav-clear-open"
-              @click="webdavClearOpen = true"
-            >清空配置</button>
-          </div>
-          <div v-if="webdavClearOpen" class="mo-row">
-            <span class="muted">清空会删掉地址、账号、密码和私网开关。</span>
-            <button class="mo-btn danger" :disabled="webdavSaving" data-testid="webdav-clear-confirm" @click="clearWebdav">
-              确认清空
-            </button>
-            <button class="mo-btn" @click="webdavClearOpen = false">取消</button>
-          </div>
-          <p
-            v-if="webdavTest"
-            class="mo-webdav-result"
-            :role="webdavTest.ok ? 'status' : 'alert'"
-            data-testid="webdav-test-result"
-          >
-            <span class="mo-tag" :class="{ soft: !webdavTest.ok }">{{ webdavTest.ok ? "可用" : "不可用" }}</span>
-            <span>{{ webdavTestText(webdavTest) }}</span>
-          </p>
-          <p v-if="webdavError" class="muted" role="alert" data-testid="webdav-error">{{ webdavError }}</p>
-          <p v-if="webdavMessage" class="muted" role="status" data-testid="webdav-message">{{ webdavMessage }}</p>
-
-          <div class="mo-webdav-transfer" data-testid="webdav-transfer">
-            <h4 class="mo-webdav-subtitle">备份上传与取回</h4>
-            <p class="muted">上传会把当前整包备份写到上面目录的同名文件；取回先校验和预览，确认后才写进本机。</p>
-            <div class="mo-row">
-              <button
-                class="mo-btn primary"
-                :disabled="webdavTransferBusy || isWebdavTransferRunning(webdavTransferJob) || latestBackup?.status !== 'done'"
-                data-testid="webdav-upload"
-                aria-label="上传当前备份到 WebDAV"
-                @click="startWebdavUpload"
-              >上传备份</button>
-              <span class="muted" data-testid="webdav-upload-note">
-                {{ latestBackup?.status === 'done' && latestBackup?.fileName ? `当前备份：${latestBackup.fileName}` : "先在上方做一次备份，再上传" }}
-              </span>
-            </div>
-            <div class="mo-webdav-file">
-              <label class="mo-webdav-field">
-                <span>远端文件名</span>
-                <input
-                  v-model="webdavDownloadName"
-                  class="mo-input"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="默认用当前备份的文件名"
-                  data-testid="webdav-download-name"
-                />
-              </label>
-              <button
-                class="mo-btn"
-                :disabled="webdavTransferBusy || isWebdavTransferRunning(webdavTransferJob)"
-                data-testid="webdav-download"
-                aria-label="从 WebDAV 取回备份"
-                @click="startWebdavDownload"
-              >取回备份</button>
-            </div>
-            <label class="mo-webdav-field">
-              <span>加密密码</span>
-              <input
-                v-model="webdavImportPassword"
-                class="mo-input"
-                type="password"
-                autocomplete="off"
-                placeholder="加密备份填写，未加密留空"
-                data-testid="webdav-download-password"
-              />
-            </label>
-            <p class="muted">只读这个文件名对应的备份，不会列出或改动网盘上的其他文件。</p>
-
-            <div v-if="webdavTransferJob" class="mo-backup-progress" data-testid="webdav-transfer-progress">
-              <div class="mo-row">
-                <span class="mo-tag" :class="{ soft: !isWebdavTransferRunning(webdavTransferJob) }">{{ webdavTransferStatusText(webdavTransferJob) }}</span>
-                <span class="muted">{{ webdavTransferJob.direction === "upload" ? "上传到 WebDAV" : "从 WebDAV 取回" }}</span>
-                <span v-if="webdavTransferJob.stageText" class="muted">{{ webdavTransferJob.stageText }}</span>
-                <span v-if="webdavTransferBytesText(webdavTransferJob)" class="muted">{{ webdavTransferBytesText(webdavTransferJob) }}</span>
-                <span v-if="webdavTransferJob.total" class="muted">{{ webdavTransferPercent(webdavTransferJob) }}%</span>
-              </div>
-              <span v-if="webdavTransferJob.total" class="mo-download-bar">
-                <span :style="{ width: `${webdavTransferPercent(webdavTransferJob)}%` }" />
-              </span>
-              <div v-if="isWebdavTransferRunning(webdavTransferJob)" class="mo-row">
-                <button class="mo-btn danger" :disabled="webdavTransferBusy" data-testid="webdav-transfer-cancel" @click="cancelWebdavTransfer">取消</button>
-                <span class="muted">取消后临时文件会清掉，远端原有备份不受影响</span>
-              </div>
-              <div v-else-if="webdavTransferJob.status === 'paused'" class="mo-row" data-testid="webdav-transfer-confirm-row">
-                <span class="muted">远端已有 {{ webdavTransferJob.fileName }}，覆盖会替换旧备份。</span>
-                <button
-                  class="mo-btn primary"
-                  :disabled="webdavTransferBusy"
-                  data-testid="webdav-transfer-confirm"
-                  aria-label="确认覆盖远端同名备份"
-                  @click="confirmWebdavOverwrite"
-                >确认覆盖</button>
-                <button class="mo-btn" :disabled="webdavTransferBusy" data-testid="webdav-transfer-dismiss" @click="cancelWebdavTransfer">取消</button>
-              </div>
-              <div v-else-if="webdavTransferJob.status === 'failed'" class="mo-row" data-testid="webdav-transfer-error" role="alert">
-                <span class="muted">{{ webdavTransferJob.error || "上传下载失败，请重试" }}</span>
-                <button class="mo-btn" :disabled="webdavTransferBusy" data-testid="webdav-transfer-retry" @click="retryWebdavTransfer">重试</button>
-              </div>
-              <div v-else-if="webdavTransferJob.status === 'cancelled'" class="mo-row">
-                <button class="mo-btn" :disabled="webdavTransferBusy" data-testid="webdav-transfer-retry" @click="retryWebdavTransfer">重试</button>
-              </div>
-            </div>
-            <p v-if="webdavTransferMessage" class="muted" role="status" data-testid="webdav-transfer-message">{{ webdavTransferMessage }}</p>
-          </div>
-        </div>
-        <div class="mo-card" data-testid="profile-entries">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">设置</h3>
-            <span class="muted">存储 · 主题 · 关于</span>
-          </div>
-          <p class="muted" data-testid="profile-storage-summary">{{ storageProfileSummary }}</p>
-          <p v-if="storageQuotaWarning" class="muted" data-testid="profile-storage-warning">{{ storageQuotaWarning }}</p>
-          <div class="mo-row">
-            <button class="mo-btn" data-testid="profile-storage" @click="view = 'storage'">存储</button>
-            <button class="mo-btn" data-testid="profile-auto-task" @click="autoTaskNotice = ''">自动任务</button>
-            <button class="mo-btn" data-testid="profile-about-button" @click="openAbout">关于与日志</button>
-            <button
-              v-for="themeName in BUILTIN_THEME_NAMES"
-              :key="themeName"
-              class="mo-btn"
-              :class="{ primary: settings.theme === themeName }"
-              :aria-pressed="settings.theme === themeName"
-              :data-testid="`profile-theme-${themeName}`"
-              @click="selectTheme(themeName)"
-            >{{ BUILTIN_THEMES[themeName].name }}</button>
-          </div>
-          <p class="muted mo-about" data-testid="profile-about">墨读 v{{ version }} · GPL-3.0 · 数据目录 {{ dataDir || '—' }}</p>
-        </div>
-        <div class="mo-card" data-testid="auto-task-card">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">自动任务</h3>
-            <span class="muted">页面打开时在前台检查，不常驻后台</span>
-          </div>
-          <div class="mo-row">
-            <label class="mo-switch"><input v-model="autoTask.enabled" type="checkbox" data-testid="auto-task-enabled" @change="saveAutoTaskConfig" />启用</label>
-            <select v-model.number="autoTask.intervalMinutes" class="mo-select" data-testid="auto-task-interval" aria-label="检查间隔" @change="saveAutoTaskConfig">
-              <option :value="15">每 15 分钟</option>
-              <option :value="30">每 30 分钟</option>
-              <option :value="60">每 1 小时</option>
-              <option :value="180">每 3 小时</option>
-              <option :value="360">每 6 小时</option>
-              <option :value="720">每 12 小时</option>
-              <option :value="1440">每天</option>
-            </select>
-            <select v-model="autoTask.target" class="mo-select" data-testid="auto-task-target" aria-label="任务目标" @change="saveAutoTaskConfig">
-              <option value="shelf">更新书架目录</option>
-              <option value="sources">刷新订阅源</option>
-            </select>
-            <button class="mo-btn" :disabled="autoTaskBusy" data-testid="auto-task-run" @click="runAutoTaskNow">{{ autoTaskBusy ? '执行中…' : '立即执行' }}</button>
-          </div>
-          <p v-if="autoTaskNotice" class="muted" data-testid="auto-task-notice">{{ autoTaskNotice }}</p>
-          <p v-else-if="autoTask.lastMessage" class="muted" data-testid="auto-task-last">上次 {{ autoTask.lastAt }}：{{ autoTask.lastMessage }}</p>
-        </div>
-        <div class="mo-card mo-quiet-card" data-testid="stats-clear">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">清空统计</h3>
-            <span class="muted">只清空阅读时长，进度和书签都保留</span>
-          </div>
-          <div v-if="statsClearOpen" class="mo-row">
-            <span class="muted">确认后会清空全部阅读时长记录。</span>
-            <button class="mo-btn danger" :disabled="statsClearBusy" data-testid="stats-clear-confirm" @click="clearReadingStats">
-              {{ statsClearBusy ? '清空中…' : '确认清空' }}
-            </button>
-            <button class="mo-btn" :disabled="statsClearBusy" @click="statsClearOpen = false">取消</button>
-          </div>
-          <button v-else class="mo-btn ghost danger" data-testid="stats-clear-open" @click="statsClearOpen = true">清空统计</button>
-        </div>
-
-      </section>
 
       <section v-if="view === 'storage'" class="mo-pane" data-testid="storage-pane">
         <header class="mo-page-head">
@@ -12832,23 +12619,6 @@ onMounted(async () => {
         </transition>
 
         <transition name="mo-fade">
-          <div v-if="editingNote" class="mo-sheet-mask" data-testid="note-edit-mask" @click.self="editingNote = null">
-            <div class="mo-sheet" role="dialog" aria-modal="true" aria-labelledby="mo-note-edit-title">
-              <div class="mo-sheet-head">
-                <strong id="mo-note-edit-title">编辑笔记</strong>
-                <button class="mo-icon-btn" aria-label="关闭" @click="editingNote = null">✕</button>
-              </div>
-              <blockquote v-if="editingNote.quote" class="mo-mark-blockquote">{{ editingNote.quote }}</blockquote>
-              <textarea v-model="editingNoteText" data-testid="note-edit-text" placeholder="写点什么…"></textarea>
-              <div class="mo-sheet-actions">
-                <button class="mo-btn primary" data-testid="note-edit-save" :disabled="editingNoteBusy" @click="saveNoteEdit">保存</button>
-                <button class="mo-btn" @click="editingNote = null">取消</button>
-              </div>
-            </div>
-          </div>
-        </transition>
-
-        <transition name="mo-fade">
           <div v-if="reviewOpen" class="mo-sheet-mask" @click.self="reviewOpen = false">
             <div class="mo-sheet mo-sheet-scroll">
               <div class="mo-sheet-head">
@@ -14010,12 +13780,6 @@ onMounted(async () => {
 .mo-card-head .mo-filter {
   margin-left: auto;
 }
-/* 「我的」：统计大数、7 天柱状（原生 div 手绘，不引图表库）与按书排行。 */
-.mo-stat-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 14px;
-}
 .mo-stat-big {
   display: flex;
   flex-direction: column;
@@ -14024,27 +13788,6 @@ onMounted(async () => {
 .mo-stat-big strong {
   font: 700 24px/1.25 'Songti SC', 'Noto Serif SC', serif;
   overflow-wrap: anywhere;
-}
-.mo-bars {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 6px;
-}
-.mo-bar-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.mo-bar-value {
-  max-width: 100%;
-  font-size: 11px;
-  color: var(--mo-ink-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .mo-bars .mo-bar-track {
   display: flex;
@@ -14059,55 +13802,6 @@ onMounted(async () => {
   width: 100%;
   border-radius: 4px;
   background: var(--mo-accent);
-}
-.mo-bar-label {
-  font-size: 11px;
-  color: var(--mo-ink-3);
-  white-space: nowrap;
-}
-.mo-rank {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.mo-rank-item {
-  padding: 8px 0;
-  border-top: 1px solid var(--mo-line);
-}
-.mo-rank-item:first-child {
-  border-top: 0;
-}
-.mo-rank-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-.mo-rank-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-.mo-rank-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--mo-ink-3);
-}
-.mo-rank-more {
-  margin-top: 10px;
-}
-.mo-about {
-  margin: 10px 0 0;
-  overflow-wrap: anywhere;
-}
-.mo-stats-error p {
-  margin: 0 0 8px;
 }
 .mo-source-tools {
   display: flex;
@@ -15359,9 +15053,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   .mo-bars .mo-bar-track {
     height: 70px;
   }
-  .mo-bar-value {
-    display: none;
-  }
   .mo-chrome-today {
     width: 100%;
     text-align: center;
@@ -15934,47 +15625,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   margin: 10px 0 0;
   font-size: 13px;
 }
-.mo-download-bar {
-  flex: 1 1 120px;
-  min-width: 120px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--mo-line);
-  overflow: hidden;
-}
-.mo-download-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--mo-accent);
-}
-/* 备份卡片：元信息一行、进度条独占一行，窄屏也不会挤在一起。 */
-.mo-backup-progress {
-  margin: 10px 0 0;
-  font-size: 13px;
-}
-.mo-backup-progress .mo-download-bar {
-  display: block;
-  width: 100%;
-  margin-top: 6px;
-}
-/* 导入预览：分项计数两列对齐，长文案自动折行。 */
-.mo-import-list {
-  list-style: none;
-  margin: 10px 0;
-  padding: 0;
-}
-.mo-import-list li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--mo-line);
-  font-size: 13px;
-}
-.mo-import-list li:last-child {
-  border-bottom: 0;
-}
 .mo-profile .mo-card p.muted {
   margin: 6px 0;
   line-height: 1.6;
@@ -15984,73 +15634,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     min-height: 44px;
   }
 }
-/* WebDAV 卡片（#131）：表单单列栅格，窄屏按钮自动折行，输入框保持 44px 点击高度。 */
-.mo-webdav-form {
-  display: grid;
-  gap: 10px;
-  margin: 10px 0;
-}
-.mo-webdav-field {
-  display: grid;
-  gap: 4px;
-  font-size: 13px;
-  color: var(--mo-ink-2);
-}
-.mo-webdav-field input {
-  width: 100%;
-  min-width: 0;
-}
-.mo-webdav-allow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 6px 0;
-  font-size: 13px;
-  color: var(--mo-ink-2);
-  cursor: pointer;
-}
-.mo-webdav-allow input {
-  accent-color: var(--mo-accent);
-}
-.mo-webdav-result {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 8px 0 0;
-  font-size: 13px;
-  color: var(--mo-ink-2);
-}
-/* WebDAV 上传与取回（#133）：与配置表单隔开，文件名输入与按钮同一行，窄屏折行。 */
-.mo-webdav-transfer {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--mo-line);
-}
-.mo-webdav-subtitle {
-  margin: 0 0 6px;
-  font-size: 14px;
-  font-weight: 600;
-}
-.mo-webdav-file {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px;
-  margin: 8px 0;
-}
-.mo-webdav-file .mo-webdav-field {
-  flex: 1 1 220px;
-  min-width: 0;
-}
 @media (max-width: 720px){
-  .mo-webdav-field input {
-    min-height: 44px;
-    font-size: 16px;
-  }
-  .mo-webdav-allow {
-    min-height: 44px;
-  }
   .mo-webdav-file .mo-btn {
     flex: 1 1 100%;
   }
@@ -16067,7 +15651,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   gap: 6px;
   font-size: 13px;
 }
-
 
 .mo-import-more { flex-wrap: wrap; }
 .mo-import-more .mo-group-input { min-width: 220px; flex: 1; }
@@ -18125,36 +17708,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-accent-ink);
   font-weight: 600;
 }
-.mo-shortcuts {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  margin-bottom: 18px;
-}
-.mo-shortcuts button {
-  padding: 11px 12px;
-  border: 1px solid var(--mo-line);
-  border-radius: 14px;
-  background: var(--mo-paper-2);
-  text-align: left;
-  cursor: pointer;
-}
-.mo-shortcuts span {
-  display: block;
-  font-size: 11px;
-  color: var(--mo-ink-3);
-}
-.mo-shortcuts b {
-  display: block;
-  margin-top: 4px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--mo-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 
 /* 今日页在窄屏的节奏 */
 @media (max-width: 720px){
@@ -18173,9 +17726,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   }
   .mo-home-updates {
     gap: 10px;
-  }
-  .mo-shortcuts {
-    grid-template-columns: repeat(2, 1fr);
   }
 }
 
@@ -18252,13 +17802,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   min-height: 44px;
   min-width: 64px;
 }
-.mo-heat-cell {
-  width: 13px;
-  height: 13px;
-}
-.mo-heat-week {
-  grid-template-rows: repeat(7, 13px);
-}
 @media (max-width: 900px){
   .mo-home-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -18277,33 +17820,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   .mo-home-stat {
     min-height: 0;
   }
-}
-
-.mo-shortcuts button {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 44px;
-  padding: 10px 14px;
-  border-radius: 999px;
-  background: transparent;
-}
-.mo-shortcuts button::after {
-  content: "›";
-  margin-left: 8px;
-  color: var(--mo-ink-3);
-  font-size: 16px;
-  line-height: 1;
-}
-.mo-shortcuts b {
-  margin-top: 0;
-  font-size: 12px;
-  color: var(--mo-ink-2);
-}
-.mo-shortcuts span {
-  font-size: 12px;
-  color: var(--mo-ink);
 }
 /* ---------- 响应式 ---------- */
 @media (max-width: 900px){
@@ -18557,146 +18073,8 @@ html.mo-reading button[aria-label="Open sidebar"] {
     transition-duration: 0.01ms !important;
   }
 }
-
-.mo-sheet-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-/* ---------- 阅读足迹（#212） ---------- */
-.mo-heat-card {
-  margin-bottom: 18px;
-}
-.mo-heat-scroll {
-  overflow-x: auto;
-  padding-bottom: 4px;
-  scrollbar-width: none;
-}
-.mo-heat-scroll::-webkit-scrollbar {
-  display: none;
-}
-.mo-heat {
-  display: flex;
-  gap: 3px;
-  min-width: max-content;
-}
-.mo-heat-week {
-  display: grid;
-  grid-template-rows: repeat(7, 11px);
-  gap: 3px;
-}
-.mo-heat-cell {
-  width: 11px;
-  height: 11px;
-  border-radius: 2.5px;
-  background: #EEE8DA;
-}
 .mo-heat-cell.blank {
   background: transparent;
-}
-.mo-heat-cell.l0 { background: #EEE8DA; }
-.mo-heat-cell.l1 { background: #D8E3D2; }
-.mo-heat-cell.l2 { background: #B3C9AB; }
-.mo-heat-cell.l3 { background: #7FA587; }
-.mo-heat-cell.l4 { background: #3D6B53; }
-.mo-heat-legend {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  margin-top: 8px;
-  font-size: 11px;
-  color: var(--mo-ink-3);
-}
-.mo-heat-legend i {
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  display: inline-block;
-}
-.mo-heat-legend i.l0 { background: #EEE8DA; }
-.mo-heat-legend i.l1 { background: #D8E3D2; }
-.mo-heat-legend i.l2 { background: #B3C9AB; }
-.mo-heat-legend i.l3 { background: #7FA587; }
-.mo-heat-legend i.l4 { background: #3D6B53; }
-.mo-hours {
-  display: grid;
-  grid-template-columns: repeat(24, 1fr);
-  gap: 3px;
-  align-items: end;
-  padding-top: 4px;
-}
-.mo-hour-col {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.mo-hour-track {
-  display: flex;
-  align-items: flex-end;
-  height: 92px;
-  border-radius: 3px;
-  background: var(--mo-paper-3);
-  overflow: hidden;
-}
-.mo-hour-bar {
-  width: 100%;
-  min-height: 0;
-  background: linear-gradient(180deg, #5E8B6D, var(--mo-accent));
-  border-radius: 3px;
-}
-.mo-hour-label {
-  font-size: 9px;
-  line-height: 1;
-  min-height: 10px;
-  text-align: center;
-  color: var(--mo-ink-3);
-  font-variant-numeric: tabular-nums;
-}
-.mo-wide {
-  grid-column: 1 / -1;
-}
-.mo-sessions {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.mo-session {
-  display: flex;
-  gap: 10px;
-  padding: 10px 0;
-  border-top: 1px solid var(--mo-line);
-}
-.mo-session:first-child {
-  border-top: 0;
-  padding-top: 2px;
-}
-.mo-session-dot {
-  width: 8px;
-  height: 8px;
-  margin-top: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--mo-accent);
-}
-.mo-session-main {
-  min-width: 0;
-  flex: 1;
-}
-.mo-session-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 13.5px;
-}
-.mo-session-meta {
-  display: block;
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--mo-ink-3);
 }
 .mo .mo-cover-tags {
   justify-content: flex-start;
@@ -18711,11 +18089,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   margin-right: 5px;
   color: var(--mo-line-strong);
 }
-.mo-chart-empty {
-  margin: 18px 0 6px;
-  font-size: 12.5px;
-  color: var(--mo-ink-3);
-}
 .mo-hero-record {
   display: flex;
   flex-wrap: wrap;
@@ -18729,78 +18102,11 @@ html.mo-reading button[aria-label="Open sidebar"] {
   margin-right: 14px;
   color: var(--mo-line-strong);
 }
-
-.mo-notes-library {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.mo-note-row {
-  display: flex;
-  gap: 12px;
-  padding: 12px 0;
-  border-top: 1px solid var(--mo-line);
-}
-.mo-note-row:first-child {
-  border-top: 0;
-  padding-top: 2px;
-}
-.mo-note-main {
-  min-width: 0;
-  flex: 1;
-}
-.mo-note-tag {
-  display: inline-block;
-  margin-bottom: 4px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--mo-accent-soft);
-  color: var(--mo-accent-ink);
-  font-size: 11px;
-}
-.mo-note-quote {
-  margin: 0;
-  color: var(--mo-ink);
-  font-size: 14px;
-  line-height: 1.65;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.mo-note-body {
-  margin: 4px 0 0;
-  color: var(--mo-ink-2);
-  font-size: 13px;
-  line-height: 1.6;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.mo-note-meta {
-  display: block;
-  margin-top: 4px;
-  font-size: 11.5px;
-  color: var(--mo-ink-3);
-}
 .mo-note-actions {
   display: flex;
   flex: none;
   align-items: flex-start;
   gap: 4px;
-}
-.mo-sheet textarea[data-testid="note-edit-text"] {
-  width: 100%;
-  min-height: 120px;
-  margin-bottom: 12px;
-  padding: 11px 13px;
-  border: 1px solid var(--mo-line);
-  border-radius: 10px;
-  background: var(--mo-paper-2);
-  color: var(--mo-ink);
-  font: inherit;
-  resize: vertical;
 }
 
 /* ==========================================================================
@@ -19239,7 +18545,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   }
 }
 
-
 /* 书库首屏：一条统计摘要 + 最近更新 3 本；不再有第二个首页入口 */
 .mo .mo-shelf-summary {
   margin-top: 4px;
@@ -19406,7 +18711,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
     min-height: 34px;
   }
 }
-
 
 /* 2026.12 · 顶栏与书墙共用同一条内容边 */
 .mo header.mo-head {
@@ -19830,7 +19134,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
     border-radius: 8px;
   }
 }
-
 
 /* Progress as a full-width row directly under the cover/meta row */
 .mo .mo-hero {

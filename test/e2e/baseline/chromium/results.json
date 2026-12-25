@@ -2101,37 +2101,6 @@
       }
     },
     {
-      "name": "gpu-home-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 8358,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 8322,
-        "frameCount": 376,
-        "avgFrameMs": 22.12,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 15,
-        "maxLongTaskMs": 193,
-        "longTaskTotalMs": 1803
-      }
-    },
-    {
       "name": "gpu-search-production-gpu",
       "kind": "normal",
       "status": "pass",
@@ -2283,37 +2252,6 @@
       }
     },
     {
-      "name": "nav-pages",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 4606,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 5664,
-        "frameCount": 241,
-        "avgFrameMs": 23.45,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 13,
-        "maxLongTaskMs": 265,
-        "longTaskTotalMs": 1768
-      }
-    },
-    {
       "name": "gpu-rss-production-gpu",
       "kind": "normal",
       "status": "pass",
@@ -2400,6 +2338,99 @@
         "longTaskCount": 76,
         "maxLongTaskMs": 321,
         "longTaskTotalMs": 4464
+      }
+    },
+    {
+      "name": "nav-pages",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 4394,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 5261,
+        "frameCount": 211,
+        "avgFrameMs": 24.88,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 50.09999999999991,
+        "longTaskCount": 15,
+        "maxLongTaskMs": 307,
+        "longTaskTotalMs": 2007
+      }
+    },
+    {
+      "name": "gpu-home-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 8040,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 7970,
+        "frameCount": 385,
+        "avgFrameMs": 20.69,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 33.400000000000546,
+        "longTaskCount": 17,
+        "maxLongTaskMs": 229,
+        "longTaskTotalMs": 1580
+      }
+    },
+    {
+      "name": "gpu-profile-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 5117,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 5040,
+        "frameCount": 222,
+        "avgFrameMs": 22.67,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 66.69999999999982,
+        "longTaskCount": 16,
+        "maxLongTaskMs": 268,
+        "longTaskTotalMs": 1612
       }
     }
   ],

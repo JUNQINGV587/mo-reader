@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 /**
  * GPU 我的页(profile)绑定纯函数单测(#194/t211a,卡 §要求4):
@@ -1570,4 +1572,126 @@ test('buildProfileView webdav 归一幂等', () => {
   const once = buildProfileView(input)
   const twice = buildProfileView(once)
   assert.deepEqual(twice, once)
+})
+
+// ---------- #t211f1 App 源与壳契约同源(纯文本断言;期望值取自 bindings PROFILE_ACTIONS,非自算) ----------
+
+const APP_VUE_SOURCE = readFileSync(
+  fileURLToPath(new URL('../src/web/app/App.vue', import.meta.url)),
+  'utf8',
+)
+
+/** 提取顶层函数体:从 `function <name>` 起到列 0 的 `}`(本仓库顶层函数收尾口径)。 */
+function appVueFunctionBody(name) {
+  const start = APP_VUE_SOURCE.indexOf(`function ${name}(`)
+  assert.notEqual(start, -1, `App.vue 应有 function ${name}`)
+  const end = APP_VUE_SOURCE.indexOf('\n}\n', start)
+  assert.notEqual(end, -1, `function ${name} 应有列 0 收尾`)
+  return APP_VUE_SOURCE.slice(start, end)
+}
+
+test('#t211f1 App.vue:isShellRoute 含 profile 且不含 storage(storage 归 t211f2)', () => {
+  const body = appVueFunctionBody('isShellRoute')
+  assert.match(body, /'profile'/)
+  assert.doesNotMatch(body, /'storage'/)
+})
+
+test('#t211f1 App.vue:滚存变量与壳挂载 profile 分支存在', () => {
+  assert.match(APP_VUE_SOURCE, /let savedProfileScroll = 0/)
+  const mount = appVueFunctionBody('mountHomeShell')
+  // startRoute 联合含 'profile';options 传 profile 视图与 onProfileAction;补偿 updateProfile。
+  assert.match(mount, /view\.value === 'profile' \? 'profile'/)
+  assert.match(mount, /profile: buildProfileView\(profileBindingsInput\(\)\)/)
+  assert.match(mount, /onProfileAction: \(action: ProfileAction, payload\?: string\) => runProfileAction\(action, payload\)/)
+  assert.match(mount, /handle\.updateProfile\(buildProfileView\(profileBindingsInput\(\)\)\)/)
+  assert.match(mount, /startRoute === 'profile' \? savedProfileScroll/)
+})
+
+test('#t211f1 App.vue:profileShellView watch 推 updateProfile(仿 sourcesShellView)', () => {
+  assert.match(APP_VUE_SOURCE, /const profileShellView = computed\(\(\) => buildProfileView\(profileBindingsInput\(\)\)\)/)
+  const watchBlock = APP_VUE_SOURCE.slice(
+    APP_VUE_SOURCE.indexOf('watch(profileShellView'),
+    APP_VUE_SOURCE.indexOf('watch(profileShellView') + 400,
+  )
+  assert.match(watchBlock, /handle\.updateProfile\(nextView\)/)
+})
+
+test('#t211f1 App.vue:profileBindingsInput 喂全 ProfileViewInput 顶层字段', () => {
+  const body = appVueFunctionBody('profileBindingsInput')
+  // 顶层字段名逐项对照 bindings ProfileViewInput(t211a–t211d 契约),缺一项旧行就消失。
+  for (const key of [
+    'busy', 'error', 'hasStats', 'todayMs', 'totalMs', 'last30Ms', 'streak', 'hours',
+    'last7Days', 'heat', 'books', 'booksExpanded', 'sessions', 'shortcuts', 'notes',
+    'noteEditor', 'settings', 'autoTask', 'statsClear', 'backup', 'backupImport', 'webdav',
+  ]) {
+    assert.ok(new RegExp(`(^|[^A-Za-z])${key}:`).test(body), `profileBindingsInput 缺字段 ${key}`)
+  }
+  // 嵌套容器字段(壳渲染入口/镜像读取依赖)。
+  for (const key of [
+    'sourcesCount', 'storageBytes', 'rssUnread',           // shortcuts
+    'list', 'noteId', 'quote',                              // notes/noteEditor
+    'storageSummary', 'quotaWarning', 'version', 'dataDir', 'theme', // settings
+    'intervalMinutes', 'lastAt', 'lastMessage', 'notice',   // autoTask
+    'open', 'busy',                                         // statsClear
+    'job', 'message', 'password', 'download', 'fontCount',  // backup
+    'uploading',                                            // backupImport
+    'config', 'draft', 'saving', 'clearOpen', 'test', 'latestBackup', 'transfer',
+    'downloadName', 'downloadPassword',                     // webdav
+  ]) {
+    assert.ok(new RegExp(`(^|[^A-Za-z])${key}:`).test(body), `profileBindingsInput 缺嵌套字段 ${key}`)
+  }
+})
+
+test('#t211f1 App.vue:runProfileAction switch 覆盖全部 55 个 PROFILE_ACTIONS 且无越界 case', () => {
+  const body = appVueFunctionBody('runProfileAction')
+  const cases = new Set([...body.matchAll(/case '([A-Za-z0-9-]+)':/g)].map((m) => m[1]))
+  for (const action of PROFILE_ACTIONS) {
+    assert.ok(cases.has(action), `runProfileAction 缺 case '${action}'`)
+  }
+  assert.equal(PROFILE_ACTIONS.length, 55, 'PROFILE_ACTIONS 应为 55(卡口径)')
+  const known = new Set(PROFILE_ACTIONS)
+  for (const c of cases) assert.ok(known.has(c), `runProfileAction 出现越界 case '${c}'`)
+})
+
+test('#t211f1 App.vue:旧 profile DOM/note-edit 弹窗已删,storage 段保留,t211f2 不越权', () => {
+  assert.doesNotMatch(APP_VUE_SOURCE, /data-testid="profile-pane"/)
+  assert.doesNotMatch(APP_VUE_SOURCE, /data-testid="profile-shortcuts"/)
+  assert.doesNotMatch(APP_VUE_SOURCE, /data-testid="note-edit-mask"/)
+  assert.doesNotMatch(APP_VUE_SOURCE, /data-testid="note-edit-text"/)
+  assert.doesNotMatch(APP_VUE_SOURCE, /class="mo-pane mo-profile"/)
+  // 旧 storage 段仍在(下一张卡 t211f2 处理)。
+  assert.match(APP_VUE_SOURCE, /data-testid="storage-pane"/)
+})
+
+test('#t211f1 App.vue:backupImportInput 保留并移到根层(profile 路由隐藏区)', () => {
+  assert.match(APP_VUE_SOURCE, /ref="backupImportInput"/)
+  assert.match(APP_VUE_SOURCE, /@change="chooseBackupImport"/)
+  // 根层隐藏输入区:与 shelf 隐藏输入同构(v-if="view === 'profile'" + display:none)。
+  const idx = APP_VUE_SOURCE.indexOf('ref="backupImportInput"')
+  assert.notEqual(idx, -1, 'backupImportInput 应存在')
+  const window = APP_VUE_SOURCE.slice(Math.max(0, idx - 600), idx)
+  assert.match(window, /v-if="view === 'profile'"/)
+  assert.match(window, /style="display: none"/)
+})
+
+test('#t211f1 App.vue:旧头/旧壳容器条件排除 profile(壳接管后不再渲染)', () => {
+  // 旧头 template 与 mo-shell div 的条件都要排除 profile(与 sources/rss 同口径)。
+  const headCond = APP_VUE_SOURCE.match(/<template v-if="([^"]*)">\s*<header class="mo-head">/)
+  assert.ok(headCond, '旧头 template 应存在')
+  assert.match(headCond[1], /view !== 'profile'/)
+  const shellCond = APP_VUE_SOURCE.match(/<div v-if="([^"]*)" class="mo-shell"/)
+  assert.ok(shellCond, 'mo-shell 容器应存在')
+  assert.match(shellCond[1], /view !== 'profile'/)
+})
+
+test('#t211f1 App.vue:watch(view)/watch(version) 滚存链含 profile 分支', () => {
+  // 文件里有多个 watch(view,…);壳路由滚存 watch 的特征是 isShellRoute(prev)。
+  const shellWatchAt = APP_VUE_SOURCE.indexOf('const prevShell = isShellRoute(prev)')
+  assert.notEqual(shellWatchAt, -1, '应有壳路由滚存 watch(view)')
+  const viewWatch = APP_VUE_SOURCE.slice(shellWatchAt - 200, shellWatchAt + 1400)
+  assert.match(viewWatch, /prev === 'profile' && savedProfileScroll = homeShellHandle\.scrollOffset\(\)|prev === 'profile'\) savedProfileScroll = homeShellHandle\.scrollOffset\(\)/)
+  const versionWatchAt = APP_VUE_SOURCE.indexOf('watch(version, () =>')
+  assert.notEqual(versionWatchAt, -1, '应有 watch(version)')
+  const versionWatch = APP_VUE_SOURCE.slice(versionWatchAt, versionWatchAt + 1200)
+  assert.match(versionWatch, /view\.value === 'profile' && savedProfileScroll = homeShellHandle\.scrollOffset\(\)|view\.value === 'profile'\) savedProfileScroll = homeShellHandle\.scrollOffset\(\)/)
 })
