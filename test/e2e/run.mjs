@@ -24553,6 +24553,431 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    name: 'gpu-phase2-acceptance-gpu',
+    async run(t) {
+      // #194 t212b（#212 第二张卡）第二阶段阶段验收场景（真 App.vue + mountGpuAppShell，非 smoke 页），
+      // 作为 #212 的验收缝，验证规格 #194 第二阶段五条验收目标：
+      // ① 切页不闪白/不整页重建：九壳路由切换全程恰 1 张 WebGL2 canvas、同一元素
+      //    （expando 身份 + isContextLost()===false），rAF 像素探针
+      //    missingFrames/blankFrames===0（空白=采样像素全同色，含全白/全黑/全透明）。
+      // ② 页面状态与回位保持：home/shelf 滚动偏移、搜索关键词（原生字段）、sources 字典 tab
+      //    切走再切回仍保持。
+      // ③ DOM 仅承载语义/选中层与原生输入/IME：旧 DOM（.mo-head/.mo-shell/.mo-home/.mo-pane/
+      //    .mo-nav/.mo-detail-pane/.mo-shelf/home-pane/storage-pane）恒 0，语义节点带
+      //    role/aria-label，语义/输入层外无可见旧文本 DOM（TreeWalker 扫直接文本）。
+      // ④ 键盘：Tab 焦点进入语义层（恰一个 [data-focused=true] + canvas aria-activedescendant
+      //    指向它；仅 DOM 层断言，真机读屏（TalkBack/VoiceOver）覆盖不含——如实声明）。
+      // ⑤ 旧路径零残留（页面级 0 旧 DOM；静态测试 test/gpu-phase2.test.js 归 t212a）。
+      // 桌面+移动截图；全程零 pageerror/console error。
+      // 巡览路线（卡步骤 4）：home → search → explore → sources → rss → profile → storage →
+      // shelf → detail → home；explore 无直达 sources 入口（explore 只有分类 chip/更多分类，
+      // 无书源链接），经 nav-home 中转——对卡路线的小调整，特此注明。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper：语义节点可命中区域点击（同 gpu-storage-production-gpu 口径；
+        // t207a 教训：节点可能滚出视口，先滚入再点，别用裸坐标盲点）。
+        // t212b 教训（两条，均实测）：
+        // ① home 区命中受 main 视口裁剪（hitTestControls：命中点须在 main 内、cy=rect.y-scrollOffset），
+        //    顶栏 TOPBAR_HEIGHT=55 不透明（内容滚到其下被覆盖，标准交互）——可见性口径须用
+        //    main 区（y≥55），不是全视口（y≥0）；旧口径点跨顶栏节点中心（y=47<55）被裁剪拒绝。
+        // ② pointerdown 对 focusable home 控件触发 setFocus→scrollFocusIntoView：控件未完整落在
+        //    可视带 [main.y+off+8, main.y+main.height+off-8] 内即滚动 scrollOffset，控件滚离按下点
+        //    → pointerup 重判失配 → 点击被吞（home-search 跨顶栏实测：box y=24 点 y=59，滚动
+        //    190→151 后不导航；gpu-app-shell.ts:4915-4933/2447-2465，t206c 同类「丢点击」残留）。
+        //    ⇒ 单击可靠区 = 完整落在可视带内（margin=8 与 focusScrollTarget 同口径）；带外节点一律
+        //    先滚动滚入（上滚/下滚双向），不点「跨顶栏的可见边角」——那会被吞。
+        //    注：滚动会改 per-route 保持偏移（滚动保持断言 |Δy|≤2 依赖），故场景布置保证 home/shelf
+        //    的保持偏移记录后不再单击其带外控件（A1′/巡览@search 入口调整，见阶段 A/B 注释）。
+        const MAIN_TOP = 55; // TOPBAR_HEIGHT（gpu-app-shell.ts:2175），与 main 裁剪同口径。
+        const FOCUS_MARGIN = 8; // focusScrollTarget 的 margin 同口径（gpu-app-shell.ts:2456）。
+        const clickNode = async (id) => {
+          const sel = `[data-semantic-id="${id}"]`;
+          const el = t.page.locator(sel);
+          const vh = t.page.viewportSize().height;
+          const bandTop = MAIN_TOP + FOCUS_MARGIN;
+          const bandBottom = vh - FOCUS_MARGIN;
+          for (let i = 0; i < 10; i++) {
+            const box = await el.boundingBox();
+            assert(box, `语义节点 ${id} 应有矩形`);
+            if (box.y >= bandTop && box.y + box.height <= bandBottom) {
+              await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+              break;
+            }
+            // 带外：滚入可视带。下方 → 下滚至带内居中；上方/跨顶栏 → 上滚至带顶下沿。
+            const delta = box.y + box.height > bandBottom
+              ? box.y - (bandTop + bandBottom - box.height) / 2
+              : -(bandTop - box.y);
+            await t.page.mouse.move(640, vh / 2);
+            await t.page.mouse.wheel(0, delta);
+            await t.page.waitForTimeout(120);
+            if (i === 9) throw new Error(`clickNode(${id}): 10 次滚动后仍未进入可视带`);
+          }
+          await t.page.waitForTimeout(250);
+        };
+        const attr = async (id, name) => t.page.getAttribute(`[data-semantic-id="${id}"]`, name);
+        // 旧 DOM 残留计数（卡③枚举的旧壳类名并集 + home/storage 旧 pane testid）。
+        const oldDomCount = () => t.page.evaluate(() => ({
+          head: document.querySelectorAll('.mo-head').length,
+          shell: document.querySelectorAll('.mo-shell').length,
+          home: document.querySelectorAll('.mo-home').length,
+          pane: document.querySelectorAll('.mo-pane').length,
+          nav: document.querySelectorAll('.mo-nav').length,
+          detailPane: document.querySelectorAll('.mo-detail-pane').length,
+          shelf: document.querySelectorAll('.mo-shelf').length,
+          homePane: document.querySelectorAll('[data-testid="home-pane"]').length,
+          storagePane: document.querySelectorAll('[data-testid="storage-pane"]').length,
+        }));
+        const assertNoOldDom = async (what) => {
+          const old = await oldDomCount();
+          const bad = Object.entries(old).filter(([, v]) => v > 0);
+          assert(bad.length === 0, `${what}: 旧 DOM 应零残留(实际 ${JSON.stringify(old)})`);
+        };
+        // canvas 计数 + WebGL2 探针 + 身份（__p2 expando 由探针阶段种在同一元素上，
+        // 路由切换后换元素则 expando 丢 → same:false 暴露整页重建）。
+        const glState = () => t.page.evaluate(() => {
+          const all = [...document.querySelectorAll('canvas')];
+          let webgl2 = 0;
+          for (const c of all) { try { if (c.getContext('webgl2')) webgl2++; } catch {} }
+          let lost = true;
+          try { const gl = all[0] && all[0].getContext('webgl2'); lost = !gl ? true : gl.isContextLost(); } catch { lost = true; }
+          return {
+            total: all.length,
+            webgl2,
+            lost: all.length ? lost : true,
+            same: all.length === 1 && all[0].__p2 === true,
+          };
+        });
+        // 滚动探针：语义节点视口 y（home/shelf 区域节点 bounds 恒非 null、随滚动偏移，
+        // 屏外负 y 可测——detail-chapter-* 窗口化不可测，故 home/shelf 用区域锚点）。
+        const nodeY = async (id) => {
+          const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `语义节点 ${id} 应有矩形`);
+          return box.y;
+        };
+        const waitStableY = async (id) => {
+          let last = await nodeY(id);
+          for (let i = 0; i < 30; i++) {
+            await t.page.waitForTimeout(100);
+            const y = await nodeY(id);
+            if (Math.abs(y - last) < 0.5) return y;
+            last = y;
+          }
+          return last;
+        };
+        // 原生字段写值（同 gpu-storage-production-gpu setField；input 事件触发上抛宿主）。
+        const setField = (fieldId, value) => t.page.evaluate(({ fid, v }) => {
+          const el = document.querySelector(`[data-native-field="${fid}"]`);
+          if (!el) throw new Error(`缺少原生字段 ${fid}`);
+          el.focus();
+          el.value = v;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }, { fid: fieldId, v: value });
+        // 语义/选中层边界：canvas/语义节点/原生输入层之外、可见、带直接文本的元素 = 旧文本
+        // DOM 残留（svg sprite 只含 symbol/path 无文本，不会命中）。
+        // t212b：#sidebar-root 是测试宿主自己的侧栏（host-main.mjs 把 sidebar.panellist
+        // 槽位按钮渲染进去，如「墨读」面板钮，见 STRAY_DEBUG 实测）——属宿主 chrome 而非
+        // 应用 DOM，排除；应用的全部 DOM 足迹在 #main-root（canvas+语义层+原生层）。
+        const strayVisibleText = () => t.page.evaluate(() => {
+          const inLayer = (el) => !!(el.closest('[data-semantic-id]') || el.closest('[data-native-field]') || el.closest('[data-native-input-layer]'));
+          const hostChrome = (el) => !!el.closest('#sidebar-root');
+          const skipTag = new Set(['SCRIPT', 'STYLE', 'HEAD', 'META', 'LINK', 'TITLE', 'NOSCRIPT', 'TEMPLATE', 'CANVAS']);
+          const hidden = (el) => {
+            if (el.hidden) return true;
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return true;
+            if (el.offsetParent === null && cs.position !== 'fixed') return true;
+            return false;
+          };
+          const strays = [];
+          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+          let el;
+          while ((el = walker.nextNode())) {
+            if (skipTag.has(el.tagName) || inLayer(el) || hostChrome(el) || hidden(el)) continue;
+            for (const n of el.childNodes) {
+              if (n.nodeType === Node.TEXT_NODE && n.textContent.trim().length > 0) {
+                strays.push(`${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${el.className ? '.' + String(el.className).trim().split(/\s+/).join('.') : ''}: ${n.textContent.trim().slice(0, 30)}`);
+                break;
+              }
+            }
+          }
+          return strays;
+        });
+        // 巡览步通用断言：旧 DOM 0 / canvas 身份不变 / 语义节点数>0 / 无 stray 可见文本。
+        const assertRouteShell = async (what) => {
+          await assertNoOldDom(what);
+          const gl = await glState();
+          assert(gl.total === 1 && gl.webgl2 === 1, `${what}: 应仍恰 1 张 WebGL2 canvas(实际 ${JSON.stringify(gl)})`);
+          assert(gl.same && !gl.lost, `${what}: canvas 身份应不变且上下文未丢(实际 ${JSON.stringify(gl)})`);
+          const semCount = await t.page.evaluate(() => document.querySelectorAll('[data-semantic-id]').length);
+          assert(semCount > 0, `${what}: 语义节点数应 > 0(实际 ${semCount})`);
+          const strays = await strayVisibleText();
+          assert(strays.length === 0, `${what}: 层外应无可见旧文本 DOM(实际 ${JSON.stringify(strays.slice(0, 5))})`);
+        };
+        // 核心节点 role/name 非空（卡步骤 4：每页挑 2-3 个核心节点）。
+        const assertCoreNodes = async (what, ids) => {
+          for (const id of ids) {
+            const role = await attr(id, 'role');
+            const name = await attr(id, 'aria-label');
+            assert(role && role.length > 0, `${what}: 语义节点 ${id} 应有 role(实际 ${JSON.stringify(role)})`);
+            assert(name && name.length > 0, `${what}: 语义节点 ${id} 应有 aria-label/名称(实际 ${JSON.stringify(name)})`);
+          }
+        };
+
+        // ---- 起始：默认 1280x800 goto 干净 home 起点（#t205b 默认落地 GPU 首页）。
+        //      就绪等待全在默认视口完成，就绪后才压 600 做滚动（t212b 教训：goto 前压 600，
+        //      冷加载下 home-link-sources 不可见 → waitForSelector 超时；对照 gpu-home
+        //      production 口径：先 800 等就绪（run.mjs:23693），L23815 才压 600 滚动）。
+        await t.page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="nav-shelf"]') || document.querySelector('[data-testid="render-error-page"]'),
+          null, { timeout: 20000 },
+        );
+        // 无 WebGL2 引擎：错误页、场景未挂载——如实断言，不出截图。
+        if (await t.page.locator('[data-testid="render-error-page"]').count()) {
+          t.log('#t212b gpu-phase2-acceptance-gpu: 无 WebGL2，场景未挂载，第二阶段验收不挂载（引擎能力差异，如实断言）');
+          return;
+        }
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 20000 });
+        await t.page.waitForSelector('[data-semantic-id="home-continue"]', { timeout: 20000 });
+        await t.page.waitForSelector('[data-semantic-id="home-link-sources"]', { timeout: 10000 });
+        // 就绪后压视口到 1280x600 保证可滚（同 gpu-home 滚动保持口径，resize 后等回流）。
+        await t.page.setViewportSize({ width: 1280, height: 600 });
+        await t.page.waitForTimeout(300);
+
+        // ---- 阶段 A 状态布置（卡步骤 3）：搜索关键词 / home 滚动 / sources 字典 tab / shelf 滚动。
+        // 布置完由巡览各站验证「切走再切回」保持（卡步骤 5）。
+        // t212b 顺序说明：搜索布置（A1′）在 home 滚动（A2′）之前——home-search 只在 home 偏移 0
+        // （完整在可视带内）时单击；滚动后 home-search 跨顶栏，单击会被 pointerdown 的 focus-scroll
+        // 吞（见 clickNode 注释②），且上滚补救会改保持偏移、破坏收尾 |Δy|≤2 断言。巡览@search
+        // 因此改经顶栏 shell-search 进入（topbar 区控件不受 main 裁剪、不触发 focus-scroll）。
+        // A1′) 搜索关键词：home-search → search → 原生字段 search-key 写「测试」（home 本身无输入框，
+        //      卡口径：无字段用 search-key）→ search-clear 出现（宿主状态门）→ nav-home 回 home。
+        await clickNode('home-search');
+        await t.page.waitForSelector('[data-semantic-id="search-heading"]', { timeout: 10000 });
+        await t.page.waitForSelector('[data-native-field="search-key"]', { timeout: 10000 });
+        await setField('search-key', '测试');
+        await t.page.waitForSelector('[data-semantic-id="search-clear"]', { timeout: 5000 });
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
+        // A2′) home 下滚一屏：记 yHome1（探针节点 home-link-sources，home 区域节点 bounds 随滚动）。
+        const yHome0 = await waitStableY('home-link-sources');
+        await t.page.mouse.move(700, 300);
+        await t.page.mouse.wheel(0, 200);
+        await t.page.waitForTimeout(150);
+        await t.page.mouse.wheel(0, 200);
+        const yHome1 = await waitStableY('home-link-sources');
+        assert(yHome1 < yHome0 - 20, `home 应可滚动(home-link-sources y ${yHome0} → ${yHome1})`);
+        // A3′) sources 字典 tab：home-link-sources → sources → 切「字典」tab（A1′ 末已回 home，无需再 nav-home）。
+        await clickNode('home-link-sources');
+        await t.page.waitForSelector('[data-semantic-id="sources-tablist"]', { timeout: 10000 });
+        await clickNode('sources-tab-dict');
+        await t.page.waitForSelector('[data-semantic-id="dict-empty"]', { timeout: 5000 });
+        assert((await attr('sources-heading', 'aria-label')) === '字典规则', '切字典 tab 后 sources-heading 应为「字典规则」');
+        // A4) shelf 下滚一屏：nav-shelf → shelf-title y 记 yShelf1。
+        await clickNode('nav-shelf');
+        await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 10000 });
+        await t.page.waitForFunction(
+          () => [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')]
+            .some((el) => (el.getAttribute('aria-label') || '').length > 0),
+          null, { timeout: 10000 },
+        );
+        const yShelf0 = await waitStableY('shelf-title');
+        await t.page.mouse.move(700, 300);
+        await t.page.mouse.wheel(0, 200);
+        await t.page.waitForTimeout(150);
+        await t.page.mouse.wheel(0, 200);
+        const yShelf1 = await waitStableY('shelf-title');
+        assert(yShelf1 < yShelf0 - 20, `shelf 应可滚动(shelf-title y ${yShelf0} → ${yShelf1})`);
+        // A5) 回 home（巡览起点）。
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
+
+        // ---- 阶段 B rAF 像素探针安装 + 九壳路由巡览（卡步骤 1/4）。
+        // 探针：每 rAF 一帧——canvas 接连/尺寸>0（missingFrames）+ drawImage 降采样 64x64
+        // 全同色（blankFrames，含全白/全黑/全透明）。生产壳 preserveDrawingBuffer:true
+        // （gpu-app-shell.ts:17055），drawImage 任意时刻可读像素；renderer 按需绘制、
+        // 未重画帧保留最后完整 UI → 空白帧只可能是真「闪白」。
+        await t.page.evaluate(() => {
+          const canvas = document.querySelector('canvas');
+          if (!canvas) throw new Error('缺少 canvas');
+          canvas.__p2 = true; // 身份标记：新 canvas 无此 expando → same:false 暴露整页重建。
+          window.__P2REF__ = canvas;
+          const st = { frames: 0, missingFrames: 0, blankFrames: 0, running: true };
+          window.__P2PROBE__ = st;
+          const samp = document.createElement('canvas');
+          samp.width = 64; samp.height = 64;
+          const sctx = samp.getContext('2d', { willReadFrequently: true });
+          const tick = () => {
+            if (!st.running) return;
+            requestAnimationFrame(tick);
+            st.frames++;
+            const c = window.__P2REF__;
+            if (!c || !c.isConnected || c.width === 0 || c.height === 0) { st.missingFrames++; return; }
+            try {
+              sctx.clearRect(0, 0, 64, 64);
+              sctx.drawImage(c, 0, 0, 64, 64);
+              const d = sctx.getImageData(0, 0, 64, 64).data;
+              let uniform = true;
+              for (let i = 0; i < d.length; i += 4) {
+                if (d[i] !== d[0] || d[i + 1] !== d[1] || d[i + 2] !== d[2] || d[i + 3] !== d[3]) { uniform = false; break; }
+              }
+              if (uniform) st.blankFrames++;
+            } catch { st.missingFrames++; }
+          };
+          requestAnimationFrame(tick);
+        });
+
+        // home（当前页，探针已装）直接断言。
+        await assertRouteShell('巡览@home');
+        await assertCoreNodes('巡览@home', ['home-search', 'home-continue', 'home-link-sources']);
+
+        // → search（巡览第 2 站）：经顶栏 shell-search 进入（t212b：home-search 在保持偏移下跨顶栏，
+        // 单击被 focus-scroll 吞、上滚补救破坏滚动保持断言；topbar 控件无裁剪无滚动，单击恒可靠）。
+        // 关键词应保持（A1′ 布置，切走再切回）。
+        const ssBox = await t.page.locator('[data-semantic-id="shell-search"]').boundingBox();
+        assert(ssBox, 'shell-search 应有矩形');
+        await t.page.mouse.click(ssBox.x + ssBox.width / 2, ssBox.y + ssBox.height / 2);
+        await t.page.waitForSelector('[data-semantic-id="search-heading"]', { timeout: 10000 });
+        await assertRouteShell('巡览@search');
+        await assertCoreNodes('巡览@search', ['search-heading', 'search-key']);
+        const keptKey = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-native-field="search-key"]');
+          return el ? el.value : null;
+        });
+        assert(keptKey === '测试', `搜索关键词应切走再切回保持(A2 布置「测试」,实际 ${JSON.stringify(keptKey)})`);
+        assert((await t.page.locator('[data-semantic-id="search-clear"]').count()) === 1, '关键词保持应仍有 search-clear 清除钮');
+
+        // → explore（第 3 站）：nav-explore。
+        await clickNode('nav-explore');
+        await t.page.waitForSelector('[data-semantic-id="explore-card-0"]', { timeout: 10000 });
+        await assertRouteShell('巡览@explore');
+        await assertCoreNodes('巡览@explore', ['explore-card-0', 'explore-chip-0']);
+
+        // → sources（第 4 站）：explore 无直达 sources 入口，经 nav-home 中转（卡允许的小调整，已注明）。
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-link-sources"]', { timeout: 10000 });
+        await clickNode('home-link-sources');
+        await t.page.waitForSelector('[data-semantic-id="sources-tablist"]', { timeout: 10000 });
+        await assertRouteShell('巡览@sources');
+        await assertCoreNodes('巡览@sources', ['sources-heading', 'sources-tablist']);
+        // 字典 tab 应仍选中（A3 布置，切走再切回保持）：aria-selected=true + heading「字典规则」+ dict-empty。
+        const dictSelected = await attr('sources-tab-dict', 'aria-selected');
+        assert(dictSelected === 'true', `sources-tab-dict 应仍选中(实际 ${JSON.stringify(dictSelected)})`);
+        const dictHeading = await attr('sources-heading', 'aria-label');
+        assert(dictHeading === '字典规则', `sources-heading 应仍为「字典规则」(实际 ${JSON.stringify(dictHeading)})`);
+
+        // → rss（第 5 站）：nav-rss。
+        await clickNode('nav-rss');
+        await t.page.waitForSelector('[data-semantic-id="rss-source-main-0"]', { timeout: 10000 });
+        await assertRouteShell('巡览@rss');
+        await assertCoreNodes('巡览@rss', ['rss-heading', 'rss-source-main-0']);
+
+        // → profile（第 6 站）：nav-profile。
+        await clickNode('nav-profile');
+        await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
+        await assertRouteShell('巡览@profile');
+        await assertCoreNodes('巡览@profile', ['profile-heading']);
+
+        // → storage（第 7 站）：profile-shortcut-storage。
+        await clickNode('profile-shortcut-storage');
+        await t.page.waitForSelector('[data-semantic-id="storage-heading"]', { timeout: 10000 });
+        await assertRouteShell('巡览@storage');
+        await assertCoreNodes('巡览@storage', ['storage-heading']);
+
+        // → shelf（第 8 站）：nav-shelf；shelf 滚动应保持（A4 布置，切走再切回保持）。
+        await clickNode('nav-shelf');
+        await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 10000 });
+        await assertRouteShell('巡览@shelf');
+        await assertCoreNodes('巡览@shelf', ['shelf-title']);
+        const yShelf2 = await waitStableY('shelf-title');
+        assert(Math.abs(yShelf2 - yShelf1) <= 2, `shelf 滚动应切走再切回保持(离开时 ${yShelf1},现在 ${yShelf2})`);
+
+        // → detail（第 9 站）：点 shelf 书卡（排除 edit/copy 菜单项）→ detail。
+        // t212b：优先选完整在可视带内的卡（跨顶栏卡单击会被 focus-scroll 吞，见 clickNode 注释②）；
+        // 无全可见卡时兜底取第一张（clickNode 会滚入带内再点；shelf 保持偏移已在上方测完，不受影响）。
+        const cardId = await t.page.evaluate((bandTop) => {
+          const cards = [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')].filter((el) => {
+            const id = el.getAttribute('data-semantic-id') || '';
+            return !/-edit$|-copy$/.test(id) && (el.getAttribute('aria-label') || '').length > 0;
+          });
+          if (!cards.length) return null;
+          for (const el of cards) {
+            const b = el.getBoundingClientRect();
+            if (b.y >= bandTop && b.y + b.height <= window.innerHeight - 8) return el.getAttribute('data-semantic-id');
+          }
+          return cards[0].getAttribute('data-semantic-id');
+        }, MAIN_TOP + FOCUS_MARGIN);
+        assert(cardId, 'shelf 上应找到可点书卡(shelf-book-*,排除 edit/copy)');
+        await clickNode(cardId);
+        await t.page.waitForSelector('[data-semantic-id="detail-title"]', { timeout: 10000 });
+        await assertRouteShell('巡览@detail');
+        await assertCoreNodes('巡览@detail', ['detail-title', 'detail-back']);
+
+        // → home（收尾）：nav-home；home 滚动应经全程巡览保持（A1 布置）。
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
+        await assertRouteShell('巡览@home(收尾)');
+        const yHome2 = await waitStableY('home-link-sources');
+        assert(Math.abs(yHome2 - yHome1) <= 2, `home 滚动应经全程巡览保持(离开时 ${yHome1},现在 ${yHome2})`);
+
+        // ---- 阶段 C 探针读数（卡目标 1：missingFrames/blankFrames===0）。
+        // 先停探针再做任何视口变更/截图（canvas resize 清绘图缓冲，会误报空白帧）。
+        const probe = await t.page.evaluate(() => {
+          const st = window.__P2PROBE__;
+          if (st) st.running = false;
+          return st ? { frames: st.frames, missingFrames: st.missingFrames, blankFrames: st.blankFrames } : null;
+        });
+        assert(probe && probe.frames > 0, `rAF 探针应有采样帧(实际 ${JSON.stringify(probe)})`);
+        assert(probe.missingFrames === 0, `探针应无缺帧(canvas 断连/尺寸 0,实际 missingFrames=${probe.missingFrames})`);
+        assert(probe.blankFrames === 0, `探针应无空白帧(采样像素全同色,实际 blankFrames=${probe.blankFrames})`);
+
+        // ---- 阶段 D 键盘轻量检查（卡步骤 6）：Tab 焦点进入语义层。
+        // 仅 DOM 层断言：恰一个 [data-focused=true] + canvas aria-activedescendant 指向它。
+        // 真机读屏（TalkBack/VoiceOver）覆盖不含——GPU 壳焦点环画在 canvas + aria-activedescendant，如实声明。
+        await t.page.evaluate(() => {
+          const c = document.querySelector('canvas');
+          if (!c) throw new Error('缺少 canvas');
+          c.focus();
+        });
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(250);
+        const kb = await t.page.evaluate(() => {
+          const focused = [...document.querySelectorAll('[data-focused="true"]')];
+          const canvas = document.querySelector('canvas');
+          return {
+            focusedCount: focused.length,
+            focusedId: focused.length ? focused[0].getAttribute('data-semantic-id') : null,
+            activedescendant: canvas ? canvas.getAttribute('aria-activedescendant') : null,
+          };
+        });
+        assert(kb.focusedCount === 1, `Tab 后应恰一个聚焦语义节点(实际 ${JSON.stringify(kb)})`);
+        assert(kb.focusedId && kb.activedescendant === kb.focusedId, `canvas aria-activedescendant 应指向聚焦节点(实际 ${JSON.stringify(kb)})`);
+
+        // ---- 阶段 E 收尾：桌面 + 移动截图、视口还原、零错误。
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(300); // resize 后回流
+        await t.shot('gpu-phase2-acceptance-gpu');
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(300);
+        await t.shot('gpu-phase2-acceptance-gpu-mobile');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(300);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t212b gpu-phase2-acceptance-gpu 全步骤通过(切页不闪白不重建:九壳路由 canvas 同身份+rAF 探针缺帧/空白帧=0 / 状态保持:home·shelf 滚动+搜索关键词+字典 tab / DOM 仅语义层:旧 DOM 0+无 stray 文本 / Tab 焦点入语义层(真机读屏未覆盖) / 桌面+移动截图)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
+    },
+  },
+  {
     name: 'gpu-profile-gpu',
     async run(t) {
       const { createServer } = await import('node:http');
