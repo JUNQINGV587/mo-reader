@@ -136,6 +136,46 @@ import {
   type GpuSearchView,
 } from './gpu-search-bindings'
 import {
+  EXPLORE_QUERY_FIELD,
+  normalizeExploreView,
+  exploreSectionsOf,
+  exploreFilterSections,
+  exploreTotalSources,
+  exploreSubtitle,
+  exploreCountLabel,
+  exploreSectionCountLabel,
+  exploreSourceTitle,
+  exploreGroupName,
+  exploreVisibleCategories,
+  exploreMoreLabel,
+  exploreIsActiveCategory,
+  exploreRefreshLabel,
+  exploreRetryLabel,
+  exploreEmptyRetryLabel,
+  exploreLoadMoreLabel,
+  exploreBooksSubLabel,
+  exploreBookMeta,
+  exploreBookLastLabel,
+  exploreBookSourceLabel,
+  exploreBookAriaLabel,
+  exploreCoverGlyph,
+  exploreNoCategoryText,
+  EXPLORE_LOAD_ERROR_TITLE,
+  EXPLORE_EMPTY_TITLE,
+  EXPLORE_EMPTY_MESSAGE,
+  EXPLORE_FILTER_EMPTY_TITLE,
+  EXPLORE_FILTER_EMPTY_MESSAGE,
+  EXPLORE_BOOKS_ERROR_TITLE,
+  EXPLORE_BOOKS_EMPTY_TITLE,
+  EXPLORE_BOOKS_EMPTY_MESSAGE,
+  exploreHasLoadError,
+  exploreMainBranch,
+  exploreBookRows,
+  type GpuExploreAction,
+  type GpuExploreBook,
+  type GpuExploreView,
+} from './gpu-explore-bindings'
+import {
   SHELF_GROUP_NEW_NAME_FIELD,
   SHELF_RULE_ACTIONS,
   SHELF_TXT_RULE_SAMPLE_FIELD,
@@ -393,8 +433,12 @@ export interface GpuAppShellOptions {
   search?: GpuSearchView
   /** #t208a 搜索动作回调;payload 见 gpu-search-bindings GpuSearchAction。 */
   onSearchAction?(action: GpuSearchAction, payload?: string): void
+  /** #t208b 发现视图;传入即启用发现路由(initialRoute 缺省 'home')。 */
+  explore?: GpuExploreView
+  /** #t208b 发现动作回调;payload 见 gpu-explore-bindings GpuExploreAction。 */
+  onExploreAction?(action: GpuExploreAction, payload?: string): void
   /** 初始路由;'shelf' 但未传 shelf 时回落 'home';'detail'/'search' 不依赖 shelf 数据。 */
-  initialRoute?: 'home' | 'shelf' | 'detail' | 'search'
+  initialRoute?: 'home' | 'shelf' | 'detail' | 'search' | 'explore'
   initialScrollOffset?: number
   onNavigate(view: GpuAppView): void
   onHomeAction(action: GpuHomeAction, bookId?: string): void
@@ -483,6 +527,11 @@ export interface GpuSearchGeomView {
   contentHeight: number
 }
 
+/** #t208b 发现几何视图(内容高度;滚动偏移由场景 scrollOffset 处理)。 */
+export interface GpuExploreGeomView {
+  contentHeight: number
+}
+
 export interface GpuAppShellStateView {
   route: GpuAppView
   home: GpuHomeView
@@ -500,6 +549,10 @@ export interface GpuAppShellStateView {
   search: GpuSearchView | null
   /** #t208a 搜索几何内容高度;仅 route==='search' 且可布局时非 null。 */
   searchGeom: GpuSearchGeomView | null
+  /** #t208b 发现视图(未传 explore 时 null)。 */
+  explore: GpuExploreView | null
+  /** #t208b 发现几何内容高度;仅 route==='explore' 且可布局时非 null。 */
+  exploreGeom: GpuExploreGeomView | null
   focusId: string | null
   focusRing: { id: string; x: number; y: number; width: number; height: number } | null
   scrollOffset: number
@@ -687,6 +740,120 @@ interface SearchGeomData {
   } | null
 }
 
+/** #t208b StatePanel 式面板几何(标题/文案/动作钮;search buildState 同口径)。 */
+interface ExplorePanelGeom {
+  card: SemanticRect
+  title: string
+  titleRect: SemanticRect
+  message: string
+  messageRect: SemanticRect
+  action: SemanticRect
+  actionId: string
+  actionLabel: string
+  actionDisabled: boolean
+}
+
+/** #t208b 源卡几何(名称/分组/分类数/错误|无分类|chips 三态互斥)。 */
+interface ExploreCardGeom {
+  key: string
+  card: SemanticRect
+  nameText: string
+  nameRect: SemanticRect
+  groupText: string
+  groupRect: SemanticRect
+  countText: string
+  countRect: SemanticRect
+  errorText: string | null
+  errorRect: SemanticRect | null
+  noCategoryText: string | null
+  noCategoryRect: SemanticRect | null
+  chips: Array<{ id: string; text: string; rect: SemanticRect; active: boolean; url: string }>
+  more: { id: string; label: string; rect: SemanticRect } | null
+}
+
+/** #t208b 分组 section 几何(h3 + 「N 个源」+ 源卡列表)。 */
+interface ExploreSectionGeom {
+  key: string
+  titleText: string
+  titleRect: SemanticRect
+  countText: string
+  countRect: SemanticRect
+  cards: ExploreCardGeom[]
+}
+
+/** #t208b 发现页几何(内容坐标;drawExplore/语义节点减 scrollOffset 绘制)。
+ *  分支按旧 DOM App.vue L10273–10443 链:链 A(explore-load-error)独立 v-if,
+ *  链 B v-if/else-if 顺序 loading→error-empty→no-sources→list→results。 */
+interface ExploreGeomData {
+  contentHeight: number
+  /** 页头 h2「按分类找书」。 */
+  heading: SemanticRect
+  /** 页头刷新钮(explore-refresh;disabled=loading)。 */
+  refresh: { rect: SemanticRect; label: string; disabled: boolean }
+  subtitle: string
+  subtitleRect: SemanticRect
+  /** 筛选输入框(原生 input 挂载位;仅 list 分支,其余分支 null)。 */
+  query: SemanticRect | null
+  /** 链 A:有源加载失败(explore-load-error + explore-error-retry)。 */
+  loadError: ExplorePanelGeom | null
+  /** 链 B①:分类加载中(状态文本「正在加载分类…」,role=status)。 */
+  loadingCategories: { text: string; rect: SemanticRect } | null
+  /** 链 B②:无源加载失败(explore-load-error-empty + explore-error-retry-empty)。 */
+  loadErrorEmpty: ExplorePanelGeom | null
+  /** 链 B③:无可发现源(explore-empty:去书源 + 重新检查)。 */
+  noSources: {
+    card: SemanticRect
+    titleRect: SemanticRect
+    messageRect: SemanticRect
+    goto: SemanticRect
+    retry: SemanticRect
+    retryLabel: string
+    retryDisabled: boolean
+  } | null
+  /** 链 B④:源列表(工具行「共 N 个源」+ sections + 卡片)。 */
+  list: {
+    countText: string
+    countRect: SemanticRect
+    sections: ExploreSectionGeom[]
+  } | null
+  /** 链 B④ 筛选空态(explore-filter-empty + explore-clear-filter)。 */
+  filterEmpty: {
+    card: SemanticRect
+    titleRect: SemanticRect
+    messageRect: SemanticRect
+    action: SemanticRect
+  } | null
+  /** 链 B⑤:分类结果页。 */
+  detail: {
+    kickerText: string
+    kickerRect: SemanticRect
+    heading: SemanticRect
+    closeCategory: SemanticRect
+    subText: string
+    subRect: SemanticRect
+    /** busy && books 0 → 状态文本「正在加载书目…」(role=status)。 */
+    loadingBooks: { text: string; rect: SemanticRect } | null
+    /** books.length → 结果行(exploreBookRows 口径;x 已含 cx)。 */
+    rows: Array<{
+      book: GpuExploreBook
+      rect: SemanticRect
+      cover: SemanticRect
+      textX: number
+      textWidth: number
+      ariaLabel: string
+    }>
+    listRect: SemanticRect
+    /** exploreError → 书目加载失败(explore-books-error + explore-books-retry)。 */
+    booksError: ExplorePanelGeom | null
+    /** !busy && books 0 → 这个分类暂时没有书(explore-books-empty + explore-books-empty-retry)。 */
+    booksEmpty: ExplorePanelGeom | null
+    /** hasMore && !error → 加载更多(explore-more;disabled=busy)。 */
+    loadMore: { rect: SemanticRect; label: string; disabled: boolean } | null
+    /** !error && books → 「没有更多了」(explore-no-more)。 */
+    noMore: { text: string; rect: SemanticRect } | null
+  } | null
+}
+
 interface DetailGeomData {
   contentHeight: number
   /** loading/empty/error 状态卡(与 hero 互斥;错误卡 danger 描边 + 重试)。 */
@@ -765,6 +932,8 @@ export interface GpuAppShellHandle {
   updateDetail(view: GpuDetailView): void
   /** #t208a 更新搜索视图;保留当前路由滚动(内容变短时 clamp)。 */
   updateSearch(view: GpuSearchView): void
+  /** #t208b 更新发现视图;保留当前路由滚动(内容变短时 clamp)。 */
+  updateExplore(view: GpuExploreView): void
   /** #t207b 滚动文件 sheet(钳 [0,maxScroll];sheet 未开/未建几何时忽略)。 */
   scrollFilesTo(offset: number): void
   /** #t207d 滚动换源弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
@@ -772,7 +941,7 @@ export interface GpuAppShellHandle {
   /** #t207d 滚动模拟阅读弹窗(钳 [0,maxScroll];弹窗未开/未建几何时忽略)。 */
   scrollSimulateTo(offset: number): void
   /** 宿主直接切换路由(不回调 onNavigate)。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search'): void
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore'): void
   setStatus(text: string, alert?: boolean): void
   /** 底部居中提示,约 1600ms 自动消失。 */
   showToast(text: string): void
@@ -1258,7 +1427,7 @@ class GpuAppShellScene implements RenderScene {
   private home: GpuHomeView
   /** #t206a 书库:视图/route/滚动/品牌标题/几何/封面相位(卡 §3.2)。 */
   private shelf: GpuShelfView | null
-  private route: 'home' | 'shelf' | 'detail' | 'search'
+  private route: 'home' | 'shelf' | 'detail' | 'search' | 'explore'
   private homeScroll = 0
   private shelfScroll = 0
   /** #t207a 详情:视图/滚动/菜单与简介开合/目录分页镜像/几何/标题节点。 */
@@ -1329,9 +1498,17 @@ class GpuAppShellScene implements RenderScene {
   private searchScopeMirror = ''
   private lastSearchKeyHost: string | null = null
   private lastSearchScopeHost: string | null = null
+  /** #t208b 发现:视图/滚动/几何/标题节点/输入镜像(宿主 view 为准;输入镜像
+   *  守卫同搜索 lastSearchKeyHost 模式)。 */
+  private explore: GpuExploreView | null
+  private exploreScroll = 0
+  private exploreGeomData: ExploreGeomData | null = null
+  private exploreHeadingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
+  private exploreQueryMirror = ''
+  private lastExploreQueryHost: string | null = null
   private brandTitle: string
   private shelfGeomData: ShelfGeomData | null = null
-  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | null = null
+  private builtRoute: 'home' | 'shelf' | 'detail' | 'search' | 'explore' | null = null
   /** #t206b 工具菜单/工具折展开态镜像(焦点迁移用)+ 输入框本地镜像(原生输入用)。 */
   private prevShelfTools = { toolsOpen: false, toolboxOpen: false, rulesOpen: false, groupsOpen: false }
   private toolsInputs = { importUrl: '', remoteListUrl: '' }
@@ -1408,7 +1585,9 @@ class GpuAppShellScene implements RenderScene {
           ? 'shelf'
           : options.search && options.initialRoute === 'search'
             ? 'search'
-            : 'home'
+            : options.explore && options.initialRoute === 'explore'
+              ? 'explore'
+              : 'home'
     this.shelf = options.shelf ?? null
     this.detail = options.detail ? normalizeDetailView(options.detail) : null
     // #t208a:'search' 不依赖 shelf 数据(view 经 options.search / updateSearch 传入)。
@@ -1419,9 +1598,15 @@ class GpuAppShellScene implements RenderScene {
       this.lastSearchKeyHost = this.search.key ?? ''
       this.lastSearchScopeHost = this.search.scope ?? ''
     }
+    // #t208b:'explore' 不依赖 shelf 数据(view 经 options.explore / updateExplore 传入)。
+    this.explore = options.explore ? normalizeExploreView(options.explore) : null
+    if (this.explore) {
+      this.exploreQueryMirror = this.explore.query ?? ''
+      this.lastExploreQueryHost = this.explore.query ?? ''
+    }
     // #t206c 初始视图若带规则/分组字段,构造期即采纳(与 setShelf 同守卫)。
     if (this.shelf) this.adoptRulesGroups(this.shelf)
-    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : '墨读 首页'
+    this.brandTitle = this.route === 'detail' ? '详情' : this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : '墨读 首页'
     this.version = options.version ?? ''
     this.scrollOffset = clamp(options.initialScrollOffset ?? 0, 0, Number.MAX_SAFE_INTEGER)
   }
@@ -1436,7 +1621,7 @@ class GpuAppShellScene implements RenderScene {
   // #t206a 书库路由与数据
   // -------------------------------------------------------------------------
 
-  getRoute(): 'home' | 'shelf' | 'detail' | 'search' {
+  getRoute(): 'home' | 'shelf' | 'detail' | 'search' | 'explore' {
     return this.route
   }
 
@@ -1584,16 +1769,17 @@ class GpuAppShellScene implements RenderScene {
   }
 
   /** 宿主直接切换路由(不回调 onNavigate);保留各路由滚动偏移。 */
-  setRoute(route: 'home' | 'shelf' | 'detail' | 'search'): void {
+  setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore'): void {
     if (route === this.route) return
     if (this.route === 'home') this.homeScroll = this.scrollOffset
     else if (this.route === 'shelf') this.shelfScroll = this.scrollOffset
     else if (this.route === 'search') this.searchScroll = this.scrollOffset
+    else if (this.route === 'explore') this.exploreScroll = this.scrollOffset
     else this.detailScroll = this.scrollOffset
     this.route = route
-    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : '墨读 首页'
+    this.brandTitle = route === 'detail' ? '详情' : route === 'shelf' ? '书库' : route === 'search' ? '搜索' : route === 'explore' ? '发现' : '墨读 首页'
     this.scrollOffset =
-      route === 'home' ? this.homeScroll : route === 'shelf' ? this.shelfScroll : route === 'search' ? this.searchScroll : this.detailScroll
+      route === 'home' ? this.homeScroll : route === 'shelf' ? this.shelfScroll : route === 'search' ? this.searchScroll : route === 'explore' ? this.exploreScroll : this.detailScroll
     if (route !== 'detail') this.detailMoreOpen = false
     this.geomDirty = true
     this.requestFrame()
@@ -1682,6 +1868,11 @@ class GpuAppShellScene implements RenderScene {
       // #t208a 范围选择:落镜像 + 上抛(旧 v-model searchScope);重建几何(副标题随范围变)。
       this.searchScopeMirror = v
       this.searchAction('search-scope-change', JSON.stringify({ scope: v }))
+    } else if (rec.fieldId === EXPLORE_QUERY_FIELD) {
+      // #t208b 发现搜索框:落镜像 + 上抛(旧 v-model keyword);宿主防抖后回传
+      // explore.view(结果分支);重建几何(结果分支行数随词变)。
+      this.exploreQueryMirror = v
+      this.exploreAction('explore-query', JSON.stringify({ query: v }))
     } else return
     this.geomDirty = true
     this.requestFrame()
@@ -1694,6 +1885,7 @@ class GpuAppShellScene implements RenderScene {
     if (fieldId === SHELF_GROUP_NEW_NAME_FIELD) return this.groupNewName
     if (fieldId === SEARCH_KEY_FIELD) return this.searchKeyMirror
     if (fieldId === SEARCH_SCOPE_FIELD) return this.searchScopeMirror
+    if (fieldId === EXPLORE_QUERY_FIELD) return this.exploreQueryMirror
     return ''
   }
 
@@ -1856,11 +2048,33 @@ class GpuAppShellScene implements RenderScene {
     return specs
   }
 
+  /** #t208b 发现字段规格(仅 route==='explore' 且几何已建;值取本地镜像)。 */
+  private exploreFieldSpecs(): NativeFieldSpec[] {
+    const ed = this.exploreGeomData
+    if (!ed || !ed.query) return []
+    const off = this.scrollOffset
+    return [
+      {
+        id: EXPLORE_QUERY_FIELD,
+        name: '筛选书源分类',
+        kind: 'input',
+        x: ed.query.x,
+        y: ed.query.y - off,
+        width: ed.query.width,
+        height: ed.query.height,
+        value: this.exploreQueryMirror,
+        placeholder: '找书源或分类',
+      },
+    ]
+  }
+
   getShelfToolFields(): NativeFieldSpec[] {
     // #t207a 详情路由:只挂目录搜索字段(原生输入叠层)。
     if (this.route === 'detail') return this.detailFieldSpecs()
     // #t208a 搜索路由:只挂搜索词/范围字段(原生输入叠层)。
     if (this.route === 'search') return this.searchFieldSpecs()
+    // #t208b 发现路由:只挂发现搜索框字段(原生输入叠层)。
+    if (this.route === 'explore') return this.exploreFieldSpecs()
     if (this.route !== 'shelf') return []
     // #t206d 模态展开:只挂弹窗四字段——其余原生输入被遮罩盖住,卸下避免 DOM
     // 浮在遮罩之上(值在镜像里保留,关闭后重挂恢复;旧 DOM 遮罩同遮挡口径)。
@@ -2490,6 +2704,10 @@ class GpuAppShellScene implements RenderScene {
       if (this.options.search && view === 'search') {
         this.setRoute(view)
       }
+      // #t208b:传入 explore 时发现路由本地切换(同一壳同一画布);否则仅回调宿主。
+      if (this.options.explore && view === 'explore') {
+        this.setRoute(view)
+      }
       this.options.onNavigate(view)
     } catch {
       /* 隔离 */
@@ -2528,6 +2746,7 @@ class GpuAppShellScene implements RenderScene {
     if (this.route === 'detail') this.drawDetail(env, layout)
     else if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
     else if (this.route === 'search') this.drawSearch(env, layout)
+    else if (this.route === 'explore') this.drawExplore(env, layout)
     else this.drawHome(env, layout)
     // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
     if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
@@ -2561,7 +2780,7 @@ class GpuAppShellScene implements RenderScene {
       width: layout.width,
       version: this.version,
       measure,
-      title: this.route === 'shelf' ? '书库' : this.route === 'detail' ? '详情' : this.route === 'search' ? '搜索' : undefined,
+      title: this.route === 'shelf' ? '书库' : this.route === 'detail' ? '详情' : this.route === 'search' ? '搜索' : this.route === 'explore' ? '发现' : undefined,
     })
     this.topbarGeom = topbar
     controls.push({
@@ -2636,6 +2855,12 @@ class GpuAppShellScene implements RenderScene {
     // #t208a:搜索路由——顶栏/导航控件已入 controls;搜索几何独立构建,不建 home 几何。
     if (this.route === 'search') {
       this.rebuildSearchGeometry(layout, controls, measure)
+      return
+    }
+
+    // #t208b:发现路由——顶栏/导航控件已入 controls;发现几何独立构建,不建 home 几何。
+    if (this.route === 'explore') {
+      this.rebuildExploreGeometry(layout, controls, measure)
       return
     }
 
@@ -4089,6 +4314,37 @@ class GpuAppShellScene implements RenderScene {
     }
   }
 
+  /** #t208b 宿主更新发现视图:采纳守卫(lastExploreQueryHost 记录上次采纳的宿主值;
+   *  宿主值未变时不覆盖本地草稿,沿 t208a setSearch 模式)。 */
+  setExplore(view: GpuExploreView): void {
+    const v = normalizeExploreView(view)
+    this.explore = v
+    if ((v.query ?? '') !== this.lastExploreQueryHost) {
+      this.exploreQueryMirror = v.query ?? ''
+      this.lastExploreQueryHost = v.query ?? ''
+    }
+    this.geomDirty = true
+    this.requestFrame()
+  }
+
+  getExploreView(): GpuExploreView | null {
+    return this.explore
+  }
+
+  getExploreGeom(): GpuExploreGeomView | null {
+    const ed = this.exploreGeomData
+    return ed ? { contentHeight: ed.contentHeight } : null
+  }
+
+  /** #t208b 发现动作上抛(隔离:宿主回调异常不得打断壳层)。 */
+  private exploreAction(action: GpuExploreAction, payload?: string): void {
+    try {
+      this.options.onExploreAction?.(action, payload)
+    } catch {
+      /* 隔离 */
+    }
+  }
+
   /**
    * #t207d 换源/模拟阅读弹窗状态同步(setDetail 内)。
    * - 开边沿(关→开)清滚动位置;
@@ -5049,6 +5305,557 @@ class GpuAppShellScene implements RenderScene {
       results: resultRows,
       state,
       failures,
+    }
+    this.maxScroll = layout.maxScrollFor(contentHeight)
+    this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
+    this.controls = controls
+    if (this.focusId && !controls.some((c) => c.id === this.focusId)) this.focusId = null
+    this.builtRoute = this.route
+  }
+
+  /** #t208b 发现几何构建(旧 DOM App.vue L10259–10443 唯一口径;分支链同序)。
+   *  坐标一律内容列绝对坐标(cx=layout.homeContent.left,t208a-fix 教训)。 */
+  private rebuildExploreGeometry(
+    layout: GpuAppShellLayout,
+    controls: Control[],
+    measure: (t: string, s: number) => number,
+  ): void {
+    this.exploreHeadingNodes = []
+    const v = normalizeExploreView(this.explore)
+    const cx = layout.homeContent.left
+    const cw = layout.homeContent.width
+    const sources = v.sources ?? []
+    const groups = v.groups ?? []
+    const books = v.books ?? []
+    const active = v.active ?? null
+    const error = String(v.error ?? '')
+    const loading = v.loading === true
+    const busy = v.busy === true
+    const page = typeof v.page === 'number' && v.page > 0 ? v.page : 0
+    const hasMore = v.hasMore === true
+    const expandedSet = new Set(v.expanded ?? [])
+    const queryText = v.query ?? ''
+
+    // -- 分支链(旧 DOM L10273–10374:链 A 独立 v-if;链 B v-if/else-if 顺序) -------
+    const showLoadError = !!error && sources.length > 0 && !active
+    const showLoadingCategories = loading && groups.length === 0
+    const showLoadErrorEmpty = !showLoadingCategories && sources.length === 0 && !!error
+    const showNoSources = !showLoadingCategories && !showLoadErrorEmpty && sources.length === 0
+    const showList = !showLoadingCategories && !showLoadErrorEmpty && !showNoSources && !active
+    const showResults = !showLoadingCategories && !showLoadErrorEmpty && !showNoSources && !!active
+
+    let y = layout.main.y + (layout.navMode === 'side' ? 24 : 16)
+
+    // -- 页头:h2「按分类找书」+ 刷新钮 + 副标 ---------------------------------
+    const heading: SemanticRect = { x: cx, y, width: cw, height: 28 }
+    this.exploreHeadingNodes.push({ id: 'explore-heading', role: 'heading', name: '按分类找书', rect: heading })
+    const refreshLabel = exploreRefreshLabel(loading)
+    const refreshW = Math.max(88, Math.ceil(measure(refreshLabel, 13)) + 32)
+    const refreshRect: SemanticRect = { x: cx + cw - refreshW, y, width: refreshW, height: 36 }
+    controls.push({
+      id: 'explore-refresh', role: 'button', name: refreshLabel, focusable: true,
+      rect: refreshRect, region: 'home',
+      states: { disabled: loading },
+      action: () => {
+        this.geomDirty = true
+        this.exploreAction('explore-refresh')
+        this.requestFrame()
+      },
+    })
+    y += 36 + 6
+    const subtitle = exploreSubtitle(sources.length)
+    const subtitleRect: SemanticRect = { x: cx, y, width: cw, height: 18 }
+    y += 18 + 14
+
+    /** StatePanel 式面板(链 A/B②/书目错误/书目空共用;search buildState 同口径)。 */
+    const buildPanel = (
+      id: string,
+      role: 'alert' | 'status',
+      title: string,
+      message: string,
+      actionSpec: { id: string; label: string; disabled: boolean; action: GpuExploreAction; payload?: string } | null,
+    ): ExplorePanelGeom => {
+      const pad = 20
+      const textW = Math.max(120, cw - 64 - pad)
+      const msgLines = wrapText(message, textW, 13, measure)
+      const msgH = Math.max(20, msgLines.length * 20)
+      const actionW = actionSpec ? Math.max(88, Math.ceil(measure(actionSpec.label, 13)) + 32) : 0
+      const cardH = actionSpec ? 18 + 24 + 6 + msgH + 14 + 40 + pad : 18 + 24 + 6 + msgH + pad
+      const card: SemanticRect = { x: cx, y, width: cw, height: cardH }
+      const titleRect: SemanticRect = { x: cx + 64, y: y + 16, width: textW, height: 24 }
+      const messageRect: SemanticRect = { x: cx + 64, y: y + 46, width: textW, height: msgH }
+      const action: SemanticRect = actionSpec
+        ? { x: cx + pad, y: y + cardH - 60, width: actionW, height: 40 }
+        : { x: cx + pad, y, width: 0, height: 0 }
+      controls.push({
+        id, role, name: title, focusable: false, rect: card, region: 'home', action: null,
+      })
+      if (actionSpec) {
+        const spec = actionSpec
+        controls.push({
+          id: spec.id, role: 'button', name: spec.label, focusable: true,
+          rect: action, region: 'home',
+          states: { disabled: spec.disabled },
+          action: () => {
+            this.geomDirty = true
+            this.exploreAction(spec.action, spec.payload)
+            this.requestFrame()
+          },
+        })
+      }
+      y += cardH + 14
+      return {
+        card,
+        title,
+        titleRect,
+        message,
+        messageRect,
+        action,
+        actionId: actionSpec?.id ?? '',
+        actionLabel: actionSpec?.label ?? '',
+        actionDisabled: actionSpec?.disabled ?? false,
+      }
+    }
+
+    // -- 链 A:有源加载失败(explore-load-error + explore-error-retry) --------------
+    const loadError = showLoadError
+      ? buildPanel('explore-load-error', 'alert', EXPLORE_LOAD_ERROR_TITLE, error, {
+          id: 'explore-error-retry',
+          label: exploreRetryLabel(loading),
+          disabled: loading,
+          action: 'explore-retry-groups',
+        })
+      : null
+
+    // -- 链 B①:分类加载中(状态文本,role=status) ----------------------------------
+    let loadingCategories: { text: string; rect: SemanticRect } | null = null
+    if (showLoadingCategories) {
+      const text = '正在加载分类…'
+      const rect: SemanticRect = { x: cx, y, width: cw, height: 20 }
+      controls.push({
+        id: 'explore-loading', role: 'status', name: text, focusable: false,
+        rect, region: 'home', action: null,
+      })
+      loadingCategories = { text, rect }
+      y += 20 + 16
+    }
+
+    // -- 链 B②:无源加载失败(explore-load-error-empty) ----------------------------
+    const loadErrorEmpty = showLoadErrorEmpty
+      ? buildPanel('explore-load-error-empty', 'alert', EXPLORE_LOAD_ERROR_TITLE, error, {
+          id: 'explore-error-retry-empty',
+          label: exploreRetryLabel(loading),
+          disabled: loading,
+          action: 'explore-retry-groups',
+        })
+      : null
+
+    // -- 链 B③:无可发现源(去书源 + 重新检查) -------------------------------------
+    let noSources: ExploreGeomData['noSources'] = null
+    if (showNoSources) {
+      const pad = 20
+      const textW = Math.max(120, cw - 64 - pad)
+      const msgLines = wrapText(EXPLORE_EMPTY_MESSAGE, textW, 13, measure)
+      const msgH = Math.max(20, msgLines.length * 20)
+      const gotoLabel = '去书源'
+      const retryLabel = exploreEmptyRetryLabel(loading)
+      const gotoW = Math.max(88, Math.ceil(measure(gotoLabel, 13)) + 32)
+      const retryW = Math.max(88, Math.ceil(measure(retryLabel, 13)) + 32)
+      const cardH = 18 + 24 + 6 + msgH + 14 + 40 + pad
+      const card: SemanticRect = { x: cx, y, width: cw, height: cardH }
+      const titleRect: SemanticRect = { x: cx + 64, y: y + 16, width: textW, height: 24 }
+      const messageRect: SemanticRect = { x: cx + 64, y: y + 46, width: textW, height: msgH }
+      const goto: SemanticRect = { x: cx + pad, y: y + cardH - 60, width: gotoW, height: 40 }
+      const retry: SemanticRect = { x: cx + pad + gotoW + 12, y: y + cardH - 60, width: retryW, height: 40 }
+      controls.push({
+        id: 'explore-empty', role: 'status', name: EXPLORE_EMPTY_TITLE, focusable: false,
+        rect: card, region: 'home', action: null,
+      })
+      controls.push({
+        id: 'explore-goto-sources', role: 'button', name: gotoLabel, focusable: true,
+        rect: goto, region: 'home',
+        action: () => {
+          this.geomDirty = true
+          this.exploreAction('explore-goto-sources')
+          this.requestFrame()
+        },
+      })
+      controls.push({
+        id: 'explore-empty-retry', role: 'button', name: retryLabel, focusable: true,
+        rect: retry, region: 'home',
+        states: { disabled: loading },
+        action: () => {
+          this.geomDirty = true
+          this.exploreAction('explore-retry-groups')
+          this.requestFrame()
+        },
+      })
+      noSources = { card, titleRect, messageRect, goto, retry, retryLabel, retryDisabled: loading }
+      y += cardH + 14
+    }
+
+    // -- 链 B④:源列表(工具行 + sections + 卡片) ---------------------------------
+    let queryField: SemanticRect | null = null
+    let list: ExploreGeomData['list'] = null
+    let filterEmpty: ExploreGeomData['filterEmpty'] = null
+    if (showList) {
+      const sectionsAll = exploreSectionsOf(groups)
+      const sections = exploreFilterSections(sectionsAll, queryText)
+      const total = exploreTotalSources(sections)
+      // 工具行:筛选 input(原生叠层)+「共 N 个源」
+      const countText = exploreCountLabel(total)
+      const countW = Math.ceil(measure(countText, 13)) + 8
+      const fieldW = Math.max(120, cw - countW - 12)
+      queryField = { x: cx, y, width: fieldW, height: 40 }
+      // 字段语义节点(SemanticRole 无 searchbox,借 status 承载字段名;同 search-key 口径)。
+      controls.push({
+        id: EXPLORE_QUERY_FIELD, role: 'status', name: '筛选书源分类', focusable: false,
+        rect: queryField, region: 'home', action: null,
+      })
+      const countRect: SemanticRect = { x: cx + fieldW + 12, y: y + 10, width: countW, height: 20 }
+      y += 40 + 14
+      const sectionGeoms: ExploreSectionGeom[] = []
+      let cardIndex = 0
+      let chipIndex = 0
+      for (let si = 0; si < sections.length; si++) {
+        const section = sections[si]
+        const titleRect: SemanticRect = { x: cx, y, width: Math.max(60, cw - 90), height: 22 }
+        const secCountText = exploreSectionCountLabel(section.items.length)
+        const secCountW = Math.ceil(measure(secCountText, 13)) + 8
+        const secCountRect: SemanticRect = { x: cx + cw - secCountW, y: y + 2, width: secCountW, height: 18 }
+        this.exploreHeadingNodes.push({ id: `explore-section-${si}`, role: 'heading', name: section.name, rect: titleRect })
+        y += 22 + 8
+        const cards: ExploreCardGeom[] = []
+        for (const group of section.items) {
+          const nameText = exploreSourceTitle(group)
+          const groupText = exploreGroupName(group)
+          const categories = Array.isArray(group.categories) ? group.categories : []
+          const countText = String(categories.length)
+          const expanded = expandedSet.has(String(group.source?.bookSourceUrl ?? ''))
+          const cardPad = 12
+          const innerW = cw - cardPad * 2
+          // chips 相对布局(先算内容高,再落卡)
+          const visCats = exploreVisibleCategories(group, expanded)
+          const moreLabel = exploreMoreLabel(group, expanded)
+          type ChipRel = { text: string; url: string; w: number; active: boolean; isMore: boolean }
+          const chipRels: ChipRel[] = []
+          for (const cat of visCats) {
+            chipRels.push({
+              text: cat.name,
+              url: cat.url,
+              w: Math.ceil(measure(cat.name, 13)) + 24,
+              active: exploreIsActiveCategory(active, group, cat),
+              isMore: false,
+            })
+          }
+          if (moreLabel) {
+            chipRels.push({ text: moreLabel, url: '', w: Math.ceil(measure(moreLabel, 13)) + 24, active: false, isMore: true })
+          }
+          // 流式换行(行高 30,间距 8)
+          let relX = 0
+          let relY = 0
+          let rows = 0
+          for (const c of chipRels) {
+            if (relX > 0 && relX + c.w > innerW) {
+              relX = 0
+              relY += 30 + 8
+              rows++
+            }
+            relX += c.w + 8
+            rows = Math.max(rows, relY > 0 ? rows + 1 : 1)
+          }
+          const chipsH = chipRels.length === 0 ? 0 : relY + 30
+          // 错误/无分类/ chips 三态互斥内容高
+          const errText = String(group.error ?? '')
+          let contentH: number
+          if (errText) {
+            const lines = wrapText(errText, innerW, 13, measure)
+            contentH = Math.max(18, lines.length * 18)
+          } else if (categories.length === 0) {
+            contentH = 18
+          } else {
+            contentH = chipsH
+          }
+          const cardH = cardPad + 42 + 6 + contentH + cardPad
+          const card: SemanticRect = { x: cx, y, width: cw, height: cardH }
+          const nameRect: SemanticRect = { x: cx + cardPad, y: y + cardPad, width: innerW - 56, height: 20 }
+          const groupRect: SemanticRect = { x: cx + cardPad, y: y + cardPad + 22, width: innerW - 56, height: 16 }
+          const cntW = Math.ceil(measure(countText, 13)) + 8
+          const cntRect: SemanticRect = { x: cx + cw - cardPad - cntW, y: y + cardPad, width: cntW, height: 18 }
+          const contentY = y + cardPad + 42 + 6
+          let errorText: string | null = null
+          let errorRect: SemanticRect | null = null
+          let noCategoryText: string | null = null
+          let noCategoryRect: SemanticRect | null = null
+          const chips: ExploreCardGeom['chips'] = []
+          let more: ExploreCardGeom['more'] = null
+          if (errText) {
+            errorText = errText
+            errorRect = { x: cx + cardPad, y: contentY, width: innerW, height: Math.max(18, contentH) }
+          } else if (categories.length === 0) {
+            noCategoryText = exploreNoCategoryText
+            noCategoryRect = { x: cx + cardPad, y: contentY, width: innerW, height: 18 }
+          } else {
+            let cx2 = cx + cardPad
+            let cy2 = contentY
+            for (const c of chipRels) {
+              if (cx2 > cx + cardPad && cx2 + c.w > cx + cw - cardPad) {
+                cx2 = cx + cardPad
+                cy2 += 30 + 8
+              }
+              const rect: SemanticRect = { x: cx2, y: cy2, width: c.w, height: 30 }
+              if (c.isMore) {
+                more = { id: `explore-more-categories-${cardIndex}`, label: c.text, rect }
+              } else {
+                chips.push({ id: `explore-chip-${chipIndex}`, text: c.text, rect, active: c.active, url: c.url })
+                chipIndex++
+              }
+              cx2 += c.w + 8
+            }
+          }
+          controls.push({
+            id: `explore-card-${cardIndex}`, role: 'listitem', name: nameText, focusable: false,
+            rect: card, region: 'home', action: null,
+          })
+          for (const chip of chips) {
+            controls.push({
+              id: chip.id, role: 'button', name: chip.text, focusable: true,
+              rect: chip.rect, region: 'home',
+              states: { selected: chip.active },
+              action: () => {
+                this.geomDirty = true
+                this.exploreAction('explore-select-category', JSON.stringify({
+                  sourceUrl: String(group.source?.bookSourceUrl ?? ''),
+                  categoryUrl: chip.url,
+                }))
+                this.requestFrame()
+              },
+            })
+          }
+          if (more) {
+            const m = more
+            controls.push({
+              id: m.id, role: 'button', name: m.label, focusable: true,
+              rect: m.rect, region: 'home',
+              action: () => {
+                this.geomDirty = true
+                this.exploreAction('explore-toggle-expand', JSON.stringify({
+                  sourceUrl: String(group.source?.bookSourceUrl ?? ''),
+                }))
+                this.requestFrame()
+              },
+            })
+          }
+          cards.push({
+            key: `explore-card-${cardIndex}`,
+            card,
+            nameText,
+            nameRect,
+            groupText,
+            groupRect,
+            countText,
+            countRect: cntRect,
+            errorText,
+            errorRect,
+            noCategoryText,
+            noCategoryRect,
+            chips,
+            more,
+          })
+          cardIndex++
+          y += cardH + 10
+        }
+        sectionGeoms.push({
+          key: `explore-section-${si}`,
+          titleText: section.name,
+          titleRect,
+          countText: secCountText,
+          countRect: secCountRect,
+          cards,
+        })
+        y += 12
+      }
+      list = { countText, countRect, sections: sectionGeoms }
+      // 筛选空态(旧 DOM exploreFilteredSections.length===0 的 StatePanel)
+      if (sections.length === 0) {
+        const pad = 20
+        const textW = Math.max(120, cw - 64 - pad)
+        const msgLines = wrapText(EXPLORE_FILTER_EMPTY_MESSAGE, textW, 13, measure)
+        const msgH = Math.max(20, msgLines.length * 20)
+        const actionW = Math.max(88, Math.ceil(measure('清空筛选', 13)) + 32)
+        const cardH = 18 + 24 + 6 + msgH + 14 + 40 + pad
+        const card: SemanticRect = { x: cx, y, width: cw, height: cardH }
+        const titleRect: SemanticRect = { x: cx + 64, y: y + 16, width: textW, height: 24 }
+        const messageRect: SemanticRect = { x: cx + 64, y: y + 46, width: textW, height: msgH }
+        const action: SemanticRect = { x: cx + pad, y: y + cardH - 60, width: actionW, height: 40 }
+        controls.push({
+          id: 'explore-filter-empty', role: 'status', name: EXPLORE_FILTER_EMPTY_TITLE, focusable: false,
+          rect: card, region: 'home', action: null,
+        })
+        controls.push({
+          id: 'explore-clear-filter', role: 'button', name: '清空筛选', focusable: true,
+          rect: action, region: 'home',
+          action: () => {
+            this.geomDirty = true
+            this.exploreAction('explore-clear-filter')
+            this.requestFrame()
+          },
+        })
+        filterEmpty = { card, titleRect, messageRect, action }
+        y += cardH + 14
+      }
+    }
+
+    // -- 链 B⑤:分类结果页 ---------------------------------------------------------
+    let detail: ExploreGeomData['detail'] = null
+    if (showResults && active) {
+      const kickerText = String(active.sourceName ?? '')
+      const closeLabel = '换个分类'
+      const closeW = Math.max(88, Math.ceil(measure(closeLabel, 13)) + 32)
+      const closeRect: SemanticRect = { x: cx + cw - closeW, y, width: closeW, height: 36 }
+      const kickerRect: SemanticRect = { x: cx, y, width: Math.max(60, cw - closeW - 12), height: 16 }
+      const activeNameRect: SemanticRect = { x: cx, y: y + 18, width: Math.max(60, cw - closeW - 12), height: 26 }
+      controls.push({
+        id: 'explore-close-category', role: 'button', name: closeLabel, focusable: true,
+        rect: closeRect, region: 'home',
+        action: () => {
+          this.geomDirty = true
+          this.exploreAction('explore-close-category')
+          this.requestFrame()
+        },
+      })
+      this.exploreHeadingNodes.push({ id: 'explore-active-name', role: 'heading', name: String(active.name ?? ''), rect: activeNameRect })
+      y += 48 + 6
+      const subText = exploreBooksSubLabel(books.length, page)
+      const subRect: SemanticRect = { x: cx, y, width: cw, height: 18 }
+      y += 18 + 12
+
+      let loadingBooks: { text: string; rect: SemanticRect } | null = null
+      const rows: ExploreGeomData['detail'] extends null ? never : Array<{
+        book: GpuExploreBook
+        rect: SemanticRect
+        cover: SemanticRect
+        textX: number
+        textWidth: number
+        ariaLabel: string
+      }> = []
+      let listRect: SemanticRect = { x: cx, y, width: cw, height: 0 }
+      if (busy && books.length === 0) {
+        const text = '正在加载书目…'
+        const rect: SemanticRect = { x: cx, y, width: cw, height: 20 }
+        controls.push({
+          id: 'explore-books-loading', role: 'status', name: text, focusable: false,
+          rect, region: 'home', action: null,
+        })
+        loadingBooks = { text, rect }
+        y += 20 + 16
+      } else if (books.length > 0) {
+        const laid = exploreBookRows({ width: cw, startY: y, count: books.length, x: cx })
+        for (let i = 0; i < laid.rows.length; i++) {
+          const row = laid.rows[i]
+          const book = books[i]
+          const ariaLabel = exploreBookAriaLabel(book)
+          rows.push({
+            book,
+            rect: row.rect,
+            cover: row.cover,
+            textX: row.textX,
+            textWidth: row.textWidth,
+            ariaLabel,
+          })
+          controls.push({
+            id: `explore-book-${i}`, role: 'button', name: ariaLabel, focusable: true,
+            rect: row.rect, region: 'home',
+            action: () => {
+              this.exploreAction('explore-open-book', JSON.stringify({ index: i, bookUrl: book?.bookUrl, origin: book?.origin }))
+            },
+          })
+        }
+        listRect = { x: cx, y, width: cw, height: Math.max(0, laid.endY - y) }
+        y = laid.endY + 12
+      }
+
+      let booksError: ExplorePanelGeom | null = null
+      let booksEmpty: ExplorePanelGeom | null = null
+      if (error) {
+        booksError = buildPanel('explore-books-error', 'alert', EXPLORE_BOOKS_ERROR_TITLE, error, {
+          id: 'explore-books-retry',
+          label: exploreRetryLabel(busy),
+          disabled: busy,
+          action: 'explore-books-retry',
+          payload: JSON.stringify({ page: page || 1 }),
+        })
+      } else if (!busy && books.length === 0) {
+        booksEmpty = buildPanel('explore-books-empty', 'status', EXPLORE_BOOKS_EMPTY_TITLE, EXPLORE_BOOKS_EMPTY_MESSAGE, {
+          id: 'explore-books-empty-retry',
+          label: '重试',
+          disabled: busy,
+          action: 'explore-books-empty-retry',
+          payload: JSON.stringify({ page: page || 1 }),
+        })
+      }
+
+      let loadMore: { rect: SemanticRect; label: string; disabled: boolean } | null = null
+      let noMore: { text: string; rect: SemanticRect } | null = null
+      if (hasMore && !error) {
+        const label = exploreLoadMoreLabel(busy)
+        const w = Math.max(120, Math.ceil(measure(label, 13)) + 32)
+        const rect: SemanticRect = { x: cx + Math.round((cw - w) / 2), y, width: w, height: 40 }
+        controls.push({
+          id: 'explore-more', role: 'button', name: label, focusable: true,
+          rect, region: 'home',
+          states: { disabled: busy },
+          action: () => {
+            this.geomDirty = true
+            this.exploreAction('explore-load-more', JSON.stringify({ page: page + 1 }))
+            this.requestFrame()
+          },
+        })
+        loadMore = { rect, label, disabled: busy }
+        y += 40 + 12
+      } else if (!error && books.length > 0) {
+        const text = '没有更多了'
+        const rect: SemanticRect = { x: cx, y, width: cw, height: 18 }
+        controls.push({
+          id: 'explore-no-more', role: 'status', name: text, focusable: false,
+          rect, region: 'home', action: null,
+        })
+        noMore = { text, rect }
+        y += 18 + 12
+      }
+
+      detail = {
+        kickerText,
+        kickerRect,
+        heading: activeNameRect,
+        closeCategory: closeRect,
+        subText,
+        subRect,
+        loadingBooks,
+        rows,
+        listRect,
+        booksError,
+        booksEmpty,
+        loadMore,
+        noMore,
+      }
+    }
+
+    const contentHeight = Math.max(0, y - layout.main.y + 8)
+    this.exploreGeomData = {
+      contentHeight,
+      heading,
+      refresh: { rect: refreshRect, label: refreshLabel, disabled: loading },
+      subtitle,
+      subtitleRect,
+      query: queryField,
+      loadError,
+      loadingCategories,
+      loadErrorEmpty,
+      noSources,
+      list,
+      filterEmpty,
+      detail,
     }
     this.maxScroll = layout.maxScrollFor(contentHeight)
     this.scrollOffset = clamp(this.scrollOffset, 0, this.maxScroll)
@@ -6685,6 +7492,187 @@ class GpuAppShellScene implements RenderScene {
     d.popClip()
   }
 
+  /** #t208b 语义绘制:发现场景(GPU 绘制;原生 input 由绑定层叠加不画底)。 */
+  private drawExplore(env: SceneEnv, layout: GpuAppShellLayout): void {
+    const data = this.exploreGeomData
+    if (!data) return
+    const d = env.draw
+    const text = this.text!
+    const off = this.scrollOffset
+    text.flushQuads(env)
+    d.pushClip(layout.main.x, layout.main.y, layout.main.width, layout.main.height)
+
+    const drawBtn = (
+      r: SemanticRect,
+      label: string,
+      opts: { stroke?: UiRgb; color?: string; fontSize?: number; disabled?: boolean } = {},
+    ): void => {
+      const fontSize = opts.fontSize ?? 13
+      const y0 = r.y - off
+      if (opts.disabled) {
+        d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2, 110), 1)
+        text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, C.ink3, { align: 'center' })
+        return
+      }
+      d.roundRect(r.x, y0, r.width, r.height, 10, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, r.x, y0, r.width, r.height, 10, opts.stroke ?? THEME.line, THEME.paper2)
+      text.drawText(env, label, r.x + r.width / 2, centerY(y0, r.height, fontSize), fontSize, opts.color ?? C.ink2, { align: 'center' })
+    }
+
+    /** 面板绘制(StatePanel 口径;kind 决定 danger 描边与徽标字)。 */
+    const drawPanel = (
+      panel: ExplorePanelGeom,
+      kind: 'error' | 'status',
+      badgeGlyph: string,
+    ): void => {
+      const cy0 = panel.card.y - off
+      const danger = kind === 'error'
+      d.roundRect(panel.card.x, cy0, panel.card.width, panel.card.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, panel.card.x, cy0, panel.card.width, panel.card.height, 12, danger ? THEME.danger : THEME.line, THEME.paper2)
+      const badge = { x: panel.card.x + 20, y: cy0 + 16, width: 32, height: 32 }
+      d.roundRect(badge.x, badge.y, badge.width, badge.height, 999, rgba(danger ? THEME.danger : THEME.accentSoft), 1)
+      text.drawText(env, badgeGlyph, badge.x + 16, centerY(badge.y, badge.height, 16), 16, danger ? C.paper : C.accent, { align: 'center' })
+      text.drawText(env, panel.title, panel.titleRect.x, centerY(panel.titleRect.y - off, panel.titleRect.height, 16), 16, danger ? C.danger : C.ink)
+      const msg = panel.message
+      const lines = wrapText(msg, panel.messageRect.width, 13, (t, s) => text.measure(t, s))
+      lines.forEach((ln, i) => {
+        text.drawText(env, ln, panel.messageRect.x, panel.messageRect.y - off + 10 + i * 20, 13, C.ink2)
+      })
+      if (panel.actionLabel) {
+        drawBtn(panel.action, panel.actionLabel, {
+          disabled: panel.actionDisabled,
+          stroke: danger ? THEME.danger : undefined,
+          color: danger ? C.danger : undefined,
+        })
+      }
+    }
+
+    // -- 页头:h2 + 刷新钮 + 副标 --
+    text.drawText(env, '按分类找书', data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink)
+    text.drawText(env, data.subtitle, data.subtitleRect.x, centerY(data.subtitleRect.y - off, data.subtitleRect.height, 13), 13, C.ink3)
+    drawBtn(data.refresh.rect, data.refresh.label, { disabled: data.refresh.disabled })
+
+    // -- 链 A:有源加载失败 --
+    if (data.loadError) drawPanel(data.loadError, 'error', '!')
+    // -- 链 B①:分类加载中 --
+    if (data.loadingCategories) {
+      text.drawText(env, data.loadingCategories.text, data.loadingCategories.rect.x, centerY(data.loadingCategories.rect.y - off, data.loadingCategories.rect.height, 13), 13, C.ink3)
+    }
+    // -- 链 B②:无源加载失败 --
+    if (data.loadErrorEmpty) drawPanel(data.loadErrorEmpty, 'error', '!')
+    // -- 链 B③:无可发现源(去书源 + 重新检查) --
+    if (data.noSources) {
+      const ns = data.noSources
+      const cy0 = ns.card.y - off
+      d.roundRect(ns.card.x, cy0, ns.card.width, ns.card.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, ns.card.x, cy0, ns.card.width, ns.card.height, 12, THEME.line, THEME.paper2)
+      const badge = { x: ns.card.x + 20, y: cy0 + 16, width: 32, height: 32 }
+      d.roundRect(badge.x, badge.y, badge.width, badge.height, 999, rgba(THEME.accentSoft), 1)
+      text.drawText(env, '寻', badge.x + 16, centerY(badge.y, badge.height, 16), 16, C.accent, { align: 'center' })
+      text.drawText(env, '还没有可发现的源', ns.titleRect.x, centerY(ns.titleRect.y - off, ns.titleRect.height, 16), 16, C.ink)
+      const lines = wrapText(EXPLORE_EMPTY_MESSAGE, ns.messageRect.width, 13, (t, s) => text.measure(t, s))
+      lines.forEach((ln, i) => {
+        text.drawText(env, ln, ns.messageRect.x, ns.messageRect.y - off + 10 + i * 20, 13, C.ink2)
+      })
+      drawBtn(ns.goto, '去书源')
+      drawBtn(ns.retry, ns.retryLabel, { disabled: ns.retryDisabled })
+    }
+    // -- 链 B④:源列表(工具行文字 + sections 卡片;input 原生叠加) --
+    if (data.list) {
+      const l = data.list
+      text.drawText(env, l.countText, l.countRect.x, centerY(l.countRect.y - off, l.countRect.height, 13), 13, C.ink3)
+      for (const sec of l.sections) {
+        text.drawText(env, sec.titleText, sec.titleRect.x, centerY(sec.titleRect.y - off, sec.titleRect.height, 16), 16, C.ink)
+        text.drawText(env, sec.countText, sec.countRect.x, centerY(sec.countRect.y - off, sec.countRect.height, 13), 13, C.ink3)
+        for (const card of sec.cards) {
+          const cy = card.card.y - off
+          d.roundRect(card.card.x, cy, card.card.width, card.card.height, 10, rgba(THEME.paper2), 1)
+          this.strokeRoundRect(env, card.card.x, cy, card.card.width, card.card.height, 10, THEME.line, THEME.paper2)
+          text.drawText(env, card.nameText, card.nameRect.x, centerY(card.nameRect.y - off, card.nameRect.height, 15), 15, C.ink, { maxWidth: card.nameRect.width })
+          text.drawText(env, card.groupText, card.groupRect.x, centerY(card.groupRect.y - off, card.groupRect.height, 12.5), 12.5, C.ink3, { maxWidth: card.groupRect.width })
+          text.drawText(env, card.countText, card.countRect.x, centerY(card.countRect.y - off, card.countRect.height, 12.5), 12.5, C.ink3, { align: 'right' })
+          if (card.errorText && card.errorRect) {
+            const lines = wrapText(card.errorText, card.errorRect.width, 13, (t, s) => text.measure(t, s))
+            lines.forEach((ln, i) => {
+              text.drawText(env, ln, card.errorRect!.x, card.errorRect!.y - off + i * 18, 13, C.danger)
+            })
+          } else if (card.noCategoryText && card.noCategoryRect) {
+            text.drawText(env, card.noCategoryText, card.noCategoryRect.x, centerY(card.noCategoryRect.y - off, card.noCategoryRect.height, 13), 13, C.ink3)
+          } else {
+            for (const chip of card.chips) {
+              const y0 = chip.rect.y - off
+              const on = chip.active
+              d.roundRect(chip.rect.x, y0, chip.rect.width, chip.rect.height, 999, rgba(on ? THEME.accentSoft : THEME.paper2), 1)
+              this.strokeRoundRect(env, chip.rect.x, y0, chip.rect.width, chip.rect.height, 999, on ? THEME.accent : THEME.line, on ? THEME.accentSoft : THEME.paper2)
+              text.drawText(env, chip.text, chip.rect.x + chip.rect.width / 2, centerY(y0, chip.rect.height, 13), 13, on ? C.accent : C.ink2, { align: 'center' })
+            }
+            if (card.more) {
+              const y0 = card.more.rect.y - off
+              d.roundRect(card.more.rect.x, y0, card.more.rect.width, card.more.rect.height, 999, rgba(THEME.paper2), 1)
+              this.strokeRoundRect(env, card.more.rect.x, y0, card.more.rect.width, card.more.rect.height, 999, THEME.line, THEME.paper2)
+              text.drawText(env, card.more.label, card.more.rect.x + card.more.rect.width / 2, centerY(y0, card.more.rect.height, 13), 13, C.ink2, { align: 'center' })
+            }
+          }
+        }
+      }
+    }
+    // -- 链 B④ 筛选空态 --
+    if (data.filterEmpty) {
+      const fe = data.filterEmpty
+      const cy0 = fe.card.y - off
+      d.roundRect(fe.card.x, cy0, fe.card.width, fe.card.height, 12, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, fe.card.x, cy0, fe.card.width, fe.card.height, 12, THEME.line, THEME.paper2)
+      const badge = { x: fe.card.x + 20, y: cy0 + 16, width: 32, height: 32 }
+      d.roundRect(badge.x, badge.y, badge.width, badge.height, 999, rgba(THEME.accentSoft), 1)
+      text.drawText(env, '寻', badge.x + 16, centerY(badge.y, badge.height, 16), 16, C.accent, { align: 'center' })
+      text.drawText(env, EXPLORE_FILTER_EMPTY_TITLE, fe.titleRect.x, centerY(fe.titleRect.y - off, fe.titleRect.height, 16), 16, C.ink)
+      const lines = wrapText(EXPLORE_FILTER_EMPTY_MESSAGE, fe.messageRect.width, 13, (t, s) => text.measure(t, s))
+      lines.forEach((ln, i) => {
+        text.drawText(env, ln, fe.messageRect.x, fe.messageRect.y - off + 10 + i * 20, 13, C.ink2)
+      })
+      drawBtn(fe.action, '清空筛选')
+    }
+    // -- 链 B⑤:分类结果页 --
+    if (data.detail) {
+      const dt = data.detail
+      text.drawText(env, dt.kickerText, dt.kickerRect.x, centerY(dt.kickerRect.y - off, dt.kickerRect.height, 12), 12, C.ink3)
+      text.drawText(env, this.explore?.active?.name ?? '', dt.heading.x, centerY(dt.heading.y - off, dt.heading.height, 20), 20, C.ink, { maxWidth: dt.heading.width })
+      drawBtn(dt.closeCategory, '换个分类')
+      text.drawText(env, dt.subText, dt.subRect.x, centerY(dt.subRect.y - off, dt.subRect.height, 13), 13, C.ink3)
+      if (dt.loadingBooks) {
+        text.drawText(env, dt.loadingBooks.text, dt.loadingBooks.rect.x, centerY(dt.loadingBooks.rect.y - off, dt.loadingBooks.rect.height, 13), 13, C.ink3)
+      }
+      if (dt.rows.length > 0) {
+        d.roundRect(dt.listRect.x, dt.listRect.y - off, dt.listRect.width, dt.listRect.height, 8, rgba(THEME.ink, 6), 1)
+        for (let i = 0; i < dt.rows.length; i++) {
+          const row = dt.rows[i]
+          const ry = row.rect.y - off
+          d.roundRect(row.rect.x, ry, row.rect.width, row.rect.height, 10, rgba(THEME.paper2), 1)
+          this.strokeRoundRect(env, row.rect.x, ry, row.rect.width, row.rect.height, 10, THEME.line, THEME.paper2)
+          this.drawShelfCover(env, `explore-book-${i}`, row.book.name || '书', row.book.coverUrl, row.cover, 20)
+          const textCY = ry + row.rect.height / 2
+          text.drawText(env, row.book.name || '书', row.textX, textCY - 24, 15, C.ink, { maxWidth: row.textWidth })
+          text.drawText(env, exploreBookMeta(row.book), row.textX, textCY, 12.5, C.ink3, { maxWidth: row.textWidth })
+          const srcLabel = exploreBookSourceLabel(row.book)
+          if (srcLabel) text.drawText(env, srcLabel, row.textX, textCY + 22, 12, C.ink3, { maxWidth: row.textWidth })
+          const ax = row.rect.x + row.rect.width - 22
+          d.line(ax - 4, textCY - 7, ax + 3, textCY, 2, rgba(THEME.ink3), 1)
+          d.line(ax + 3, textCY, ax - 4, textCY + 7, 2, rgba(THEME.ink3), 1)
+        }
+      }
+      if (dt.booksError) drawPanel(dt.booksError, 'error', '!')
+      if (dt.booksEmpty) drawPanel(dt.booksEmpty, 'status', '空')
+      if (dt.loadMore) drawBtn(dt.loadMore.rect, dt.loadMore.label, { disabled: dt.loadMore.disabled })
+      if (dt.noMore) {
+        text.drawText(env, dt.noMore.text, dt.noMore.rect.x, centerY(dt.noMore.rect.y - off, dt.noMore.rect.height, 12.5), 12.5, C.ink3)
+      }
+    }
+
+    this.drawPressedAndRing(env, 'home')
+    text.flushQuads(env)
+    d.popClip()
+  }
+
   private headingNodes: { id: string; role: SemanticRole; name: string; rect: SemanticRect }[] = []
 
   private drawTopbar(env: SceneEnv, layout: GpuAppShellLayout): void {
@@ -7855,6 +8843,14 @@ class GpuAppShellScene implements RenderScene {
         })
       }
     }
+    // #t208b:发现路由——标题节点(减 off;刷新/chips/动作钮等控件走 controls 循环)。
+    if (this.route === 'explore') {
+      for (const h of this.exploreHeadingNodes) {
+        add(h.id, h.role, h.name, { x: h.rect.x, y: h.rect.y - off, width: h.rect.width, height: h.rect.height }, {
+          focused: this.focusId === h.id,
+        })
+      }
+    }
     const toastRect = this.layout ? this.toastRect(this.layout) : null
     if (this.toast && toastRect) {
       add('shell-toast', 'status', this.toast.text, toastRect, {})
@@ -8026,6 +9022,9 @@ export async function mountGpuAppShell(
         // #t208a:search/searchGeom 仅 route==='search' 且可布局时非 null。
         search: route === 'search' ? scene?.getSearchView() ?? null : null,
         searchGeom: route === 'search' ? scene?.getSearchGeom() ?? null : null,
+        // #t208b:explore/exploreGeom 仅 route==='explore' 且可布局时非 null。
+        explore: route === 'explore' ? scene?.getExploreView() ?? null : null,
+        exploreGeom: route === 'explore' ? scene?.getExploreGeom() ?? null : null,
       }
     },
     updateHome(view: GpuHomeView): void {
@@ -8045,6 +9044,11 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setSearch(view)
     },
+    /** #t208b 发现视图更新(宿主 explore 推送;镜像采纳宿主值)。 */
+    updateExplore(view: GpuExploreView): void {
+      if (destroyed) return
+      scene?.setExplore(view)
+    },
     /** #t207b 文件 sheet 滚动(钳 [0,maxScroll];未开忽略)。 */
     scrollFilesTo(offset: number): void {
       if (destroyed) return
@@ -8060,7 +9064,7 @@ export async function mountGpuAppShell(
       if (destroyed) return
       scene?.setDetailSimulateScroll(offset)
     },
-    setRoute(route: 'home' | 'shelf' | 'detail' | 'search'): void {
+    setRoute(route: 'home' | 'shelf' | 'detail' | 'search' | 'explore'): void {
       if (destroyed) return
       scene?.setRoute(route)
     },

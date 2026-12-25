@@ -20081,6 +20081,442 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    name: 'gpu-explore-gpu',
+    async run(t) {
+      // #t208b (#194 #208) GPU 发现页:纯 TS 壳层 explore 路由 + 冒烟夹具(非生产 App 路径)。
+      // 覆盖:落地(页头/刷新钮/副标/筛选字段/源列表三分组)/筛选输入+清空/分类加载中/
+      // 有源加载失败重试/无源加载失败重试/无可发现源(去书源+重新检查)/源卡 chips(前 8+更多/
+      // 错误源/无分类)/分类选中→结果页(书目行/open-book payload/最新章)/书目加载中/
+      // 书目错误重试/书目空重试/加载更多/没有更多了/键盘 Tab 焦点/桌面+移动截图。
+      // server.mjs 是固定路由表(本卡白名单外,不得修改),故本用例自带临时静态服务,
+      // 只服务冒烟页与 bundle;旧用例、旧 helper、旧基线条目与旧截图全部零改。
+      const { createServer } = await import('node:http');
+      // 1×1 PNG(同源成功封面夹具,避免跨网/404 噪声)。
+      const FIXTURE_PNG = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          if (url.pathname === '/gpu-explore-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-explore-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/gpu-explore-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-explore-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (url.pathname === '/fixture-cover.png') {
+            res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'content-length': FIXTURE_PNG.length });
+            res.end(FIXTURE_PNG);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-explore-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      // 封面失败态(球状闪电 同源 /missing-cover.png → 本服务 404)必然产生浏览器资源加载
+      // 噪声(「Failed to load resource…」),属夹具预期,不计入 console error 断言。
+      const isResourceNoise = (s) => /^Failed to load resource/i.test(s);
+      const onConsole = (msg) => {
+        if (msg.type() !== 'error') return;
+        const text = msg.text().slice(0, 200);
+        if (!isResourceNoise(text)) consoleErrs.push(text);
+      };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const exploreState = () => t.page.evaluate(() => window.__EXPLORE__.state());
+      const exploreEvents = () => t.page.evaluate(() => window.__EXPLORE__.events());
+      const exploreClearEvents = () => t.page.evaluate(() => window.__EXPLORE__.clearEvents());
+      const exploreWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      /** 语义节点等待(存在/消失)。 */
+      const exploreWaitNode = (id, present = true) =>
+        exploreWait(
+          ({ id, present }) => {
+            const sd = window.__EXPLORE__.semanticDom();
+            const nodes = sd && sd.container ? sd.container.nodes : [];
+            return present === nodes.some((n) => n.id === id);
+          },
+          { id, present },
+        ).catch((e) => {
+          throw new Error(`exploreWaitNode(${id}, present=${present}) 超时:${(e && e.message) || e}`);
+        });
+      const exploreNodes = () =>
+        t.page.evaluate(() => {
+          const sd = window.__EXPLORE__.semanticDom();
+          return sd && sd.container ? sd.container.nodes : [];
+        });
+      const exploreNodeMap = async () => Object.fromEntries((await exploreNodes()).map((n) => [n.id, n]));
+      const exploreNodeCenter = async (id) => {
+        const n = await (async () => {
+          const nodes = await exploreNodes();
+          const found = nodes.find((x) => x.id === id);
+          if (!found) throw new Error(`语义节点 ${id} 不存在`);
+          return found;
+        })();
+        return { x: n.left + n.width / 2, y: n.top + n.height / 2 };
+      };
+      /** #t208b 在屏几何断言(t208a 同根因防线):节点 rect 必须整体在视口内。 */
+      const assertOnScreen = (n, id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        assert(n.width > 0 && n.height > 0, `节点 ${id} 尺寸应为正(实际 ${JSON.stringify(n)})`);
+        assert(n.left >= 0 && n.top >= 0 && n.left + n.width <= vp.width && n.top + n.height <= vp.height,
+          `节点 ${id} 应整体在屏(视口 ${vp.width}×${vp.height},实际 rect ${JSON.stringify({ l: n.left, t: n.top, w: n.width, h: n.height })})`);
+      };
+      /** 滚轮把节点滚入视口(壳内容滚动走 wheel;同 openFirstChapter 口径)。 */
+      const exploreScrollIntoView = async (id) => {
+        const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+        await t.page.mouse.move(vp.width / 2, Math.min(120, Math.max(60, Math.floor(vp.height / 2))));
+        for (let i = 0; i < 12; i++) {
+          const nodes = await exploreNodes();
+          const n = nodes.find((x) => x.id === id);
+          if (!n) throw new Error(`语义节点 ${id} 不存在`);
+          if (n.top >= 0 && n.top + n.height <= vp.height) return n;
+          await t.page.mouse.wheel(0, Math.max(60, Math.floor(vp.height / 3)));
+          await t.page.waitForTimeout(150);
+        }
+        const nodes = await exploreNodes();
+        const n = nodes.find((x) => x.id === id);
+        if (!n) throw new Error(`语义节点 ${id} 不存在`);
+        return n;
+      };
+      const exploreClickNode = async (id) => {
+        const n = await exploreScrollIntoView(id);
+        assertOnScreen(n, id);
+        await t.page.mouse.click(n.left + n.width / 2, n.top + n.height / 2);
+        await t.page.waitForTimeout(120);
+      };
+      /** 节点属性等待(disabled/selected 等)。 */
+      const exploreWaitAttr = (id, attr, expected) =>
+        exploreWait(
+          ({ id, attr, expected }) => {
+            const sd = window.__EXPLORE__.semanticDom();
+            const n = ((sd && sd.container && sd.container.nodes) || []).find((x) => x.id === id);
+            return !!n && n[attr] === expected;
+          },
+          { id, attr, expected },
+          5000,
+        ).catch((e) => {
+          throw new Error(`exploreWaitAttr(${id}.${attr}=${expected}) 超时:${(e && e.message) || e}`);
+        });
+      /** 最后一条上抛动作断言(payload 为 JSON 串时解析后深比)。 */
+      const assertLastAction = async (action, payload) => {
+        const evs = await exploreEvents();
+        const last = evs.length ? evs[evs.length - 1] : null;
+        assert(last && last.type === 'explore-action', `最后一个事件应为 explore-action(实际 ${JSON.stringify(last)})`);
+        assert(last.action === action, `最后动作应为 ${action}(实际 ${last.action})`);
+        if (payload !== undefined) {
+          let got = last.payload;
+          if (typeof got === 'string') { try { got = JSON.parse(got); } catch { /* 保留原串比较 */ } }
+          assert(JSON.stringify(got) === JSON.stringify(payload),
+            `${action} payload 应为 ${JSON.stringify(payload)}(实际 ${JSON.stringify(got)})`);
+        }
+      };
+      /** 原生字段写值(input 事件触发上抛 explore-query)。 */
+      const setExploreField = (value) =>
+        t.page.evaluate((v) => {
+          const el = document.querySelector('[data-native-field="explore-query"]');
+          if (!el) throw new Error('缺少原生发现字段 explore-query');
+          el.focus();
+          el.value = v;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }, value);
+      /** 截图前清焦点+光标:点标题节点(action:null/focusable:false → 清焦点),blur 原生字段。 */
+      const clearExploreFocus = async () => {
+        await t.page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); });
+        try { await exploreClickNode('explore-heading'); } catch { /* 标题不在时跳过 */ }
+        await t.page.waitForTimeout(250);
+      };
+      /** #t208b 像素断言:区域墨迹计数(与纸色 #f8f5ee=light theme paper 差>8 计墨迹)。 */
+      const exploreRegionInk = (x, y, w, h) =>
+        t.page.evaluate(([x, y, w, h]) => window.__EXPLORE__.regionInk(x, y, w, h), [x, y, w, h]);
+
+      try {
+        // ================= 步骤1:落地(路由进入 + 源列表语义节点就位) =================
+        await t.page.goto(smokeUrl);
+        await t.page.waitForFunction(() => window.__EXPLORE__ && window.__EXPLORE__.ready, undefined, { timeout: 15000 });
+        await t.page.evaluate(() => window.__EXPLORE__.open());
+        await t.page.waitForTimeout(300);
+        let st = await exploreState();
+        assert(st.opened === true, `壳应已挂载(实际 ${st.opened})`);
+        assert(st.route === 'explore', `初始路由应为 explore(实际 ${st.route})`);
+        const rs = await t.page.evaluate(() => window.__EXPLORE__.rendererState());
+        assert(rs && rs.webgl2 === true, `应使用 WebGL2(实际 ${JSON.stringify(rs)})`);
+        await exploreWaitNode('explore-heading');
+        let byId = await exploreNodeMap();
+        assert(byId['explore-heading'] && byId['explore-heading'].role === 'heading' && byId['explore-heading'].name === '按分类找书',
+          `explore-heading 应为 heading「按分类找书」(实际 ${JSON.stringify(byId['explore-heading'])})`);
+        assert(byId['explore-refresh'] && byId['explore-refresh'].role === 'button' && byId['explore-refresh'].name === '刷新分类',
+          `explore-refresh 应为钮「刷新分类」(实际 ${JSON.stringify(byId['explore-refresh'])})`);
+        assert(byId['explore-query'] && byId['explore-query'].name === '筛选书源分类',
+          `explore-query 字段节点应存在(实际 ${JSON.stringify(byId['explore-query'])})`);
+        // 三分组 section 标题(科幻/文学/未分组;未分组移末尾)。
+        assert(byId['explore-section-0'] && byId['explore-section-0'].name === '科幻',
+          `section-0 应为「科幻」(实际 ${JSON.stringify(byId['explore-section-0'])})`);
+        assert(byId['explore-section-1'] && byId['explore-section-1'].name === '文学',
+          `section-1 应为「文学」(实际 ${JSON.stringify(byId['explore-section-1'])})`);
+        assert(byId['explore-section-2'] && byId['explore-section-2'].name === '未分组',
+          `section-2 应为「未分组」(实际 ${JSON.stringify(byId['explore-section-2'])})`);
+        // 源卡:科幻 A(3 分类 chips)/文学 C(2 chips)/未分组 E(无分类文案)/文学 D(错误文案)。
+        assert(byId['explore-card-0'] && byId['explore-card-0'].name === '站内源 A',
+          `card-0 应为「站内源 A」(实际 ${JSON.stringify(byId['explore-card-0'])})`);
+        assert(byId['explore-chip-0'] && byId['explore-chip-0'].name === 'a1',
+          `chip-0 应为「a1」(实际 ${JSON.stringify(byId['explore-chip-0'])})`);
+        assert(byId['explore-card-3'] && byId['explore-card-3'].name === '站内源 D',
+          `card-3 应为「站内源 D」(实际 ${JSON.stringify(byId['explore-card-3'])})`);
+        assert(byId['explore-more-categories-1'] && byId['explore-more-categories-1'].name === '更多 2',
+          `源 B(10 分类)应有「更多 2」钮(实际 ${JSON.stringify(byId['explore-more-categories-1'])})`);
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 1,
+          '发现页应恰有 1 个 canvas');
+        // #t208b 像素断言(防 t208a 同根因:坐标停相对 0/被裁剪 → 语义节点 rect 区域无墨迹)。
+        // 落地未滚动时 heading/section-0 必在屏;采样其 rect 区域墨迹>0 证内容真实绘制于语义位置。
+        for (const nid of ['explore-heading', 'explore-section-0']) {
+          const n = byId[nid];
+          assert(n && n.width > 0 && n.height > 0, `像素断言节点 ${nid} 应有有效 rect(实际 ${JSON.stringify(n)})`);
+          const ink = await exploreRegionInk(n.left, n.top, n.width, n.height);
+          assert(ink !== null && ink >= 3, `节点 ${nid} 区域应有墨迹(实际 ${ink})—防坐标停相对0/被裁剪`);
+        }
+        await t.shot('gpu-explore-desktop-gpu');
+        t.log('#t208b 步骤1:路由进入 explore/落地语义节点就位/桌面截图 gpu-explore-desktop-gpu.png');
+
+        // ================= 步骤2:刷新钮上抛 =================
+        await exploreClearEvents();
+        await exploreClickNode('explore-refresh');
+        await assertLastAction('explore-refresh', undefined);
+        t.log('#t208b 步骤2:explore-refresh 上抛 explore-refresh');
+
+        // ================= 步骤3:源 B 分类展开(更多 → 收起) =================
+        await exploreClearEvents();
+        await exploreClickNode('explore-more-categories-1');
+        await assertLastAction('explore-toggle-expand', { sourceUrl: 'https://src-b.example' });
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({
+          expanded: ['https://src-b.example'],
+        }));
+        // setExplore 置 geomDirty+requestFrame 为异步 rAF 重建;钮本已存在,exploreWaitNode(仅查存在)会瞬时返回读旧名。
+        // 必须轮询等语义 name 真正变「收起」(同 search/shelf 状态更新等待口径)。
+        await exploreWaitAttr('explore-more-categories-1', 'name', '收起');
+        byId = await exploreNodeMap();
+        assert(byId['explore-more-categories-1'].name === '收起',
+          `展开后钮应为「收起」(实际 ${JSON.stringify(byId['explore-more-categories-1'])})`);
+        await exploreClearEvents();
+        await exploreClickNode('explore-more-categories-1');
+        await assertLastAction('explore-toggle-expand', { sourceUrl: 'https://src-b.example' });
+        t.log('#t208b 步骤3:更多 2 → toggle-expand → 收起 → 再点收起');
+
+        // ================= 步骤4:筛选输入 + 清空 =================
+        // 筛选口径=源名/分类名小写子串(App.vue:613-626 本地复刻),不匹配分组名;
+        // 「站内源 C」命中源 C(文学组)→ 唯一 section=文学。
+        await exploreClearEvents();
+        await setExploreField('站内源 C');
+        await t.page.waitForTimeout(200);
+        await assertLastAction('explore-query', { query: '站内源 C' });
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({ query: '站内源 C' }));
+        // section-0 本已存在(科幻),筛选后改名「文学」属既有节点改名;轮询等 name 真正变更,防固定等待读旧值。
+        await exploreWaitAttr('explore-section-0', 'name', '文学');
+        byId = await exploreNodeMap();
+        assert(byId['explore-section-0'] && byId['explore-section-0'].name === '文学',
+          `筛选后唯一 section 应为「文学」(实际 ${JSON.stringify(byId['explore-section-0'])})`);
+        // 无匹配 → 筛选空态 + 清空筛选。
+        await setExploreField('不存在的词');
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({ query: '不存在的词' }));
+        await exploreWaitNode('explore-filter-empty');
+        byId = await exploreNodeMap();
+        assert(byId['explore-clear-filter'] && byId['explore-clear-filter'].name === '清空筛选',
+          `清空筛选钮应存在(实际 ${JSON.stringify(byId['explore-clear-filter'])})`);
+        await exploreClearEvents();
+        await exploreClickNode('explore-clear-filter');
+        await assertLastAction('explore-clear-filter', undefined);
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({ query: '' }));
+        await exploreWaitNode('explore-section-2');
+        t.log('#t208b 步骤4:筛选输入上抛/无匹配空态/清空筛选');
+
+        // ================= 步骤5:分类加载中 =================
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({ loading: true, groups: [] }));
+        await exploreWaitNode('explore-loading');
+        byId = await exploreNodeMap();
+        assert(byId['explore-loading'] && byId['explore-loading'].name === '正在加载分类…',
+          `加载中文案应逐字(实际 ${JSON.stringify(byId['explore-loading'])})`);
+        t.log('#t208b 步骤5:分类加载中 status 节点');
+
+        // ================= 步骤6:有源加载失败(链 A)+ 重试 =================
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({
+          loading: false, groups: [], error: '分类拉取失败',
+        }));
+        await exploreWaitNode('explore-load-error');
+        byId = await exploreNodeMap();
+        assert(byId['explore-error-retry'] && byId['explore-error-retry'].name === '重试',
+          `重试钮应存在(实际 ${JSON.stringify(byId['explore-error-retry'])})`);
+        await exploreClearEvents();
+        await exploreClickNode('explore-error-retry');
+        await assertLastAction('explore-retry-groups', undefined);
+        t.log('#t208b 步骤6:有源加载失败面板 + explore-retry-groups');
+
+        // ================= 步骤7:无源加载失败(链 B②) =================
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({
+          sources: [], groups: [], error: '书源列表拉取失败',
+        }));
+        await exploreWaitNode('explore-load-error-empty');
+        byId = await exploreNodeMap();
+        assert(byId['explore-error-retry-empty'] && byId['explore-error-retry-empty'].name === '重试',
+          `空态重试钮应存在(实际 ${JSON.stringify(byId['explore-error-retry-empty'])})`);
+        t.log('#t208b 步骤7:无源加载失败面板(explore-load-error-empty)');
+
+        // ================= 步骤8:无可发现源(链 B③:去书源 + 重新检查) =================
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({
+          sources: [], groups: [], error: '',
+        }));
+        await exploreWaitNode('explore-empty');
+        byId = await exploreNodeMap();
+        assert(byId['explore-goto-sources'] && byId['explore-goto-sources'].name === '去书源',
+          `去书源钮应存在(实际 ${JSON.stringify(byId['explore-goto-sources'])})`);
+        assert(byId['explore-empty-retry'] && byId['explore-empty-retry'].name === '重新检查',
+          `重新检查钮应存在(实际 ${JSON.stringify(byId['explore-empty-retry'])})`);
+        await exploreClearEvents();
+        await exploreClickNode('explore-goto-sources');
+        await assertLastAction('explore-goto-sources', undefined);
+        t.log('#t208b 步骤8:无可发现源面板 + explore-goto-sources 上抛');
+
+        // ================= 步骤9:恢复源列表 → 分类选中 → 结果页 =================
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore(window.__EXPLORE__.fixtureExplore()));
+        await exploreWaitNode('explore-chip-0');
+        await exploreClearEvents();
+        await exploreClickNode('explore-chip-0');
+        await assertLastAction('explore-select-category', { sourceUrl: 'https://src-a.example', categoryUrl: 'https://cat.example/a1' });
+        // 宿主回传 active + books(结果页)。
+        await t.page.evaluate(() => {
+          const books = window.__EXPLORE__.fixtureBooks();
+          window.__EXPLORE__.updateExplore({
+            active: { sourceUrl: 'https://src-a.example', sourceName: '站内源 A', name: 'a1', url: 'https://cat.example/a1' },
+            books,
+            page: 1,
+            hasMore: true,
+            busy: false,
+          });
+        });
+        await exploreWaitNode('explore-book-0');
+        byId = await exploreNodeMap();
+        assert(byId['explore-close-category'] && byId['explore-close-category'].name === '换个分类',
+          `换个分类钮应存在(实际 ${JSON.stringify(byId['explore-close-category'])})`);
+        assert(byId['explore-book-0'] && byId['explore-book-0'].role === 'button',
+          `书目行 0 应为 button(实际 ${JSON.stringify(byId['explore-book-0'])})`);
+        assert(byId['explore-more'] && byId['explore-more'].name === '加载更多',
+          `加载更多钮应存在(实际 ${JSON.stringify(byId['explore-more'])})`);
+        await exploreClearEvents();
+        await exploreClickNode('explore-book-0');
+        await assertLastAction('explore-open-book', { index: 0, bookUrl: '/book/1', origin: 'https://src-a.example' });
+        await exploreClearEvents();
+        await exploreClickNode('explore-more');
+        await assertLastAction('explore-load-more', { page: 2 });
+        t.log('#t208b 步骤9:chip 选中 → 结果页(书目行/open-book/加载更多 payload)');
+
+        // ================= 步骤10:没有更多了 =================
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({ hasMore: false }));
+        await exploreWaitNode('explore-no-more');
+        byId = await exploreNodeMap();
+        assert(byId['explore-no-more'] && byId['explore-no-more'].name === '没有更多了',
+          `没有更多了 status 应逐字(实际 ${JSON.stringify(byId['explore-no-more'])})`);
+        t.log('#t208b 步骤10:hasMore=false → 没有更多了');
+
+        // ================= 步骤11:换个分类 → 回源列表 =================
+        await exploreClearEvents();
+        await exploreClickNode('explore-close-category');
+        await assertLastAction('explore-close-category', undefined);
+        t.log('#t208b 步骤11:换个分类 → explore-close-category 上抛');
+
+        // ================= 步骤12:书目加载中/错误/空 =================
+        await t.page.evaluate(() => {
+          window.__EXPLORE__.updateExplore({
+            active: { sourceUrl: 'https://src-a.example', sourceName: '站内源 A', name: 'a1', url: 'https://cat.example/a1' },
+            books: [], busy: true, error: '', hasMore: false,
+          });
+        });
+        await exploreWaitNode('explore-books-loading');
+        byId = await exploreNodeMap();
+        assert(byId['explore-books-loading'] && byId['explore-books-loading'].name === '正在加载书目…',
+          `书目加载中文案应逐字(实际 ${JSON.stringify(byId['explore-books-loading'])})`);
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({ busy: false, error: '书目拉取失败' }));
+        await exploreWaitNode('explore-books-error');
+        byId = await exploreNodeMap();
+        assert(byId['explore-books-retry'] && byId['explore-books-retry'].name === '重试',
+          `书目重试钮应存在(实际 ${JSON.stringify(byId['explore-books-retry'])})`);
+        await exploreClearEvents();
+        await exploreClickNode('explore-books-retry');
+        await assertLastAction('explore-books-retry', { page: 1 });
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({ error: '', busy: false, books: [] }));
+        await exploreWaitNode('explore-books-empty');
+        byId = await exploreNodeMap();
+        assert(byId['explore-books-empty-retry'] && byId['explore-books-empty-retry'].name === '重试',
+          `书目空重试钮应存在(实际 ${JSON.stringify(byId['explore-books-empty-retry'])})`);
+        await exploreClearEvents();
+        await exploreClickNode('explore-books-empty-retry');
+        await assertLastAction('explore-books-empty-retry', { page: 1 });
+        t.log('#t208b 步骤12:书目加载中/错误重试/空重试 payload');
+
+        // ================= 步骤13:键盘 Tab 焦点 =================
+        await t.page.evaluate(() => window.__EXPLORE__.updateExplore({
+          active: null, books: [], busy: false, error: '', hasMore: false, page: 0,
+        }));
+        await exploreWaitNode('explore-refresh');
+        await t.page.evaluate(() => window.__EXPLORE__.setRoute('explore'));
+        let tabbed = 0;
+        let tabFocus = null;
+        for (; tabbed < 12; tabbed++) {
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(80);
+          tabFocus = (await exploreState()).focusId;
+          if (tabFocus === 'explore-refresh') break;
+        }
+        assert(tabFocus === 'explore-refresh', `Tab 循环应聚焦 explore-refresh(实际 ${tabFocus},第 ${tabbed + 1} 步)`);
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(200);
+        await assertLastAction('explore-refresh', undefined);
+        t.log('#t208b 步骤13:Tab 循环到 explore-refresh/Enter → explore-refresh');
+
+        // ================= 步骤14:移动视口截图 =================
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(300);
+        st = await exploreState();
+        assert(st.navMode === 'bottom', `移动视口 navMode 应为 bottom(实际 ${st.navMode})`);
+        await clearExploreFocus();
+        await t.shot('gpu-explore-mobile-gpu');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(200);
+        t.log('#t208b 步骤14:移动截图 gpu-explore-mobile-gpu.png(navMode=bottom)');
+
+        // ================= 收尾 =================
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        await t.page.evaluate(() => window.__EXPLORE__.destroy());
+        await t.page.waitForTimeout(100);
+        const stEnd = await exploreState();
+        assert(stEnd.opened === false, `destroy 后 opened 应为 false(实际 ${stEnd.opened})`);
+        assert(stEnd.rootExists === true, 'host 为调用方节点,destroy 后应仍在 DOM');
+        const sdEnd = await t.page.evaluate(() => window.__EXPLORE__.semanticDom());
+        assert(sdEnd.active === false && sdEnd.container === null, 'destroy 后语义容器应移除');
+        assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, 'destroy 后全页不应残留 canvas');
+        t.log('#t208b gpu-explore-gpu 全步骤通过(落地/刷新/展开/筛选/加载失败×2/无源/结果页/书目三态/键盘/双截图/destroy 清场)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
+  {
     // #194 t207c: 生产路径详情接入用例(真实 App.vue + GPU 壳 detail 路由,非 smoke 夹具)。
     // 全链:书库进详情→GPU 详情挂载(旧详情 DOM 零残留/恰 1 WebGL2 canvas)→目录跳章进阅读→
     // 退出回详情→文件 sheet→下载开始/暂停(断言 mock RPC)→导出字体选择并触发导出(断言 RPC)→
