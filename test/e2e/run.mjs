@@ -26868,6 +26868,400 @@ await openBookFromShelf(t.page, '三体');
       }
     },
   },
+  {
+    name: 'gpu-comic-reader-smoke-gpu',
+    async run(t) {
+      // #t213a (#194 #213) GPU 漫画阅读核心 + 挂载控制器 + 冒烟页:
+      // 挂载校验(canvas=1/无 DOM 文本/无 img)→ 滚轮翻页 + saveProgress 防抖 + flush →
+      // scrollTo + 滚到底夹紧 → 双击/捏合/拖拽/滚轮缩放(含 pan clamp)→ 长按无副作用 →
+      // 相邻翻页滑动 → 坏 URL failed/broken/onMediaError + retryPage/retryAll → 画质像素 →
+      // 空 images total=0 → destroy 幂等 + 无残留定时器。
+      // server.mjs 是固定路由表(本卡白名单外),故本用例自带临时静态服务,只服务冒烟页、
+      // bundle 与 /media 夹具;坏 URL 404 属夹具预期,按 location(/media/) 过滤噪声。
+      const { createServer } = await import('node:http');
+      const { deflateSync } = await import('node:zlib');
+      // --- 纯色 PNG 夹具生成器(crc32 + IHDR/IDAT/IEND,8-bit truecolor RGB)---
+      const CRC_TABLE = (() => {
+        const table = new Int32Array(256);
+        for (let n = 0; n < 256; n++) {
+          let c = n;
+          for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+          table[n] = c;
+        }
+        return table;
+      })();
+      const crc32 = (buf) => {
+        let c = 0xffffffff;
+        for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const pngChunk = (type, data) => {
+        const len = Buffer.alloc(4);
+        len.writeUInt32BE(data.length);
+        const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(crc32(body));
+        return Buffer.concat([len, body, crc]);
+      };
+      const makePng = (width, height, rgb) => {
+        const stride = width * 3 + 1;
+        const raw = Buffer.alloc(stride * height);
+        for (let y = 0; y < height; y++) {
+          raw[y * stride] = 0;
+          for (let x = 0; x < width; x++) {
+            const o = y * stride + 1 + x * 3;
+            raw[o] = rgb[0];
+            raw[o + 1] = rgb[1];
+            raw[o + 2] = rgb[2];
+          }
+        }
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(width, 0);
+        ihdr.writeUInt32BE(height, 4);
+        ihdr[8] = 8;
+        ihdr[9] = 2;
+        return Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          pngChunk('IHDR', ihdr),
+          pngChunk('IDAT', deflateSync(raw)),
+          pngChunk('IEND', Buffer.alloc(0)),
+        ]);
+      };
+      const FIXTURES = {
+        '/media/comic-1.png': makePng(480, 640, [255, 0, 0]),
+        '/media/landscape.png': makePng(800, 480, [255, 255, 0]),
+        '/media/comic-2.png': makePng(480, 640, [0, 0, 255]),
+      };
+      const mediaHits = {
+        '/media/comic-1.png': 0,
+        '/media/landscape.png': 0,
+        '/media/comic-2.png': 0,
+        '/media/does-not-exist.png': 0,
+      };
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          const p = url.pathname;
+          if (p === '/gpu-comic-reader-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-comic-reader-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (p === '/gpu-comic-reader-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-comic-reader-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (p === '/media/does-not-exist.png') {
+            mediaHits[p] += 1;
+            res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+            res.end('not found');
+            return;
+          }
+          if (FIXTURES[p]) {
+            mediaHits[p] += 1;
+            res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'content-length': FIXTURES[p].length });
+            res.end(FIXTURES[p]);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-comic-reader-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      // 坏 URL /media/does-not-exist.png 404 属夹具预期:资源加载噪声按 location 过滤,
+      // 其余一律计入 console error。
+      const onConsole = (msg) => {
+        if (msg.type() !== 'error') return;
+        const text = msg.text().slice(0, 200);
+        if (/^Failed to load resource/i.test(text)) {
+          let loc = null;
+          try { loc = msg.location(); } catch { /* 老引擎可能无 location */ }
+          if (!loc || (typeof loc.url === 'string' && loc.url.includes('/media/'))) return;
+        }
+        consoleErrs.push(text);
+      };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const gpuState = () => t.page.evaluate(() => window.__GPU_COMIC__.state());
+      const gpuCalls = () => t.page.evaluate(() => window.__GPU_COMIC__.calls());
+      const gpuEvents = () => t.page.evaluate(() => window.__GPU_COMIC__.events());
+      const gpuWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout });
+      const saveCount = async () => (await gpuCalls()).filter((c) => c.method === 'saveProgress').length;
+      const pixelAt = (x, y) => t.page.evaluate(({ x, y }) => window.__GPU_COMIC__.pixel(x, y), { x, y });
+      const pointer = (type, pointerId, x, y, pointerType = 'touch') =>
+        t.page.evaluate(({ type, pointerId, x, y, pointerType }) => {
+          const canvas = document.querySelector('canvas');
+          if (!canvas) throw new Error('canvas 缺失');
+          const rect = canvas.getBoundingClientRect();
+          canvas.dispatchEvent(new PointerEvent(type, {
+            pointerId,
+            clientX: rect.left + x,
+            clientY: rect.top + y,
+            pointerType,
+            bubbles: true,
+            cancelable: true,
+            isPrimary: true,
+            button: type === 'pointerdown' ? 0 : -1,
+            buttons: type === 'pointerup' ? 0 : 1,
+          }));
+        }, { type, pointerId, x, y, pointerType });
+      const tap = async (pointerId, x, y) => {
+        await pointer('pointerdown', pointerId, x, y);
+        await pointer('pointerup', pointerId, x, y);
+      };
+      const doubleTap = async (x, y) => {
+        await tap(1, x, y);
+        await t.page.waitForTimeout(60);
+        await tap(1, x, y);
+      };
+      const waitHits = async (path, target, timeoutMs = 8000) => {
+        const t0 = Date.now();
+        while (mediaHits[path] < target) {
+          if (Date.now() - t0 > timeoutMs) throw new Error(`等待 ${path} 请求达 ${target} 次超时(实际 ${mediaHits[path]})`);
+          await t.page.waitForTimeout(100);
+        }
+      };
+      try {
+        await t.page.goto(smokeUrl, { waitUntil: 'domcontentloaded' });
+        await gpuWait(() => window.__GPU_COMIC__ && window.__GPU_COMIC__.ready === true, null, 15000);
+        const st0 = await gpuState();
+        assert(st0.error === null, `挂载不应报错(实际 ${st0.error})`);
+        if (!st0.webgl2) {
+          assert(st0.rendererStatus === 'no-webgl2', `无 WebGL2 应报 no-webgl2(实际 ${st0.rendererStatus})`);
+          assert(st0.canvasCount === 0, `无 WebGL2 不应产生 canvas(实际 ${st0.canvasCount})`);
+          assert(st0.rootExists === true, '无 WebGL2 根节点应仍在');
+          assert(consoleErrs.length === 0 && pageErrors.length === 0, '无 WebGL2 环境应无 console/pageerror');
+          t.log('#t213a 引擎无 WebGL2(环境事实):挂载走 no-webgl2 分支,无 canvas 无错误;跳过 GPU 断言');
+          return;
+        }
+        // ---- 1) 挂载:canvas 恰 1、无 DOM 文本、无 <img>、初始 page=0 total=4 ----
+        assert(st0.canvasCount === 1, `挂载后 canvas 应恰 1 个(实际 ${st0.canvasCount})`);
+        assert(st0.imgCount === 0, `不应产生 <img> 子节点(实际 ${st0.imgCount})`);
+        assert(st0.bodyText === '', `body 应无 DOM 文本(实际 "${st0.bodyText}")`);
+        assert(st0.rendererStatus === 'ready', `rendererStatus 应为 ready(实际 ${st0.rendererStatus})`);
+        assert(st0.scene.page === 0, `初始 page 应为 0(实际 ${st0.scene.page})`);
+        assert(st0.scene.total === 4, `total 应为 4(实际 ${st0.scene.total})`);
+        t.log('#t213a 步骤1:挂载 canvas=1/无 DOM 文本/无 img/page=0 total=4 OK');
+        // ---- 2) 滚轮翻页 + onPage + saveProgress 600ms 防抖只留最后 + flush 立即落盘 ----
+        await t.page.waitForTimeout(1000);
+        const saveCount0 = await saveCount();
+        assert(saveCount0 >= 1, `挂载时进度应已落盘(实际 ${saveCount0} 次)`);
+        await t.page.mouse.move(640, 400);
+        for (let i = 0; i < 4; i++) {
+          await t.page.mouse.wheel(0, 200);
+          await t.page.waitForTimeout(60);
+        }
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.page >= 2, null, 5000);
+        await t.page.waitForTimeout(900);
+        const saves = (await gpuCalls()).filter((c) => c.method === 'saveProgress');
+        assert(saves.length > saveCount0, `滚动后进度应落盘(此前 ${saveCount0},实际 ${saves.length})`);
+        const burst = saves.slice(saveCount0);
+        assert(burst.length === 1, `防抖窗口内快速变化应只保留最后一次(实际 ${burst.length})`);
+        const bp = burst[0].params;
+        assert(bp.bookId === 'gpu-comic-smoke-book', `saveProgress bookId 应正确(实际 ${bp.bookId})`);
+        assert(bp.chapterIndex === 2, `saveProgress chapterIndex 应正确(实际 ${bp.chapterIndex})`);
+        assert(bp.chapterTitle === '第三章 云端漫步', `saveProgress chapterTitle 应为原始章题(实际 ${bp.chapterTitle})`);
+        assert(bp.chapterUrl === 'https://smoke.example.test/c3', `saveProgress chapterUrl 应正确(实际 ${bp.chapterUrl})`);
+        assert(typeof bp.position === 'number' && bp.position >= 1, `saveProgress position 应为滚动后页码(实际 ${bp.position})`);
+        const pageEvents = (await gpuEvents()).filter((e) => e.type === 'page');
+        assert(pageEvents.length >= 2, `onPage 应收到转发(实际 ${pageEvents.length})`);
+        await t.page.evaluate(() => window.__GPU_COMIC__.scrollTo(2));
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.page === 2, null, 5000);
+        await t.page.waitForTimeout(120);
+        const saveBeforeFlush = await saveCount();
+        await t.page.evaluate(() => window.__GPU_COMIC__.flush());
+        await t.page.waitForTimeout(150);
+        assert((await saveCount()) === saveBeforeFlush + 1, `flush() 应立即落盘待存进度一次(此前 ${saveBeforeFlush},实际 ${await saveCount()})`);
+        await t.page.waitForTimeout(700);
+        assert((await saveCount()) === saveBeforeFlush + 1, 'flush 清掉防抖定时器后不应再有额外保存');
+        t.log('#t213a 步骤2:滚轮翻页+onPage/saveProgress 防抖只留最后+参数逐字(bookId/chapterIndex/chapterTitle/chapterUrl/position)+flush 立即落盘 OK');
+        // ---- 3) scrollTo(2) + 截图(正常页) + 滚到底夹紧 ----
+        await t.page.evaluate(() => window.__GPU_COMIC__.scrollTo(2));
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.page === 2, null, 5000);
+        await t.page.waitForTimeout(400);
+        await t.shot('gpu-comic-reader-smoke-gpu');
+        await t.page.mouse.move(640, 400);
+        for (let i = 0; i < 3; i++) {
+          await t.page.mouse.wheel(0, 300);
+          await t.page.waitForTimeout(60);
+        }
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.page === 3, null, 5000);
+        const stBottom = await gpuState();
+        assert(stBottom.scene.page === stBottom.scene.total - 1, `滚到底应 page=total-1(实际 page=${stBottom.scene.page} total=${stBottom.scene.total})`);
+        assert(stBottom.scene.scrollTop <= stBottom.scene.maxTop + 0.5, `scrollTop 应夹紧在 maxTop 内(实际 ${stBottom.scene.scrollTop} > ${stBottom.scene.maxTop})`);
+        t.log('#t213a 步骤3:scrollTo(2) page=2/截图/滚到底 page=total-1 且 scrollTop 夹紧 OK');
+        // ---- 4) 缩放:双击 2 倍 + pan 拉回触点 + 拖拽平移 + 远拖 clamp + 放大滚轮不滚 + 双击复位 + 捏合 ----
+        await t.page.evaluate(() => window.__GPU_COMIC__.scrollTo(0));
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.page === 0, null, 5000);
+        await t.page.waitForTimeout(200);
+        await doubleTap(900, 600);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.zoom > 1.5, null, 5000);
+        const stZoom = await gpuState();
+        assert(Math.abs(stZoom.scene.zoom - 2) < 0.01, `双击应放大到 2 倍(实际 ${stZoom.scene.zoom})`);
+        assert(Math.abs(stZoom.scene.panX + 260) <= 2, `双击 pan.x 应拉回触点(实际 ${stZoom.scene.panX})`);
+        assert(Math.abs(stZoom.scene.panY + 200) <= 2, `双击 pan.y 应拉回触点(实际 ${stZoom.scene.panY})`);
+        await t.page.waitForTimeout(300);
+        await t.shot('gpu-comic-reader-smoke-zoom');
+        await pointer('pointerdown', 1, 900, 600);
+        await pointer('pointermove', 1, 800, 550);
+        const stDrag = await gpuState();
+        assert(Math.abs(stDrag.scene.panX + 360) <= 2 && Math.abs(stDrag.scene.panY + 250) <= 2,
+          `放大态拖拽应改变 pan(实际 panX=${stDrag.scene.panX} panY=${stDrag.scene.panY})`);
+        await pointer('pointermove', 1, -2000, -2000);
+        const stClamp = await gpuState();
+        assert(Math.abs(stClamp.scene.panX + 640) <= 2 && Math.abs(stClamp.scene.panY + 400) <= 2,
+          `pan 应 clamp 在 ±(zoom-1)/2 视口(实际 panX=${stClamp.scene.panX} panY=${stClamp.scene.panY})`);
+        await pointer('pointerup', 1, -2000, -2000);
+        const stWheelBefore = await gpuState();
+        await t.page.mouse.move(640, 400);
+        await t.page.mouse.wheel(0, 300);
+        await t.page.waitForTimeout(200);
+        const stWheelAfter = await gpuState();
+        assert(stWheelAfter.scene.scrollTop === stWheelBefore.scene.scrollTop,
+          `放大态滚轮不应滚动(实际 ${stWheelBefore.scene.scrollTop} → ${stWheelAfter.scene.scrollTop})`);
+        await doubleTap(640, 400);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.zoom === 1, null, 5000);
+        const stReset = await gpuState();
+        assert(stReset.scene.zoom === 1 && stReset.scene.panX === 0 && stReset.scene.panY === 0,
+          `再双击应复位 zoom=1(实际 zoom=${stReset.scene.zoom} pan=(${stReset.scene.panX},${stReset.scene.panY}))`);
+        await pointer('pointerdown', 1, 540, 400);
+        await pointer('pointerdown', 2, 740, 400);
+        await pointer('pointermove', 1, 440, 400);
+        await pointer('pointermove', 2, 840, 400);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.zoom > 1.2, null, 5000);
+        const stPinch = await gpuState();
+        assert(stPinch.scene.zoom > 1.2, `捏合张开应放大(实际 ${stPinch.scene.zoom})`);
+        await pointer('pointerup', 1, 440, 400);
+        await pointer('pointerup', 2, 840, 400);
+        await t.page.waitForTimeout(400);
+        const stPinchEnd = await gpuState();
+        assert(stPinchEnd.scene.lastGesture === 'pinch', `捏合抬指不应误判为 tap(实际 lastGesture=${stPinchEnd.scene.lastGesture})`);
+        assert(stPinchEnd.scene.zoom > 1.2, `捏合放大应保持(实际 ${stPinchEnd.scene.zoom})`);
+        await doubleTap(640, 400);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.zoom === 1, null, 5000);
+        t.log('#t213a 步骤4:双击 2 倍+pan 拉回触点/拖拽 pan/远拖 clamp/放大滚轮不滚/再双击复位/捏合放大+抬指不误判 tap OK');
+        // ---- 5) 长按:touch 500ms 不动 → lastGesture=longpress,不触发双击/相邻/翻页/滚动 ----
+        const stBeforeLong = await gpuState();
+        await pointer('pointerdown', 1, 640, 400, 'touch');
+        await t.page.waitForTimeout(650);
+        const stLong = await gpuState();
+        assert(stLong.scene.lastGesture === 'longpress', `长按应记 lastGesture=longpress(实际 ${stLong.scene.lastGesture})`);
+        await pointer('pointerup', 1, 640, 400, 'touch');
+        await t.page.waitForTimeout(150);
+        const stAfterLong = await gpuState();
+        assert(stAfterLong.scene.lastGesture === 'longpress', '长按抬起后不应被 tap/相邻覆盖');
+        assert(stAfterLong.scene.zoom === stBeforeLong.scene.zoom, '长按不应触发双击缩放');
+        assert(stAfterLong.scene.page === stBeforeLong.scene.page, '长按不应触发翻页');
+        assert(stAfterLong.scene.scrollTop === stBeforeLong.scene.scrollTop, '长按不应滚动');
+        assert((await gpuEvents()).filter((e) => e.type === 'adjacent').length === 0, '长按不应触发相邻');
+        t.log('#t213a 步骤5:长按 500ms→lastGesture=longpress,无双击/相邻/翻页/滚动 OK');
+        // ---- 6) 相邻翻页:竖向小位移不触发;横向 ≥70px 触发 onAdjacent(±1) ----
+        await pointer('pointerdown', 1, 640, 400);
+        await pointer('pointermove', 1, 640, 380);
+        await pointer('pointerup', 1, 640, 380);
+        await t.page.waitForTimeout(150);
+        assert((await gpuEvents()).filter((e) => e.type === 'adjacent').length === 0, '竖向小位移不应触发相邻');
+        await pointer('pointerdown', 1, 900, 400);
+        await pointer('pointermove', 1, 800, 400);
+        await pointer('pointermove', 1, 700, 402);
+        await pointer('pointerup', 1, 700, 402);
+        await gpuWait(() => window.__GPU_COMIC__.events().some((e) => e.type === 'adjacent'), null, 5000);
+        const adjacentEvents = (await gpuEvents()).filter((e) => e.type === 'adjacent');
+        assert(adjacentEvents.length === 1, `相邻翻页应恰触发一次(实际 ${adjacentEvents.length})`);
+        assert(adjacentEvents[0].delta === 1, `左滑应 delta=+1(实际 ${adjacentEvents[0].delta})`);
+        t.log('#t213a 步骤6:竖向小位移不触发/横滑 ≥70px 触发 onAdjacent(+1) OK');
+        // ---- 7) 失败状态:坏 URL failed/broken=1/onMediaError 一次 + retryPage/retryAll + 画质像素 ----
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.broken === 1, null, 10000);
+        const stFail = await gpuState();
+        assert(stFail.scene.failed.includes(3), `failed 应含第 3 页(实际 ${JSON.stringify(stFail.scene.failed)})`);
+        assert(stFail.scene.broken === 1, `broken 应为 1(实际 ${stFail.scene.broken})`);
+        const mediaErrs = (await gpuEvents()).filter((e) => e.type === 'media-error');
+        assert(mediaErrs.length === 1, `onMediaError 应收到一次(实际 ${mediaErrs.length})`);
+        assert(String(mediaErrs[0].reason).includes('1 张图片加载失败'), `reason 应含「1 张图片加载失败」(实际 ${mediaErrs[0].reason})`);
+        assert(mediaHits['/media/does-not-exist.png'] === 1, `坏 URL 应恰请求一次(实际 ${mediaHits['/media/does-not-exist.png']})`);
+        await t.page.evaluate(() => window.__GPU_COMIC__.scrollTo(3));
+        await t.page.waitForTimeout(400);
+        await t.shot('gpu-comic-reader-smoke-error');
+        const stRetry = await t.page.evaluate(() => window.__GPU_COMIC__.retryPage(3));
+        assert(!stRetry.scene.failed.includes(3), `retryPage 后 failed 应立即清空(实际 ${JSON.stringify(stRetry.scene.failed)})`);
+        await waitHits('/media/does-not-exist.png', 2);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.broken === 1, null, 10000);
+        assert((await gpuEvents()).filter((e) => e.type === 'media-error').length === 2, 'retryPage 再失败后 onMediaError 应为 2');
+        const stRA = await t.page.evaluate(() => window.__GPU_COMIC__.retryAll());
+        assert(stRA.scene.failed.length === 0, `retryAll 后 failed 应立即清空(实际 ${JSON.stringify(stRA.scene.failed)})`);
+        await waitHits('/media/does-not-exist.png', 3);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.broken === 1, null, 10000);
+        t.log('#t213a 步骤7a:坏 URL failed=[3]/broken=1/onMediaError 一次(reason 含「1 张图片加载失败」)/retryPage+retryAll 清空并重新请求 OK');
+        await t.page.evaluate(() => window.__GPU_COMIC__.scrollTo(0));
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.page === 0, null, 5000);
+        await t.page.waitForTimeout(300);
+        const pBase = await pixelAt(640, 400);
+        assert(pBase && pBase.r > 200 && pBase.g < 60 && pBase.b < 60, `第 0 页应显红色(实际 ${JSON.stringify(pBase)})`);
+        await t.page.evaluate(() => window.__GPU_COMIC__.setQuality({ grayscale: true }));
+        await t.page.waitForTimeout(400);
+        const pGray = await pixelAt(640, 400);
+        assert(pGray && Math.max(pGray.r, pGray.g, pGray.b) - Math.min(pGray.r, pGray.g, pGray.b) <= 2, `灰度应 R≈G≈B(实际 ${JSON.stringify(pGray)})`);
+        await t.page.evaluate(() => window.__GPU_COMIC__.setQuality({ grayscale: false, inkMode: true }));
+        await t.page.waitForTimeout(400);
+        const pInk = await pixelAt(640, 400);
+        assert(pInk && Math.max(pInk.r, pInk.g, pInk.b) - Math.min(pInk.r, pInk.g, pInk.b) <= 2, `墨水屏应 R≈G≈B(实际 ${JSON.stringify(pInk)})`);
+        await t.page.evaluate(() => window.__GPU_COMIC__.setQuality({ inkMode: false, brightness: 100 }));
+        await t.page.waitForTimeout(400);
+        const pBright = await pixelAt(640, 400);
+        await t.page.evaluate(() => window.__GPU_COMIC__.setQuality({ brightness: 90 }));
+        await t.page.waitForTimeout(400);
+        const pDim = await pixelAt(640, 400);
+        assert(pBright && pDim && Math.abs(pBright.r - pDim.r) >= 2, `亮度 90 应与 100 有差(实际 ${JSON.stringify(pBright)} vs ${JSON.stringify(pDim)})`);
+        await t.page.evaluate(() => window.__GPU_COMIC__.setQuality({ brightness: 100 }));
+        await t.page.waitForTimeout(200);
+        t.log('#t213a 步骤7b:灰度/墨水屏 readPixels R≈G≈B/亮度 90 vs 100 有差 OK');
+        // ---- 8) 空 images 挂载:total=0,只画背景,无异常 ----
+        await t.page.evaluate(() => window.__GPU_COMIC__.setImages([]));
+        await gpuWait(() => window.__GPU_COMIC__.state().scene !== null && window.__GPU_COMIC__.state().scene.total === 0, null, 10000);
+        await t.page.waitForTimeout(300);
+        const stEmpty = await gpuState();
+        assert(stEmpty.scene.total === 0, `空 images total 应为 0(实际 ${stEmpty.scene.total})`);
+        assert(stEmpty.error === null, '空 images 挂载不应报错');
+        assert(stEmpty.canvasCount === 1, `空 images 仍应恰 1 canvas(实际 ${stEmpty.canvasCount})`);
+        const pEmpty = await pixelAt(640, 400);
+        assert(pEmpty && pEmpty.r <= 30 && pEmpty.g <= 30 && pEmpty.b <= 30, `空 images 应只画深色背景(实际 ${JSON.stringify(pEmpty)})`);
+        t.log('#t213a 步骤8:空 images total=0/只画背景/无异常 OK');
+        // ---- 9) destroy 幂等;destroy 后不再有 saveProgress 定时器回调 ----
+        const mountCallsBefore = await t.page.evaluate(() => window.__GPU_COMIC__.mountCalls());
+        await t.page.evaluate(() => window.__GPU_COMIC__.destroy());
+        await t.page.waitForTimeout(200);
+        const stD1 = await gpuState();
+        assert(stD1.rootExists === false, 'destroy 后 root 应移除');
+        assert(stD1.canvasCount === 0, `destroy 后 canvas 应清除(实际 ${stD1.canvasCount})`);
+        await t.page.evaluate(() => window.__GPU_COMIC__.destroy());
+        await t.page.waitForTimeout(200);
+        const stD2 = await gpuState();
+        assert(stD2.rootExists === false && stD2.canvasCount === 0, '重复 destroy 应幂等');
+        assert((await t.page.evaluate(() => window.__GPU_COMIC__.mountCalls())) === mountCallsBefore, 'destroy 不应触发重挂载');
+        const callsAtDestroy = (await gpuCalls()).length;
+        await t.page.waitForTimeout(900);
+        assert((await gpuCalls()).length === callsAtDestroy, `destroy 后不应再有 saveProgress 定时器回调(destroy 时 ${callsAtDestroy},实际 ${await gpuCalls().length})`);
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t213a gpu-comic-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/无 img/page=0 total=4/滚轮翻页+onPage+saveProgress 防抖只留最后+参数逐字+flush/scrollTo+滚到底夹紧/双击 2 倍+pan 触点/拖拽/远拖 clamp/放大滚轮不滚/再双击复位/捏合抬指不误判/长按无副作用/相邻 delta=+1/坏 URL failed+broken+onMediaError+retryPage+retryAll/灰度墨水屏亮度像素/空 images/destroy 幂等无残留定时器/零 console error);旧基线条目零改');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
