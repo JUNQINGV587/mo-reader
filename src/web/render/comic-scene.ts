@@ -29,6 +29,17 @@ import { UiTextRenderer } from './ui-text'
 import type { RGBA, RenderInputEvent, RenderScene, SceneEnv } from './types'
 import type { TextureEntry } from './texture-cache'
 
+// #213a 修复:reader 层(gpu-comic-reader.ts / gpu-comic-reader-smoke.ts)从本模块导入 ComicQuality,
+// 此前只 import 未 re-export(TS2459);type-only 导出,编译期擦除,不产生运行时引用。
+export type { ComicQuality }
+
+/**
+ * #213a 修复:指针事件成员别名。types.ts 的 pointer 成员 type 是三字面量联合
+ * ('pointerdown'|'pointermove'|'pointerup'),Extract<RenderInputEvent,{type:'pointerdown'}> 得 never;
+ * RenderInputEvent 四个成员中只有 pointer 成员带 pointerId,按它收窄(不改 types.ts)。
+ */
+type ComicPointerEvent = Extract<RenderInputEvent, { pointerId: number }>
+
 // ---------- 常量(与旧 ComicReader.vue / swipe-gesture.ts 对齐) ----------
 
 /** 内容宽上限:视口再宽,漫画内容也不超过 900px(旧 .comic-content max-width)。 */
@@ -142,7 +153,9 @@ export function comicProgressPage(
 export function comicFilterPixels(
   rgba: Uint8ClampedArray,
   quality: Partial<ComicQuality>,
-): Uint8ClampedArray {
+  // #213a 修复:返回 ArrayBuffer 背书的字节数组,满足 ImageData 构造(ImageDataArray =
+  // Uint8ClampedArray<ArrayBuffer>);体内 new Uint8ClampedArray(number) 即 ArrayBuffer 背书。
+): Uint8ClampedArray<ArrayBuffer> {
   const q = normalizeComicQuality(quality)
   const out = new Uint8ClampedArray(rgba.length)
   const brightness = q.brightness / 100
@@ -250,6 +263,8 @@ export interface ComicSceneState {
 const BACKGROUND_COLOR: RGBA = [16, 17, 20, 255]
 const PLACEHOLDER_COLOR: RGBA = [27, 29, 34, 255]
 const TITLE_COLOR: RGBA = [242, 239, 232, 255]
+/** #213a 修复:章题文字色 CSS 串(drawText 第 6 参要 string;TITLE_COLOR alpha=255 不透明,rgb 等价)。 */
+const TITLE_TEXT_COLOR = `rgb(${TITLE_COLOR[0]}, ${TITLE_COLOR[1]}, ${TITLE_COLOR[2]})`
 const TITLE_GRADIENT_BANDS = 10
 const TITLE_GRADIENT_BAND_HEIGHT = 4
 const CULL_MARGIN = 8
@@ -530,14 +545,14 @@ export class ComicScene implements RenderScene {
       for (let i = 0; i < TITLE_GRADIENT_BANDS; i++) {
         env.draw.rect(0, i * TITLE_GRADIENT_BAND_HEIGHT, vw, TITLE_GRADIENT_BAND_HEIGHT, [0, 0, 0, 255], 0.65 * (1 - i / TITLE_GRADIENT_BANDS))
       }
-      this.uiText.drawText(env, this.title, 16, 10, 13, TITLE_COLOR)
+      this.uiText.drawText(env, this.title, 16, 10, 13, TITLE_TEXT_COLOR)
       this.uiText.flushQuads(env)
     }
   }
 
   // ---------- 输入状态机(只用 pointer 事件;触摸设备同样派发 pointer) ----------
 
-  private onPointerDown(ev: Extract<RenderInputEvent, { type: 'pointerdown' }>): void {
+  private onPointerDown(ev: ComicPointerEvent): void {
     const { x, y, pointerId } = ev
     const type = ev.pointerType ?? 'mouse'
     this.pointers.set(pointerId, { x, y, startX: x, startY: y, startT: performance.now(), type })
@@ -571,7 +586,7 @@ export class ComicScene implements RenderScene {
     }
   }
 
-  private onPointerMove(ev: Extract<RenderInputEvent, { type: 'pointermove' }>): void {
+  private onPointerMove(ev: ComicPointerEvent): void {
     const { x, y, pointerId } = ev
     const rec = this.pointers.get(pointerId)
     if (!rec) return // 无 down 的 move(如鼠标悬停)忽略
@@ -637,7 +652,7 @@ export class ComicScene implements RenderScene {
     }
   }
 
-  private onPointerUp(ev: Extract<RenderInputEvent, { type: 'pointerup' }>): void {
+  private onPointerUp(ev: ComicPointerEvent): void {
     const { x, y, pointerId } = ev
     const rec = this.pointers.get(pointerId)
     const wasPinch = this.pinchPointers.delete(pointerId)
