@@ -2622,6 +2622,37 @@
         "maxLongTaskMs": 215,
         "longTaskTotalMs": 1343
       }
+    },
+    {
+      "name": "gpu-audio-reader-smoke-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 5582,
+      "consoleErrors": [
+        "Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "snapshot": {
+        "body": "",
+        "counts": {
+          "img": 0,
+          "audio": 1,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 5258,
+        "frameCount": 276,
+        "avgFrameMs": 19.02,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.800000000000068,
+        "longTaskCount": 6,
+        "maxLongTaskMs": 137,
+        "longTaskTotalMs": 663
+      }
     }
   ],
   "startedAt": "2026-12-19T00:55:26.854Z"

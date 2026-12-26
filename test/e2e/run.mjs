@@ -27668,6 +27668,264 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    name: 'gpu-audio-reader-smoke-gpu',
+    async run(t) {
+      // #t215a (#194 #215 第一张卡) 音频阅读:render/audio-scene 纯函数 + AudioScene/AudioShell +
+      // reader/gpu-audio-reader 挂载控制器 + 冒烟页。流程:挂载校验(canvas=1/无 DOM 文本/无 img/input/button)→
+      // 语义节点集合/文案 → setMuted+play → seek/夹紧 → 倍速 localStorage → 定时停止三档(1/off/chapter)→
+      // 点 audio-next/prev 事件 → 错误态(/audio/missing.wav 必 404)→ 外部播放器态 → 空 src →
+      // destroy 幂等+重挂 → 桌面/定时/错误/移动(390×844 无溢出)截图。
+      // server.mjs 是固定路由表(本卡白名单外),故本用例自带临时静态服务,只服务冒烟页、bundle 与
+      // /audio/tone.wav(makeWav 生成);/audio/missing.wav 必 404(本卡无重试,404 即错误态),按 location 过滤噪声。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'gpu-audio-reader-smoke-gpu');
+        return;
+      }
+      const { createServer } = await import('node:http');
+      const { makeWav } = await import('./host/server.mjs');
+      const TONE = makeWav();
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const p = new URL(req.url ?? '/', 'http://localhost').pathname;
+          if (p === '/gpu-audio-reader-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-audio-reader-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (p === '/gpu-audio-reader-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-audio-reader-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (p === '/audio/tone.wav') {
+            // accept-ranges:bytes 让 Chromium 把该资源判为可 seek(seekable=[0,duration]);
+            // 缺了它 headless 下 seekable=[0,0],seek 被夹回 0(实测,见 t215a 排查)。
+            // WebKit 对音频发字节 Range 请求并要求 206;只回 200 会报
+            // 「Received unexpected 200 HTTP status code for range request」致 media error(code 2),
+            // 故此处按 Range 头回 206 Partial Content(实测 webkit,见 t215a 排查)。
+            const rangeHdr = req.headers.range;
+            const mRange = /^bytes=(\d*)-(\d*)$/.exec(rangeHdr ?? '');
+            if (rangeHdr && mRange && (mRange[1] || mRange[2])) {
+              let start = mRange[1] === '' ? TONE.length - Number(mRange[2]) : Number(mRange[1]);
+              let end = mRange[2] === '' ? TONE.length - 1 : Number(mRange[2]);
+              start = Math.max(0, Math.min(start, TONE.length - 1));
+              end = Math.max(start, Math.min(end, TONE.length - 1));
+              const chunk = TONE.subarray(start, end + 1);
+              res.writeHead(206, {
+                'content-type': 'audio/wav',
+                'cache-control': 'no-store',
+                'accept-ranges': 'bytes',
+                'content-range': `bytes ${start}-${end}/${TONE.length}`,
+                'content-length': chunk.length,
+              });
+              res.end(chunk);
+              return;
+            }
+            res.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store', 'accept-ranges': 'bytes', 'content-length': TONE.length });
+            res.end(TONE);
+            return;
+          }
+          // 其余(含 /audio/missing.wav)一律 404:错误态夹具。
+          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-audio-reader-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      // 坏 URL /audio/missing.wav 404 属夹具预期:资源加载噪声按 location 过滤,其余计入 console error。
+      const onConsole = (msg) => {
+        if (msg.type() !== 'error') return;
+        const text = msg.text().slice(0, 200);
+        if (/^Failed to load resource/i.test(text)) {
+          let loc = null;
+          try { loc = msg.location(); } catch { /* 老引擎可能无 location */ }
+          if (!loc || (typeof loc.url === 'string' && loc.url.includes('/audio/missing.wav'))) return;
+        }
+        consoleErrs.push(text);
+      };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const audioState = () => t.page.evaluate(() => window.__GPU_AUDIO__.state());
+      const audioEvents = () => t.page.evaluate(() => window.__GPU_AUDIO__.events.slice());
+      const audioNodes = () =>
+        t.page.evaluate(() => window.__GPU_AUDIO__.handle.shell.nodes().map((n) => ({ id: n.id, role: n.role, name: n.name, states: n.states ?? {} })));
+      const audioWait = (fn, arg, timeout = 12000) => t.page.waitForFunction(fn, arg, { timeout, polling: 100 });
+      const waitPhase = (phase, timeout = 15000) =>
+        audioWait((ph) => window.__GPU_AUDIO__.state().phase === ph, phase, timeout);
+      const clickNode = async (id) => {
+        const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+        assert(box, `语义节点 ${id} 应有矩形`);
+        await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      };
+      const mountAudio = (opts) => t.page.evaluate(async (o) => { await window.__GPU_AUDIO__.mount(o); }, opts);
+      try {
+        await t.page.goto(smokeUrl, { waitUntil: 'domcontentloaded' });
+        await audioWait(() => window.__GPU_AUDIO__ && window.__GPU_AUDIO__.ready === true, null, 25000);
+        const bootErr = await t.page.evaluate(() => window.__GPU_AUDIO__.bootError);
+        assert(bootErr === null, `冒烟 boot 挂载不应报错(实际 ${bootErr})`);
+        // ---- ① 挂载结构:canvas 恰 1、WebGL2、无 img/input/button、select 仅原生字段层、body 无错误文案 ----
+        await waitPhase('ready');
+        const st1 = await audioState();
+        assert(st1.rendererStatus === 'ready', `rendererStatus 应为 ready(实际 ${st1.rendererStatus})`);
+        assert(st1.canvasCount === 1, `挂载后 canvas 应恰 1 个(实际 ${st1.canvasCount})`);
+        assert(st1.imgCount === 0, `不应产生 <img>(实际 ${st1.imgCount})`);
+        assert(st1.inputCount === 0, `不应产生 <input>(实际 ${st1.inputCount})`);
+        assert(st1.buttonCount === 0, `不应产生 <button>(实际 ${st1.buttonCount})`);
+        assert(st1.selectCount === st1.nativeFieldCount, `select 应全部来自原生字段层(实际 select=${st1.selectCount} nativeField=${st1.nativeFieldCount})`);
+        assert(!st1.bodyText.includes('音频加载失败') && !st1.bodyText.includes('音频加载超时'), `body.innerText 不应含音频错误文案(实际 "${st1.bodyText.slice(0, 80)}")`);
+        t.log('#t215a 步骤①:挂载 canvas=1/WebGL2 ready/无 img·input·button/select 仅原生字段层/body 无错误文案 OK');
+        // ---- ② 语义节点存在 + 文案 ----
+        const nodes2 = await audioNodes();
+        const byId2 = Object.fromEntries(nodes2.map((n) => [n.id, n]));
+        for (const id of ['audio-book', 'audio-title', 'audio-source-label', 'audio-prev', 'audio-toggle', 'audio-next', 'audio-time', 'audio-progress']) {
+          assert(byId2[id], `就绪态应有语义节点 ${id}(实际 ${JSON.stringify(nodes2.map((n) => n.id))})`);
+        }
+        assert(byId2['audio-source-label']?.name === '在线', `local:false 来源标签应为「在线」(实际 ${byId2['audio-source-label']?.name})`);
+        assert(byId2['audio-toggle']?.name === '播放', `未播放 audio-toggle 名称应为「播放」(实际 ${byId2['audio-toggle']?.name})`);
+        assert(byId2['audio-toggle']?.role === 'button', `audio-toggle 应为 button(实际 ${byId2['audio-toggle']?.role})`);
+        assert((byId2['audio-time']?.name ?? '').length > 0, `audio-time 应含时长(实际 ${byId2['audio-time']?.name})`);
+        const fieldIds2 = await t.page.evaluate(() => window.__GPU_AUDIO__.handle.shell.fieldSpecs().map((f) => f.id));
+        assert(fieldIds2.includes('audio-stop') && fieldIds2.includes('audio-rate'), `字段应有 audio-stop/audio-rate(实际 ${JSON.stringify(fieldIds2)})`);
+        await t.shot('gpu-audio-reader-smoke-gpu');
+        t.log('#t215a 步骤②:语义节点 audio-book/title/source-label(在线)/prev/toggle(播放)/next/time/progress + 字段 audio-stop/audio-rate OK');
+        // ---- ③ setMuted(true)+play() → playing、audio-toggle→暂停、duration>0、current 前进 ----
+        await t.page.evaluate(() => window.__GPU_AUDIO__.setMuted(true));
+        await t.page.evaluate(() => window.__GPU_AUDIO__.play());
+        await audioWait(() => window.__GPU_AUDIO__.state().playing === true, null, 10000);
+        const st3 = await audioState();
+        assert(st3.playing === true, `play 后 playing 应为 true(实际 ${st3.playing})`);
+        assert(st3.duration > 0, `duration 应 >0(实际 ${st3.duration})`);
+        const nodes3 = await audioNodes();
+        const toggle3 = nodes3.find((n) => n.id === 'audio-toggle');
+        assert(toggle3?.name === '暂停', `播放中 audio-toggle 名称应为「暂停」(实际 ${toggle3?.name})`);
+        const cur3a = st3.current;
+        await t.page.waitForTimeout(900);
+        const st3b = await audioState();
+        assert(st3b.current > cur3a, `current 应前进(实际 ${cur3a}→${st3b.current})`);
+        const ev3 = await audioEvents();
+        assert(ev3.some((e) => e.startsWith('playState:play')), `应收到 playState:play 事件(实际 ${JSON.stringify(ev3.slice(-6))})`);
+        t.log(`#t215a 步骤③:setMuted+play → playing/audio-toggle 暂停/duration=${st3.duration.toFixed(2)}/current ${cur3a.toFixed(2)}→${st3b.current.toFixed(2)}/playState 事件 OK`);
+        // ---- ④ seek(1)→current≈1;模拟 ArrowRight(+5s)夹紧到 duration ----
+        await t.page.evaluate(() => window.__GPU_AUDIO__.seek(1));
+        await t.page.waitForTimeout(300);
+        const st4a = await audioState();
+        assert(Math.abs(st4a.current - 1) < 0.6, `seek(1) 后 current 应≈1(实际 ${st4a.current})`);
+        await t.page.evaluate(() => window.__GPU_AUDIO__.seek(6));
+        await t.page.waitForTimeout(300);
+        const st4b = await audioState();
+        assert(st4b.current <= st4b.duration + 0.5, `模拟 ArrowRight(+5s)seek(6) 应夹紧到 duration(实际 current=${st4b.current.toFixed(2)} duration=${st4b.duration.toFixed(2)})`);
+        t.log(`#t215a 步骤④:seek(1)→current≈1 / 模拟 ArrowRight +5s 夹紧到 duration=${st4b.duration.toFixed(2)} OK`);
+        // ---- ⑤ setRate(1.5) → rate=1.5 + localStorage ----
+        await t.page.evaluate(() => window.__GPU_AUDIO__.setRate(1.5));
+        await t.page.waitForTimeout(200);
+        const st5 = await audioState();
+        assert(st5.rate === 1.5, `rate 应为 1.5(实际 ${st5.rate})`);
+        const lsRate = await t.page.evaluate(() => localStorage.getItem('mo-reader-audio-rate'));
+        assert(lsRate === '1.5', `localStorage['mo-reader-audio-rate'] 应为 '1.5'(实际 ${lsRate})`);
+        t.log('#t215a 步骤⑤:setRate(1.5) → rate=1.5 + localStorage=1.5 OK');
+        // ---- ⑥ 定时停止三档:1(提示/剩余/取消)→ off(消失)→ chapter(提示)----
+        await t.page.evaluate(() => window.__GPU_AUDIO__.setStop('1'));
+        await t.page.waitForTimeout(250);
+        const st6a = await audioState();
+        assert(st6a.stopChoice === '1', `stopChoice 应为 '1'(实际 ${st6a.stopChoice})`);
+        assert(st6a.timerNotice === '定时停止已开始', `定时提示应为「定时停止已开始」(实际 "${st6a.timerNotice}")`);
+        assert(st6a.remaining !== '', `audio-remaining 应出现(实际 "${st6a.remaining}")`);
+        const nodes6a = await audioNodes();
+        const ids6a = nodes6a.map((n) => n.id);
+        for (const id of ['audio-timer-notice', 'audio-remaining', 'audio-stop-cancel']) {
+          assert(ids6a.includes(id), `定时激活应有节点 ${id}(实际 ${JSON.stringify(ids6a)})`);
+        }
+        assert(nodes6a.find((n) => n.id === 'audio-timer-notice')?.name === '定时停止已开始', `timer-notice 名称(实际 ${nodes6a.find((n) => n.id === 'audio-timer-notice')?.name})`);
+        await t.shot('gpu-audio-reader-smoke-controls');
+        await t.page.evaluate(() => window.__GPU_AUDIO__.setStop('off'));
+        await t.page.waitForTimeout(250);
+        const st6b = await audioState();
+        assert(st6b.stopChoice === 'off' && st6b.remaining === '' && st6b.timerNotice === '', `off 应清提示/剩余(实际 choice=${st6b.stopChoice} remaining="${st6b.remaining}" notice="${st6b.timerNotice}")`);
+        const ids6b = (await audioNodes()).map((n) => n.id);
+        assert(!ids6b.some((id) => ['audio-timer-notice', 'audio-remaining', 'audio-stop-cancel'].includes(id)), `off 应移除定时节点(实际 ${JSON.stringify(ids6b)})`);
+        await t.page.evaluate(() => window.__GPU_AUDIO__.setStop('chapter'));
+        await t.page.waitForTimeout(250);
+        const st6c = await audioState();
+        assert(st6c.timerNotice === '到本章结束自动停止，不会进入下一章', `chapter 提示文案(实际 "${st6c.timerNotice}")`);
+        t.log('#t215a 步骤⑥:setStop(1)→提示「定时停止已开始」+剩余+取消 / off→全消失 / chapter→「到本章结束自动停止，不会进入下一章」OK');
+        // ---- ⑦ 点 audio-next → next 事件;点 audio-prev → prev 事件 ----
+        const beforeNext = (await audioEvents()).length;
+        await clickNode('audio-next');
+        await t.page.waitForTimeout(250);
+        const evNext = (await audioEvents()).slice(beforeNext);
+        assert(evNext.some((e) => e.startsWith('next')), `点 audio-next 应产生 next 事件(实际 ${JSON.stringify(evNext)})`);
+        const beforePrev = (await audioEvents()).length;
+        await clickNode('audio-prev');
+        await t.page.waitForTimeout(250);
+        const evPrev = (await audioEvents()).slice(beforePrev);
+        assert(evPrev.some((e) => e.startsWith('prev')), `点 audio-prev 应产生 prev 事件(实际 ${JSON.stringify(evPrev)})`);
+        t.log(`#t215a 步骤⑦:点 audio-next→${JSON.stringify(evNext)} / 点 audio-prev→${JSON.stringify(evPrev)} OK`);
+        // ---- ⑧ 错误态:/audio/missing.wav 必 404 → audio-error(alert)+audio-link,audio-toggle 不在/禁用 ----
+        await mountAudio({ src: '/audio/missing.wav', title: '错误测试', local: false });
+        await waitPhase('error');
+        const st8 = await audioState();
+        assert(st8.errorText.includes('音频加载失败'), `错误文案应含「音频加载失败」(实际 "${st8.errorText}")`);
+        const nodes8 = await audioNodes();
+        const errNode = nodes8.find((n) => n.id === 'audio-error');
+        assert(errNode && errNode.role === 'alert', `audio-error 应为 alert(实际 ${JSON.stringify(errNode)})`);
+        assert(nodes8.some((n) => n.id === 'audio-link'), `错误态应有 audio-link(实际 ${JSON.stringify(nodes8.map((n) => n.id))})`);
+        const toggle8 = nodes8.find((n) => n.id === 'audio-toggle');
+        assert(!toggle8 || toggle8.states?.disabled === true, `错误态 audio-toggle 应不在或禁用(实际 ${JSON.stringify(toggle8)})`);
+        await t.shot('gpu-audio-reader-smoke-error');
+        t.log(`#t215a 步骤⑧:/audio/missing.wav 404 → error 文案含「音频加载失败」+ audio-error(alert)+audio-link / audio-toggle 不在 OK`);
+        // ---- ⑨ 外部播放器态:https 播放页 URL → audio-external + audio-external-link ----
+        await mountAudio({ src: 'https://example.com/player?vid=1', title: '外部', local: false });
+        await waitPhase('external');
+        const ids9 = (await audioNodes()).map((n) => n.id);
+        assert(ids9.includes('audio-external'), `外部态应有 audio-external(实际 ${JSON.stringify(ids9)})`);
+        assert(ids9.includes('audio-external-link'), `外部态应有 audio-external-link(实际 ${JSON.stringify(ids9)})`);
+        t.log('#t215a 步骤⑨:外部播放页 URL → audio-external + audio-external-link OK');
+        // ---- ⑩ 空 src → audio-empty ----
+        await mountAudio({ src: '', title: '空', local: false });
+        await waitPhase('empty');
+        const ids10 = (await audioNodes()).map((n) => n.id);
+        assert(ids10.includes('audio-empty'), `空 src 应有 audio-empty(实际 ${JSON.stringify(ids10)})`);
+        t.log('#t215a 步骤⑩:空 src → audio-empty OK');
+        // ---- ⑪ destroy 幂等 + 重挂仍正常 ----
+        await t.page.evaluate(() => { window.__GPU_AUDIO__.destroy(); window.__GPU_AUDIO__.destroy(); });
+        await t.page.waitForTimeout(200);
+        await mountAudio({ src: '/audio/tone.wav', title: '测试章节', bookName: '有声·测试', local: false });
+        await waitPhase('ready');
+        const st11 = await audioState();
+        assert(st11.canvasCount === 1, `重挂后 canvas 应仍恰 1(实际 ${st11.canvasCount})`);
+        assert(st11.mountCount >= 5, `mountCount 应累计(实际 ${st11.mountCount})`);
+        t.log('#t215a 步骤⑪:destroy 幂等(二次不抛)+ 重挂 tone.wav → ready/canvas=1 OK');
+        // ---- ⑫ 移动端 390×844 窄屏无溢出 ----
+        await t.page.setViewportSize({ width: 390, height: 844 });
+        await t.page.waitForTimeout(250);
+        await mountAudio({ src: '/audio/tone.wav', title: '测试章节', bookName: '有声·测试', local: false });
+        await waitPhase('ready');
+        await t.page.waitForTimeout(300);
+        const ov = await t.page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
+        assert(ov.sw <= ov.cw + 2, `390 窄屏不应横向溢出(scrollW=${ov.sw} clientW=${ov.cw})`);
+        await t.shot('gpu-audio-reader-smoke-mobile');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        t.log(`#t215a 步骤⑫:移动端 390×844 无横向溢出(scrollW=${ov.sw} clientW=${ov.cw})+ 截图 OK`);
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t215a gpu-audio-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/语义节点集合文案/setMuted+play+current 前进/seek 夹紧/倍速 localStorage/定时三档 1·off·chapter/点 next·prev 事件/missing.wav 404 错误态/外部播放器态/空 src/destroy 幂等重挂/移动端无溢出/桌面·定时·错误·移动截图/零 console error)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
+  {
     name: 'gpu-pdf-reader-smoke-gpu',
     async run(t) {
       // #t214a (#194 #214 第一张卡) 原版 PDF 阅读:render/pdf-scene 纯函数 + PdfScene +

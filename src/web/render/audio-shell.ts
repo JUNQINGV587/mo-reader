@@ -1,0 +1,392 @@
+// audio-shell.ts — 音频阅读壳层(语义节点 / 原生字段规格 / 焦点 / 命中 / AudioShell 包装)。
+//
+// 规格 #194 子票 #215 第一张卡 t215a。参考 PdfShell(t214b):壳层持有 AudioScene,
+// 产出语义节点(audio-* id)与原生 select 字段规格(audio-stop / audio-rate),
+// 处理键盘焦点循环与指针命中,把动作经 onAction 交给控制器;控制器把节点交给
+// SemanticDomLayer、字段交给 NativeInputLayer、audio 元素/流媒体引擎自管。
+//
+// 硬约束:本文件被 esbuild 打进 dist/test(单测导入纯函数),**不得 import 流媒体播放库 /
+// DOM 专有 / Vite 专有模块**(只在 AudioShell 实例方法里经 env 间接使用绘制)。
+// 语义 role 无 link/slider:链接用 button、进度条用 status(见 audioShellNodes)。
+
+import type {
+  RGBA,
+  RenderInputEvent,
+  RenderScene,
+  SceneEnv,
+} from './types'
+import type { SemanticNode, SemanticRect, SemanticStates, SemanticRegistry } from './ui-semantic'
+import type { NativeFieldSpec } from './native-input'
+import { AUDIO_STOP_CHOICES, type AudioStopChoice } from '../../core/reader/audio-timer'
+import {
+  AudioScene,
+  audioLayout,
+  audioShellHit,
+  audioShellFocusOrder,
+  audioShellNextFocus,
+  audioSeekStep,
+  audioFormatTime,
+  audioSourceLabel,
+  AUDIO_OPEN_LINK,
+  AUDIO_OPEN_EXTERNAL_LINK,
+  AUDIO_EXTERNAL_TEXT,
+  AUDIO_EMPTY_TEXT,
+  AUDIO_LOADING_TEXT,
+  type AudioSceneState,
+  type AudioSceneLayout,
+  type AudioShellHitId,
+} from './audio-scene'
+
+// ---------------------------------------------------------------------------
+// 倍速档位(对齐旧 AudioReader.vue AUDIO_RATES;字段选项 value/label)
+// ---------------------------------------------------------------------------
+
+export const AUDIO_RATE_VALUES: readonly string[] = ['0.5', '0.75', '1', '1.25', '1.5', '1.75', '2']
+
+// ---------------------------------------------------------------------------
+// 原生字段规格(纯函数,单测导入)
+// ---------------------------------------------------------------------------
+
+/**
+ * 原生 select 字段规格:定时(audio-stop)+ 倍速(audio-rate)。
+ * error/external/empty 不供给(返回空数组);loading 仍供给(进度不可拖由场景处理)。
+ * 字段 id 与语义节点 id 不重复(audio-stop/audio-rate 不出现在 audioShellNodes)。
+ */
+export function audioFieldSpecs(layout: AudioSceneLayout, state: AudioSceneState): NativeFieldSpec[] {
+  if (state.phase === 'error' || state.phase === 'external' || state.phase === 'empty') return []
+  const specs: NativeFieldSpec[] = []
+  if (layout.stopField) {
+    specs.push({
+      id: 'audio-stop',
+      name: '定时',
+      kind: 'select',
+      x: layout.stopField.x,
+      y: layout.stopField.y,
+      width: layout.stopField.width,
+      height: layout.stopField.height,
+      value: state.stopChoice,
+      options: AUDIO_STOP_CHOICES.map((c) => ({ value: c.value, label: c.label })),
+    })
+  }
+  if (layout.rateField) {
+    specs.push({
+      id: 'audio-rate',
+      name: '倍速',
+      kind: 'select',
+      x: layout.rateField.x,
+      y: layout.rateField.y,
+      width: layout.rateField.width,
+      height: layout.rateField.height,
+      value: String(state.rate),
+      options: AUDIO_RATE_VALUES.map((v) => ({ value: v, label: `${v}×` })),
+    })
+  }
+  return specs
+}
+
+// ---------------------------------------------------------------------------
+// 语义节点(纯函数,单测导入)
+// ---------------------------------------------------------------------------
+
+function semRect(r: AudioSceneLayout['card'] | null): SemanticRect | undefined {
+  if (!r) return undefined
+  return { x: r.x, y: r.y, width: r.width, height: r.height }
+}
+
+/**
+ * 语义节点集合(id 前缀 audio-;role 仅合法值;name 非空;bounds 都有)。
+ * 常驻:audio-book/audio-title/audio-source-label/audio-prev/audio-toggle/audio-next/
+ * audio-time/audio-progress;定时激活追加 audio-remaining/audio-stop-cancel/audio-timer-notice;
+ * error→audio-error+audio-link;external→audio-external+audio-external-link;empty→audio-empty;
+ * loading→audio-loading(states.busy)。error/external/empty 隐藏传输节点(布局矩形为 null)。
+ */
+export function audioShellNodes(layout: AudioSceneLayout, state: AudioSceneState): SemanticNode[] {
+  const nodes: SemanticNode[] = []
+  const fmt = audioFormatTime
+  // 信息头(常驻)
+  nodes.push({ id: 'audio-book', role: 'heading', name: state.bookName || '音频', bounds: semRect(layout.bookName) })
+  nodes.push({ id: 'audio-title', role: 'heading', name: state.title || '当前章节', bounds: semRect(layout.title) })
+  nodes.push({ id: 'audio-source-label', role: 'status', name: audioSourceLabel(state.local), bounds: semRect(layout.sourceBadge) })
+  // 传输(ready/loading)
+  if (layout.prev) nodes.push({ id: 'audio-prev', role: 'button', name: '上一章', bounds: semRect(layout.prev) })
+  if (layout.toggle) {
+    nodes.push({ id: 'audio-toggle', role: 'button', name: state.playing ? '暂停' : '播放', bounds: semRect(layout.toggle) })
+  }
+  if (layout.next) nodes.push({ id: 'audio-next', role: 'button', name: '下一章', bounds: semRect(layout.next) })
+  if (layout.progress) {
+    nodes.push({
+      id: 'audio-progress',
+      role: 'status',
+      name: `播放进度 ${fmt(state.current)} / ${fmt(state.duration)}`,
+      bounds: semRect(layout.progress),
+    })
+  }
+  if (layout.timeCurrent) {
+    nodes.push({ id: 'audio-time', role: 'status', name: `${fmt(state.current)} / ${fmt(state.duration)}`, bounds: semRect(layout.timeCurrent) })
+  }
+  // 定时(timerActive)
+  if (layout.remaining && state.remaining) {
+    nodes.push({ id: 'audio-remaining', role: 'status', name: state.remaining, bounds: semRect(layout.remaining) })
+  }
+  if (layout.stopCancel) {
+    nodes.push({ id: 'audio-stop-cancel', role: 'button', name: '取消', bounds: semRect(layout.stopCancel) })
+  }
+  if (layout.timerNotice && state.timerNotice) {
+    nodes.push({ id: 'audio-timer-notice', role: 'status', name: state.timerNotice, bounds: semRect(layout.timerNotice) })
+  }
+  // 错误
+  if (layout.errorText && state.errorText) {
+    const states: SemanticStates = { error: true }
+    nodes.push({ id: 'audio-error', role: 'alert', name: state.errorText, states, bounds: semRect(layout.errorText) })
+  }
+  if (layout.openLink) nodes.push({ id: 'audio-link', role: 'button', name: AUDIO_OPEN_LINK, bounds: semRect(layout.openLink) })
+  // 外部播放器
+  if (layout.externalText) nodes.push({ id: 'audio-external', role: 'status', name: AUDIO_EXTERNAL_TEXT, bounds: semRect(layout.externalText) })
+  if (layout.externalLink) nodes.push({ id: 'audio-external-link', role: 'button', name: AUDIO_OPEN_EXTERNAL_LINK, bounds: semRect(layout.externalLink) })
+  // 空 / 加载
+  if (layout.message && state.phase === 'empty') {
+    nodes.push({ id: 'audio-empty', role: 'alert', name: AUDIO_EMPTY_TEXT, bounds: semRect(layout.message) })
+  }
+  if (layout.message && state.phase === 'loading') {
+    nodes.push({ id: 'audio-loading', role: 'status', name: AUDIO_LOADING_TEXT, states: { busy: true }, bounds: semRect(layout.message) })
+  }
+  return nodes
+}
+
+// ---------------------------------------------------------------------------
+// 动作 + AudioShell
+// ---------------------------------------------------------------------------
+
+/** 壳层交给控制器的判别联合动作。 */
+export type AudioShellAction =
+  | { type: 'prev' }
+  | { type: 'next' }
+  | { type: 'toggle' }
+  | { type: 'seek'; seconds: number }
+  | { type: 'stop'; value: string }
+  | { type: 'rate'; value: number }
+  | { type: 'stop-cancel' }
+  | { type: 'open-link' }
+  | { type: 'external-link' }
+
+export interface AudioShellOptions {
+  onAction?: (action: AudioShellAction) => void
+  onFieldsChange?: (specs: NativeFieldSpec[]) => void
+  /** 语义注册表:壳层在 mount/draw/setState 把节点写入(供 SemanticDomLayer 渲染)。 */
+  registry?: SemanticRegistry
+}
+
+const ACTIVATE_KEYS = new Set(['Enter', ' ', 'Spacebar'])
+const PREVENT_KEYS = new Set(['Tab', 'Enter', ' ', 'Spacebar', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
+
+/** 命中 id → 焦点语义 id。 */
+const HIT_TO_FOCUS: Record<AudioShellHitId, string> = {
+  prev: 'audio-prev',
+  toggle: 'audio-toggle',
+  next: 'audio-next',
+  seek: 'audio-progress',
+  'stop-cancel': 'audio-stop-cancel',
+  'open-link': 'audio-link',
+  'external-link': 'audio-external-link',
+}
+
+/** 命中 id → 动作(seek 由场景拖动经控制器 onSeek 处理,此处无动作)。 */
+const HIT_TO_ACTION: Partial<Record<AudioShellHitId, AudioShellAction>> = {
+  prev: { type: 'prev' },
+  toggle: { type: 'toggle' },
+  next: { type: 'next' },
+  'stop-cancel': { type: 'stop-cancel' },
+  'open-link': { type: 'open-link' },
+  'external-link': { type: 'external-link' },
+}
+
+/** 焦点语义 id → 激活动作(progress/stop/rate 无激活动作)。 */
+const FOCUS_TO_ACTION: Partial<Record<string, AudioShellAction>> = {
+  'audio-prev': { type: 'prev' },
+  'audio-toggle': { type: 'toggle' },
+  'audio-next': { type: 'next' },
+  'audio-stop-cancel': { type: 'stop-cancel' },
+  'audio-link': { type: 'open-link' },
+  'audio-external-link': { type: 'external-link' },
+}
+
+const FOCUS_RING: RGBA = [158, 199, 176, 255]
+
+/**
+ * 音频壳层:持有 AudioScene,产出语义节点/原生字段,处理键盘焦点与指针命中。
+ * 焦点环由本壳叠加绘制(AudioScene 不画)。动作经 onAction 交控制器。
+ */
+export class AudioShell implements RenderScene {
+  readonly id = 'audio-shell'
+  private scene: AudioScene
+  private opts: AudioShellOptions
+  private env: SceneEnv | null = null
+  private layout: AudioSceneLayout | null = null
+  private focusId: string | null = null
+  private lastFieldSig = ''
+  private lastNodeSig = ''
+
+  constructor(scene: AudioScene, opts: AudioShellOptions = {}) {
+    this.scene = scene
+    this.opts = opts
+  }
+
+  mount(env: SceneEnv): void {
+    this.env = env
+    this.scene.mount(env)
+    this.layout = audioLayout(env.width, env.height, this.scene.statePublic())
+    this.syncFields()
+    this.syncRegistry()
+    env.requestFrame()
+  }
+
+  unmount(): void {
+    this.scene.unmount()
+    this.env = null
+    this.layout = null
+    this.focusId = null
+    this.lastFieldSig = ''
+    this.lastNodeSig = ''
+    this.opts.registry?.reset()
+  }
+
+  isAnimating(): boolean {
+    return false
+  }
+
+  setState(partial: Partial<AudioSceneState>): void {
+    this.scene.setState(partial)
+    if (this.env) this.layout = audioLayout(this.env.width, this.env.height, this.scene.statePublic())
+    this.syncFields()
+    this.syncRegistry()
+    this.env?.requestFrame()
+  }
+
+  statePublic(): AudioSceneState {
+    return this.scene.statePublic()
+  }
+
+  getLayout(): AudioSceneLayout | null {
+    return this.layout
+  }
+
+  /** 当前语义节点(控制器交给 SemanticDomLayer/SemanticRegistry)。 */
+  nodes(): SemanticNode[] {
+    if (!this.layout) return []
+    return audioShellNodes(this.layout, this.scene.statePublic())
+  }
+
+  /** 当前原生字段规格(控制器交给 NativeInputLayer)。 */
+  fieldSpecs(): NativeFieldSpec[] {
+    if (!this.layout) return []
+    return audioFieldSpecs(this.layout, this.scene.statePublic())
+  }
+
+  draw(env: SceneEnv, dtMs: number): void {
+    this.env = env
+    this.layout = audioLayout(env.width, env.height, this.scene.statePublic())
+    this.scene.draw(env, dtMs)
+    this.drawFocusRing(env)
+    this.syncRegistry()
+  }
+
+  onInputPrevent(ev: RenderInputEvent): boolean {
+    if (ev.type === 'keydown') return PREVENT_KEYS.has(ev.key)
+    return false
+  }
+
+  onInput(ev: RenderInputEvent): void {
+    if (ev.type === 'keydown') {
+      this.handleKey(ev.key, ev.shiftKey === true)
+      return
+    }
+    if (!this.layout) return
+    if (ev.type === 'pointerdown' || ev.type === 'touchstart') {
+      const hit = audioShellHit(this.layout, ev.x, ev.y)
+      if (hit) {
+        this.focusId = HIT_TO_FOCUS[hit]
+        const action = HIT_TO_ACTION[hit]
+        if (action) this.opts.onAction?.(action)
+        if (hit === 'seek') this.scene.onInput?.(ev)
+        this.env?.requestFrame()
+        return
+      }
+    }
+    // 指针移动/抬起(含进度拖动)交给场景
+    this.scene.onInput?.(ev)
+  }
+
+  private handleKey(key: string, shift: boolean): void {
+    if (key === 'Tab') {
+      const order = this.layout ? audioShellFocusOrder(this.layout, this.scene.statePublic()) : []
+      this.focusId = audioShellNextFocus(this.focusId, shift ? 'Shift+Tab' : 'Tab', order)
+      this.env?.requestFrame()
+      return
+    }
+    if (ACTIVATE_KEYS.has(key)) {
+      if (this.focusId) {
+        const action = FOCUS_TO_ACTION[this.focusId]
+        if (action) this.opts.onAction?.(action)
+      }
+      return
+    }
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      if (this.focusId === 'audio-progress') {
+        const st = this.scene.statePublic()
+        const delta = key === 'ArrowRight' ? 5 : -5
+        const seconds = audioSeekStep(st.current, delta, st.duration)
+        this.opts.onAction?.({ type: 'seek', seconds })
+      }
+      return
+    }
+    // Escape 及其余键:无动作
+  }
+
+  private syncFields(): void {
+    if (!this.opts.onFieldsChange) return
+    const specs = this.fieldSpecs()
+    const sig = `${specs.length}|${specs.map((s) => `${s.id}=${s.value ?? ''}`).join('&')}`
+    if (sig === this.lastFieldSig) return
+    this.lastFieldSig = sig
+    this.opts.onFieldsChange(specs)
+  }
+
+  /** 语义集合仅在节点签名变化时写 registry(batch 合并为一次通知;无 registry 时跳过)。 */
+  private syncRegistry(): void {
+    const reg = this.opts.registry
+    if (!reg) return
+    const nodes = this.nodes()
+    const sig = JSON.stringify(nodes)
+    if (sig === this.lastNodeSig) return
+    this.lastNodeSig = sig
+    reg.batch(() => {
+      reg.reset()
+      for (const n of nodes) reg.upsert(n)
+    })
+  }
+
+  private getFocusBounds(focusId: string): SemanticRect | null {
+    const l = this.layout
+    if (!l) return null
+    if (focusId === 'audio-stop' && l.stopField) return semRect(l.stopField) ?? null
+    if (focusId === 'audio-rate' && l.rateField) return semRect(l.rateField) ?? null
+    const node = audioShellNodes(l, this.scene.statePublic()).find((n) => n.id === focusId)
+    return node?.bounds ?? null
+  }
+
+  private drawFocusRing(env: SceneEnv): void {
+    if (!this.focusId) return
+    const b = this.getFocusBounds(this.focusId)
+    if (!b) return
+    const pad = 3
+    const x = b.x - pad
+    const y = b.y - pad
+    const w = b.width + pad * 2
+    const h = b.height + pad * 2
+    const lw = 2
+    env.draw.line(x, y, x + w, y, lw, FOCUS_RING)
+    env.draw.line(x, y + h, x + w, y + h, lw, FOCUS_RING)
+    env.draw.line(x, y, x, y + h, lw, FOCUS_RING)
+    env.draw.line(x + w, y, x + w, y + h, lw, FOCUS_RING)
+  }
+}
