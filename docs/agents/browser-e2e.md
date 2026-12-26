@@ -55,8 +55,8 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 ## 用例与断言面(84 个)
 
 当前 `test/e2e/run.mjs` 共 **84 个 CASES**(83 个单引号定义 + `reader-203-acceptance-gpu` 用双引号定义——§4.2 验收命令 grep 要求双引号字面量,`run.mjs:16860`);
-三引擎基线条目数不一(chromium **84** 条 `pass=83 known-fail=1 fail=0`、webkit **83** 条缺 `shelf-gpu`、firefox **68** 条缺 #207 起新增的 16 条;唯一 known-fail = `reader-pdf-original`)。
-webkit/firefox 基线待 `--update` 增量重录(旧条目零变化);本次全量运行(84 用例 × 3 引擎)的 pass/known-fail/fail 汇总见第二期验收报告 §3 与 `/tmp/proofs/t212c-full-e2e.log`。
+三引擎基线各 **84** 条,全部 `pass=83 known-fail=1 fail=0`(唯一 known-fail = `reader-pdf-original`;t212fix 重录:firefox 68→84——新增 16 条用例 + 10 条既有条目记录刷新,webkit +`shelf-gpu` 1 条,其余旧条目零变化)。
+终验全量运行(84 用例 × 3 引擎)汇总:三引擎全部 `pass=83 known-fail=1 fail=0`、EXIT=0、三引擎基线对比全部「与基线一致」(`/tmp/proofs/t212final-full-e2e.log:1353-1355`、`:1358` EXIT、`:590/1178/1350` 基线一致;首轮日志 `/tmp/proofs/t212c-full-e2e.log` 与 t212fix 修复经过见第二期验收报告 §3)。
 按功能域分组如下,每个用例一句话断言面;名称/数量以 `run.mjs` 与 `test/e2e/baseline/` 为准。
 
 ### 产品页面与媒体阅读(产品页面第二期已壳化、断言换壳语义层;媒体阅读器仍 DOM 路径,第三期)
@@ -419,10 +419,17 @@ DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`
   `rebuildGeometry` 前执行,其内 `clampScroll()` 会把 `setRoute` 刚恢复的 home
   滚动偏移钳到 0;修法为 `setHome` 去掉 `clampScroll`(重建后钳制兜底不变),
   新增单测「setHome 方法体不含 clampScroll」防 reintroduce。
-- **基线现状(webkit/firefox 不完整)**:chromium 基线 84 条齐全;webkit 缺
-  `shelf-gpu`、firefox 缺 #207 起新增的 16 条(含 `gpu-phase2-acceptance-gpu`)。
-  对比模式下缺失条目计「基线中没有此用例」→ 基线不一致(exit 1);待 webkit/
-  firefox `--update` 增量重录后复跑(旧条目零变化)。
+- **基线现状(t212fix 重录后齐全)**:三引擎基线各 84 条,全部 `pass=83 known-fail=1 fail=0`;
+  firefox 重录 68→84(新增 16 条用例 + 10 条既有条目记录刷新),webkit +`shelf-gpu` 1 条(旧条目零变化)。
+  终验全量运行三引擎对比全部「与基线一致」;首轮「基线中没有此用例」缺口已消除。
+- **firefox 无 WebGL2 前置守卫(t212fix,`run.mjs:571/582`)**:GPU 壳用例(含新场景
+  `gpu-phase2-acceptance-gpu` 与各生产例)带 `hasWebGL2`/`assertNoWebGL2ErrorPage` 守卫:
+  无 WebGL2 引擎(headless firefox,环境事实)上如实断言无-WebGL2 降级错误页并计 pass,
+  不进入壳断言、不新增 known-fail;首轮(无守卫)firefox 17 例失败,修复后 firefox 全量
+  `pass=83 known-fail=1 fail=0`(`/tmp/proofs/t212fix-ff-full.log:177`)。
+- **`reader-dict-gpu` 点击稳定(t212fix)**:字典相关点击改用 `waitNodeRectStable`
+  (`run.mjs:606`)语义 rect 稳定等待 + 重试(11 处点击位),修复首轮 chromium 15s 超时;
+  连续 10 跑全过、11 例回归全过(日志见第二期验收报告 §3)。
 - 验收报告与逐票提交清单见[第二期验收报告](../acceptance/phase2-gpu-shell.md);
   渲染决策见 [ADR-0002](../adr/0002-webgl2-only-rendering.md)。
 
