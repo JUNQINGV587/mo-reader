@@ -3386,8 +3386,10 @@
       "kind": "normal",
       "status": "pass",
       "detail": "",
-      "ms": 11563,
+      "ms": 13836,
       "consoleErrors": [
+        "Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "Failed to load resource: the server responded with a status of 404 (Not Found)",
         "Failed to load resource: the server responded with a status of 404 (Not Found)",
         "Failed to load resource: the server responded with a status of 404 (Not Found)",
         "Failed to load resource: the server responded with a status of 404 (Not Found)"
@@ -3404,9 +3406,9 @@
         "panes": []
       },
       "perf": {
-        "elapsedMs": 11413,
-        "frameCount": 678,
-        "avgFrameMs": 16.81,
+        "elapsedMs": 13566,
+        "frameCount": 793,
+        "avgFrameMs": 17.09,
         "p50FrameMs": 16,
         "p95FrameMs": 17,
         "longTaskCount": 0,

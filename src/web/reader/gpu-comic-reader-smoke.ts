@@ -32,6 +32,7 @@ let hostEl: HTMLElement | null = null
 let handle: GpuComicReaderHandle | null = null
 let currentImages: readonly string[] = FIXTURE_IMAGES
 let mountCount = 0
+let backCount = 0
 let ready = false
 let smokeError: string | null = null
 
@@ -58,6 +59,30 @@ const state = (): Record<string, unknown> => {
   }
 }
 
+/** 语义节点观测口径(#t213b):id/label/role/focusable/checked/disabled/rect。 */
+interface SmokeNode {
+  id: string
+  label: string
+  role: string
+  focusable: boolean
+  checked: boolean | null
+  disabled: boolean | null
+  rect: { x: number; y: number; width: number; height: number } | null
+}
+
+const nodes = (): SmokeNode[] => {
+  const focusable = new Set(handle?.shell.focusOrder() ?? [])
+  return (handle?.shell.nodes() ?? []).map((n) => ({
+    id: n.id,
+    label: n.name,
+    role: n.role,
+    focusable: focusable.has(n.id),
+    checked: n.states?.checked ?? null,
+    disabled: n.states?.disabled ?? null,
+    rect: n.bounds ? { x: n.bounds.x, y: n.bounds.y, width: n.bounds.width, height: n.bounds.height } : null,
+  }))
+}
+
 /** 读画布单像素(默认帧缓冲,preserveDrawingBuffer 下可读);y 为逻辑 CSS px(左上原点)。 */
 const pixel = (x: number, y: number): { r: number; g: number; b: number; a: number } | null => {
   const canvas = hostEl?.querySelector('canvas') as HTMLCanvasElement | null
@@ -79,6 +104,7 @@ const open = async (): Promise<Record<string, unknown>> => {
   }
   callLog.length = 0
   eventLog.length = 0
+  backCount = 0
   if (!hostEl) hostEl = document.getElementById('gpu-comic-host')
   if (!hostEl) throw new Error('冒烟页缺少 #gpu-comic-host')
   handle = await mountGpuComicReader(hostEl, {
@@ -94,6 +120,10 @@ const open = async (): Promise<Record<string, unknown>> => {
     onMediaError: (info) => eventLog.push({ type: 'media-error', reason: info.reason }),
     onAdjacent: (delta) => eventLog.push({ type: 'adjacent', delta }),
     onGesture: (name) => eventLog.push({ type: 'gesture', name }),
+    onBack: () => {
+      backCount++
+    },
+    onQuality: (patch) => eventLog.push({ type: 'quality', patch }),
   })
   mountCount++
   return state()
@@ -120,12 +150,45 @@ const api = {
   open,
   state,
   pixel,
+  /** 壳层语义节点(与 registry/绘制同源;未挂载回 [])。 */
+  nodes,
+  /** 壳层当前焦点节点 id(无焦点回 null)。 */
+  focus: (): string | null => handle?.shell.focus ?? null,
+  /** 开/关画质面板(缺省取反);走壳层 API。 */
+  openQuality: (open?: boolean): Record<string, unknown> => {
+    handle?.toggleQualityPanel(open)
+    return state()
+  },
+  /**
+   * 用语义 DOM 节点的真实 rect 中心向画布派发 pointerdown/up(经 input.ts →
+   * 壳层命中逻辑;不直接调方法绕过命中)。节点不存在/画布缺失回 false。
+   */
+  clickNode: (id: string): boolean => {
+    const el = document.querySelector(`#mo-semantic-dom [data-semantic-id="${id}"]`)
+    const canvas = hostEl?.querySelector('canvas')
+    if (!(el instanceof HTMLElement) || !(canvas instanceof HTMLCanvasElement)) return false
+    const r = el.getBoundingClientRect()
+    const cx = r.left + r.width / 2
+    const cy = r.top + r.height / 2
+    const base = { pointerType: 'touch', bubbles: true, cancelable: true, isPrimary: true }
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { ...base, clientX: cx, clientY: cy, pointerId: 7, button: 0, buttons: 1 }))
+    canvas.dispatchEvent(new PointerEvent('pointerup', { ...base, clientX: cx, clientY: cy, pointerId: 7, button: -1, buttons: 0 }))
+    return true
+  },
+  /** 返回钮被点次数(open 时清零)。 */
+  backCalls: (): number => backCount,
+  /** 空 images 夹具开关(等价 setImages([]));空态归壳层 t213b。 */
+  empty: async (): Promise<Record<string, unknown>> => {
+    currentImages = []
+    return await open()
+  },
   scrollTo: (page: number): Record<string, unknown> => {
     handle?.scene.scrollToPage(page)
     return state()
   },
   setQuality: (quality: Partial<ComicQuality>): Record<string, unknown> => {
-    handle?.scene.setQuality(quality)
+    // #t213b 起走壳层:归一合并 + onQuality 回调(事件进 eventLog)。
+    handle?.setQuality(quality)
     return state()
   },
   retryPage: (index: number): Record<string, unknown> => {

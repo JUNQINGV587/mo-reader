@@ -27226,6 +27226,133 @@ await openBookFromShelf(t.page, '三体');
         await t.page.evaluate(() => window.__GPU_COMIC__.setQuality({ brightness: 100 }));
         await t.page.waitForTimeout(200);
         t.log('#t213a 步骤7b:灰度/墨水屏 readPixels R≈G≈B/亮度 90 vs 100 有差 OK');
+        // ---- 7c) #t213b 壳层:语义节点/画质面板(滑条拖动+键盘步进/开关/复位)/错误与页重试/键盘焦点/返回/空态 ----
+        const waitNodeDom = (id) => t.page.waitForFunction((nid) => !!document.querySelector(`#mo-semantic-dom [data-semantic-id="${nid}"]`), id, { timeout: 5000 });
+        // 面板节点离开 DOM = 关面板那一帧已绘制(壳层 layout 与语义 DOM 同帧更新);点击/键盘命中判定用最新 layout,必须等这一帧。
+        const waitNodeDomGone = (id) => t.page.waitForFunction((nid) => !document.querySelector(`#mo-semantic-dom [data-semantic-id="${nid}"]`), id, { timeout: 5000 });
+        const gpuNodes = () => t.page.evaluate(() => window.__GPU_COMIC__.nodes());
+        const nodeById = async (id) => (await gpuNodes()).find((n) => n.id === id);
+        // 7c-1 默认态语义节点:返回/画质/徽标/标题/错误条/重试;面板关→无面板节点;页 3 不在视口→无页重试节点。
+        const nDef = await gpuNodes();
+        const defById = (id) => nDef.find((n) => n.id === id);
+        assert(nDef.length > 0, '壳层语义节点不应为空');
+        assert(defById('comic-back') && defById('comic-back').label === '返回' && defById('comic-back').focusable, '应有可聚焦的返回按钮');
+        assert(defById('comic-quality-toggle') && defById('comic-quality-toggle').label === '画质' && defById('comic-quality-toggle').focusable, '应有可聚焦的画质按钮');
+        assert(defById('comic-badge') && defById('comic-badge').label === '在线', `http 夹具应有「在线」徽标(实际 ${defById('comic-badge') ? defById('comic-badge').label : '无'})`);
+        assert(defById('comic-title') && defById('comic-title').label === '第三章 云端漫步', '顶条标题应为章节标题');
+        assert(!defById('comic-brightness-slider'), '面板关闭时不应有滑条节点');
+        assert(defById('comic-error') && defById('comic-error').label === '部分图片加载失败（1 / 4 页）', 'broken=1 应有错误条节点');
+        assert(defById('comic-retry') && defById('comic-retry').label === '重试', '错误条应有重试按钮');
+        assert(!defById('comic-page-retry-3'), 'scrollTop=0 页 3 不在视口→不应有页重试节点');
+        assert(await t.page.evaluate(() => {
+          const el = document.querySelector('#mo-semantic-dom [data-semantic-id="comic-back"]');
+          return !!el && el.getAttribute('aria-label') === '返回';
+        }), '返回的语义 DOM 节点应真实存在(aria-label=返回)');
+        // 7c-2 真实点击画质按钮→面板打开+面板节点;截图(面板开、默认画质、含错误条 backdrop)。
+        assert(await t.page.evaluate(() => window.__GPU_COMIC__.clickNode('comic-quality-toggle')), '画质按钮节点应可点击');
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.qualityOpen === true, null, 5000);
+        await waitNodeDom('comic-brightness-slider');
+        const nPanel = await gpuNodes();
+        const pById = (id) => nPanel.find((n) => n.id === id);
+        assert(pById('comic-brightness-slider') && pById('comic-brightness-slider').label === '亮度 100%', '面板亮度滑条标签(默认 100%)');
+        assert(pById('comic-contrast-slider') && pById('comic-contrast-slider').label === '对比度 100%', '面板对比度滑条标签');
+        assert(pById('comic-grayscale-toggle') && pById('comic-grayscale-toggle').checked === false, '灰度开关默认关');
+        assert(pById('comic-ink-toggle') && pById('comic-ink-toggle').checked === false, '墨水屏开关默认关');
+        assert(pById('comic-quality-reset') && pById('comic-quality-reset').label === '复位', '面板应有复位按钮');
+        await t.page.waitForTimeout(400);
+        await t.shot('gpu-comic-reader-smoke-quality');
+        // 7c-3 亮度滑条真实拖动到 75%→brightness=125+onQuality 收到+节点标签实时更新;聚焦后键盘步进 +5。
+        const brightRect = pById('comic-brightness-slider').rect;
+        assert(brightRect, '亮度滑条节点应有 rect');
+        const dragX = brightRect.x + 100 + 0.75 * (brightRect.width - 104);
+        const dragY = brightRect.y + brightRect.height / 2;
+        await pointer('pointerdown', 7, dragX, dragY);
+        await pointer('pointermove', 7, dragX, dragY);
+        await pointer('pointerup', 7, dragX, dragY);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.quality.brightness === 125, null, 5000);
+        assert((await gpuEvents()).some((e) => e.type === 'quality' && e.patch && e.patch.brightness === 125), 'onQuality 应收到 brightness=125 patch');
+        await gpuWait(() => window.__GPU_COMIC__.nodes().some((n) => n.id === 'comic-brightness-slider' && n.label === '亮度 125%'), null, 5000);
+        await t.page.evaluate(() => document.querySelector('#gpu-comic-host canvas').focus());
+        await t.page.keyboard.press('ArrowRight');
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.quality.brightness === 130, null, 5000);
+        assert((await gpuEvents()).some((e) => e.type === 'quality' && e.patch && e.patch.brightness === 130), '键盘步进应收到 brightness=130 patch');
+        // 7c-4 灰度开关真实点击→quality.grayscale=true;Escape 关面板→页面像素 R≈G≈B。
+        assert(await t.page.evaluate(() => window.__GPU_COMIC__.clickNode('comic-grayscale-toggle')), '灰度开关应可点击');
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.quality.grayscale === true, null, 5000);
+        assert((await gpuEvents()).some((e) => e.type === 'quality' && e.patch && e.patch.grayscale === true), 'onQuality 应收到 grayscale=true patch');
+        await t.page.keyboard.press('Escape');
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.qualityOpen === false, null, 5000);
+        await t.page.waitForTimeout(400);
+        const pGray7c = await pixelAt(640, 400);
+        assert(pGray7c && Math.max(pGray7c.r, pGray7c.g, pGray7c.b) - Math.min(pGray7c.r, pGray7c.g, pGray7c.b) <= 2, `灰度开关→页面像素 R≈G≈B(实际 ${JSON.stringify(pGray7c)})`);
+        // 7c-5 重开面板→复位→四项回默认+复位 patch;Escape 关面板。
+        assert(await t.page.evaluate(() => window.__GPU_COMIC__.clickNode('comic-quality-toggle')), '重开面板:画质按钮应可点击');
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.qualityOpen === true, null, 5000);
+        await waitNodeDom('comic-quality-reset');
+        assert(await t.page.evaluate(() => window.__GPU_COMIC__.clickNode('comic-quality-reset')), '复位按钮应可点击');
+        await gpuWait(() => {
+          const q = window.__GPU_COMIC__.state().scene.quality;
+          return q.brightness === 100 && q.contrast === 100 && q.grayscale === false && q.inkMode === false;
+        }, null, 5000);
+        assert((await gpuEvents()).some((e) => e.type === 'quality' && e.patch && e.patch.brightness === 100 && e.patch.contrast === 100 && e.patch.grayscale === false && e.patch.inkMode === false), 'onQuality 应收到复位 patch');
+        await t.page.keyboard.press('Escape');
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.qualityOpen === false, null, 5000);
+        await waitNodeDomGone('comic-quality-reset'); // 等关面板帧绘制完,否则命中判定仍用带 panel 的旧 layout,重试点击会被 backdrop 吞掉。
+        // 7c-6 错误条重试按钮真实点击→retryAllBroken(failed 清空+重新请求,404 再失败→broken=1)。
+        // failed 清空是同步的,但 404 回填异步且极快:点击与读状态必须在同一次 evaluate 里,跨 evaluate 会竞态。
+        const retryRes = await t.page.evaluate(() => {
+          const clicked = window.__GPU_COMIC__.clickNode('comic-retry');
+          return { clicked, failedLen: window.__GPU_COMIC__.state().scene.failed.length };
+        });
+        assert(retryRes.clicked, '错误条重试按钮应可点击');
+        assert(retryRes.failedLen === 0, `点击重试后 failed 应立即清空(retryAllBroken,实际 ${retryRes.failedLen})`);
+        await waitHits('/media/does-not-exist.png', 4);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.broken === 1, null, 10000);
+        // 7c-7 失败页重试:滚到页 3→页重试节点出现(语义 DOM)→真实点击→重新请求(404 再失败)。
+        await t.page.evaluate(() => window.__GPU_COMIC__.scrollTo(3));
+        await t.page.waitForTimeout(300);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.page === 3, null, 5000);
+        await waitNodeDom('comic-page-retry-3');
+        const prNode = await nodeById('comic-page-retry-3');
+        assert(prNode && prNode.label === '第 4 页加载失败，点重试' && prNode.focusable, '页 3 应有可聚焦的页重试节点');
+        assert(await t.page.evaluate(() => window.__GPU_COMIC__.clickNode('comic-page-retry-3')), '页重试按钮应可点击');
+        await waitHits('/media/does-not-exist.png', 5);
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.broken === 1, null, 10000);
+        // 7c-8 键盘:画布聚焦→Tab 循环(页重试→返回→画质)→Enter 开面板→ArrowDown 进面板行→Shift+Tab 回退→Escape 关。
+        await t.page.evaluate(() => document.querySelector('#gpu-comic-host canvas').focus());
+        await t.page.keyboard.press('Tab');
+        const focusAfterTab1 = (await gpuState()).scene.focus;
+        assert(focusAfterTab1 === 'comic-back', `Tab 应从页重试循环到返回(实际 ${focusAfterTab1})`);
+        await t.page.keyboard.press('Tab');
+        const focusAfterTab2 = (await gpuState()).scene.focus;
+        assert(focusAfterTab2 === 'comic-quality-toggle', `Tab 应聚焦画质按钮(实际 ${focusAfterTab2})`);
+        await t.page.keyboard.press('Enter');
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.qualityOpen === true, null, 5000);
+        await waitNodeDom('comic-brightness-slider'); // 等开面板帧绘制完,焦点序才含滑条行(ArrowDown 依赖最新 layout)。
+        const focusAfterEnter = (await gpuState()).scene.focus;
+        assert(focusAfterEnter === 'comic-quality-toggle', `Enter 激活不应移动焦点(实际 ${focusAfterEnter})`);
+        await t.page.keyboard.press('ArrowDown');
+        const focusAfterDown = (await gpuState()).scene.focus;
+        assert(focusAfterDown === 'comic-brightness-slider', `面板开时 ArrowDown 应进亮度滑条(实际 ${focusAfterDown})`);
+        await t.page.keyboard.press('Shift+Tab');
+        const focusAfterShiftTab = (await gpuState()).scene.focus;
+        assert(focusAfterShiftTab === 'comic-quality-toggle', `Shift+Tab 应回退到画质按钮(实际 ${focusAfterShiftTab})`);
+        await t.page.keyboard.press('Escape');
+        await gpuWait(() => window.__GPU_COMIC__.state().scene.qualityOpen === false, null, 5000);
+        await waitNodeDomGone('comic-quality-reset'); // 同 7c-6:等关面板帧绘制完再点返回,否则命中判定用旧 layout。
+        // 7c-9 返回按钮真实点击→backCalls+1;空 images→comic-empty 节点与文案,中心仍纯深底。
+        const backBefore7c = await t.page.evaluate(() => window.__GPU_COMIC__.backCalls());
+        assert(await t.page.evaluate(() => window.__GPU_COMIC__.clickNode('comic-back')), '返回按钮应可点击');
+        assert((await t.page.evaluate(() => window.__GPU_COMIC__.backCalls())) === backBefore7c + 1, 'backCalls 应 +1');
+        await t.page.evaluate(() => window.__GPU_COMIC__.empty());
+        await gpuWait(() => window.__GPU_COMIC__.state().scene !== null && window.__GPU_COMIC__.state().scene.total === 0, null, 10000);
+        await waitNodeDom('comic-empty');
+        const emptyNode7c = await nodeById('comic-empty');
+        assert(emptyNode7c && emptyNode7c.label === '（本章没有图片）', '空章应有 comic-empty 节点与文案');
+        await t.page.waitForTimeout(300);
+        const pEmpty7c = await pixelAt(640, 400);
+        assert(pEmpty7c && pEmpty7c.r <= 30 && pEmpty7c.g <= 30 && pEmpty7c.b <= 30, `空态中心应仍为深色背景(实际 ${JSON.stringify(pEmpty7c)})`);
+        t.log('#t213b 步骤7c:壳层语义节点(返回/画质/徽标/标题/错误条)/画质面板(滑条拖动 125+键盘 130/灰度像素/复位)/错误与页重试真实点击/键盘 Tab+Enter+ArrowDown+Shift+Tab/返回 backCalls/空态 OK');
         // ---- 8) 空 images 挂载:total=0,只画背景,无异常 ----
         await t.page.evaluate(() => window.__GPU_COMIC__.setImages([]));
         await gpuWait(() => window.__GPU_COMIC__.state().scene !== null && window.__GPU_COMIC__.state().scene.total === 0, null, 10000);
@@ -27254,7 +27381,7 @@ await openBookFromShelf(t.page, '三体');
         assert((await gpuCalls()).length === callsAtDestroy, `destroy 后不应再有 saveProgress 定时器回调(destroy 时 ${callsAtDestroy},实际 ${await gpuCalls().length})`);
         assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-        t.log('#t213a gpu-comic-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/无 img/page=0 total=4/滚轮翻页+onPage+saveProgress 防抖只留最后+参数逐字+flush/scrollTo+滚到底夹紧/双击 2 倍+pan 触点/拖拽/远拖 clamp/放大滚轮不滚/再双击复位/捏合抬指不误判/长按无副作用/相邻 delta=+1/坏 URL failed+broken+onMediaError+retryPage+retryAll/灰度墨水屏亮度像素/空 images/destroy 幂等无残留定时器/零 console error);旧基线条目零改');
+        t.log('#t213a gpu-comic-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/无 img/page=0 total=4/滚轮翻页+onPage+saveProgress 防抖只留最后+参数逐字+flush/scrollTo+滚到底夹紧/双击 2 倍+pan 触点/拖拽/远拖 clamp/放大滚轮不滚/再双击复位/捏合抬指不误判/长按无副作用/相邻 delta=+1/坏 URL failed+broken+onMediaError+retryPage+retryAll/灰度墨水屏亮度像素/空 images/destroy 幂等无残留定时器/零 console error);#t213b 7c 壳层(语义节点/画质面板真实交互/错误与页重试/键盘焦点/返回/空态)通过;旧基线条目零改');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);

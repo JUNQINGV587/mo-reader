@@ -1,5 +1,7 @@
 // #t213a 生产漫画阅读挂载控制器:纯 TS 模块(卡片 /tmp/cards/t213a.md §2)。
-// 职责:ComicScene + 空语义层(节点填充归 t213b)+ 阅读进度 600ms 防抖落盘 +
+// #t213b:ComicScene 外包 ComicShell(顶条/画质面板/失败重试/空态/语义节点),
+// 语义层从空壳升级为壳层节点填充;场景自绘顶条关闭(title:'')避免双份。
+// 职责:ComicScene + ComicShell + 语义层 + 阅读进度 600ms 防抖落盘 +
 // 首帧/无 WebGL2 不挂起 + 外部回调异常隔离。
 // 约束:不写死任何 window 全局挂载(mountGpuComicReader 是纯函数式入口);
 // 不改 Render 层既有模块;不新增全局键盘/输入监听(输入全由场景 onInput 处理)。
@@ -8,6 +10,7 @@ import { createRenderer, SemanticDomLayer } from '../render/index'
 import type { SharedRenderer } from '../render/index'
 import { ComicScene } from '../render/comic-scene'
 import type { ComicGestureName, ComicQuality, ComicSceneState } from '../render/comic-scene'
+import { ComicShell } from '../render/comic-shell'
 import { SemanticRegistry } from '../render/ui-semantic'
 import type { GpuTextCall } from './gpu-text-reader-adapter'
 
@@ -59,27 +62,37 @@ export interface GpuComicReaderMountOptions {
   onMediaError?: (info: { reason: string; permanent?: boolean }) => void
   /** 相邻翻页(左滑 +1/右滑 -1;异常隔离)。 */
   onAdjacent?: (delta: number) => void
-  /** 画质变化上报(本卡预留接口,不触发;壳层 t213b 接设置面板时用)。 */
+  /** 画质变化上报(壳层画质面板/滑条/开关/复位触发,携带原始 patch)。 */
   onQuality?: (patch: Partial<ComicQuality>) => void
   /** 手势观测(只上报,不影响判定;异常隔离)。 */
   onGesture?: (name: ComicGestureName) => void
 }
 
-/** 场景状态 + 渲染器状态 + 待存进度标记(冒烟与壳层观测用)。 */
+/** 场景状态 + 壳层状态 + 渲染器状态 + 待存进度标记(冒烟与壳层观测用)。 */
 export interface GpuComicReaderStateView extends ComicSceneState {
   rendererStatus: string
   /** 是否有已入队未落盘的进度(saveTimer 存活)。 */
   pendingSave: boolean
+  /** 画质面板是否打开(#t213b 壳层)。 */
+  qualityOpen: boolean
+  /** 壳层当前焦点节点 id(#t213b)。 */
+  focus: string | null
 }
 
-/** 挂载句柄:scene/root 只读透出 + 渲染器状态 + flush/destroy。 */
+/** 挂载句柄:scene/shell/root 只读透出 + 渲染器状态 + flush/destroy。 */
 export interface GpuComicReaderHandle {
   /** 漫画场景(冒烟页 scrollTo/setQuality/retry 与 t213b 壳层用)。 */
   readonly scene: ComicScene
+  /** 漫画壳层(#t213b:控件/语义节点/面板/焦点;冒烟页新步骤用)。 */
+  readonly shell: ComicShell
   /** 挂载根(渲染器画布与语义容器的宿主)。 */
   readonly root: HTMLElement
   /** 渲染器实时状态(webgl2/status);destroy 后为 null。 */
   rendererState(): { webgl2: boolean; status: string } | null
+  /** 画质合并设置(壳层口径:归一合并 + onQuality 回调)#t213b。 */
+  setQuality(patch: Partial<ComicQuality>): void
+  /** 开/关画质面板(缺省取反)#t213b。 */
+  toggleQualityPanel(open?: boolean): void
   /** 场景状态 + 渲染器状态 + pendingSave。 */
   statePublic(): GpuComicReaderStateView
   /** 把待存进度立即落盘一次(发完清防抖定时器)。 */
@@ -119,12 +132,18 @@ export async function mountGpuComicReader(
 
   let destroyed = false
   let sceneInstance: ComicScene | null = null
+  let shellInstance: ComicShell | null = null
   let semanticInstance: SemanticDomLayer | null = null
   let rendererInstance: SharedRenderer | null = null
 
   /** 仅首帧超时失败路径使用:释放已创建的一切并移除 root。 */
   const teardown = (): void => {
     destroyed = true
+    try {
+      shellInstance?.unmount()
+    } catch {
+      /* unmount 幂等 */
+    }
     try {
       sceneInstance?.unmount()
     } catch {
@@ -192,10 +211,11 @@ export async function mountGpuComicReader(
   }
 
   // ---- 4) 场景:图片列表原样进场景;画质四件套归一在场景构造内 ----
+  // title 置空:顶条(渐变/标题/按钮)归壳层 #t213b,场景不再自绘避免双份。
   const settings = options.settings ?? {}
   const scene = new ComicScene({
     images: options.images,
-    title: options.title ?? options.chapterTitle,
+    title: '',
     local: options.local,
     initialPage: options.initialPage,
     quality: {
@@ -214,7 +234,17 @@ export async function mountGpuComicReader(
   })
   sceneInstance = scene
 
-  // ---- 5) 渲染挂载:renderer → scene → 空语义层(节点填充归 t213b) ----
+  // ---- 5) 壳层 + 渲染挂载:renderer → shell(包 scene)→ 语义层(壳层填节点)----
+  const registry = new SemanticRegistry()
+  const shell = new ComicShell(scene, {
+    registry,
+    title: options.title ?? options.chapterTitle,
+    local: options.local,
+    onBack: () => fire(options.onBack, undefined),
+    onQuality: (patch) => fire(options.onQuality, patch),
+  })
+  shellInstance = shell
+
   let resolveFirstFrame: () => void = () => undefined
   const firstFrame = new Promise<void>((resolve) => {
     resolveFirstFrame = resolve
@@ -229,10 +259,10 @@ export async function mountGpuComicReader(
   })
   rendererInstance = renderer
 
-  renderer.setScene(scene)
+  renderer.setScene(shell)
   renderer.mount(root)
 
-  const semantic = new SemanticDomLayer(new SemanticRegistry(), {
+  const semantic = new SemanticDomLayer(registry, {
     container: root,
     canvasLabel: 'GPU 漫画阅读',
   })
@@ -260,18 +290,23 @@ export async function mountGpuComicReader(
   // ---- 6) 句柄 ----
   const handle: GpuComicReaderHandle = {
     scene,
+    shell,
     root,
     rendererState: () => {
       const state = rendererInstance?.state()
       if (!state) return null
       return { webgl2: state.webgl2, status: state.status }
     },
+    setQuality: (patch) => shell.setQuality(patch),
+    toggleQualityPanel: (open) => shell.toggleQualityPanel(open),
     statePublic: () => {
       const state = rendererInstance?.state()
       return {
         ...scene.statePublic(),
         rendererStatus: state?.status ?? 'destroyed',
         pendingSave: saveTimer !== null,
+        qualityOpen: shell.qualityPanelOpen,
+        focus: shell.focus,
       }
     },
     flush: async () => {
@@ -284,6 +319,11 @@ export async function mountGpuComicReader(
       destroyed = true
       // 先立即发待存进度(不等返回),再清定时器与释放各层。
       sendPendingSave()
+      try {
+        shell.unmount()
+      } catch {
+        /* 幂等 */
+      }
       try {
         scene.unmount()
       } catch {
