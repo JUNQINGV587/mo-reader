@@ -54,7 +54,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 
 ## 用例与断言面(84 个)
 
-当前 `test/e2e/run.mjs` 共 **84 个 CASES**(83 个单引号定义 + `reader-203-acceptance-gpu` 用双引号定义——§4.2 验收命令 grep 要求双引号字面量,`run.mjs:16860`);
+当前 `test/e2e/run.mjs` 共 **84 个 CASES**(83 个单引号定义 + `reader-203-acceptance-gpu` 用双引号定义——§4.2 验收命令 grep 要求双引号字面量,`run.mjs:16970`);
 三引擎基线各 **84** 条,全部 `pass=83 known-fail=1 fail=0`(唯一 known-fail = `reader-pdf-original`;t212fix 重录:firefox 68→84——新增 16 条用例 + 10 条既有条目记录刷新,webkit +`shelf-gpu` 1 条,其余旧条目零变化)。
 终验全量运行(84 用例 × 3 引擎)汇总:三引擎全部 `pass=83 known-fail=1 fail=0`、EXIT=0、三引擎基线对比全部「与基线一致」(`/tmp/proofs/t212final-full-e2e.log:1353-1355`、`:1358` EXIT、`:590/1178/1350` 基线一致;首轮日志 `/tmp/proofs/t212c-full-e2e.log` 与 t212fix 修复经过见第二期验收报告 §3)。
 按功能域分组如下,每个用例一句话断言面;名称/数量以 `run.mjs` 与 `test/e2e/baseline/` 为准。
@@ -387,7 +387,7 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
 `home / shelf / detail / search / explore / sources / rss / profile / storage`
 (`src/web/app/gpu-app-shell.ts:884` `initialRoute` 类型联合)全部由
 `mountGpuAppShell` 壳宿主承载,页面切换在壳内切场景、不整页重建;旧应用壳
-DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`,`App.vue` −1490 行)
+DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`,`App.vue` −1469 行，另 +21 行新增)
 删除,静态验收测试 `test/gpu-phase2.test.js`(7 断言,属单测套件)守卫「无旧壳残留、
 无『旧 DOM 默认、GPU 可选』回退开关」(口径与 grep 核对见第二期验收报告 §4)。
 
@@ -402,12 +402,12 @@ DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`
   (`gpu-reader-production-gpu`/`gpu-reader-toc-production-gpu`/`gpu-text-reader-smoke-gpu`)。
   生产页用例走真实 `App.vue`(非冒烟页);`boot-shelf`/`nav-pages`/`detail-toc`
   的旧 DOM 判据已随壳化换成语义节点判据(见「产品页面与媒体阅读」表)。
-- **`gpu-phase2-acceptance-gpu`(t212b,`run.mjs:24556` 起)**:第二期阶段验收缝,
+- **`gpu-phase2-acceptance-gpu`(t212b,`run.mjs:24717` 起)**:第二期阶段验收缝,
   真 `App.vue` + `mountGpuAppShell`,验五条——①九壳路由巡览全程恰 1 张 WebGL2
   canvas 同元素(expando 身份 + `isContextLost()===false`),rAF 像素探针
-  `window.__P2REF__`(画布身份,`:24810`)/`window.__P2PROBE__`(`{frames,missingFrames,blankFrames}`,
-  `:24812`;每帧 drawImage 到 64×64 采样 canvas,采样像素全同色=空白帧)断言
-  `missingFrames/blankFrames===0`(`:24938`);②home/shelf 滚动偏移(|Δy|≤2)、搜索
+  `window.__P2REF__`(画布身份,`:24971`)/`window.__P2PROBE__`(`{frames,missingFrames,blankFrames}`,
+  `:24973`;每帧 drawImage 到 64×64 采样 canvas,采样像素全同色=空白帧)断言
+  `missingFrames/blankFrames===0`(`:25099`);②home/shelf 滚动偏移(|Δy|≤2)、搜索
   关键词(原生字段)、sources 字典 tab 切走再切回保持;③旧 DOM 恒 0、语义节点带
   role/aria-label、TreeWalker 扫语义/输入层外无 stray 文本;④Tab 焦点入语义层
   (恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它,**仅 DOM 层

@@ -15,12 +15,12 @@
 - **#209 书源与字典**：书源列表/分组/编辑表单、文本 JS/扫码导入、批量导出、测试规则、字典规则页签；sources 壳路由接线并删旧书源/字典 DOM（5 提交）；
 - **#210 订阅**：订阅源列表与导入、文章列表、未读/已读/收藏、打开文章；rss 壳路由接线并删旧订阅 DOM（3 提交）；
 - **#211 我的与存储**：阅读足迹/统计、笔记与划线、备份卡与导入预览、WebDAV 卡、存储页（空间去哪了）；profile/storage 壳路由接线并删旧我的/存储 DOM（10 提交）；
-- **#212 第二期收口**：删除剩余旧应用壳 DOM 与死代码（`App.vue` −1490 行）+ 静态验收测试 `test/gpu-phase2.test.js`（t212a，`c9f0546`）；`setHome` 滚动钳制修复（t212b-fix，`09de05e`）；第二阶段阶段验收场景 `gpu-phase2-acceptance-gpu`（t212b，`ee3cf41`）；E2E 稳定化修复——`reader-dict-gpu` 语义 rect 稳定等待 + firefox 无 WebGL2 守卫 + webkit/firefox 基线重录（t212fix，`a046234`）（4 提交）；
+- **#212 第二期收口**：删除剩余旧应用壳 DOM 与死代码（`App.vue` −1469 行，另 +21 行新增）+ 静态验收测试 `test/gpu-phase2.test.js`（t212a，`c9f0546`）；`setHome` 滚动钳制修复（t212b-fix，`09de05e`）；第二阶段阶段验收场景 `gpu-phase2-acceptance-gpu`（t212b，`ee3cf41`）；E2E 稳定化修复——`reader-dict-gpu` 语义 rect 稳定等待 + firefox 无 WebGL2 守卫 + webkit/firefox 基线重录（t212fix，`a046234`）（4 提交）；
 - **旧路径零残留、不保留回退开关**：旧头/旧导航/旧页面容器 DOM、死符号与死 CSS 已删除（t212a 及各页接线卡）；静态测试断言模板内不存在「旧 DOM 默认、GPU 可选」的页面级回退开关（§4）。
 
 **不在第二期**：漫画、PDF 原版、音频、视频界面——它们仍为既有 DOM/pdfjs 实现，属第三期（见 [ADR-0002](../adr/0002-webgl2-only-rendering.md)）。
 
-第二期提交范围（集成基线 `a046234`，查过）：`#206–#212` 共 **40 提交**（`git log --oneline de2cff2..a046234`，de2cff2 为 #206 第一张 t206a）；另有前置 `#205` 6 提交（`dc82fca..46ff834`）。逐票提交清单：
+第二期提交范围（集成基线 `a046234`，查过）：`#206–#212` 共 **41 提交**（`git log --oneline de2cff2^..a046234 | wc -l`，含 #206 首提交 de2cff2 本身，与下方逐票清单合计 8+7+4+5+3+10+4=41 一致）；另有前置 `#205` 6 提交（`git log --oneline dc82fca^..46ff834 | wc -l`，含 #205 首提交 dc82fca 本身）。逐票提交清单：
 
 | 票 | 主题 | 提交（旧→新） |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ npm run build && npm run typecheck && node --test test/*.test.js && PLAYWRIGHT_B
 | webkit | 83 | 1 | 0 | 用例全过，但基线缺 `shelf-gpu` → 基线不一致（`:1171-1172`） |
 | firefox | 66 | 1 | **17** | headless firefox 无 WebGL2，GPU 壳用例缺前置守卫：初始路由断言与后续等待超时/路由不符（`:1175-1185`、`:1300-1324`），另基线缺 16 条 |
 
-`reader-dict-gpu` 首轮失败核验（如实记录）：失败位置在步骤 c)「结果与标签」之后、步骤 d)「编辑与滚动」之前；步骤 d) 含三处 15s `waitForFunction`（`run.mjs:14283/14307/14317`，查过）；该用例 chromium 基线首录于 `e2f0c84`（12-22），第二期期间未重录，本次全量首次暴露其与第二期代码的不一致。首轮未定根因（可能为 #205–#212 某处引入的回归，或环境漂移），t212fix 以「语义 rect 稳定等待 + 重试」消除点击抖动并复验闭环（下），不再另行 RCA。
+`reader-dict-gpu` 首轮失败核验（如实记录）：失败位置在步骤 c)「结果与标签」之后、步骤 d)「编辑与滚动」之前；步骤 d) 含三处 15s `waitForFunction`（`run.mjs:14283/14307/14317`，ee3cf41 版行号，查过）；该用例 chromium 基线首录于 `e2f0c84`（12-22），第二期期间未重录，本次全量首次暴露其与第二期代码的不一致。首轮未定根因（可能为 #205–#212 某处引入的回归，或环境漂移），t212fix 以「语义 rect 稳定等待 + 重试」消除点击抖动并复验闭环（下），不再另行 RCA。
 
 **t212fix 修复（提交 `a046234`，仅改 `test/e2e/run.mjs` 与 webkit/firefox 基线，查过 `git show --stat`）**：
 
@@ -114,15 +114,15 @@ npm run build && npm run typecheck && node --test test/*.test.js && PLAYWRIGHT_B
 | 故事 | 内容 | 证据 | 结论 |
 | --- | --- | --- | --- |
 | 1 | 所有页面与阅读器同一套 GPU 渲染层 | 9 壳路由只挂 GPU 壳宿主（`test/gpu-phase2.test.js` 静态断言，查过）；各页 `gpu-*-production-gpu` 用例走生产 `App.vue` 路径 | 自动化已覆盖（媒体阅读器属第三期） |
-| 2 | 全站共用渲染器与画布，页面切换不闪烁 | `gpu-phase2-acceptance-gpu` 阶段 A/B/C：九壳路由巡览全程恰 1 张 WebGL2 canvas 同元素（expando 身份 + `isContextLost()===false`），rAF 探针 `missingFrames/blankFrames===0`（`run.mjs:24810-24830,24932-24938`，查过） | 自动化已覆盖 |
+| 2 | 全站共用渲染器与画布，页面切换不闪烁 | `gpu-phase2-acceptance-gpu` 阶段 A/B/C：九壳路由巡览全程恰 1 张 WebGL2 canvas 同元素（expando 身份 + `isContextLost()===false`），rAF 探针 `missingFrames/blankFrames===0`（`run.mjs:24971-24991,25093-25099`，查过） | 自动化已覆盖 |
 | 3 | 书库/详情/发现/书源/订阅/我的/设置/阅读页滚动跑满刷新率 | 自动化仅有 headless 采样（`text-scroll-perf`、`controls-scroll-perf` 等），**真机帧率判据未执行** | **未验证（待真机，§6.1）** |
 | 19 | 搜索/书源编辑/设置/弹窗中原生输入、粘贴、光标、IME | `gpu-search-gpu`（搜索框原生输入）、`gpu-search-production-gpu`（生产搜索链路）、`gpu-sources-gpu`（书源编辑表单）、`native-input-layer`/`native-ime-clipboard`（第一期）；`gpu-phase2-acceptance-gpu` ③ 断言语义/输入层外无可见旧文本 DOM | 自动化已覆盖 |
-| 20 | Tab/方向键/回车/空格/Esc 全站导航、焦点可见 | `gpu-phase2-acceptance-gpu` 阶段 D：Tab 焦点进入语义层，恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它（`run.mjs:24940-24960`，查过）；**仅 DOM 层断言，真机读屏覆盖不含**（用例内如实声明） | **部分覆盖（键盘导航 DOM 层已覆盖；真机读屏未执行，§6.2）** |
+| 20 | Tab/方向键/回车/空格/Esc 全站导航、焦点可见 | `gpu-phase2-acceptance-gpu` 阶段 D：Tab 焦点进入语义层，恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它（`run.mjs:25101-25121`，查过）；**仅 DOM 层断言，真机读屏覆盖不含**（用例内如实声明） | **部分覆盖（键盘导航 DOM 层已覆盖；真机读屏未执行，§6.2）** |
 | 24 | 页面切换状态与返回位置稳定、不闪白不重建 | `gpu-phase2-acceptance-gpu` 阶段 B/C：home/shelf 滚动偏移（\|Δy\|≤2）、搜索关键词（原生字段）、sources 字典 tab 切走再切回保持；`09de05e`（t212b-fix）修复 setHome 在 rebuildGeometry 前钳制恢复滚动的问题 | 自动化已覆盖 |
 | 25 | 书架封面与图片解码、列表滚动流畅 | `gpu-shelf-gpu`（封面缓存/网格列表滚动）；**真机流畅性判据未执行** | **部分覆盖（自动化已覆盖；真机未执行，§6.1）** |
 | 26 | 加载/空/错误/弹窗/提示视觉状态一致、无未绘制空白 | 各页用例的加载/空/错误态断言（#206–#211 各票）；`gpu-phase2-acceptance-gpu` ③ 语义节点带 role/aria-label、旧 DOM 恒 0、TreeWalker 扫无 stray 文本 | 自动化已覆盖 |
 | 33 | 导入/导出/备份恢复入口可操作 | `gpu-sources-gpu`（书源导入/扫码/批量导出）、`gpu-profile-gpu`/`gpu-profile-production-gpu`（备份卡与导入预览、WebDAV）、`gpu-storage-gpu`/`gpu-storage-production-gpu`（存储页与恢复导入确认） | 自动化已覆盖 |
-| 34 | 全站只有一套渲染层，不维护双渲染路径 | t212a 删旧应用壳 DOM（`App.vue` −1490 行，查过）；静态测试断言无「旧 DOM 默认、GPU 可选」开关；§4 下方 grep 核对 0 命中 | 自动化已覆盖 |
+| 34 | 全站只有一套渲染层，不维护双渲染路径 | t212a 删旧应用壳 DOM（`App.vue` −1469 行，另 +21 行新增，查过）；静态测试断言无「旧 DOM 默认、GPU 可选」开关；§4 下方 grep 核对 0 命中 | 自动化已覆盖 |
 | 35 | 每期独立演示，旧 DOM 直接替换不保留回退 | 各页接线卡逐页删旧 DOM（#206e/#207c/#208c/#209d/#210b/#211f/#211f2/t212a）；无回退开关（同上静态断言） | 自动化已覆盖 |
 
 ### 旧路径无残留核对（grep 命令与结果，查过）
@@ -148,9 +148,9 @@ for sym in PAGE_TITLES pageTitle brandLabel scrollActiveNav; do grep -c "$sym" s
 
 ## 5. 关键验收：`gpu-phase2-acceptance-gpu`（t212b）
 
-第二期阶段验收场景（`run.mjs:24556` 起，查过）：真 `App.vue` + `mountGpuAppShell`（非 smoke 页），作为 #212 的验收缝，验证规格 #194 第二阶段五条验收目标：
+第二期阶段验收场景（`run.mjs:24717` 起，查过）：真 `App.vue` + `mountGpuAppShell`（非 smoke 页），作为 #212 的验收缝，验证规格 #194 第二阶段五条验收目标：
 
-1. **切页不闪白/不整页重建**：九壳路由巡览（home→search→explore→sources→rss→profile→storage→shelf→detail→home）全程恰 1 张 WebGL2 canvas、同一元素（expando 身份 + `isContextLost()===false`）；rAF 像素探针 `window.__P2PROBE__`（`run.mjs:24812`）每帧把画布 drawImage 到 64×64 采样 canvas 判「采样像素全同色=空白帧」，`window.__P2REF__`（`:24810`）持画布身份引用；断言 `missingFrames===0 && blankFrames===0`（`:24938`）。未重画帧保留最后完整 UI → 空白帧只可能是真「闪白」。
+1. **切页不闪白/不整页重建**：九壳路由巡览（home→search→explore→sources→rss→profile→storage→shelf→detail→home）全程恰 1 张 WebGL2 canvas、同一元素（expando 身份 + `isContextLost()===false`）；rAF 像素探针 `window.__P2PROBE__`（`run.mjs:24973`）每帧把画布 drawImage 到 64×64 采样 canvas 判「采样像素全同色=空白帧」，`window.__P2REF__`（`:24971`）持画布身份引用；断言 `missingFrames===0 && blankFrames===0`（`:25099`）。未重画帧保留最后完整 UI → 空白帧只可能是真「闪白」。
 2. **页面状态与回位保持**：home/shelf 滚动偏移（|Δy|≤2）、搜索关键词（原生字段）、sources 字典 tab，切走再切回仍保持。
 3. **DOM 仅承载语义/选中层与原生输入/IME**：旧 DOM（`.mo-head`/`.mo-shell`/`.mo-home`/`.mo-pane`/`.mo-nav`/`.mo-detail-pane`/`.mo-shelf`/home-pane/storage-pane）恒 0；语义节点带 role/aria-label；语义/输入层外无可见旧文本 DOM（TreeWalker 扫直接文本）。
 4. **键盘**：Tab 焦点进入语义层（恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它）；**仅 DOM 层断言，真机读屏（TalkBack/VoiceOver）覆盖不含——用例内如实声明**。
