@@ -26,6 +26,9 @@ let currentSrc = FIXTURE_SRC
 let mountCount = 0
 let ready = false
 let smokeError: string | null = null
+// t214b:壳层回调计数(E2E 用真实点击/键盘驱动后核对)。
+let backCalls = 0
+let switchCalls = 0
 
 /** 假 RPC:只记录 saveProgress 等调用并 resolve undefined(PDF 链路只落进度)。 */
 const call: GpuPdfCall = async (method, params) => {
@@ -48,9 +51,22 @@ const state = (): Record<string, unknown> => {
     canvasCount: document.querySelectorAll('canvas').length,
     imgCount: document.querySelectorAll('img').length,
     inputCount: document.querySelectorAll('input').length,
-    bodyText: (document.body.textContent ?? '').trim(),
+    // #t214b: body 文本度量排除原生字段层(卡片 L26 原生跳页字段必带的 <style>
+    // 焦点环样式);其余 UI 仍 canvas-only,bodyText==='' 断言口径不变。
+    bodyText: (() => {
+      const b = document.body.cloneNode(true) as HTMLElement;
+      b.querySelectorAll('[data-native-input-layer]').forEach((n) => n.remove());
+      return (b.textContent ?? '').trim();
+    })(),
     semanticNodeCount: document.querySelectorAll('#mo-semantic-dom [data-semantic-id]').length,
     mountCount,
+    // t214b 壳层观测:焦点/行数/跳页字段值/原生字段数/回调计数。
+    focus: st?.focus ?? null,
+    rows: st?.rows ?? 0,
+    pageInput: st?.pageInput ?? null,
+    nativeFieldCount: document.querySelectorAll('[data-native-field]').length,
+    backCalls,
+    switchCalls,
   }
 }
 
@@ -78,6 +94,8 @@ const open = async (src?: string): Promise<Record<string, unknown>> => {
   if (src !== undefined) currentSrc = src
   if (!hostEl) hostEl = document.getElementById('gpu-pdf-host')
   if (!hostEl) throw new Error('冒烟页缺少 #gpu-pdf-host')
+  backCalls = 0
+  switchCalls = 0
   handle = await mountGpuPdfReader(hostEl, {
     call,
     createWorker,
@@ -85,6 +103,12 @@ const open = async (src?: string): Promise<Record<string, unknown>> => {
     src: currentSrc,
     onPage: (p) => eventLog.push({ type: 'page', page: p.page, total: p.total, zoom: p.zoom, fitWidth: p.fitWidth }),
     onError: (message) => eventLog.push({ type: 'error', message }),
+    onBack: () => {
+      backCalls += 1
+    },
+    onSwitchText: () => {
+      switchCalls += 1
+    },
   })
   mountCount++
   return state()

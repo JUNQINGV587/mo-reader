@@ -9,6 +9,8 @@ import { pdfjsDocumentOptions } from '../../core/pdfjs-assets'
 import { createRenderer, SemanticDomLayer } from '../render/index'
 import { SemanticRegistry } from '../render/ui-semantic'
 import type { SharedRenderer } from '../render/index'
+import { PdfShell } from '../render/pdf-shell'
+import { NativeInputLayer } from '../render/native-input'
 import {
   PdfScene,
   pdfCauseText,
@@ -49,10 +51,20 @@ export interface GpuPdfReaderMountOptions {
 export interface GpuPdfReaderStateView extends PdfSceneState {
   rendererStatus: string
   pendingSave: boolean
+  /** t214b 壳层:当前焦点环节点 id(null = 无焦点)。 */
+  focus: string | null
+  /** t214b 壳层:缩放标签文本('N%' / '适应宽度')。 */
+  zoomLabel: string
+  /** t214b 壳层:工具栏行数(1 单行 / 2 窄屏折行)。 */
+  rows: number
+  /** t214b 原生跳页字段当前值(无字段时为 String(page+1))。 */
+  pageInput: string
 }
 
 export interface GpuPdfReaderHandle {
   readonly scene: PdfScene
+  /** t214b 壳层(控件绘制/语义节点/输入路由;跳页字段由挂载层接线)。 */
+  readonly shell: PdfShell
   readonly root: HTMLElement
   rendererState(): { webgl2: boolean; status: string } | null
   statePublic(): GpuPdfReaderStateView
@@ -224,9 +236,13 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
 
   let destroyed = false
   let sceneInstance: PdfScene | null = null
+  let shellInstance: PdfShell | null = null
   let sourceInstance: GpuPdfDocumentSource | null = null
   let semanticInstance: SemanticDomLayer | null = null
   let rendererInstance: SharedRenderer | null = null
+  let nativeLayer: NativeInputLayer | null = null
+  let nativeRoot: HTMLElement | null = null
+  let onNativeKeydown: ((ev: KeyboardEvent) => void) | null = null
 
   const root = document.createElement('div')
   root.style.position = 'relative'
@@ -237,8 +253,11 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
 
   const teardown = (): void => {
     destroyed = true
+    detachNative()
     try {
-      sceneInstance?.unmount()
+      // 壳层存在时由其卸载场景(壳层 unmount 内部会清原生字段并卸载场景)。
+      if (shellInstance) shellInstance.unmount()
+      else sceneInstance?.unmount()
     } catch {
       /* 幂等 */
     }
@@ -278,6 +297,9 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
 
   const handlePage = (progress: { page: number; total: number; zoom: number; fitWidth: boolean }): void => {
     if (destroyed) return
+    // #t214b:onPage 在加载完成/retry 成功等异步转换也会触发;renderer ready 后可能停止
+    // 排帧,壳层若只靠 draw 同步,原生字段会晚一帧(E2E 竞态)。签名门控下重复调用无害。
+    shellInstance?.onSceneSynced()
     if (options.onPage) {
       try {
         options.onPage(progress)
@@ -307,6 +329,38 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
     }
   }
 
+  const fireVoid = (fn: (() => void) | undefined): void => {
+    if (!fn) return
+    try {
+      fn()
+    } catch {
+      // 异常隔离。
+    }
+  }
+
+  /** 原生跳页字段提交:读字段当前值交壳层解析;非法则恢复显示(不抛)。 */
+  const commitNativeField = (): void => {
+    if (destroyed || !shellInstance || !nativeLayer) return
+    const el = nativeLayer.fieldElement('pdf-page-input') as HTMLInputElement | null
+    if (!el) return
+    if (!shellInstance.commitPageInput(el.value)) {
+      el.value = String(shellInstance.statePublic().page + 1)
+    }
+  }
+
+  /** 拆原生输入层:摘委托监听 + 销毁层(幂等)。 */
+  const detachNative = (): void => {
+    if (nativeRoot && onNativeKeydown) nativeRoot.removeEventListener('keydown', onNativeKeydown)
+    onNativeKeydown = null
+    nativeRoot = null
+    try {
+      nativeLayer?.destroy()
+    } catch {
+      /* 幂等 */
+    }
+    nativeLayer = null
+  }
+
   // ---- 场景 + 文档源 ----
   const source = new GpuPdfDocumentSource({ src: options.src ?? '', createWorker: options.createWorker })
   sourceInstance = source
@@ -320,6 +374,8 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
     callbacks: {
       onPage: handlePage,
       onError: (message) => fire(options.onError, message),
+      // #t214b:首次就绪(含 0 页文档)立即同步壳层节点/原生字段,不等下一帧 draw。
+      onReady: () => shellInstance?.onSceneSynced(),
     },
   })
   sceneInstance = scene
@@ -341,7 +397,16 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
   })
   rendererInstance = renderer
 
-  renderer.setScene(scene)
+  // t214b:渲染场景换成壳层(包裹 scene);控件/语义节点/输入路由都在壳层。
+  const shell = new PdfShell(scene, {
+    registry,
+    title: options.title,
+    onBack: () => fireVoid(options.onBack),
+    onSwitchText: () => fireVoid(options.onSwitchText),
+    onFieldsChange: (specs) => nativeLayer?.setFields(specs),
+  })
+  shellInstance = shell
+  renderer.setScene(shell)
   renderer.mount(root)
 
   const semantic = new SemanticDomLayer(registry, {
@@ -349,6 +414,32 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
     canvasLabel: 'GPU PDF 阅读',
   })
   semanticInstance = semantic
+
+  // ---- 原生输入层(t214b 跳页字段):壳层只产规格,这里接线 change/Enter 提交 ----
+  nativeLayer = new NativeInputLayer({
+    container: root,
+    onEvent: (record) => {
+      if (record.fieldId !== 'pdf-page-input') return
+      if (record.type === 'change') commitNativeField()
+    },
+  })
+  nativeRoot = nativeLayer.root
+  onNativeKeydown = (ev: KeyboardEvent) => {
+    const target = ev.target as HTMLElement | null
+    if (!target || target.getAttribute('data-native-field') !== 'pdf-page-input') return
+    if (ev.isComposing) return
+    if (ev.key === 'Enter') {
+      ev.preventDefault()
+      ev.stopPropagation()
+      commitNativeField()
+    } else if (ev.key === 'Escape') {
+      // 原生字段聚焦时 Escape 先 blur 不清值(仿 reader-settings 口径)。
+      ev.preventDefault()
+      ev.stopPropagation()
+      nativeLayer?.blurField()
+    }
+  }
+  nativeRoot.addEventListener('keydown', onNativeKeydown)
 
   // 等首帧或无 WebGL2 状态(≤15s;超时清理 + reject 中文错误)。
   try {
@@ -378,6 +469,7 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
   // ---- 句柄 ----
   const handle: GpuPdfReaderHandle = {
     scene,
+    shell,
     root,
     rendererState: () => {
       const state = rendererInstance?.state()
@@ -386,10 +478,13 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
     },
     statePublic: () => {
       const state = rendererInstance?.state()
+      const base = shell.statePublic()
+      const el = nativeLayer ? (nativeLayer.fieldElement('pdf-page-input') as HTMLInputElement | null) : null
       return {
-        ...scene.statePublic(),
+        ...base,
         rendererStatus: state?.status ?? 'destroyed',
         pendingSave: saveTimer !== null,
+        pageInput: el ? el.value : String(base.page + 1),
       }
     },
     flush: () => {
@@ -403,10 +498,11 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
       // 先立即发待存进度(不等返回),再清定时器与释放各层。
       sendPendingSave()
       try {
-        scene.unmount()
+        shell.unmount()
       } catch {
         /* 幂等 */
       }
+      detachNative()
       try {
         source.destroy()
       } catch {

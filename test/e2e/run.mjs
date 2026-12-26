@@ -27512,6 +27512,10 @@ await openBookFromShelf(t.page, '三体');
       // 坏 URL /missing.pdf(必 404 一次)error + retry 恢复 ready → destroy 幂等无残留定时器。
       // server.mjs 是固定路由表(本卡白名单外),故本用例自带临时静态服务,只服务冒烟页、
       // bundle、pdfjs worker 与 PDF 夹具;坏 URL 404 属夹具预期,按 location(/missing.pdf)过滤噪声。
+      // #t214b (#194 #214 第二张卡) 壳层:键盘 Tab/Shift+Tab/方向键焦点循环 + Enter 激活/Escape onBack;
+      // 原生跳页字段(Enter 与 change 失焦双路提交、Escape 先 blur 不清值);错误态语义节点
+      // (load-error/retry/switch-text-error,无顶条节点,「切到文本模式」仅一次,原生字段清空);
+      // 真实点击 pdf-retry 恢复 + 恢复后节点回归;新增 -focus/-recovered 截图。
       const { createServer } = await import('node:http');
       // --- 3 页 PDF 夹具生成器(ASCII 字节精确 xref;/Length 精确;纯矢量色块无字体引用)---
       // 页0 竖版 595×842 红底、页1 横版 842×595 蓝底、页2 竖版 595×842 绿底;每页带白色横带
@@ -27659,14 +27663,15 @@ await openBookFromShelf(t.page, '三体');
           t.log('#t214a 引擎无 WebGL2(环境事实):挂载走 no-webgl2 分支,无 canvas 无错误;跳过 GPU 断言');
           return;
         }
-        // ---- 1) 挂载结构:canvas 恰 1、无 DOM 文本、无 <img>、无 <input>、renderer ready ----
+        // ---- 1) 挂载结构:canvas 恰 1、无 DOM 文本、无 <img>;#t214b:就绪态原生跳页字段恰 1(loading/error 态 0)----
         assert(st0.canvasCount === 1, `挂载后 canvas 应恰 1 个(实际 ${st0.canvasCount})`);
         assert(st0.imgCount === 0, `不应产生 <img> 子节点(实际 ${st0.imgCount})`);
-        assert(st0.inputCount === 0, `不应产生 <input> 子节点(实际 ${st0.inputCount})`);
+        const st0phase = st0.scene?.phase ?? null;
+        assert(st0.inputCount === (st0phase === 'ready' ? 1 : 0), `就绪态应恰 1 个原生跳页字段,loading/error 态 0(实际 ${st0.inputCount}, phase=${st0phase})`);
         assert(st0.bodyText === '', `body 应无 DOM 文本(实际 "${st0.bodyText}")`);
         assert(st0.rendererStatus === 'ready', `rendererStatus 应为 ready(实际 ${st0.rendererStatus})`);
         assert(st0.mountCount === 1, `mountCount 应为 1(实际 ${st0.mountCount})`);
-        t.log('#t214a 步骤1:挂载 canvas=1/无 DOM 文本/无 img/无 input/renderer ready OK');
+        t.log('#t214a+#t214b 步骤1:挂载 canvas=1/无 DOM 文本/无 img/就绪态 1 原生跳页字段(其余相位 0)/renderer ready OK');
         // ---- 2) 首屏就绪:total=3 page=0 zoom=100 非适应宽度;onPage 转发;saveProgress 防抖参数逐字 ----
         await waitScene({ page: 0, total: 3 });
         const st1 = await pdfState();
@@ -27687,6 +27692,26 @@ await openBookFromShelf(t.page, '三体');
         const p0 = await pixelAt(640, 400);
         assert(p0 && p0.r > 180 && p0.g < 120 && p0.b < 110, `页0 中心应为红底(实际 ${JSON.stringify(p0)})`);
         await t.shot('gpu-pdf-reader-smoke-gpu');
+        // #t214b 卡片步骤1:就绪态语义节点集合/文案/disabled + 原生字段值 = page+1。
+        const readyNodes = await t.page.evaluate(() =>
+          window.__GPU_PDF__.handle.shell.nodes().map((n) => ({ id: n.id, role: n.role, name: n.name, states: n.states ?? {} })),
+        );
+        const byId = Object.fromEntries(readyNodes.map((n) => [n.id, n]));
+        for (const id of ['pdf-back', 'pdf-switch-text', 'pdf-prev', 'pdf-next', 'pdf-zoom-out', 'pdf-zoom-in', 'pdf-fit-width', 'pdf-zoom-label', 'pdf-original-hint']) {
+          assert(byId[id], `就绪态应有语义节点 ${id}(实际 ${JSON.stringify(readyNodes.map((n) => n.id))})`);
+        }
+        assert(byId['pdf-title']?.name === '原版 PDF', `标题缺省应为「原版 PDF」(实际 ${byId['pdf-title']?.name})`);
+        assert(byId['pdf-page-status']?.name === '第 1 / 3 页', `页状态应为「第 1 / 3 页」(实际 ${byId['pdf-page-status']?.name})`);
+        assert(byId['pdf-back']?.name === '返回详情' && byId['pdf-back']?.role === 'button', `pdf-back 应为名为「返回详情」的 button(实际 ${JSON.stringify(byId['pdf-back'])})`);
+        assert(byId['pdf-switch-text']?.name === '文本模式', `pdf-switch-text 名称应为「文本模式」(实际 ${byId['pdf-switch-text']?.name})`);
+        assert(byId['pdf-prev']?.states?.disabled === true, `页 0 pdf-prev 应禁用(实际 ${JSON.stringify(byId['pdf-prev']?.states)})`);
+        assert(byId['pdf-next']?.states?.disabled === false, `页 0 pdf-next 应可用(实际 ${JSON.stringify(byId['pdf-next']?.states)})`);
+        assert(byId['pdf-zoom-label']?.name === '100%', `初始缩放标签应为「100%」(实际 ${byId['pdf-zoom-label']?.name})`);
+        assert(byId['pdf-original-hint']?.name?.includes('切到文本模式') === true, `提示文本应含「切到文本模式」(实际 ${byId['pdf-original-hint']?.name})`);
+        const stN1 = await pdfState();
+        assert(stN1.nativeFieldCount === 1, `就绪态应恰 1 个原生跳页字段(实际 ${stN1.nativeFieldCount})`);
+        assert(stN1.pageInput === '1', `原生字段值应为 page+1=1(实际 ${stN1.pageInput})`);
+        t.log('#t214b 卡片步骤1:就绪态 9 语义节点集合/文案/disabled + 原生字段值=page+1 OK');
         t.log('#t214a 步骤2:首屏 total=3 page=0 zoom=100/onPage+saveProgress 防抖参数逐字(bookId/pdfPage/pdfZoom/pdfFitWidth)/页0 红色像素 OK');
         // ---- 3) setPage 越界夹取 + 页1 横版蓝底像素 ----
         await t.page.evaluate(() => window.__GPU_PDF__.setPage(1));
@@ -27747,11 +27772,154 @@ await openBookFromShelf(t.page, '三体');
         assert(stW.scene.scrollY > 0, `滚轮后 scrollY 应 > 0(实际 ${stW.scene.scrollY})`);
         assert(stW.scene.scrollY <= stW.scene.maxScroll + 0.5, `scrollY 应夹紧在 maxScroll 内(${stW.scene.scrollY} > ${stW.scene.maxScroll})`);
         t.log('#t214a 步骤5:toggleFitWidth fitZoom=210+落盘 pdfFitWidth/pdfZoom / 滚轮滚动夹紧 OK');
+        // ---- 5.5) #t214b 壳层真实交互:卡片步骤 2-6(节点坐标点击/原生字段/缩放点击/适应宽度点击/键盘)----
+        // 复位干净就绪态:页 0、zoom 100、fitWidth 关(setZoom 会退出适应宽度)。
+        await t.page.evaluate(() => window.__GPU_PDF__.setPage(0));
+        await waitScene({ page: 0 });
+        await t.page.evaluate(() => window.__GPU_PDF__.setZoom(100));
+        await waitScene({});
+        // 点击语义节点:语义层 DOM [data-semantic-id](opacity:0/pointer-events:none 不拦截)
+        // 的 boundingBox 中心真实点击,走画布命中,与生产一致(卡片已知坑)。
+        const clickNode = async (id) => {
+          const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box !== null, `语义节点 ${id} 应可定位`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        };
+        const shellNodes = () => t.page.evaluate(() =>
+          window.__GPU_PDF__.handle.shell.nodes().map((n) => ({ id: n.id, name: n.name, states: n.states ?? {} })));
+        // 卡片步骤2:pdf-next 坐标点击切页(页状态/saveProgress 更新);末页禁用点击不动作;pdf-prev 回退、首页禁用不动作。
+        await clickNode('pdf-next');
+        await waitScene({ page: 1 });
+        await t.page.waitForTimeout(450); // 300ms 防抖 + 余量
+        const savesN1 = await pdfSaved();
+        assert(savesN1[savesN1.length - 1].pdfPage === 1, `节点切页后 saveProgress pdfPage 应为 1(实际 ${savesN1[savesN1.length - 1].pdfPage})`);
+        let nsN = await shellNodes();
+        assert(nsN.find((n) => n.id === 'pdf-page-status')?.name === '第 2 / 3 页', `节点切页后页状态应为「第 2 / 3 页」(实际 ${JSON.stringify(nsN.find((n) => n.id === 'pdf-page-status'))})`);
+        await clickNode('pdf-next');
+        await waitScene({ page: 2 });
+        await clickNode('pdf-next'); // 末页:禁用,点击不动作
+        await t.page.waitForTimeout(200);
+        assert((await pdfState()).scene.page === 2, `末页点击 pdf-next 应不动作(实际 page ${(await pdfState()).scene.page})`);
+        await clickNode('pdf-prev');
+        await waitScene({ page: 1 });
+        await clickNode('pdf-prev');
+        await waitScene({ page: 0 });
+        await clickNode('pdf-prev'); // 首页:禁用,点击不动作
+        await t.page.waitForTimeout(200);
+        assert((await pdfState()).scene.page === 0, `首页点击 pdf-prev 应不动作(实际 page ${(await pdfState()).scene.page})`);
+        // 卡片步骤3:原生字段合法 '2'+Enter → 页 1;非法 '0'/'99'/'abc' → 页码不变不抛错恢复显示;change 失焦路也测。
+        await t.page.fill('input[data-native-field="pdf-page-input"]', '2');
+        await t.page.keyboard.press('Enter');
+        await waitScene({ page: 1 });
+        assert((await pdfState()).pageInput === '2', `跳页提交后字段值应同步为 2(实际 ${(await pdfState()).pageInput})`);
+        for (const bad of ['0', '99', 'abc']) {
+          await t.page.fill('input[data-native-field="pdf-page-input"]', bad);
+          await t.page.keyboard.press('Enter');
+          await t.page.waitForTimeout(150);
+          const stBad = await pdfState();
+          assert(stBad.scene.page === 1, `非法页码 ${bad} 不应改变页码(实际 page ${stBad.scene.page})`);
+          assert(stBad.pageInput === '2', `非法页码 ${bad} 应恢复字段显示为 2(实际 ${stBad.pageInput})`);
+        }
+        await t.page.fill('input[data-native-field="pdf-page-input"]', '3');
+        await t.page.mouse.click(640, 400); // 失焦触发 change 提交(卡片已知坑:Enter 与 change 双路都测)
+        await waitScene({ page: 2 });
+        // 卡片步骤4:缩放节点点击 100→150→100、标签同步;边界 50 zoom-out 禁用、300 zoom-in 禁用。
+        for (let i = 0; i < 5; i += 1) {
+          await clickNode('pdf-zoom-in');
+          await t.page.waitForTimeout(120);
+        }
+        await waitScene({});
+        const stZm = await pdfState();
+        assert(stZm.scene.zoom === 150, `zoom-in 点击 5 次后 zoom 应为 150(实际 ${stZm.scene.zoom})`);
+        nsN = await shellNodes();
+        assert(nsN.find((n) => n.id === 'pdf-zoom-label')?.name === '150%', `缩放标签应为「150%」(实际 ${nsN.find((n) => n.id === 'pdf-zoom-label')?.name})`);
+        const z150Events = (await pdfEvents()).filter((e) => e.type === 'page' && e.zoom === 150);
+        assert(z150Events.length >= 1, `onPage 应收到 zoom=150(实际 ${z150Events.length})`);
+        for (let i = 0; i < 5; i += 1) {
+          await clickNode('pdf-zoom-out');
+          await t.page.waitForTimeout(120);
+        }
+        await waitScene({});
+        assert((await pdfState()).scene.zoom === 100, `zoom-out 点击 5 次后 zoom 应回 100(实际 ${(await pdfState()).scene.zoom})`);
+        await t.page.evaluate(() => window.__GPU_PDF__.setZoom(50));
+        await waitScene({});
+        await clickNode('pdf-zoom-out'); // 50% 禁用:点击不动作
+        await t.page.waitForTimeout(200);
+        assert((await pdfState()).scene.zoom === 50, `50% 点击 pdf-zoom-out 应不动作(实际 ${(await pdfState()).scene.zoom})`);
+        await t.page.evaluate(() => window.__GPU_PDF__.setZoom(300));
+        await waitScene({});
+        await clickNode('pdf-zoom-in'); // 300% 禁用:点击不动作
+        await t.page.waitForTimeout(200);
+        assert((await pdfState()).scene.zoom === 300, `300% 点击 pdf-zoom-in 应不动作(实际 ${(await pdfState()).scene.zoom})`);
+        await t.page.evaluate(() => window.__GPU_PDF__.setZoom(100));
+        await waitScene({});
+        // 卡片步骤5:pdf-fit-width 点击切换适应宽度(标签「适应宽度」、checked=true);再点回 false。
+        await clickNode('pdf-fit-width');
+        await waitScene({});
+        const stFit = await pdfState();
+        assert(stFit.scene.fitWidth === true && stFit.scene.zoom === 210, `适应宽度点击应 fit(fitWidth=true zoom=210,实际 ${JSON.stringify({ fitWidth: stFit.scene.fitWidth, zoom: stFit.scene.zoom })})`);
+        nsN = await shellNodes();
+        assert(nsN.find((n) => n.id === 'pdf-zoom-label')?.name === '适应宽度', `适应宽度时缩放标签应为「适应宽度」(实际 ${nsN.find((n) => n.id === 'pdf-zoom-label')?.name})`);
+        assert(nsN.find((n) => n.id === 'pdf-fit-width')?.states?.checked === true, `适应宽度点击后应 checked(实际 ${JSON.stringify(nsN.find((n) => n.id === 'pdf-fit-width')?.states)})`);
+        await clickNode('pdf-fit-width');
+        await waitScene({});
+        assert((await pdfState()).scene.fitWidth === false, `再点适应宽度应关闭(实际 fitWidth ${(await pdfState()).scene.fitWidth})`);
+        // 卡片步骤6:键盘焦点循环/激活/返回。焦点前提:点击画布中性区(canvas tabIndex=0,input.ts 不 preventDefault)。
+        await t.page.mouse.click(640, 400);
+        await t.page.waitForTimeout(100);
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(100);
+        assert((await pdfState()).focus === 'pdf-back', `Tab 应聚焦 pdf-back(实际 ${(await pdfState()).focus})`);
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(100);
+        assert((await pdfState()).focus === 'pdf-switch-text', `再 Tab 应聚焦 pdf-switch-text(实际 ${(await pdfState()).focus})`);
+        await t.page.keyboard.press('Shift+Tab');
+        await t.page.waitForTimeout(100);
+        assert((await pdfState()).focus === 'pdf-back', `Shift+Tab 应回到 pdf-back(实际 ${(await pdfState()).focus})`);
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(100);
+        // Enter 激活当前焦点控件(pdf-switch-text → onSwitchText 计数)。
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(100);
+        assert((await pdfState()).switchCalls === 1, `Enter 应激活切到文本模式 switchCalls 应为 1(实际 ${(await pdfState()).switchCalls})`);
+        // Escape → onBack 计数(冒烟页只计数不导航)。
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForTimeout(100);
+        assert((await pdfState()).backCalls === 1, `Escape 应调 onBack backCalls 应为 1(实际 ${(await pdfState()).backCalls})`);
+        // 方向键在焦点序内移动:此刻页 2(末页)next 禁用剔除出焦点序,故 pdf-switch-text 的
+        // ArrowRight 落点为 pdf-prev;Enter 激活上一页 → page=1;拍焦点态截图。
+        await t.page.keyboard.press('ArrowRight');
+        await t.page.waitForTimeout(100);
+        assert((await pdfState()).focus === 'pdf-prev', `ArrowRight 应移动焦点到 pdf-prev(实际 ${(await pdfState()).focus})`);
+        await t.page.keyboard.press('Enter');
+        await waitScene({ page: 1 });
+        await t.page.waitForTimeout(200);
+        await t.shot('gpu-pdf-reader-smoke-gpu-focus');
+        t.log('#t214b 卡片步骤2-6:节点坐标点击切页/首末页禁用/原生字段 Enter+非法+change 双路/缩放点击 100→150→100+边界/适应宽度点击/Tab 焦点循环+Enter 激活+Escape onBack+方向键 OK');
         // ---- 6) 空 src:error「没有可用的原版 PDF 地址」;retry 仍 error(不悬挂)----
         await t.page.evaluate(() => window.__GPU_PDF__.open(''));
         await waitError('没有可用的原版 PDF 地址');
         const stE = await pdfState();
         assert(stE.canvasCount === 1, `空 src 错误态仍应有 canvas(实际 ${stE.canvasCount})`);
+        // #t214b 卡片步骤7(错误态节点):load-error(alert 文案=消息)/retry/switch-text-error 三节点,
+        // 无顶条节点,「切到文本模式」仅出现一次;原生字段清空(setFields([]))。
+        const errNodes = await t.page.evaluate(() =>
+          window.__GPU_PDF__.handle.shell.nodes().map((n) => ({ id: n.id, role: n.role, name: n.name })),
+        );
+        const errIds = errNodes.map((n) => n.id);
+        assert(
+          errIds.includes('pdf-load-error') && errIds.includes('pdf-retry') && errIds.includes('pdf-switch-text-error'),
+          `错误态应有 load-error/retry/switch-text-error 节点(实际 ${JSON.stringify(errIds)})`,
+        );
+        assert(!errIds.includes('pdf-back') && !errIds.includes('pdf-switch-text'), `错误态应无顶条节点(实际 ${JSON.stringify(errIds)})`);
+        assert(
+          errNodes.filter((n) => n.name === '切到文本模式').length === 1,
+          `错误态「切到文本模式」应仅一次(实际 ${errNodes.filter((n) => n.name === '切到文本模式').length} 次)`,
+        );
+        const errAlert = errNodes.find((n) => n.id === 'pdf-load-error');
+        assert(errAlert?.role === 'alert', `pdf-load-error 应为 role=alert(实际 ${errAlert?.role})`);
+        assert(errAlert?.name === '没有可用的原版 PDF 地址', `alert 文案应为错误消息(实际 ${errAlert?.name})`);
+        assert((await pdfState()).nativeFieldCount === 0, `错误态应清空原生字段(实际 ${(await pdfState()).nativeFieldCount})`);
         await t.page.evaluate(() => window.__GPU_PDF__.retry());
         await t.page.waitForTimeout(300);
         assert((await pdfState()).scene.phase === 'error', `空 src retry 后仍应 error(实际 ${(await pdfState()).scene.phase})`);
@@ -27769,10 +27937,20 @@ await openBookFromShelf(t.page, '三体');
         await t.shot('gpu-pdf-reader-smoke-error');
         const hitsBeforeRetry = missingHits['/missing.pdf'];
         assert(hitsBeforeRetry >= 1, `坏 URL 首次应至少请求一次拿 404(实际 ${hitsBeforeRetry})`);
-        await t.page.evaluate(() => window.__GPU_PDF__.retry());
+        // #t214b 卡片步骤7:真实点击 pdf-retry 节点(语义层 DOM boundingBox 中心,pointer-events:none 不拦截)。
+        const retryBox = await t.page.locator('[data-semantic-id="pdf-retry"]').boundingBox();
+        assert(retryBox !== null, '错误态应有 pdf-retry 语义节点可点击');
+        await t.page.mouse.click(retryBox.x + retryBox.width / 2, retryBox.y + retryBox.height / 2);
         await waitScene({ total: 3 });
         assert(missingHits['/missing.pdf'] > hitsBeforeRetry, `retry 应再次请求 /missing.pdf 拿 200(${hitsBeforeRetry}→${missingHits['/missing.pdf']})`);
-        t.log('#t214a 步骤7:坏 URL 404→error 文案 + retry 再次请求 200 恢复 ready OK');
+        // #t214b:恢复后错误节点消失、顶条节点与原生字段回归;再拍一张就绪态截图。
+        const recIds = await t.page.evaluate(() => window.__GPU_PDF__.handle.shell.nodes().map((n) => n.id));
+        assert(!recIds.includes('pdf-load-error') && !recIds.includes('pdf-retry') && !recIds.includes('pdf-switch-text-error'), `恢复后错误节点应消失(实际 ${JSON.stringify(recIds)})`);
+        assert(recIds.includes('pdf-back') && recIds.includes('pdf-switch-text'), `恢复后顶条节点应回归(实际 ${JSON.stringify(recIds)})`);
+        assert((await pdfState()).nativeFieldCount === 1, `恢复后原生跳页字段应回归(实际 ${(await pdfState()).nativeFieldCount})`);
+        await t.page.waitForTimeout(200);
+        await t.shot('gpu-pdf-reader-smoke-gpu-recovered');
+        t.log('#t214a+#t214b 步骤7:坏 URL 404→error 文案 + 真实点击 pdf-retry 再次请求 200 恢复 ready + 错误节点消失/顶条回归 OK');
         // ---- 8) destroy 幂等:根节点移除、canvas 清零、无残留定时器(calls 稳定)----
         const mountCallsBefore = (await pdfState()).mountCount;
         await t.page.evaluate(() => window.__GPU_PDF__.destroy());
@@ -27780,6 +27958,7 @@ await openBookFromShelf(t.page, '三体');
         const stD = await pdfState();
         assert(stD.rootExists === false, `destroy 后根节点应移除(实际 rootExists=${stD.rootExists})`);
         assert(stD.canvasCount === 0, `destroy 后 canvas 应清零(实际 ${stD.canvasCount})`);
+        assert(stD.nativeFieldCount === 0, `destroy 后原生字段应清零(实际 ${stD.nativeFieldCount})`);
         await t.page.evaluate(() => window.__GPU_PDF__.destroy()); // 二次 destroy 幂等
         await t.page.waitForTimeout(100);
         assert((await pdfState()).mountCount === mountCallsBefore, `二次 destroy 不应增加 mountCount`);
@@ -27788,7 +27967,7 @@ await openBookFromShelf(t.page, '三体');
         assert((await pdfCalls()).length === callsAtDestroy, `destroy 后不应有残留定时器追加 saveProgress(此前 ${callsAtDestroy},实际 ${(await pdfCalls()).length})`);
         assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-        t.log('#t214a gpu-pdf-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/无 img/无 input/首屏 total=3 page=0/页0 红·页1 蓝像素/setPage 越界夹取/setZoom·stepZoom 50..300 夹取/toggleFitWidth fitZoom=210+滚轮夹紧/空 src error+retry/坏 URL 404+retry 恢复/destroy 幂等无残留定时器/零 console error);旧基线条目零改');
+        t.log('#t214a+#t214b gpu-pdf-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/就绪态 1 原生字段/首屏 total=3 page=0/页0 红·页1 蓝像素/setPage 越界夹取/setZoom·stepZoom 50..300 夹取/toggleFitWidth fitZoom=210+滚轮夹紧/卡片步骤1-6 壳层真实交互(节点点击切页·原生字段双路·缩放·适应宽度·键盘)/空 src error+错误态节点+retry/坏 URL 404+真实点击 pdf-retry 恢复+节点回归/destroy 幂等+原生字段清零/零 console error)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);
