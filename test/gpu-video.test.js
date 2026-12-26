@@ -1,0 +1,544 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+/**
+ * 视频阅读渲染层纯逻辑单测(#194 规格 #215 第二张卡 t215b)。
+ * 只测 video-scene.ts / video-shell.ts 导出的纯函数(格式化/媒体判定/文案/布局/命中/焦点/
+ * 语义节点)与 VideoShell 的 videoRect()(假 env,构造与 mount 不触 DOM);
+ * VideoScene/VideoShell 绘制与控制器(依赖渲染器/DOM/hls)由 E2E gpu-video-reader-smoke-gpu 覆盖。
+ * 从 dist/test/video-{scene,shell}.js 导入(build:video-reader 的 esm 产物,与 gpu-audio.test.js 同口径)。
+ *
+ * 口径约定(实现与测试共同遵守):
+ * - 时间格式与 MediaControls 一致:m:ss / h:mm:ss,非有限或负 → '0:00',floor 夹整秒。
+ * - 媒体判定正则与旧 VideoReader.vue 逐字一致(m3u8/mp4/webm/ogg/flv/mkv;externalOnly
+ *   先判 looksLikeMedia 再判 /player? / jx. / vodplay)。
+ * - error 相位:视频区保留(黑底,同旧)、控件矩形在但 controlsDisabled(不在焦点/命中里)。
+ * - external/empty:video=null、控件不布局;进度条 role=status(SemanticRole 无 slider)。
+ * - videoRect():壳层当前布局的视频矩形;external/empty → null;aspect 变化经 setState 重排。
+ */
+const V = await import('../dist/test/video-scene.js')
+const S = await import('../dist/test/video-shell.js')
+
+const {
+  videoFormatTime,
+  videoSourceLabel,
+  videoLooksLikeMedia,
+  videoIsM3u8,
+  videoExternalOnly,
+  videoErrorText,
+  videoLayout,
+  videoShellHit,
+  videoSeekRatio,
+  videoSeekStep,
+  videoShellFocusOrder,
+  videoShellNextFocus,
+  VIDEO_ERROR_PREFIX,
+  VIDEO_EXTERNAL_TEXT,
+  VIDEO_OPEN_TEXT,
+  VIDEO_OPEN_PAGE_TEXT,
+  VIDEO_EMPTY_TEXT,
+  VIDEO_LOADING_TEXT,
+  VIDEO_FULLSCREEN_TEXT,
+  VIDEO_EXIT_FULLSCREEN_TEXT,
+  VIDEO_DEFAULT_ASPECT,
+} = V
+const { videoShellNodes, VideoShell } = S
+
+const LEGAL_ROLES = new Set([
+  'button', 'tablist', 'tab', 'list', 'listitem', 'grid', 'griditem', 'dialog',
+  'alert', 'status', 'image', 'icon', 'heading', 'scrollbox',
+])
+
+/** 默认就绪状态(与 E2E 冒烟一致:clip.webm、在线、未播)。 */
+const makeState = (over = {}) => ({
+  phase: 'ready',
+  playing: false,
+  current: 0,
+  duration: 120,
+  fullscreen: false,
+  videoAspect: VIDEO_DEFAULT_ASPECT,
+  src: 'https://example.test/video/clip.webm',
+  local: false,
+  title: '测试章节',
+  bookName: '视频·测试',
+  focused: null,
+  errorText: '',
+  ...over,
+})
+
+const VW = 1280
+const VH = 800
+
+/** 矩形两两相交面积>0 即重叠。 */
+function intersects(a, b) {
+  if (!a || !b) return false
+  const x = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x))
+  const y = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
+  return x * y > 0.5
+}
+
+/** 假 SceneEnv(mount 只用 width/height/cache/requestFrame;构造链 FontManager/UiTextRenderer 不触 DOM)。 */
+const fakeEnv = (width, height) => ({
+  width,
+  height,
+  cache: {},
+  requestFrame: () => {},
+})
+
+// ---------------------------------------------------------------------------
+// 1. videoFormatTime 边界
+// ---------------------------------------------------------------------------
+
+test('videoFormatTime:m:ss 段内(<1h)', () => {
+  assert.equal(videoFormatTime(0), '0:00')
+  assert.equal(videoFormatTime(5.9), '0:05')
+  assert.equal(videoFormatTime(65), '1:05')
+  assert.equal(videoFormatTime(599), '9:59')
+})
+
+test('videoFormatTime:h:mm:ss 段(≥1h)', () => {
+  assert.equal(videoFormatTime(3600), '1:00:00')
+  assert.equal(videoFormatTime(3661.7), '1:01:01')
+  assert.equal(videoFormatTime(7325), '2:02:05')
+})
+
+test('videoFormatTime:非有限/负 → 0:00,floor 夹整秒', () => {
+  assert.equal(videoFormatTime(NaN), '0:00')
+  assert.equal(videoFormatTime(Infinity), '0:00')
+  assert.equal(videoFormatTime(-3), '0:00')
+  assert.equal(videoFormatTime(12.9), '0:12')
+})
+
+// ---------------------------------------------------------------------------
+// 2. 媒体判定(逐字旧 VideoReader 正则)
+// ---------------------------------------------------------------------------
+
+test('videoIsM3u8:m3u8 + query/hash/大小写容错', () => {
+  assert.equal(videoIsM3u8('https://x.test/a/b.m3u8'), true)
+  assert.equal(videoIsM3u8('https://x.test/a/b.m3u8?token=1'), true)
+  assert.equal(videoIsM3u8('https://x.test/a/b.m3u8#frag'), true)
+  assert.equal(videoIsM3u8('https://x.test/A/B.M3U8'), true)
+  assert.equal(videoIsM3u8('https://x.test/a/b.mp4'), false)
+  assert.equal(videoIsM3u8(''), false)
+  assert.equal(videoIsM3u8(null), false)
+})
+
+test('videoLooksLikeMedia:六种扩展名 + query/hash', () => {
+  for (const ext of ['m3u8', 'mp4', 'webm', 'ogg', 'flv', 'mkv']) {
+    assert.equal(videoLooksLikeMedia(`https://x.test/a/v.${ext}`), true, ext)
+    assert.equal(videoLooksLikeMedia(`https://x.test/a/v.${ext}?t=1`), true, ext + '?')
+    assert.equal(videoLooksLikeMedia(`https://x.test/a/v.${ext}#f`), true, ext + '#')
+    assert.equal(videoLooksLikeMedia(`https://x.test/a/v.${ext.toUpperCase()}`), true, ext + ' 大写')
+  }
+  assert.equal(videoLooksLikeMedia('https://example.com/player?vid=1'), false)
+  assert.equal(videoLooksLikeMedia('https://x.test/page.html'), false)
+  assert.equal(videoLooksLikeMedia(''), false)
+})
+
+test('videoExternalOnly:player?/jx./vodplay 命中,媒体地址优先', () => {
+  assert.equal(videoExternalOnly('https://example.com/player?vid=1'), true)
+  assert.equal(videoExternalOnly('https://jx.example.com/?url=x'), true)
+  assert.equal(videoExternalOnly('https://x.test/vodplay/123'), true)
+  assert.equal(videoExternalOnly('https://x.test/a.mp4'), false)
+  assert.equal(videoExternalOnly('https://x.test/normal-page'), false)
+  assert.equal(videoExternalOnly(''), false)
+  assert.equal(videoExternalOnly(null), false)
+})
+
+// ---------------------------------------------------------------------------
+// 3. 文案函数与常量(逐字)
+// ---------------------------------------------------------------------------
+
+test('videoErrorText:前缀 + src 拼接', () => {
+  assert.equal(
+    videoErrorText('https://x.test/a.webm'),
+    '视频加载失败（代理播放失败或网络异常）：https://x.test/a.webm',
+  )
+  assert.equal(videoErrorText(''), VIDEO_ERROR_PREFIX)
+  assert.equal(videoErrorText(null), VIDEO_ERROR_PREFIX)
+})
+
+test('文案常量逐字(旧 VideoReader/MediaControls 口径)', () => {
+  assert.equal(VIDEO_ERROR_PREFIX, '视频加载失败（代理播放失败或网络异常）：')
+  assert.equal(VIDEO_EXTERNAL_TEXT, '该源返回的是网页播放器，无法内嵌播放。')
+  assert.equal(VIDEO_OPEN_TEXT, '在浏览器打开')
+  assert.equal(VIDEO_OPEN_PAGE_TEXT, '在浏览器打开播放页')
+  assert.equal(VIDEO_EMPTY_TEXT, '没有可用的视频地址')
+  assert.equal(VIDEO_LOADING_TEXT, '加载中…')
+  assert.equal(VIDEO_FULLSCREEN_TEXT, '全屏')
+  assert.equal(VIDEO_EXIT_FULLSCREEN_TEXT, '退出全屏')
+  assert.equal(VIDEO_DEFAULT_ASPECT, 16 / 9)
+})
+
+test('videoSourceLabel:本地/在线', () => {
+  assert.equal(videoSourceLabel(true), '本地')
+  assert.equal(videoSourceLabel(false), '在线')
+})
+
+// ---------------------------------------------------------------------------
+// 4. 布局:宽屏
+// ---------------------------------------------------------------------------
+
+test('布局宽屏 1280×800:视频宽 ≤960、16:9 高、矩形都在视口内', () => {
+  const l = videoLayout(VW, VH, makeState())
+  assert.ok(l.video, 'ready 态 video 矩形应存在')
+  assert.equal(l.video.width, Math.min(VW - 32, 960))
+  assert.equal(l.video.height, Math.round(l.video.width / (16 / 9)))
+  const all = [l.head, l.bookName, l.title, l.sourceBadge, l.video, l.controls, l.prev, l.toggle, l.next, l.timeCurrent, l.timeTotal, l.progress, l.fullscreen].filter(Boolean)
+  for (const r of all) {
+    assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= VW + 0.01 && r.y + r.height <= VH + 0.01, `矩形应在视口内:${JSON.stringify(r)}`)
+  }
+})
+
+test('布局宽屏:视频水平居中(左右偏移差 ≤2)', () => {
+  const l = videoLayout(VW, VH, makeState())
+  const left = l.video.x
+  const right = VW - (l.video.x + l.video.width)
+  assert.ok(Math.abs(left - right) <= 2, `左右偏移差应 ≤2(左 ${left} 右 ${right})`)
+})
+
+test('布局宽屏:head 与 controls 不重叠,视频在两者之间', () => {
+  const l = videoLayout(VW, VH, makeState())
+  assert.equal(intersects(l.head, l.controls), false)
+  assert.ok(l.video.y >= l.head.y + l.head.height, '视频应在顶条下方')
+  assert.ok(l.controls.y + l.controls.height <= VH, '控件条应在视口内')
+  assert.ok(l.video.y + l.video.height <= l.controls.y + 0.01, '视频底不应压过控件条')
+})
+
+test('布局宽屏:aspect 4:3 与 16:9 高度不同且夹进可用高度', () => {
+  const a = videoLayout(VW, VH, makeState({ videoAspect: 16 / 9 }))
+  const b = videoLayout(VW, VH, makeState({ videoAspect: 4 / 3 }))
+  assert.notEqual(a.video.height, b.video.height)
+  assert.ok(b.video.height > a.video.height, '4:3 更高')
+  // 4:3 原始高 960*3/4=720;可用高度不足时夹紧(视频高 ≤ 顶条下~控件上)。
+  const avail = VH - 16 - 32 - 48 - 16
+  assert.ok(b.video.height <= avail + 0.01, `4:3 视频高应夹进可用高度 ${avail}(实际 ${b.video.height})`)
+})
+
+// ---------------------------------------------------------------------------
+// 5. 布局:窄屏 / 各相位
+// ---------------------------------------------------------------------------
+
+test('布局窄屏 390×844:视频占满宽、无溢出、控件不重叠', () => {
+  const l = videoLayout(390, 844, makeState())
+  assert.equal(l.video.width, 390 - 32)
+  const all = [l.head, l.bookName, l.title, l.sourceBadge, l.video, l.controls, l.prev, l.toggle, l.next, l.timeCurrent, l.timeTotal, l.progress, l.fullscreen].filter(Boolean)
+  for (const r of all) {
+    assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= 390.01 && r.y + r.height <= 844.01, `窄屏矩形应在视口内:${JSON.stringify(r)}`)
+  }
+  assert.equal(intersects(l.head, l.controls), false)
+  assert.ok(l.progress && l.progress.width > 0, '窄屏进度条应有宽度')
+})
+
+test('布局 external/empty:video=null 且控件不布局', () => {
+  for (const phase of ['external', 'empty']) {
+    const l = videoLayout(VW, VH, makeState({ phase }))
+    assert.equal(l.video, null, `${phase} video 应为 null`)
+    for (const k of ['controls', 'prev', 'toggle', 'next', 'progress', 'fullscreen', 'timeCurrent', 'timeTotal']) {
+      assert.equal(l[k], null, `${phase} ${k} 应为 null`)
+    }
+  }
+  const ext = videoLayout(VW, VH, makeState({ phase: 'external' }))
+  assert.ok(ext.externalText && ext.externalLink, 'external 应有文案与链接矩形')
+  const emp = videoLayout(VW, VH, makeState({ phase: 'empty' }))
+  assert.ok(emp.message, 'empty 应有消息矩形')
+})
+
+test('布局 loading/error:视频区保留,loading 有消息,error 控件禁用', () => {
+  const ld = videoLayout(VW, VH, makeState({ phase: 'loading' }))
+  assert.ok(ld.video && ld.video.width > 0 && ld.video.height > 0, 'loading 视频矩形应存在且面积>0')
+  assert.ok(ld.message, 'loading 应有消息矩形(加载中)')
+  assert.ok(ld.controls, 'loading 控件条应布局')
+  const er = videoLayout(VW, VH, makeState({ phase: 'error' }))
+  assert.ok(er.video && er.video.width > 0, 'error 保留黑底视频区(同旧)')
+  assert.ok(er.errorText && er.openLink, 'error 应有错误文案与打开链接矩形')
+  assert.equal(er.controlsDisabled, true, 'error 控件应禁用')
+  const rd = videoLayout(VW, VH, makeState())
+  assert.equal(rd.controlsDisabled, false)
+})
+
+// ---------------------------------------------------------------------------
+// 6. 命中 / 进度比例 / 步进
+// ---------------------------------------------------------------------------
+
+test('命中:ready 态按钮/全屏/空白', () => {
+  const l = videoLayout(VW, VH, makeState())
+  const c = (r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
+  assert.equal(videoShellHit(l, c(l.prev).x, c(l.prev).y), 'prev')
+  assert.equal(videoShellHit(l, c(l.toggle).x, c(l.toggle).y), 'toggle')
+  assert.equal(videoShellHit(l, c(l.next).x, c(l.next).y), 'next')
+  assert.equal(videoShellHit(l, c(l.fullscreen).x, c(l.fullscreen).y), 'fullscreen')
+  assert.equal(videoShellHit(l, c(l.video).x, c(l.video).y), null, '视频区空白不命中')
+})
+
+test('命中:进度条 seek + videoSeekRatio 夹 0..1', () => {
+  const l = videoLayout(VW, VH, makeState())
+  const p = l.progress
+  assert.equal(videoShellHit(l, p.x + p.width / 2, p.y + p.height / 2), 'seek')
+  assert.equal(videoSeekRatio(l, p.x), 0)
+  assert.equal(videoSeekRatio(l, p.x + p.width), 1)
+  assert.equal(videoSeekRatio(l, p.x + p.width / 2), 0.5)
+  assert.equal(videoSeekRatio(l, p.x - 100), 0)
+  assert.equal(videoSeekRatio(l, p.x + p.width + 100), 1)
+})
+
+test('命中:error 态控件不命中,只有 open-link', () => {
+  const st = makeState({ phase: 'error' })
+  const l = videoLayout(VW, VH, st)
+  const c = (r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
+  assert.equal(videoShellHit(l, c(l.toggle).x, c(l.toggle).y), null, 'error 控件区不命中')
+  assert.equal(videoShellHit(l, c(l.prev).x, c(l.prev).y), null)
+  assert.equal(videoShellHit(l, c(l.openLink).x, c(l.openLink).y), 'open-link')
+})
+
+test('命中:external 态只有 external-link', () => {
+  const l = videoLayout(VW, VH, makeState({ phase: 'external' }))
+  const c = { x: l.externalLink.x + l.externalLink.width / 2, y: l.externalLink.y + l.externalLink.height / 2 }
+  assert.equal(videoShellHit(l, c.x, c.y), 'external-link')
+})
+
+test('videoSeekStep:±5s 夹紧 0..duration', () => {
+  assert.equal(videoSeekStep(10, 5, 120), 15)
+  assert.equal(videoSeekStep(10, -5, 120), 5)
+  assert.equal(videoSeekStep(118, 5, 120), 120, '上夹 duration')
+  assert.equal(videoSeekStep(2, -5, 120), 0, '下夹 0')
+  assert.equal(videoSeekStep(50, 5, 0), 0, 'duration≤0 → 0')
+  assert.equal(videoSeekStep(NaN, 5, 120), 5, 'current 非有限 → 0+delta')
+})
+
+// ---------------------------------------------------------------------------
+// 7. 焦点顺序与 Tab 循环
+// ---------------------------------------------------------------------------
+
+test('焦点顺序:ready/loading 五件,error/external/empty 特例', () => {
+  assert.deepEqual(
+    videoShellFocusOrder(videoLayout(VW, VH, makeState()), makeState()),
+    ['video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen'],
+  )
+  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, makeState({ phase: 'error' })), makeState({ phase: 'error' })), ['video-link'])
+  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, makeState({ phase: 'external' })), makeState({ phase: 'external' })), ['video-external-link'])
+  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, makeState({ phase: 'empty' })), makeState({ phase: 'empty' })), [])
+})
+
+test('videoShellNextFocus:Tab/Shift+Tab 循环,非移焦键 null', () => {
+  const order = ['video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen']
+  assert.equal(videoShellNextFocus(null, 'Tab', order), 'video-prev')
+  assert.equal(videoShellNextFocus('video-prev', 'Tab', order), 'video-toggle')
+  assert.equal(videoShellNextFocus('video-fullscreen', 'Tab', order), 'video-prev', '尾 → 头循环')
+  assert.equal(videoShellNextFocus(null, 'Shift+Tab', order), 'video-fullscreen', 'null 后退 → 尾')
+  assert.equal(videoShellNextFocus('video-prev', 'Shift+Tab', order), 'video-fullscreen', '头后退 → 尾循环')
+  assert.equal(videoShellNextFocus('video-toggle', 'ArrowRight', order), null, '非移焦键 null')
+  assert.equal(videoShellNextFocus(null, 'Tab', []), null, '空序 null')
+})
+
+// ---------------------------------------------------------------------------
+// 8. 语义节点集合
+// ---------------------------------------------------------------------------
+
+test('语义节点:ready 常驻集合与名称', () => {
+  const st = makeState()
+  const nodes = videoShellNodes(videoLayout(VW, VH, st), st)
+  const ids = nodes.map((n) => n.id).sort()
+  assert.deepEqual(ids, [
+    'video-book', 'video-fullscreen', 'video-next', 'video-prev', 'video-progress',
+    'video-source-label', 'video-time', 'video-title', 'video-toggle',
+  ])
+  const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
+  assert.equal(byId['video-book'].name, '视频·测试')
+  assert.equal(byId['video-title'].name, '测试章节')
+  assert.equal(byId['video-source-label'].name, '在线')
+  assert.equal(byId['video-toggle'].name, '播放')
+  assert.equal(byId['video-fullscreen'].name, '全屏')
+  assert.equal(byId['video-prev'].name, '上一章')
+  assert.equal(byId['video-next'].name, '下一章')
+  assert.match(byId['video-progress'].name, /^播放进度 \d+:\d{2} \/ \d+:\d{2}$/)
+})
+
+test('语义节点:播放中 toggle=暂停,全屏态 fullscreen=退出全屏', () => {
+  const st = makeState({ playing: true, fullscreen: true })
+  const byId = Object.fromEntries(videoShellNodes(videoLayout(VW, VH, st), st).map((n) => [n.id, n]))
+  assert.equal(byId['video-toggle'].name, '暂停')
+  assert.equal(byId['video-fullscreen'].name, '退出全屏')
+})
+
+test('语义节点:loading 追加 video-loading(busy)', () => {
+  const st = makeState({ phase: 'loading' })
+  const nodes = videoShellNodes(videoLayout(VW, VH, st), st)
+  const loading = nodes.find((n) => n.id === 'video-loading')
+  assert.ok(loading, 'loading 态应有 video-loading')
+  assert.equal(loading.role, 'status')
+  assert.equal(loading.name, '加载中…')
+  assert.equal(loading.states?.busy, true)
+})
+
+test('语义节点:error 态 alert+link+控件 disabled', () => {
+  const st = makeState({ phase: 'error' })
+  const nodes = videoShellNodes(videoLayout(VW, VH, st), st)
+  const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
+  assert.equal(byId['video-error'].role, 'alert')
+  assert.match(byId['video-error'].name, /^视频加载失败（代理播放失败或网络异常）：/)
+  assert.equal(byId['video-error'].states?.error, true)
+  assert.equal(byId['video-link'].role, 'button')
+  assert.equal(byId['video-link'].name, '在浏览器打开')
+  for (const id of ['video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen']) {
+    assert.equal(byId[id]?.states?.disabled, true, `${id} 应 disabled`)
+  }
+})
+
+test('语义节点:external/empty 不提供播放控件', () => {
+  const ext = makeState({ phase: 'external' })
+  const extNodes = videoShellNodes(videoLayout(VW, VH, ext), ext)
+  const extIds = extNodes.map((n) => n.id)
+  assert.ok(extIds.includes('video-external') && extIds.includes('video-external-link'))
+  for (const id of ['video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen']) {
+    assert.equal(extIds.includes(id), false, `external 不应有 ${id}`)
+  }
+  const emp = makeState({ phase: 'empty' })
+  const empNodes = videoShellNodes(videoLayout(VW, VH, emp), emp)
+  const empIds = empNodes.map((n) => n.id)
+  assert.ok(empIds.includes('video-empty'))
+  assert.equal(empNodes.find((n) => n.id === 'video-empty').role, 'alert')
+  assert.equal(empNodes.find((n) => n.id === 'video-empty').name, '没有可用的视频地址')
+  for (const id of ['video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen']) {
+    assert.equal(empIds.includes(id), false, `empty 不应有 ${id}`)
+  }
+})
+
+test('语义节点:全相位 id 唯一/name 非空/role 合法/bounds 有', () => {
+  for (const phase of ['loading', 'ready', 'error', 'external', 'empty']) {
+    const st = makeState({ phase })
+    const nodes = videoShellNodes(videoLayout(VW, VH, st), st)
+    const ids = nodes.map((n) => n.id)
+    assert.equal(new Set(ids).size, ids.length, `${phase} id 应唯一`)
+    for (const n of nodes) {
+      assert.ok(n.name && n.name.length > 0, `${phase} ${n.id} name 应非空`)
+      assert.ok(LEGAL_ROLES.has(n.role), `${phase} ${n.id} role 非法:${n.role}`)
+      assert.ok(n.bounds && n.bounds.width > 0 && n.bounds.height > 0, `${phase} ${n.id} bounds 应有`)
+    }
+  }
+})
+
+test('语义节点 bounds 与布局矩形一致', () => {
+  const st = makeState()
+  const l = videoLayout(VW, VH, st)
+  const byId = Object.fromEntries(videoShellNodes(l, st).map((n) => [n.id, n]))
+  assert.deepEqual(byId['video-book'].bounds, { x: l.bookName.x, y: l.bookName.y, width: l.bookName.width, height: l.bookName.height })
+  assert.deepEqual(byId['video-progress'].bounds, { x: l.progress.x, y: l.progress.y, width: l.progress.width, height: l.progress.height })
+  assert.deepEqual(byId['video-fullscreen'].bounds, { x: l.fullscreen.x, y: l.fullscreen.y, width: l.fullscreen.width, height: l.fullscreen.height })
+})
+
+// ---------------------------------------------------------------------------
+// 9. VideoShell.videoRect()(假 env,不触 DOM)
+// ---------------------------------------------------------------------------
+
+test('VideoShell.videoRect():与布局一致,external/empty → null,aspect 变化重排', () => {
+  const scene = new V.VideoScene(makeState())
+  const rects = []
+  const shell = new VideoShell(scene, { onVideoRectChange: (r) => rects.push(r) })
+  shell.mount(fakeEnv(VW, VH))
+  const st = shell.statePublic()
+  assert.deepEqual(shell.videoRect(), videoLayout(VW, VH, st).video, 'videoRect 应与布局 video 矩形一致')
+  assert.deepEqual(rects[rects.length - 1], shell.videoRect(), 'mount 应回调 onVideoRectChange')
+  // aspect 变化(loadedmetadata 口径)→ 矩形重排并回调。
+  shell.setState({ videoAspect: 4 / 3, phase: 'ready' })
+  const st2 = shell.statePublic()
+  assert.deepEqual(shell.videoRect(), videoLayout(VW, VH, st2).video, 'aspect 变化后 videoRect 应重排')
+  assert.notDeepEqual(shell.videoRect(), rects.find((r) => r && r.width === 960 && r.height === 540) ?? null)
+  // external/empty → null。
+  shell.setState({ phase: 'external' })
+  assert.equal(shell.videoRect(), null)
+  shell.setState({ phase: 'empty' })
+  assert.equal(shell.videoRect(), null)
+  // 回 ready → 恢复。
+  shell.setState({ phase: 'ready' })
+  assert.ok(shell.videoRect() && shell.videoRect().width > 0)
+  shell.unmount()
+})
+
+test('VideoShell.nodes():与 videoShellNodes 纯函数一致', () => {
+  const scene = new V.VideoScene(makeState())
+  const shell = new VideoShell(scene)
+  shell.mount(fakeEnv(VW, VH))
+  const st = shell.statePublic()
+  assert.deepEqual(shell.nodes(), videoShellNodes(videoLayout(VW, VH, st), st))
+  shell.unmount()
+})
+
+// ---------------------------------------------------------------------------
+// 10. VideoShell 焦点同步:Tab/pointer 移焦 → scene state focused 透传
+//     (statePublic().focused;冒烟/E2E 经控制器 statePublic 读取)
+// ---------------------------------------------------------------------------
+
+test('VideoShell:Tab/Shift+Tab 移焦同步到 scene state focused', () => {
+  const scene = new V.VideoScene(makeState())
+  const shell = new VideoShell(scene)
+  shell.mount(fakeEnv(VW, VH))
+  assert.equal(shell.statePublic().focused, null, '初始 focused 应为 null')
+  const st0 = shell.statePublic()
+  const order = videoShellFocusOrder(videoLayout(VW, VH, st0), st0)
+  assert.deepEqual(order, ['video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen'], 'ready 态焦点顺序')
+  const tab = (shift = false) => shell.onInput({ type: 'keydown', key: 'Tab', x: 0, y: 0, shiftKey: shift })
+  tab()
+  assert.equal(shell.statePublic().focused, 'video-prev', 'Tab×1 焦点应为首项并同步到 scene state')
+  tab(); tab(); tab()
+  assert.equal(shell.statePublic().focused, 'video-progress', 'Tab×4 焦点应为 video-progress')
+  tab(true)
+  assert.equal(shell.statePublic().focused, 'video-next', 'Shift+Tab 应回退一步')
+  shell.unmount()
+})
+
+test('VideoShell:pointerdown 命中控件同步焦点;error/external/empty 焦点序随相位', () => {
+  const scene = new V.VideoScene(makeState())
+  const shell = new VideoShell(scene)
+  shell.mount(fakeEnv(VW, VH))
+  const st = shell.statePublic()
+  const nodes = videoShellNodes(videoLayout(VW, VH, st), st)
+  const toggle = nodes.find((n) => n.id === 'video-toggle')
+  assert.ok(toggle, 'ready 态应有 video-toggle 节点')
+  const b = toggle.bounds
+  shell.onInput({ type: 'pointerdown', x: b.x + b.width / 2, y: b.y + b.height / 2 })
+  assert.equal(shell.statePublic().focused, 'video-toggle', 'pointer 点 video-toggle 应同步焦点')
+  // error:焦点序不含控件(仅 open-link,若有)。
+  shell.setState({ phase: 'error', errorText: '视频加载失败' })
+  const stE = shell.statePublic()
+  const orderE = videoShellFocusOrder(videoLayout(VW, VH, stE), stE)
+  assert.ok(!orderE.includes('video-toggle') && !orderE.includes('video-progress'), `error 态焦点序不应含控件(实际 ${JSON.stringify(orderE)})`)
+  // external:仅 external-link;empty:空序。
+  shell.setState({ phase: 'external' })
+  const stX = shell.statePublic()
+  const orderX = videoShellFocusOrder(videoLayout(VW, VH, stX), stX)
+  assert.ok(orderX.every((id) => id === 'video-external-link'), `external 态焦点序应仅 external-link(实际 ${JSON.stringify(orderX)})`)
+  shell.setState({ phase: 'empty' })
+  const stM = shell.statePublic()
+  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, stM), stM), [], 'empty 态焦点序应为空')
+  shell.unmount()
+})
+
+test('VideoShell:external/empty 相位直接挂载也回调一次 onVideoRectChange(null)(叠层隐藏)', () => {
+  // lastRectSig 初值不得与 rectSig(null)='null' 相撞,否则 external/empty 直接挂载时
+  // 首次 syncVideoRect 被签名去重吞掉,控制器收不到 null → <video> 叠层停留在可见态。
+  const scene = new V.VideoScene(makeState({ phase: 'external' }))
+  const rects = []
+  const shell = new VideoShell(scene, { onVideoRectChange: (r) => rects.push(r) })
+  shell.mount(fakeEnv(VW, VH))
+  assert.deepEqual(rects, [null], 'external 相位挂载应回调一次 onVideoRectChange(null)')
+  assert.equal(shell.videoRect(), null)
+  shell.unmount()
+  const scene2 = new V.VideoScene(makeState({ phase: 'empty' }))
+  const rects2 = []
+  const shell2 = new VideoShell(scene2, { onVideoRectChange: (r) => rects2.push(r) })
+  shell2.mount(fakeEnv(VW, VH))
+  assert.deepEqual(rects2, [null], 'empty 相位挂载应回调一次 onVideoRectChange(null)')
+  shell2.unmount()
+  // ready → external 转移(签名变化路径)不回归:仍恰一次 null 回调。
+  const scene3 = new V.VideoScene(makeState())
+  const rects3 = []
+  const shell3 = new VideoShell(scene3, { onVideoRectChange: (r) => rects3.push(r) })
+  shell3.mount(fakeEnv(VW, VH))
+  assert.equal(rects3.length, 1, 'ready 挂载应回调一次(非 null)')
+  assert.ok(rects3[0], 'ready 挂载回调应为矩形')
+  shell3.setState({ phase: 'external' })
+  assert.equal(rects3.length, 2, '转 external 应再回调一次')
+  assert.equal(rects3[1], null, '转 external 回调应为 null')
+  shell3.unmount()
+})

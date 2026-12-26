@@ -27926,6 +27926,318 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    name: 'gpu-video-reader-smoke-gpu',
+    async run(t) {
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      // #t215b (#194 #215 第二张卡) 视频阅读:render/video-scene 纯函数 + VideoScene/VideoShell +
+      // reader/gpu-video-reader 挂载控制器(原生 <video> 叠层) + 冒烟页。流程:挂载校验(canvas=1/
+      // <video>=1/无 DOM 文本/无 img·input·button)→ 语义节点集合/文案 → 叠层几何(videoRect 与
+      // getBoundingClientRect 一致 ≤2px/宽 ≤960/水平居中/elementFromPoint===video/aspect 重排)→
+      // setMuted+play → seek/键盘 ±5s 夹紧 → 点 next·prev 事件 → 全屏(headless 宽容)→
+      // missing.webm 404 错误态 → 外部播放器态(video 隐藏)→ 空 src → destroy 幂等+重挂 →
+      // 移动端 390×844 无溢出 → 桌面/错误/外部/移动截图。
+      // 视频夹具:全局 server 的 /media/clip.webm 由 recordVideo 生成(t.hasVideo 声明);但全局
+      // /media/ 路由不支持 Range(chromium seekable=[0,0],实测),故本用例仿 t215a tone.wav 先例
+      // 自带 /media/clip.webm 路由(先把字节取回内存,按 Range 回 206+accept-ranges),src 用
+      // 冒烟服务自身地址(同源)。错误夹具用全局 server 不存在的 /media/missing.webm(404),
+      // 按 location 过滤噪声。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'gpu-video-reader-smoke-gpu');
+        return;
+      }
+      assert(t.hasVideo, 'mock 环境没有生成 clip.webm(recordVideo 录制失败,如实失败)');
+      const { createServer, get } = await import('node:http');
+      const clip = await new Promise((resolve, reject) => {
+        get(`${t.server.url}/media/clip.webm`, (res) => {
+          if (res.statusCode !== 200) { reject(new Error(`clip.webm 拉取失败 status=${res.statusCode}`)); res.resume(); return; }
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve(Buffer.concat(chunks)));
+        }).on('error', reject);
+      });
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const p = new URL(req.url ?? '/', 'http://localhost').pathname;
+          if (p === '/gpu-video-reader-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-video-reader-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (p === '/gpu-video-reader-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-video-reader-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (p === '/media/clip.webm') {
+            // accept-ranges:bytes + Range→206:让双引擎判为可 seek(全局 /media/ 路由无 Range,
+            // chromium seekable=[0,0] 实测;同 t215a tone.wav 口径)。
+            const rangeHdr = req.headers.range;
+            const mRange = /^bytes=(\d*)-(\d*)$/.exec(rangeHdr ?? '');
+            if (rangeHdr && mRange && (mRange[1] || mRange[2])) {
+              let start = mRange[1] === '' ? clip.length - Number(mRange[2]) : Number(mRange[1]);
+              let end = mRange[2] === '' ? clip.length - 1 : Number(mRange[2]);
+              start = Math.max(0, Math.min(start, clip.length - 1));
+              end = Math.max(start, Math.min(end, clip.length - 1));
+              const chunk = clip.subarray(start, end + 1);
+              res.writeHead(206, {
+                'content-type': 'video/webm',
+                'cache-control': 'no-store',
+                'accept-ranges': 'bytes',
+                'content-range': `bytes ${start}-${end}/${clip.length}`,
+                'content-length': chunk.length,
+              });
+              res.end(chunk);
+              return;
+            }
+            res.writeHead(200, { 'content-type': 'video/webm', 'cache-control': 'no-store', 'accept-ranges': 'bytes', 'content-length': clip.length });
+            res.end(clip);
+            return;
+          }
+          // 其余一律 404。
+          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-video-reader-smoke.html`;
+      const clipUrl = `http://127.0.0.1:${smokeServer.address().port}/media/clip.webm`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      // 坏 URL /media/missing.webm(全局 server)404 属夹具预期:资源加载噪声按 location 过滤。
+      const onConsole = (msg) => {
+        if (msg.type() !== 'error') return;
+        const text = msg.text().slice(0, 200);
+        if (/^Failed to load resource/i.test(text)) {
+          let loc = null;
+          try { loc = msg.location(); } catch { /* 老引擎可能无 location */ }
+          if (!loc || (typeof loc.url === 'string' && loc.url.includes('/media/missing.webm'))) return;
+        }
+        consoleErrs.push(text);
+      };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const videoState = () => t.page.evaluate(() => window.__GPU_VIDEO__.state());
+      const videoEvents = () => t.page.evaluate(() => window.__GPU_VIDEO__.events.slice());
+      const videoNodes = () =>
+        t.page.evaluate(() => window.__GPU_VIDEO__.handle.shell.nodes().map((n) => ({ id: n.id, role: n.role, name: n.name, states: n.states ?? {} })));
+      const videoWait = (fn, arg, timeout = 12000) => t.page.waitForFunction(fn, arg, { timeout, polling: 100 });
+      const waitPhase = (phase, timeout = 15000) =>
+        videoWait((ph) => window.__GPU_VIDEO__.state().phase === ph, phase, timeout);
+      const clickNode = async (id) => {
+        const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+        assert(box, `语义节点 ${id} 应有矩形`);
+        await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      };
+      const mountVideo = (opts) => t.page.evaluate(async (o) => { await window.__GPU_VIDEO__.mount(o); }, opts);
+      try {
+        await t.page.goto(`${smokeUrl}?src=${encodeURIComponent(clipUrl)}`, { waitUntil: 'domcontentloaded' });
+        await videoWait(() => window.__GPU_VIDEO__ && window.__GPU_VIDEO__.ready === true, null, 25000);
+        const bootErr = await t.page.evaluate(() => window.__GPU_VIDEO__.bootError);
+        assert(bootErr === null, `冒烟 boot 挂载不应报错(实际 ${bootErr})`);
+        // ---- ① 挂载结构:canvas 恰 1、<video> 恰 1、WebGL2 ready、无 img/input/button/select、body 无错误文案 ----
+        await waitPhase('ready');
+        const st1 = await videoState();
+        assert(st1.rendererStatus === 'ready', `rendererStatus 应为 ready(实际 ${st1.rendererStatus})`);
+        assert(st1.canvasCount === 1, `挂载后 canvas 应恰 1 个(实际 ${st1.canvasCount})`);
+        assert(st1.videoCount === 1, `挂载后 <video> 应恰 1 个(实际 ${st1.videoCount})`);
+        assert(st1.imgCount === 0, `不应产生 <img>(实际 ${st1.imgCount})`);
+        assert(st1.inputCount === 0, `不应产生 <input>(实际 ${st1.inputCount})`);
+        assert(st1.buttonCount === 0, `不应产生 <button>(实际 ${st1.buttonCount})`);
+        assert(st1.selectCount === 0, `不应产生 <select>(实际 ${st1.selectCount})`);
+        assert(!st1.bodyText.includes('视频加载失败') && !st1.bodyText.includes('没有可用的视频地址'), `body.innerText 不应含视频错误文案(实际 "${st1.bodyText.slice(0, 80)}")`);
+        t.log('#t215b 步骤①:挂载 canvas=1/<video>=1/WebGL2 ready/无 img·input·button·select/body 无错误文案 OK');
+        // ---- ② 语义节点存在 + 文案 ----
+        const nodes2 = await videoNodes();
+        const byId2 = Object.fromEntries(nodes2.map((n) => [n.id, n]));
+        for (const id of ['video-book', 'video-title', 'video-source-label', 'video-prev', 'video-toggle', 'video-next', 'video-time', 'video-progress', 'video-fullscreen']) {
+          assert(byId2[id], `就绪态应有语义节点 ${id}(实际 ${JSON.stringify(nodes2.map((n) => n.id))})`);
+        }
+        assert(byId2['video-book']?.name === '视频·测试', `video-book 名称(实际 ${byId2['video-book']?.name})`);
+        assert(byId2['video-title']?.name === '测试章节', `video-title 名称(实际 ${byId2['video-title']?.name})`);
+        assert(byId2['video-source-label']?.name === '在线', `local:false 来源标签应为「在线」(实际 ${byId2['video-source-label']?.name})`);
+        assert(byId2['video-toggle']?.name === '播放', `未播放 video-toggle 名称应为「播放」(实际 ${byId2['video-toggle']?.name})`);
+        assert(byId2['video-fullscreen']?.name === '全屏', `未全屏 video-fullscreen 名称应为「全屏」(实际 ${byId2['video-fullscreen']?.name})`);
+        assert(byId2['video-progress']?.role === 'status', `video-progress 应为 status(实际 ${byId2['video-progress']?.role})`);
+        assert(/^\d+:\d{2} \/ \d+:\d{2}$/.test(byId2['video-time']?.name ?? ''), `video-time 名称应为 m:ss / m:ss(实际 ${byId2['video-time']?.name})`);
+        await t.shot('gpu-video-reader-smoke-gpu');
+        t.log('#t215b 步骤②:语义节点 video-book(视频·测试)/title(测试章节)/source-label(在线)/prev/toggle(播放)/next/time(m:ss / m:ss)/progress(status)/fullscreen(全屏) OK');
+        // ---- ③ 叠层几何:videoRect 与 getBoundingClientRect 一致(≤2px)、宽 ≤960、水平居中(≤2)、elementFromPoint===video、aspect 重排 ----
+        const st3 = await videoState();
+        const vr3 = st3.videoRect;
+        assert(vr3 && vr3.width > 0 && vr3.height > 0, `ready 态 videoRect 应存在且面积>0(实际 ${JSON.stringify(vr3)})`);
+        const geom3 = await t.page.evaluate(() => {
+          const video = document.querySelector('video');
+          const root = document.getElementById('gpu-video-host')?.firstElementChild;
+          const vRect = video?.getBoundingClientRect();
+          const rRect = root?.getBoundingClientRect();
+          const hit = vRect ? document.elementFromPoint(vRect.x + vRect.width / 2, vRect.y + vRect.height / 2) : null;
+          return {
+            video: vRect ? { x: vRect.x, y: vRect.y, width: vRect.width, height: vRect.height } : null,
+            root: rRect ? { x: rRect.x, y: rRect.y, width: rRect.width } : null,
+            hitIsVideo: hit === video,
+            hitTag: hit ? hit.tagName : 'NONE',
+            videoInRoot: !!(root && video && root.contains(video)),
+          };
+        });
+        assert(geom3.video && geom3.root, `video/root 矩形应可测(实际 ${JSON.stringify(geom3)})`);
+        assert(Math.abs(vr3.width - geom3.video.width) <= 2 && Math.abs(vr3.height - geom3.video.height) <= 2,
+          `videoRect 与 getBoundingClientRect 尺寸应一致 ≤2px(rect=${JSON.stringify(vr3)} dom=${JSON.stringify(geom3.video)})`);
+        assert(Math.abs(vr3.x - (geom3.video.x - geom3.root.x)) <= 2 && Math.abs(vr3.y - (geom3.video.y - geom3.root.y)) <= 2,
+          `videoRect 原点与 DOM 相对 root 位置应一致 ≤2px`);
+        assert(geom3.video.width <= 960, `视频宽应 ≤960(实际 ${geom3.video.width})`);
+        const left3 = geom3.video.x - geom3.root.x;
+        const right3 = geom3.root.x + geom3.root.width - (geom3.video.x + geom3.video.width);
+        assert(Math.abs(left3 - right3) <= 2, `视频应水平居中(左 ${left3.toFixed(1)} 右 ${right3.toFixed(1)})`);
+        assert(geom3.hitIsVideo === true, `elementFromPoint(视频中心) 应为 <video>(在 canvas 之上;实际 ${geom3.hitTag})`);
+        assert(geom3.videoInRoot === true, `<video> 应在 root 内`);
+        assert(Math.abs(st3.videoAspect - 320 / 240) < 0.01, `loadedmetadata 后 aspect 应为真实比 4:3(实际 ${st3.videoAspect})`);
+        t.log(`#t215b 步骤③:videoRect≡DOM(≤2px)/宽=${geom3.video.width.toFixed(0)}≤960/居中(左${left3.toFixed(1)}右${right3.toFixed(1)})/elementFromPoint=video/aspect=${st3.videoAspect.toFixed(3)}(4:3 重排) OK`);
+        // ---- ④ setMuted(true)+play() → playing、video-toggle→暂停、current 前进、时间文本变化、progress 事件 ----
+        await t.page.evaluate(() => window.__GPU_VIDEO__.setMuted(true));
+        await t.page.evaluate(() => window.__GPU_VIDEO__.play());
+        await videoWait(() => window.__GPU_VIDEO__.state().playing === true, null, 10000);
+        const st4 = await videoState();
+        assert(st4.playing === true, `play 后 playing 应为 true(实际 ${st4.playing})`);
+        assert(st4.duration > 0, `duration 应 >0(实际 ${st4.duration})`);
+        const nodes4 = await videoNodes();
+        assert(nodes4.find((n) => n.id === 'video-toggle')?.name === '暂停', `播放中 video-toggle 名称应为「暂停」(实际 ${nodes4.find((n) => n.id === 'video-toggle')?.name})`);
+        const cur4a = st4.current;
+        await t.page.waitForTimeout(900);
+        const st4b = await videoState();
+        assert(st4b.current > cur4a, `current 应前进(实际 ${cur4a}→${st4b.current})`);
+        const time0 = (await videoNodes()).find((n) => n.id === 'video-time')?.name ?? '';
+        await videoWait((t0) => {
+          const n = window.__GPU_VIDEO__.handle.shell.nodes().find((x) => x.id === 'video-time');
+          return !!n && n.name !== t0;
+        }, time0, 5000);
+        const ev4 = await videoEvents();
+        assert(ev4.some((e) => e.startsWith('progress')), `应收到 progress 事件(实际 ${JSON.stringify(ev4.slice(-6))})`);
+        t.log(`#t215b 步骤④:setMuted+play → playing/video-toggle 暂停/duration=${st4.duration.toFixed(2)}/current ${cur4a.toFixed(2)}→${st4b.current.toFixed(2)}/时间文本 ${time0}→变化/progress 事件 OK`);
+        // ---- ⑤ 暂停 → seek(duration/2)→current≈中点;点画布聚焦 → Tab×4 → video-progress → ArrowRight(+5s)夹到 duration ----
+        await t.page.evaluate(() => window.__GPU_VIDEO__.pause());
+        await t.page.waitForTimeout(200);
+        const st5a = await videoState();
+        await t.page.evaluate((s) => window.__GPU_VIDEO__.seek(s), st5a.duration / 2);
+        await t.page.waitForTimeout(350);
+        const st5b = await videoState();
+        assert(Math.abs(st5b.current - st5a.duration / 2) < 0.6, `seek(duration/2) 后 current 应≈中点(实际 ${st5b.current} vs ${st5a.duration / 2})`);
+        const canvasBox = await t.page.locator('canvas').first().boundingBox();
+        assert(canvasBox, 'canvas 应有矩形');
+        await t.page.mouse.click(canvasBox.x + canvasBox.width / 2, canvasBox.y + 8);
+        await t.page.waitForTimeout(100);
+        const activeTag = await t.page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
+        if (activeTag !== 'CANVAS') {
+          // 引擎未把点击焦点给 canvas 时显式聚焦(键盘路径仍走 canvas keydown 监听)。
+          await t.page.evaluate(() => document.querySelector('canvas')?.focus());
+        }
+        for (let i = 0; i < 4; i++) await t.page.keyboard.press('Tab');
+        const st5c = await videoState();
+        assert(st5c.focused === 'video-progress', `Tab×4(prev→toggle→next→progress)后焦点应为 video-progress(实际 ${st5c.focused})`);
+        await t.page.keyboard.press('ArrowRight');
+        await t.page.waitForTimeout(400);
+        const st5d = await videoState();
+        assert(st5d.current >= st5d.duration - 0.6 && st5d.current <= st5d.duration + 0.5,
+          `ArrowRight(+5s)应夹到 duration(实际 current=${st5d.current.toFixed(2)} duration=${st5d.duration.toFixed(2)})`);
+        t.log(`#t215b 步骤⑤:seek(${(st5a.duration / 2).toFixed(2)})→current≈中点 / 点画布聚焦+Tab×4→video-progress+ArrowRight(+5s)→夹到 duration=${st5d.duration.toFixed(2)} OK`);
+        // ---- ⑥ 点 video-next → next 事件;点 video-prev → prev 事件 ----
+        const beforeNext = (await videoEvents()).length;
+        await clickNode('video-next');
+        await t.page.waitForTimeout(250);
+        const evNext = (await videoEvents()).slice(beforeNext);
+        assert(evNext.some((e) => e.startsWith('next')), `点 video-next 应产生 next 事件(实际 ${JSON.stringify(evNext)})`);
+        const beforePrev = (await videoEvents()).length;
+        await clickNode('video-prev');
+        await t.page.waitForTimeout(250);
+        const evPrev = (await videoEvents()).slice(beforePrev);
+        assert(evPrev.some((e) => e.startsWith('prev')), `点 video-prev 应产生 prev 事件(实际 ${JSON.stringify(evPrev)})`);
+        t.log(`#t215b 步骤⑥:点 video-next→${JSON.stringify(evNext)} / 点 video-prev→${JSON.stringify(evPrev)} OK`);
+        // ---- ⑦ 点 video-fullscreen → 不抛错;headless 可能不支持,fullscreen 真/假均接受,按钮名与状态一致 ----
+        await clickNode('video-fullscreen');
+        await t.page.waitForTimeout(400);
+        const st7 = await videoState();
+        const fsName7 = (await videoNodes()).find((n) => n.id === 'video-fullscreen')?.name;
+        assert(fsName7 === (st7.fullscreen ? '退出全屏' : '全屏'), `全屏按钮名应与状态一致(状态 ${st7.fullscreen} 名称 ${fsName7})`);
+        t.log(`#t215b 步骤⑦:点 video-fullscreen → fullscreen=${st7.fullscreen}(headless 可能不支持,真假均接受)/按钮名=${fsName7}/无抛错 OK`);
+        // ---- ⑧ 错误态:全局 server /media/missing.webm 必 404 → video-error(alert)+video-link,控件 disabled ----
+        await mountVideo({ src: `${t.server.url}/media/missing.webm`, title: '错误测试', bookName: '视频·测试', local: false });
+        await waitPhase('error');
+        const st8 = await videoState();
+        assert(st8.errorText === '', `404 无覆盖位:statePublic().errorText 应为空串(覆盖位语义,默认文案在节点;实际 "${st8.errorText}")`);
+        const nodes8 = await videoNodes();
+        const errNode = nodes8.find((n) => n.id === 'video-error');
+        assert(errNode && errNode.role === 'alert', `video-error 应为 alert(实际 ${JSON.stringify(errNode)})`);
+        assert((errNode?.name ?? '').includes('视频加载失败'), `video-error 名称应含「视频加载失败」(实际 "${errNode?.name}")`);
+        assert((errNode?.name ?? '').includes('/media/missing.webm'), `video-error 名称应含源地址(实际 "${errNode?.name}")`);
+        assert(nodes8.some((n) => n.id === 'video-link'), `错误态应有 video-link(实际 ${JSON.stringify(nodes8.map((n) => n.id))})`);
+        const toggle8 = nodes8.find((n) => n.id === 'video-toggle');
+        assert(!toggle8 || toggle8.states?.disabled === true, `错误态 video-toggle 应不在或禁用(实际 ${JSON.stringify(toggle8)})`);
+        await t.shot('gpu-video-reader-smoke-error');
+        t.log(`#t215b 步骤⑧:/media/missing.webm 404 → error 相位 + video-error(alert) 名称含「视频加载失败」+src / video-link / video-toggle 禁用 OK`);
+        // ---- ⑨ 外部播放器态:播放页 URL → video-external + video-external-link,<video> 隐藏 ----
+        await mountVideo({ src: 'https://example.com/player?vid=1', title: '外部', bookName: '视频·测试', local: false });
+        await waitPhase('external');
+        const ids9 = (await videoNodes()).map((n) => n.id);
+        assert(ids9.includes('video-external'), `外部态应有 video-external(实际 ${JSON.stringify(ids9)})`);
+        assert(ids9.includes('video-external-link'), `外部态应有 video-external-link(实际 ${JSON.stringify(ids9)})`);
+        const st9 = await videoState();
+        assert(st9.videoRect === null, `外部态 videoRect 应为 null(实际 ${JSON.stringify(st9.videoRect)})`);
+        const disp9 = await t.page.evaluate(() => { const v = window.__GPU_VIDEO__.getMedia(); return v ? v.style.display : 'GONE'; });
+        assert(disp9 === 'none', `外部态 <video> 应 display:none(实际 ${disp9})`);
+        await t.shot('gpu-video-reader-smoke-external');
+        t.log('#t215b 步骤⑨:外部播放页 URL → video-external + video-external-link / videoRect=null / <video> display:none OK');
+        // ---- ⑩ 空 src → video-empty ----
+        await mountVideo({ src: '', title: '空', bookName: '视频·测试', local: false });
+        await waitPhase('empty');
+        const ids10 = (await videoNodes()).map((n) => n.id);
+        assert(ids10.includes('video-empty'), `空 src 应有 video-empty(实际 ${JSON.stringify(ids10)})`);
+        t.log('#t215b 步骤⑩:空 src → video-empty OK');
+        // ---- ⑪ destroy 幂等 + root/<video> 移除 + 重挂仍正常 ----
+        await t.page.evaluate(() => { window.__GPU_VIDEO__.destroy(); window.__GPU_VIDEO__.destroy(); });
+        await t.page.waitForTimeout(200);
+        const dom11 = await t.page.evaluate(() => ({
+          hostChildren: document.getElementById('gpu-video-host')?.children.length ?? -1,
+          videoCount: document.querySelectorAll('video').length,
+          canvasCount: document.querySelectorAll('canvas').length,
+        }));
+        assert(dom11.hostChildren === 0, `destroy 后 host 应无子元素(实际 ${dom11.hostChildren})`);
+        assert(dom11.videoCount === 0, `destroy 后文档应无 <video>(实际 ${dom11.videoCount})`);
+        assert(dom11.canvasCount === 0, `destroy 后文档应无 <canvas>(实际 ${dom11.canvasCount})`);
+        await mountVideo({ src: clipUrl, title: '测试章节', bookName: '视频·测试', local: false });
+        await waitPhase('ready');
+        const st11 = await videoState();
+        assert(st11.canvasCount === 1 && st11.videoCount === 1, `重挂后 canvas/<video> 应各恰 1(实际 ${st11.canvasCount}/${st11.videoCount})`);
+        assert(st11.mountCount >= 5, `mountCount 应累计(实际 ${st11.mountCount})`);
+        t.log('#t215b 步骤⑪:destroy 幂等(二次不抛)+ root/<video>/canvas 移除 + 重挂 clip.webm → ready OK');
+        // ---- ⑫ 移动端 390×844 窄屏无溢出 + 截图 ----
+        await t.page.setViewportSize({ width: 390, height: 844 });
+        await t.page.waitForTimeout(250);
+        await mountVideo({ src: clipUrl, title: '测试章节', bookName: '视频·测试', local: false });
+        await waitPhase('ready');
+        await t.page.waitForTimeout(300);
+        const ov = await t.page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
+        assert(ov.sw <= ov.cw + 2, `390 窄屏不应横向溢出(scrollW=${ov.sw} clientW=${ov.cw})`);
+        const st12 = await videoState();
+        assert(st12.videoRect && st12.videoRect.width > 0 && st12.videoRect.width <= 390, `窄屏视频矩形应在视口内(实际 ${JSON.stringify(st12.videoRect)})`);
+        await t.shot('gpu-video-reader-smoke-mobile');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        t.log(`#t215b 步骤⑫:移动端 390×844 无横向溢出(scrollW=${ov.sw} clientW=${ov.cw})/视频宽=${st12.videoRect.width.toFixed(0)} + 截图 OK`);
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t215b gpu-video-reader-smoke-gpu 全步骤通过(挂载 canvas=1/<video>=1/无 DOM 文本/语义节点集合文案/叠层几何 elementFromPoint+居中+aspect 重排/setMuted+play+current 前进+时间文本/seek+键盘 ±5s 夹紧/点 next·prev 事件/全屏宽容/missing.webm 404 错误态/外部态 video 隐藏/空 src/destroy 幂等重挂/移动端无溢出/桌面·错误·外部·移动截图/零 console error)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
+  {
     name: 'gpu-pdf-reader-smoke-gpu',
     async run(t) {
       // #t214a (#194 #214 第一张卡) 原版 PDF 阅读:render/pdf-scene 纯函数 + PdfScene +
