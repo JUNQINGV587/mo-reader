@@ -27,6 +27,7 @@ const {
   videoExternalOnly,
   videoErrorText,
   videoLayout,
+  videoTextAnchor,
   videoShellHit,
   videoSeekRatio,
   videoSeekStep,
@@ -242,6 +243,28 @@ test('布局 external/empty:video=null 且控件不布局', () => {
   assert.ok(ext.externalText && ext.externalLink, 'external 应有文案与链接矩形')
   const emp = videoLayout(VW, VH, makeState({ phase: 'empty' }))
   assert.ok(emp.message, 'empty 应有消息矩形')
+})
+
+test('videoTextAnchor:锚点语义 + external 文案绘制范围落在视口内', () => {
+  // 纯函数锚点语义:drawText 的 x 是「对齐边」(left=左缘/center=中心/right=右缘),不是矩形左缘。
+  const r = { x: 16, y: 100, width: 200, height: 20 }
+  assert.equal(videoTextAnchor(r, 'left'), 16)
+  assert.equal(videoTextAnchor(r, 'center'), 116)
+  assert.equal(videoTextAnchor(r, 'right'), 216)
+  // external 态:clamp 后矩形 + 中心锚点 + 文本宽度上界(drawText maxWidth=rect.width 截断口径)
+  // → 绘制范围 [anchor-w/2, anchor+w/2] ⊆ [rect.x, rect.x+width] ⊆ [0, vw]。
+  for (const [vw, vh] of [[1280, 800], [390, 844], [320, 480], [240, 320]]) {
+    const l = videoLayout(vw, vh, makeState({ phase: 'external' }))
+    const rect = l.externalText
+    assert.ok(rect && rect.width > 0, `${vw}x${vh} external 应有文案矩形`)
+    assert.ok(rect.x >= 0 && rect.x + rect.width <= vw, `${vw}x${vh} externalText 应夹在视口内`)
+    const anchor = videoTextAnchor(rect, 'center')
+    assert.ok(anchor - rect.width / 2 >= 0, `${vw}x${vh} 居中断言:绘制左缘应 ≥0`)
+    assert.ok(anchor + rect.width / 2 <= vw, `${vw}x${vh} 居中断言:绘制右缘应 ≤vw`)
+    // 反证旧 bug:锚点传矩形左缘 rect.x 居中时,文本宽 > 2*rect.x 即左半出屏
+    // (VIDEO_EXTERNAL_TEXT 18 个全角字 15px 约 270px,rect.x=16 必然出屏)。
+    assert.ok(rect.x - rect.width / 2 < 0, `${vw}x${vh} 旧锚点应出屏,证明中心锚点必须取矩形中心`)
+  }
 })
 
 test('布局 loading/error:视频区保留,loading 有消息,error 控件禁用', () => {

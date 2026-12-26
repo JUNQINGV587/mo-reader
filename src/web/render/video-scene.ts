@@ -182,6 +182,19 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /**
+ * 文本锚点(纯函数,与 ui-text.ts drawText 的 align 语义配套)。
+ * drawText 的 x 参数是「对齐边」而非矩形左缘:left=左缘、center=中心、right=右缘。
+ * 把矩形左缘 rect.x 传给 align:'center' 会让文本以左缘居中、左半出屏
+ * (#215 t215b 复核 blocking:external 文案)。left → rect.x;
+ * center → rect.x + rect.width / 2;right → rect.x + rect.width。
+ */
+export function videoTextAnchor(rect: VideoRect, align: 'left' | 'center' | 'right'): number {
+  if (align === 'center') return rect.x + rect.width / 2
+  if (align === 'right') return rect.x + rect.width
+  return rect.x
+}
+
+/**
  * 计算视频阅读布局(卡片规则,可微调处已写清):
  * - padding 16;顶条高 32 在顶部;控件条高 48 在底部;
  * - 视频矩形宽 min(vw-32, 960),按 state.videoAspect(未就绪 16/9)算高,
@@ -642,7 +655,7 @@ export class VideoScene implements RenderScene {
       if (l.openLink) this.drawLinkButton(env, l.openLink, VIDEO_OPEN_TEXT)
       // 外部播放器
       if (l.externalText) {
-        this.uiText.drawText(env, VIDEO_EXTERNAL_TEXT, l.externalText.x, l.externalText.y + 2, 15, CSS_MUTED, { align: 'center', maxWidth: l.externalText.width })
+        this.uiText.drawText(env, VIDEO_EXTERNAL_TEXT, videoTextAnchor(l.externalText, 'center'), l.externalText.y + 2, 15, CSS_MUTED, { align: 'center', maxWidth: l.externalText.width })
       }
       if (l.externalLink) this.drawLinkButton(env, l.externalLink, VIDEO_OPEN_PAGE_TEXT)
       // 加载中 / 空地址
