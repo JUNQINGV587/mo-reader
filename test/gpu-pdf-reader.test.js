@@ -19,6 +19,7 @@ const {
   pdfErrorText,
   pdfCauseText,
   pdfIsCancelError,
+  pdfUnavailableMessage,
 } = mod
 
 // ---------- 常量 ----------
@@ -272,6 +273,21 @@ test('pdfCauseText:Error 取 message,其他照 String,空白回「未知错误�
   assert.equal(pdfCauseText('   '), '未知错误')
   assert.equal(pdfCauseText(42), '42')
   assert.equal(pdfCauseText(undefined), '未知错误')
+})
+
+// ---------- #t214c:不可用态消息透传(pdfUnavailableMessage)----------
+
+test('pdfUnavailableMessage:宿主给定消息逐字透传(仅去首尾空白)', () => {
+  assert.equal(pdfUnavailableMessage('这本书没有 PDF 原文件，只能阅读文本模式'), '这本书没有 PDF 原文件，只能阅读文本模式')
+  assert.equal(pdfUnavailableMessage('  原文件缺失，重新导入同一个 PDF 即可恢复原版阅读  '), '原文件缺失，重新导入同一个 PDF 即可恢复原版阅读')
+  assert.equal(pdfUnavailableMessage('原版 PDF 不可用'), '原版 PDF 不可用')
+})
+
+test('pdfUnavailableMessage:未给/空串/全空白回默认 no-src 文案', () => {
+  assert.equal(pdfUnavailableMessage(), '没有可用的原版 PDF 地址')
+  assert.equal(pdfUnavailableMessage(''), '没有可用的原版 PDF 地址')
+  assert.equal(pdfUnavailableMessage('   \n '), '没有可用的原版 PDF 地址')
+  assert.equal(pdfUnavailableMessage(42), '没有可用的原版 PDF 地址') // 非字符串照默认
 })
 
 test('pdfIsCancelError:按名字或消息识别渲染取消', () => {

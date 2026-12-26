@@ -52,15 +52,16 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 书源、订阅源、设置、存储用量、getPinyinMap 注音表、about 信息)见
 `test/e2e/host/mock-data.mjs`;mock 只实现验收面需要的契约,不做真实后端。
 
-## 用例与断言面(86 个)
+## 用例与断言面(88 个)
 
-当前 `test/e2e/run.mjs` 共 **86 个 CASES**(85 个单引号定义 + `reader-203-acceptance-gpu` 用双引号定义——§4.2 验收命令 grep 要求双引号字面量,`run.mjs:17080`);
+当前 `test/e2e/run.mjs` 共 **88 个 CASES**(87 个单引号定义 + `reader-203-acceptance-gpu` 用双引号定义——§4.2 验收命令 grep 要求双引号字面量,`run.mjs:17248`);
+t214c(#214 PDF 接线)基线现状:chromium/webkit 基线各 **88** 条——`reader-pdf-original` 删旧 known-fail 条目后按新断言重录(mock 现在为 b5 提供 `/e2e-fixture.pdf` 夹具,原版路径真实启用),`gpu-pdf-production-gpu` 新增;**firefox 基线未动(仍 84 条)**:同 t213c 已知状态,待后续卡补录。
 t213c(#213 漫画接线)基线现状:chromium/webkit 基线各 **86** 条——`reader-comic` 删旧条目+旧 png 后按新断言重录,`gpu-comic-production-gpu` 新增;**firefox 基线未动(仍 84 条)**:`reader-comic` 仍是旧 DOM 口径记录、`gpu-comic-production-gpu` 未录(本卡范围只重录 chromium,webkit),另有既有缺口 `gpu-comic-reader-smoke-gpu` 亦未录(本卡之前即如此);firefox 全量跑会报「基线中没有此用例」与 reader-comic 漂移,属已知状态,待后续卡补录。
 历史(t212fix 时点)记录:三引擎基线各 84 条,全部 `pass=83 known-fail=1 fail=0`(唯一 known-fail = `reader-pdf-original`;t212fix 重录:firefox 68→84——新增 16 条用例 + 10 条既有条目记录刷新,webkit +`shelf-gpu` 1 条,其余旧条目零变化)。
 终验全量运行(84 用例 × 3 引擎)汇总:三引擎全部 `pass=83 known-fail=1 fail=0`、EXIT=0、三引擎基线对比全部「与基线一致」(`/tmp/proofs/t212final-full-e2e.log:1353-1355`、`:1358` EXIT、`:590/1178/1350` 基线一致;首轮日志 `/tmp/proofs/t212c-full-e2e.log` 与 t212fix 修复经过见第二期验收报告 §3)。
 按功能域分组如下,每个用例一句话断言面;名称/数量以 `run.mjs` 与 `test/e2e/baseline/` 为准。
 
-### 产品页面与媒体阅读(产品页面第二期已壳化、断言换壳语义层;漫画阅读 t213c 已切 GPU 宿主,音视频/PDF 阅读器仍 DOM 路径,第三期)
+### 产品页面与媒体阅读(产品页面第二期已壳化、断言换壳语义层;漫画阅读 t213c、PDF 阅读 t214c 已切 GPU 宿主,音视频阅读器仍 DOM 路径,第三期)
 
 | 用例 | 断言 |
 | --- | --- |
@@ -70,7 +71,7 @@ t213c(#213 漫画接线)基线现状:chromium/webkit 基线各 **86** 条——`
 | reader-comic | GPU 漫画宿主(`gpu-comic-host`)出现且内含恰 1 张 canvas、宿主内无 `<img>`、全局无旧 `img[src*="comic-"]`(旧 ComicReader.vue DOM 已随 t213c 删除)、壳语义节点 `comic-back`/`comic-quality-toggle` 齐全;无 WebGL2 走错误页守卫 |
 | reader-audio | 音频阅读器渲染 `<audio>`,src 指向 mock tone.wav,播放尝试结果如实记录 |
 | reader-video | 视频阅读器渲染 `<video>`,src 指向现场录制的 clip.webm,环境录不出时如实失败 |
-| reader-pdf-original | **known-fail**:mock 的 `getLocalPdfStatus` 返回 `available=false`,原版 PDF(pdfjs canvas/textLayer)路径不启用,如实记录缺口 |
+| reader-pdf-original | normal 用例(t214c 由 known-fail 转来,带环境守卫)。mock 的 `getLocalPdfStatus` 对 b5 返回 `originalUrl:'/e2e-fixture.pdf'`(夹具由 server.mjs 现场生成),原版路径真实启用:详情 → 「继续阅读」→ GPU PDF 宿主(`gpu-pdf-host`)出现且内含 canvas;无 WebGL2 走错误页守卫 |
 
 ### WebGL2 渲染路径与生产挂载(#184 现状守卫 + #204)
 
@@ -80,6 +81,7 @@ t213c(#213 漫画接线)基线现状:chromium/webkit 基线各 **86** 条——`
 | gpu-reader-production-gpu | 生产页真实 `App.vue` 的 GPU 文字阅读:章节正文(含 emoji 与「黑暗森林」)经 canvas 绘制、设置持久化生效、全程零 pageerror;无 WebGL2 走与 webgl2-render-path 同口径的错误页断言 |
 | gpu-reader-toc-production-gpu | 生产页 GPU 目录面板(真实 tocBridge,非冒烟页):「共 3 章」计数、行跳转、计数/关闭按钮语义且不重叠、旧目录抽屉不渲染;无 WebGL2 同错误页口径 |
 | gpu-comic-production-gpu | 生产页真实 `App.vue` 的 GPU 漫画阅读(t213c,#213):`gpu-comic-host` 出现、恰 1 张 WebGL2 canvas、无旧 `<img>`/`media-source-label`;壳语义节点 `comic-back`/`comic-quality-toggle`;真实点击画质开关→面板 5 节点(亮度/对比度/灰度/墨水屏/复位)、灰度开关 aria-checked null→'true'、Escape 关面板;移动视口截图 `gpu-comic-production-gpu-mobile`;`comic-back` 回详情页(详情章节语义节点出现);全程零 pageerror/console error;无 WebGL2 走错误页断言 |
+| gpu-pdf-production-gpu | 生产页真实 `App.vue` 的 GPU PDF 原版阅读(t214c,#214):`gpu-pdf-host` 出现、恰 1 张 WebGL2 canvas、宿主内无 `<img>`、全局无旧 `.mo-pdf`/`pdf-error` DOM;壳语义节点九件齐(`pdf-back`/`pdf-title`/`pdf-page-status`/`pdf-prev`/`pdf-next`/`pdf-zoom-out`/`pdf-zoom-in`/`pdf-fit-width`/`pdf-zoom-label`);真实点击翻页(第 1↔2 页,saveProgress 落盘 bookId+pdfPage)、缩放 5 击 100→150→100、适应宽度切换(标签+checked+saveProgress pdfFitWidth)、原生跳页字段输入 2+Enter 跳页、Escape 与 Tab 焦点+Enter 双路返回详情、重进原版无残留;全程零 pageerror/console error;无 WebGL2 走错误页断言 |
 | gpu-text-reader-smoke-gpu | `mountGpuTextReader` 控制器冒烟(独立主机 gpu-text-reader-smoke.html):getContent/convertChinese(简→繁)/getPinyinMap 桥、原生搜索输入框、close 后语义容器清除且 root 销毁;无 WebGL2 走错误页 |
 
 ### 共享 WebGL2 渲染器底座(#196)

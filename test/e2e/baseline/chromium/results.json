@@ -70,38 +70,6 @@
       }
     },
     {
-      "name": "reader-pdf-original",
-      "kind": "known-fail",
-      "status": "known-fail",
-      "detail": "当前构建无本地 PDF 文件可加载:mock 的 getLocalPdfStatus 返回 available=false,PDF 原版渲染路径(pdfjs canvas/textLayer)不会启用,如实记录缺口。 | 实测: PDF 原版渲染未启用(如实缺口:getLocalPdfStatus available=false,回落文本模式)",
-      "ms": 1017,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 详情 PDF·本地 · 1 章 ve2e-mock 书库 发现 订阅 我的 P PDF·本地 E2E · PDF local://pdf5 · 1 章 已在书架 开始阅读 换源 更多 作品简介 收起 PDF 阅读器验收用：mock 环境没有本地 PDF 文件，原版渲染如实记缺口。 目录 共 1 章 跳 全文",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "nav-profile",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 2031,
-        "frameCount": 122,
-        "avgFrameMs": 16.67,
-        "p50FrameMs": 16.69999999999999,
-        "p95FrameMs": 16.700000000000045,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
       "name": "webgl2-render-path",
       "kind": "normal",
       "status": "pass",
@@ -2589,6 +2557,70 @@
         "longTaskCount": 11,
         "maxLongTaskMs": 189,
         "longTaskTotalMs": 1039
+      }
+    },
+    {
+      "name": "reader-pdf-original",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2615,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 3425,
+        "frameCount": 125,
+        "avgFrameMs": 27.33,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 83.39999999999986,
+        "longTaskCount": 10,
+        "maxLongTaskMs": 295,
+        "longTaskTotalMs": 1468
+      }
+    },
+    {
+      "name": "gpu-pdf-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 7284,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 8704,
+        "frameCount": 421,
+        "avgFrameMs": 20.66,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 33.40000000000009,
+        "longTaskCount": 12,
+        "maxLongTaskMs": 215,
+        "longTaskTotalMs": 1343
       }
     }
   ],

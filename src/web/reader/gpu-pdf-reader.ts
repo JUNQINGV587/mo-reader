@@ -16,6 +16,7 @@ import {
   pdfCauseText,
   pdfErrorText,
   pdfIsCancelError,
+  pdfUnavailableMessage,
   PDF_FALLBACK_PAGE_HEIGHT,
   PDF_FALLBACK_PAGE_WIDTH,
 } from '../render/pdf-scene'
@@ -31,6 +32,12 @@ const FIRST_FRAME_TIMEOUT_MS = 15000
 export interface GpuPdfReaderMountOptions {
   /** PDF 地址(空串 → scene error「没有可用的原版 PDF 地址」)。 */
   src: string
+  /**
+   * #t214c:不可用态消息(App 透传,如「这本书没有 PDF 原文件，只能阅读文本模式」/
+   * 「原文件缺失，重新导入同一个 PDF 即可恢复原版阅读」/「原版 PDF 不可用」)。
+   * src 为空时壳错误态逐字显示;未给回默认 no-src 文案。
+   */
+  unavailableMessage?: string
   title?: string
   /** 书籍身份:进度落盘 bookId 必填。 */
   book: { id: string; name?: string; origin?: string }
@@ -83,6 +90,8 @@ const nextFrame = (): Promise<void> =>
 class GpuPdfDocumentSource implements PdfDocumentSource {
   private readonly src: string
   private readonly createWorker: GpuPdfWorkerFactory
+  /** #t214c:不可用态消息(空 src 时壳错误态逐字显示;未给回默认 no-src 文案)。 */
+  private readonly unavailableMessage?: string
   /** 文档身份:每次 openDocument 自增;参与纹理 key,重试后旧纹理不复用。 */
   private generation = 0
   private worker: Worker | null = null
@@ -94,9 +103,10 @@ class GpuPdfDocumentSource implements PdfDocumentSource {
   private renderTasks: Array<RenderTask | null> = []
   private destroyed = false
 
-  constructor(options: { src: string; createWorker: GpuPdfWorkerFactory }) {
+  constructor(options: { src: string; createWorker: GpuPdfWorkerFactory; unavailableMessage?: string }) {
     this.src = options.src
     this.createWorker = options.createWorker
+    this.unavailableMessage = options.unavailableMessage
   }
 
   get docKey(): string {
@@ -123,7 +133,7 @@ class GpuPdfDocumentSource implements PdfDocumentSource {
     this.generation += 1
     const seq = this.generation
     const src = this.src.trim()
-    if (!src) throw new Error(pdfErrorText('no-src', ''))
+    if (!src) throw new Error(pdfUnavailableMessage(this.unavailableMessage))
     // worker 懒创建(旧口径:首次打开才建);重试时先终止旧 worker 再新建。
     this.worker?.terminate()
     this.worker = this.createWorker()
@@ -362,7 +372,11 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
   }
 
   // ---- 场景 + 文档源 ----
-  const source = new GpuPdfDocumentSource({ src: options.src ?? '', createWorker: options.createWorker })
+  const source = new GpuPdfDocumentSource({
+    src: options.src ?? '',
+    createWorker: options.createWorker,
+    unavailableMessage: options.unavailableMessage,
+  })
   sourceInstance = source
   const scene = new PdfScene({
     document: source,

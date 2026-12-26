@@ -1274,13 +1274,179 @@ const CASES = [
   },
   {
     name: 'reader-pdf-original',
-    kind: 'known-fail',
-    reason: '当前构建无本地 PDF 文件可加载:mock 的 getLocalPdfStatus 返回 available=false,PDF 原版渲染路径(pdfjs canvas/textLayer)不会启用,如实记录缺口。',
     async run(t) {
+      // #t214c:原 known-fail 关闭——mock 现在为 b5 提供夹具原文件(getLocalPdfStatus → /e2e-fixture.pdf,
+      // server.mjs 夹具),原版路径真实启用:详情 → 原版入口 → GPU PDF 宿主出现 canvas。
+      // 完整交互链(翻页/缩放/跳页/返回)见 gpu-pdf-production-gpu;本用例保持最小断言。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'reader-pdf-original');
+        return;
+      }
       await openBookFromShelf(t.page, 'PDF·本地');
-      // 详情主按钮:PDF 不可读时回落文本模式;无论哪条路,原版 PDF 视图都不应出现
-      const pdfCanvas = t.page.locator('.mo-pdf canvas, [data-testid="reader-content"] canvas');
-      assert((await pdfCanvas.count()) > 0, 'PDF 原版渲染未启用(如实缺口:getLocalPdfStatus available=false,回落文本模式)');
+      await t.page.waitForSelector('[data-semantic-id="read-start"]', { timeout: 10000 });
+      // 详情语义节点窗口化渲染:先滚轮滚入视口(顶栏 56 是命中区)再按 canvas 坐标点击。
+      const vh = t.page.viewportSize()?.height ?? 800;
+      let box = await t.page.locator('[data-semantic-id="read-start"]').boundingBox();
+      for (let i = 0; i < 12 && (!box || box.y < 56 || box.y + box.height > vh - 4); i++) {
+        await t.page.mouse.move(640, Math.round(vh / 2));
+        await t.page.mouse.wheel(0, Math.round(vh / 3));
+        await t.page.waitForTimeout(150);
+        box = await t.page.locator('[data-semantic-id="read-start"]').boundingBox();
+      }
+      assert(box, '详情页「继续阅读」语义节点 read-start 应有矩形');
+      await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      const host = t.page.locator('[data-testid="gpu-pdf-host"]');
+      await host.waitFor({ state: 'visible', timeout: 20000 });
+      await t.page.waitForTimeout(800); // 等 pdfjs 解析与首帧
+      const canvases = await host.locator('canvas').count();
+      assert(canvases > 0, `GPU PDF 宿主应出现 canvas(实际 ${canvases})`);
+      t.log('reader-pdf-original:详情 → 原版入口 → GPU PDF 宿主 canvas 出现(旧 known-fail 已关闭,t214c)');
+    },
+  },
+  {
+    name: 'gpu-pdf-production-gpu',
+    async run(t) {
+      // #194 #214 t214c 生产路径 PDF 原版阅读集成用例(真实 App.vue + mountGpuPdfReader,非冒烟页)。
+      // 覆盖:home→详情→原版入口→GPU PDF 宿主(恰 1 张 WebGL2 canvas、宿主内无 img、无旧 pdf DOM/兜底面板)、
+      // 真实点击 pdf-next/prev 切页(page-status + saveProgress RPC)、缩放 5 击 100→150→100、适应宽度切换、
+      // 原生跳页字段输入 2+Enter 跳页、画布聚焦 Tab 焦点(pdf-back data-focused)+Enter 激活返回详情、
+      // Escape 返回详情、重进原版(重挂无残留)、全程零 pageerror/console error。
+      // mock:b5 PDF·本地 3 页(/e2e-fixture.pdf,server.mjs 夹具)。双浏览器基线。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper:语义节点视口中心点击(与 gpu-comic-production-gpu 同口径;语义层 pointer-events:none,
+        // 命中走 canvas 坐标;节点在视口外/未窗口化时先滚轮滚入)。top=命中区上界:阅读壳顶条 48→4,
+        // 详情顶栏 56 是命中区(与 gpu-reader-production-gpu 同口径)→56。
+        const clickNode = async (id, top = 4) => {
+          const vh = t.page.viewportSize()?.height ?? 800;
+          let box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          for (let i = 0; i < 12 && (!box || box.y < top || box.y + box.height > vh - 4); i++) {
+            await t.page.mouse.move(640, Math.round(vh / 2));
+            await t.page.mouse.wheel(0, Math.round(vh / 3));
+            await t.page.waitForTimeout(150);
+            box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          }
+          assert(box, `语义节点 ${id} 应有矩形`);
+          assert(box.y >= 0 && box.y + box.height <= vh, `语义节点 ${id} 应能滚入视口(y=${box.y} h=${box.height} vh=${vh})`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        const attr = async (id, name) => t.page.getAttribute(`[data-semantic-id="${id}"]`, name);
+        const hostGone = () => t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-pdf-host"]'), null, { timeout: 10000 });
+        const detailReady = () => t.page.waitForSelector('[data-semantic-id^="detail-chapter-"]', { timeout: 10000 });
+        // 页码状态/缩放标签走语义节点 aria-label(semantic-dom.ts:节点 name → aria-label)。
+        const waitForStatus = (text) => t.page.waitForFunction(
+          (expected) => document.querySelector('[data-semantic-id="pdf-page-status"]')?.getAttribute('aria-label') === expected,
+          text, { timeout: 15000 },
+        );
+        const waitForZoomLabel = (text) => t.page.waitForFunction(
+          (expected) => document.querySelector('[data-semantic-id="pdf-zoom-label"]')?.getAttribute('aria-label') === expected,
+          text, { timeout: 8000 },
+        );
+        // saveProgress 落盘核对:GPU 控制器 300ms 防抖写入;mock calls 流水 {method,args}(每页独立 store,无跨用例污染)。
+        // mark 取动作前 calls 长度,只认动作之后的新记录(避免前序同值记录误判)。
+        const markOf = () => t.page.evaluate(() => (window.__E2E__.mock.store.calls || []).length);
+        const waitSaveProgress = (expect, from) => t.page.waitForFunction(
+          ({ e, from: f }) => (window.__E2E__.mock.store.calls || []).slice(f).some((c) => {
+            if (c.method !== 'saveProgress') return false;
+            const p = c.args && c.args[0];
+            return p && p.bookId === 'b5'
+              && (e.pdfPage === undefined || p.pdfPage === e.pdfPage)
+              && (e.pdfFitWidth === undefined || p.pdfFitWidth === e.pdfFitWidth);
+          }),
+          { e: expect, from }, { timeout: 8000 },
+        );
+        // 无 WebGL2 引擎:回 home 如实断言错误页,不等 PDF canvas(已知坑)。
+        if (!(await hasWebGL2(t.page))) {
+          await assertNoWebGL2ErrorPage(t, 'gpu-pdf-production-gpu');
+          return;
+        }
+        await openBookFromShelf(t.page, 'PDF·本地');
+        // 1) 详情原版入口:read-start → continueReading → openPdfReader(isPdfReadable → 原版)。
+        await t.page.waitForSelector('[data-semantic-id="read-start"]', { timeout: 10000 });
+        await clickNode('read-start', 56);
+        // 2) GPU PDF 宿主:出现、恰 1 张 canvas(WebGL2)、宿主内无 <img>、无旧 pdf DOM/兜底面板。
+        const host = t.page.locator('[data-testid="gpu-pdf-host"]');
+        await host.waitFor({ state: 'visible', timeout: 20000 });
+        await waitForStatus('第 1 / 3 页'); // 文档就绪信号(加载态是「第 1 / — 页」)
+        const canvases = await host.locator('canvas').count();
+        assert(canvases === 1, `GPU PDF 宿主应恰 1 张 canvas(实际 ${canvases})`);
+        const glOk = await t.page.evaluate(() => {
+          const c = document.querySelector('[data-testid="gpu-pdf-host"] canvas');
+          if (!c) return false;
+          try { return !!c.getContext('webgl2'); } catch { return false; }
+        });
+        assert(glOk, '宿主 canvas 应为 WebGL2 上下文');
+        const imgsInHost = await host.locator('img').count();
+        assert(imgsInHost === 0, `GPU PDF 宿主内不应有 <img>(实际 ${imgsInHost})`);
+        for (const sel of ['.mo-pdf', '.mo-pdf-unavailable', '[data-testid="pdf-error"]', '[data-testid="pdf-error-text"]', '[data-testid="pdf-error-back"]']) {
+          assert((await t.page.locator(sel).count()) === 0, `旧 PDF DOM/面板应已删除:全局无 ${sel}`);
+        }
+        // 3) 壳语义节点:顶条/工具栏九件齐;顶条标题=书名。
+        for (const id of ['pdf-back', 'pdf-title', 'pdf-page-status', 'pdf-prev', 'pdf-next', 'pdf-zoom-out', 'pdf-zoom-in', 'pdf-fit-width', 'pdf-zoom-label']) {
+          assert((await t.page.locator(`[data-semantic-id="${id}"]`).count()) >= 1, `壳层应有 ${id} 语义节点`);
+        }
+        assert((await attr('pdf-title', 'aria-label')) === 'PDF·本地', `顶条标题应为书名(实际 ${await attr('pdf-title', 'aria-label')})`);
+        await t.shot('gpu-pdf-production-gpu');
+        // 4) 翻页:pdf-next → 第 2 / 3 页 + saveProgress(pdfPage=1);pdf-prev → 回第 1 页 + saveProgress(pdfPage=0)。
+        let m = await markOf();
+        await clickNode('pdf-next');
+        await waitForStatus('第 2 / 3 页');
+        await waitSaveProgress({ pdfPage: 1 }, m);
+        m = await markOf();
+        await clickNode('pdf-prev');
+        await waitForStatus('第 1 / 3 页');
+        await waitSaveProgress({ pdfPage: 0 }, m);
+        // 5) 缩放:5 击 100→150(步进 10);5 击回 100。
+        for (let i = 0; i < 5; i++) await clickNode('pdf-zoom-in');
+        await waitForZoomLabel('150%');
+        for (let i = 0; i < 5; i++) await clickNode('pdf-zoom-out');
+        await waitForZoomLabel('100%');
+        // 6) 适应宽度:点击 → 标签「适应宽度」+ checked + saveProgress(pdfFitWidth=true)。
+        m = await markOf();
+        await clickNode('pdf-fit-width');
+        await waitForZoomLabel('适应宽度');
+        assert((await attr('pdf-fit-width', 'aria-checked')) === 'true', '适应宽度应 checked');
+        await waitSaveProgress({ pdfFitWidth: true }, m);
+        // 7) 原生跳页字段:输入 2 + Enter → 第 2 / 3 页 + saveProgress(pdfPage=1)。
+        await t.page.waitForSelector('input[data-native-field="pdf-page-input"]', { timeout: 5000 });
+        m = await markOf();
+        await t.page.fill('input[data-native-field="pdf-page-input"]', '2');
+        await t.page.keyboard.press('Enter');
+        await waitForStatus('第 2 / 3 页');
+        await waitSaveProgress({ pdfPage: 1 }, m);
+        // 8) Escape 返回:画布聚焦 → Escape → onBack → closePdfReader → 回详情。
+        await t.page.evaluate(() => document.querySelector('[data-testid="gpu-pdf-host"] canvas')?.focus());
+        await t.page.keyboard.press('Escape');
+        await hostGone();
+        await detailReady();
+        // 9) 重进原版:read-start 再点 → 宿主重建(恰 1 canvas,无残留)。
+        await t.page.waitForSelector('[data-semantic-id="read-start"]', { timeout: 10000 });
+        await clickNode('read-start', 56);
+        await host.waitFor({ state: 'visible', timeout: 20000 });
+        await t.page.waitForTimeout(600); // 等重挂首帧
+        assert((await host.locator('canvas').count()) === 1, '重进原版应恰 1 张 canvas(无残留)');
+        // 10) Tab 焦点 + Enter 激活:画布聚焦 → Tab → pdf-back 带 data-focused → Enter → onBack 返回详情。
+        await t.page.evaluate(() => document.querySelector('[data-testid="gpu-pdf-host"] canvas')?.focus());
+        await t.page.keyboard.press('Tab');
+        await t.page.waitForTimeout(150);
+        assert((await t.page.locator('[data-semantic-id="pdf-back"][data-focused="true"]').count()) === 1, 'Tab 应聚焦 pdf-back(data-focused)');
+        await t.page.keyboard.press('Enter');
+        await hostGone();
+        await detailReady();
+        // 11) 收尾:全程零 pageerror/console error。
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t214c gpu-pdf-production-gpu 全步骤通过(GPU PDF 宿主恰 1 canvas/无旧 DOM/壳语义节点/翻页 saveProgress/缩放 150%/适应宽度/跳页字段 Enter/Escape 返回/重进无残留/Tab 焦点+Enter 返回/零错误)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
     },
   },
   {

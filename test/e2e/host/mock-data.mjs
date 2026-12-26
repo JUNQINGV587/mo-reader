@@ -53,7 +53,9 @@ function seedBooks() {
     },
     {
       id: 'b5', name: 'PDF·本地', author: 'E2E', kind: 'PDF',
-      origin: 'local://pdf5', bookUrl: 'local://pdf5', tocUrl: 'local://pdf5',
+      // #t214c:生产本地导入口径 origin='local'(src/server/local.ts:98;App loadLocalPdfStatus
+      // 与 localBookOpen 都按 origin==='local' 门控);getLocalPdfStatus 对本书返回夹具原文件。
+      origin: 'local', bookUrl: 'local://pdf5', tocUrl: 'local://pdf5',
       intro: 'PDF 阅读器验收用：mock 环境没有本地 PDF 文件，原版渲染如实记缺口。',
       progress: null, totalChapterNum: 1, latestChapterTitle: '全文',
     },
@@ -368,7 +370,10 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
     uploadFont: () => ({}),
     deleteFont: () => ({}),
 
-    getLocalPdfStatus: () => ({ available: false, reason: 'e2e mock 未提供本地 PDF 文件' }),
+    // #t214c:b5(PDF·本地)返回夹具原文件(/e2e-fixture.pdf,server.mjs 提供);其它书保持如实缺口。
+    getLocalPdfStatus: (args) => (args && args.bookId === 'b5'
+      ? { isPdf: true, hasOriginal: true, originalUrl: '/e2e-fixture.pdf' }
+      : { available: false, reason: 'e2e mock 未提供本地 PDF 文件' }),
     importLocalBook: () => ({ book: null }),
     importLocalArchive: () => ({ book: null }),
     addBook: () => ({ book: null }),

@@ -117,6 +117,15 @@ export function pdfCauseText(cause: unknown): string {
   return raw.trim() || '未知错误'
 }
 
+/**
+ * #t214c:不可用态消息解析——宿主(App)给定的消息(如「这本书没有 PDF 原文件，只能阅读文本模式」)
+ * 逐字透传(仅去首尾空白);未给/空串/全空白回默认 no-src 文案。供挂载层在空 src 时抛给场景错误态。
+ */
+export function pdfUnavailableMessage(message?: string): string {
+  const trimmed = typeof message === 'string' ? message.trim() : ''
+  return trimmed || pdfErrorText('no-src', '')
+}
+
 /** 渲染取消识别(不依赖解析库异常类,按名字/消息匹配)。 */
 export function pdfIsCancelError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false

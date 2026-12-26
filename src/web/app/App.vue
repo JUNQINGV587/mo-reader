@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import PdfReader from '../reader/PdfReader.vue'
+import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline'
+import { mountGpuPdfReader } from '../reader/gpu-pdf-reader'
+import type { GpuPdfReaderHandle } from '../reader/gpu-pdf-reader'
 import AudioReader from '../reader/AudioReader.vue'
 import VideoReader from '../reader/VideoReader.vue'
 import { mountGpuTextReader } from '../reader/gpu-text-reader'
@@ -642,7 +644,6 @@ const pdfInitialPage = ref(0)
 const pdfInitialZoom = ref(100)
 const pdfInitialFitWidth = ref(false)
 const pdfError = ref('')
-let pdfTimer: ReturnType<typeof setTimeout> | undefined
 const isPdfBook = computed(() => Boolean(localPdfStatus.value?.isPdf))
 const isPdfReadable = computed(() => Boolean(localPdfStatus.value?.isPdf && localPdfStatus.value?.hasOriginal && localPdfStatus.value?.originalUrl))
 const hasPdfProgress = computed(() => progress.value?.pdfPage !== undefined || progress.value?.pdfZoom !== undefined)
@@ -923,6 +924,80 @@ watch(
   ([active]) => {
     if (active) void mountGpuComic()
     else destroyGpuComic()
+  },
+  { flush: 'post' },
+)
+// ---- #194 t214c：GPU PDF 原版阅读（mountGpuPdfReader）接入 ----
+/** GPU PDF 阅读宿主机 div（.mo-reader-canvas 内，占满宽高）。 */
+const gpuPdfHost = ref<HTMLDivElement | null>(null)
+/** 当前 GPU PDF 阅读控制器句柄（null = 未挂载/已销毁）。 */
+let gpuPdfHandle: GpuPdfReaderHandle | null = null
+/** 挂载竞态 token：独立于文字/漫画阅读；每次挂载/销毁递增，异步挂载完成时 token 不符则自毁。 */
+let gpuPdfMountToken = 0
+/** GPU PDF 阅读是否激活——挂载 watch 据此挂载/销毁 GPU 控制器（模板分支保持 readerKind === 'pdf'，见模板注释）。 */
+const gpuPdfActive = computed(() => view.value === 'reader' && readerKind.value === 'pdf')
+
+function destroyGpuPdf(): void {
+  gpuPdfMountToken++
+  if (gpuPdfHandle) {
+    const handle = gpuPdfHandle
+    gpuPdfHandle = null
+    try {
+      handle.destroy() // destroy 先发待存进度，再拆 canvas/语义层/监听
+    } catch {
+      /* 销毁失败不阻塞切换 */
+    }
+  }
+}
+
+async function mountGpuPdf(): Promise<void> {
+  destroyGpuPdf()
+  const token = ++gpuPdfMountToken
+  await nextTick()
+  if (token !== gpuPdfMountToken) return
+  const host = gpuPdfHost.value
+  if (!host) return
+  const book = currentBook.value
+  if (!book?.id) return
+  try {
+    const handle = await mountGpuPdfReader(host, {
+      src: pdfOriginalUrl.value,
+      // 不可用态（无原文件/原文件缺失）：pdfError 逐字透传给壳错误态；未给时控制器回退默认 no-src 文案。
+      unavailableMessage: pdfError.value || undefined,
+      title: book.name || '原版 PDF',
+      book: { id: book.id, name: book.name, origin: book.origin },
+      call: (method: string, params?: Record<string, unknown>) => call(method, params),
+      // worker 由控制器自管（每次 openDocument/重试先 terminate 旧的再新建），这里只交工厂；
+      // Vite inline 打包：宿主只加载打包后的 client.js，无独立 worker 静态文件。
+      createWorker: () => new PdfWorker(),
+      initialPage: pdfInitialPage.value,
+      initialZoom: pdfInitialZoom.value,
+      initialFitWidth: pdfInitialFitWidth.value,
+      pointerCoarse: coarsePointer.value,
+      onBack: () => {
+        closePdfReader()
+      },
+      onSwitchText: () => {
+        void switchToTextFromPdf()
+      },
+      // 进度落盘由 GPU 控制器负责（300ms 防抖 + destroy flush），这里只同步页码状态。
+      onPage: (p) => onPdfPage(p),
+    })
+    if (token !== gpuPdfMountToken) {
+      handle.destroy()
+      return
+    }
+    gpuPdfHandle = handle
+  } catch {
+    // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
+  }
+}
+
+watch(
+  [gpuPdfActive, () => currentBook.value?.id, () => currentChapter.value],
+  ([active]) => {
+    if (active) void mountGpuPdf()
+    else destroyGpuPdf()
   },
   { flush: 'post' },
 )
@@ -7033,7 +7108,8 @@ async function openPdfReader(page?: number) {
   status.value = `${book.name} · 原版 PDF`
 }
 
-/** 记录原版阅读进度：本地先合并进 progress，服务端按同一字段名保存。 */
+/** 记录原版阅读进度：#t214c 落盘已交 GPU 控制器（300ms 防抖 + destroy flush，saveProgress 唯一路径），
+ *  这里只把进度合并进本地 progress（重进原版/切文本章节时落到同一位置）。 */
 function onPdfPage(payload: { page: number; total: number; zoom: number; fitWidth: boolean }) {
   progress.value = {
     ...(progress.value ?? {}),
@@ -7042,17 +7118,6 @@ function onPdfPage(payload: { page: number; total: number; zoom: number; fitWidt
     pdfZoom: payload.zoom,
     pdfFitWidth: payload.fitWidth,
   }
-  if (!currentBook.value?.id) return
-  if (pdfTimer) clearTimeout(pdfTimer)
-  pdfTimer = setTimeout(() => {
-    if (!currentBook.value?.id) return
-    call('saveProgress', {
-      bookId: currentBook.value.id,
-      pdfPage: payload.page,
-      pdfZoom: payload.zoom,
-      pdfFitWidth: payload.fitWidth,
-    }).catch(() => undefined)
-  }, 300)
 }
 
 function closePdfReader() {
@@ -11367,24 +11432,18 @@ onMounted(async () => {
                使下方媒体分支与「（空章节）」兜底独立于 gpuTextActive 求值（与 BASE 5008142 渲染一致：
                基线语义快照含 GPU 阅读时渲染的「（空章节）」，删除分隔符会导致三引擎快照漂移）。t204d1 审计。 -->
           <div v-if="false"></div>
-          <PdfReader
-            v-else-if="readerKind === 'pdf' && pdfOriginalUrl && !pdfError"
-            :src="pdfOriginalUrl"
-            :title="currentBook?.name || '原版 PDF'"
-            :initial-page="pdfInitialPage"
-            :initial-zoom="pdfInitialZoom"
-            :initial-fit-width="pdfInitialFitWidth"
-            @page="onPdfPage"
-            @switch-text="switchToTextFromPdf"
-            @close="closePdfReader"
-          />
-          <div v-else-if="readerKind === 'pdf'" class="mo-pdf-unavailable" data-testid="pdf-error">
-            <p>{{ pdfError || '原版 PDF 不可用' }}</p>
-            <div class="mo-row">
-              <button class="mo-btn primary" data-testid="pdf-error-text" @click="switchToTextFromPdf">切到文本模式</button>
-              <button class="mo-btn" data-testid="pdf-error-back" @click="closePdfReader">返回详情</button>
-            </div>
-          </div>
+          <!-- #t214c：PDF 原版阅读已切 mountGpuPdfReader（GPU 宿主，canvas+语义层）；旧 PdfReader.vue DOM 与
+               pdf-error 兜底面板已删。模板分支条件保持 readerKind === 'pdf'（原 PdfReader 分支条件，不动）：
+               #t212a 契约（test/gpu-phase2.test.js）禁止模板新增含 gpu 的 v-if 开关，故挂载 watch 用 gpuPdfActive，模板不重复。
+               不可用态（无原文件/原文件缺失，pdfError 非空）也进本分支：宿主以空 src + unavailableMessage=pdfError
+               挂载，壳错误态逐字显示消息（App 不渲染旧 DOM 文案）。 -->
+          <div
+            v-else-if="readerKind === 'pdf'"
+            ref="gpuPdfHost"
+            class="mo-gpu-reader-host"
+            data-testid="gpu-pdf-host"
+            style="width:100%;height:100%;position:relative;overflow:hidden"
+          ></div>
           <!-- #t213c：漫画阅读已切 mountGpuComicReader（GPU 宿主，canvas+语义层）；旧 ComicReader.vue DOM 已删。
                模板分支条件保持 readerKind === 'images'（原 ComicReader 分支条件，不动）：
                .mo-reader-canvas 在 .mo-shell v-if="view === 'reader'" 内，链内它与 gpuComicActive 等价；
@@ -14073,24 +14132,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-reader-loading {
   padding: 40px;
   color: #8f897b;
-}
-/* 原版 PDF 缺失或加载失败时的兜底面板：不白屏，并给文本模式入口。 */
-.mo-pdf-unavailable {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  height: 100%;
-  padding: 40px 24px;
-  color: #d8d4c8;
-  text-align: center;
-  background: #1b1d22;
-}
-.mo-pdf-unavailable p {
-  margin: 0;
-  max-width: 420px;
-  line-height: 1.6;
 }
 .mo-chrome {
   position: absolute;
