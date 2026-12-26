@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // #194 #212 t212a 第二期收口静态验收：
@@ -84,4 +85,72 @@ test('#t212a App.vue:活的降级按钮 CSS 保留', () => {
   // home-error-shelf 按钮（view==='home'|'detail' 且 homeNoWebgl2）仍依赖该规则。
   assert.match(STYLES, /\.mo-home-error-shelf/)
   assert.match(TEMPLATE, /data-testid="home-error-shelf"/)
+})
+
+// ---- #194 #215 t215c：音视频已切 GPU 宿主（mountGpuAudioReader / mountGpuVideoReader），
+// 旧 DOM 组件（AudioReader.vue / VideoReader.vue / MediaControls.vue）删除，符号与类名清零。
+
+test('#t215c 旧音视频 DOM 组件文件已删除', () => {
+  for (const f of ['AudioReader.vue', 'VideoReader.vue', 'MediaControls.vue']) {
+    assert.ok(
+      !existsSync(fileURLToPath(new URL(`../src/web/reader/${f}`, import.meta.url))),
+      `src/web/reader/${f} 应已删除`,
+    )
+  }
+})
+
+test('#t215c App.vue 不再 import/渲染旧音视频组件', () => {
+  // 只禁活引用（import 语句与组件标签）；溯源注释提及旧文件名允许（与 t212a/t213c/t214c 注释风格一致）。
+  assert.doesNotMatch(APP_VUE_SOURCE, /import\s+\w+\s+from\s+['"][^'"]*AudioReader\.vue['"]/)
+  assert.doesNotMatch(APP_VUE_SOURCE, /import\s+\w+\s+from\s+['"][^'"]*VideoReader\.vue['"]/)
+  assert.doesNotMatch(APP_VUE_SOURCE, /import\s+\w+\s+from\s+['"][^'"]*MediaControls\.vue['"]/)
+  assert.doesNotMatch(TEMPLATE, /<AudioReader[\s/>]/)
+  assert.doesNotMatch(TEMPLATE, /<VideoReader[\s/>]/)
+  assert.doesNotMatch(TEMPLATE, /<MediaControls[\s/>]/)
+})
+
+test('#t215c App.vue 有两个 GPU 音视频宿主（分支条件不含 gpu）', () => {
+  for (const [kind, testid, refName] of [
+    ['audio', 'gpu-audio-host', 'gpuAudioHost'],
+    ['video', 'gpu-video-host', 'gpuVideoHost'],
+  ]) {
+    assert.match(
+      TEMPLATE,
+      new RegExp(
+        `v-else-if="readerKind === '${kind}'"[^>]*ref="${refName}"[^>]*data-testid="${testid}"`,
+      ),
+      `应有 GPU ${kind} 宿主（v-else-if="readerKind === '${kind}'" + ref="${refName}" + data-testid="${testid}"）`,
+    )
+  }
+})
+
+test('#t215c App.vue 引入 GPU 音视频控制器并有挂载 watch', () => {
+  assert.match(APP_VUE_SOURCE, /import \{ mountGpuAudioReader \} from '\.\.\/reader\/gpu-audio-reader'/)
+  assert.match(APP_VUE_SOURCE, /import \{ mountGpuVideoReader \} from '\.\.\/reader\/gpu-video-reader'/)
+  assert.match(APP_VUE_SOURCE, /const gpuAudioActive = computed/)
+  assert.match(APP_VUE_SOURCE, /const gpuVideoActive = computed/)
+})
+
+test('#t215c hls.js 仅被两个 GPU 控制器 import（web 侧）', () => {
+  const webRoot = fileURLToPath(new URL('../src/web', import.meta.url))
+  const hits = []
+  const walk = (dir) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, ent.name)
+      if (ent.isDirectory()) walk(p)
+      else if (/\.(ts|vue)$/.test(ent.name)) {
+        if (/from\s+['"]hls\.js['"]/.test(readFileSync(p, 'utf8'))) hits.push(p)
+      }
+    }
+  }
+  walk(webRoot)
+  const rel = hits.map((p) => relative(webRoot, p).split(/[\\/]/).join('/')).sort()
+  assert.deepEqual(rel, ['reader/gpu-audio-reader.ts', 'reader/gpu-video-reader.ts'])
+})
+
+test('#t215c App.vue 无旧音视频组件类名残留', () => {
+  for (const cls of ['mo-audio', 'mo-video', 'mo-controls']) {
+    assert.doesNotMatch(TEMPLATE, new RegExp(`class="${cls}[" ]`))
+    assert.doesNotMatch(STYLES, new RegExp(`\\.${cls}[-\\s{.,:]`))
+  }
 })

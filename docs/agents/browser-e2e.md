@@ -61,7 +61,7 @@ t213c(#213 漫画接线)基线现状:chromium/webkit 基线各 **86** 条——`
 终验全量运行(84 用例 × 3 引擎)汇总:三引擎全部 `pass=83 known-fail=1 fail=0`、EXIT=0、三引擎基线对比全部「与基线一致」(`/tmp/proofs/t212final-full-e2e.log:1353-1355`、`:1358` EXIT、`:590/1178/1350` 基线一致;首轮日志 `/tmp/proofs/t212c-full-e2e.log` 与 t212fix 修复经过见第二期验收报告 §3)。
 按功能域分组如下,每个用例一句话断言面;名称/数量以 `run.mjs` 与 `test/e2e/baseline/` 为准。
 
-### 产品页面与媒体阅读(产品页面第二期已壳化、断言换壳语义层;漫画阅读 t213c、PDF 阅读 t214c 已切 GPU 宿主,音视频阅读器仍 DOM 路径,第三期)
+### 产品页面与媒体阅读(产品页面第二期已壳化、断言换壳语义层;漫画阅读 t213c、PDF 阅读 t214c、音视频阅读 t215c 已切 GPU 宿主)
 
 | 用例 | 断言 |
 | --- | --- |
@@ -69,8 +69,8 @@ t213c(#213 漫画接线)基线现状:chromium/webkit 基线各 **86** 条——`
 | nav-pages | 经壳路由巡览发现/订阅/我的:语义节点 `explore-card-0` aria-label 含 mock 书源名、`rss-source-main-0`(订阅段)、`nav-profile`(回「我的」)断言(旧 `[data-testid]` 在壳路由不渲染,断言意图不变) |
 | detail-toc | 详情由 GPU 壳渲染(旧详情 DOM 已删):书名 heading 语义节点 `detail-book-name`(aria-label=书名)+ 目录渲染 3 个章节行(`detail-chapter-*`);作者/「N 章」为画布绘制、无对应语义节点,口径差异在 run.mjs 内说明 |
 | reader-comic | GPU 漫画宿主(`gpu-comic-host`)出现且内含恰 1 张 canvas、宿主内无 `<img>`、全局无旧 `img[src*="comic-"]`(旧 ComicReader.vue DOM 已随 t213c 删除)、壳语义节点 `comic-back`/`comic-quality-toggle` 齐全;无 WebGL2 走错误页守卫 |
-| reader-audio | 音频阅读器渲染 `<audio>`,src 指向 mock tone.wav,播放尝试结果如实记录 |
-| reader-video | 视频阅读器渲染 `<video>`,src 指向现场录制的 clip.webm,环境录不出时如实失败 |
+| reader-audio | GPU 音频宿主(`gpu-audio-host`)出现且内含 canvas,隐藏 `<audio>` 引擎 src 指向 mock tone.wav,壳语义节点 `audio-book`/`audio-title`/`audio-toggle`/`audio-next`/`audio-progress` 等齐全(旧 AudioReader.vue DOM 已随 t215c 删除),播放尝试结果如实记录 |
+| reader-video | GPU 视频宿主(`gpu-video-host`)出现且内含 canvas,唯一 `<video>` 叠层 src 指向现场录制的 clip.webm,壳语义节点 `video-book`/`video-title`/`video-toggle`/`video-next`/`video-progress` 等齐全(旧 VideoReader.vue DOM 已随 t215c 删除),环境录不出时如实失败 |
 | reader-pdf-original | normal 用例(t214c 由 known-fail 转来,带环境守卫)。mock 的 `getLocalPdfStatus` 对 b5 返回 `originalUrl:'/e2e-fixture.pdf'`(夹具由 server.mjs 现场生成),原版路径真实启用:详情 → 「继续阅读」→ GPU PDF 宿主(`gpu-pdf-host`)出现且内含 canvas;无 WebGL2 走错误页守卫 |
 
 ### WebGL2 渲染路径与生产挂载(#184 现状守卫 + #204)
@@ -82,6 +82,8 @@ t213c(#213 漫画接线)基线现状:chromium/webkit 基线各 **86** 条——`
 | gpu-reader-toc-production-gpu | 生产页 GPU 目录面板(真实 tocBridge,非冒烟页):「共 3 章」计数、行跳转、计数/关闭按钮语义且不重叠、旧目录抽屉不渲染;无 WebGL2 同错误页口径 |
 | gpu-comic-production-gpu | 生产页真实 `App.vue` 的 GPU 漫画阅读(t213c,#213):`gpu-comic-host` 出现、恰 1 张 WebGL2 canvas、无旧 `<img>`/`media-source-label`;壳语义节点 `comic-back`/`comic-quality-toggle`;真实点击画质开关→面板 5 节点(亮度/对比度/灰度/墨水屏/复位)、灰度开关 aria-checked null→'true'、Escape 关面板;移动视口截图 `gpu-comic-production-gpu-mobile`;`comic-back` 回详情页(详情章节语义节点出现);全程零 pageerror/console error;无 WebGL2 走错误页断言 |
 | gpu-pdf-production-gpu | 生产页真实 `App.vue` 的 GPU PDF 原版阅读(t214c,#214):`gpu-pdf-host` 出现、恰 1 张 WebGL2 canvas、宿主内无 `<img>`、全局无旧 `.mo-pdf`/`pdf-error` DOM;壳语义节点九件齐(`pdf-back`/`pdf-title`/`pdf-page-status`/`pdf-prev`/`pdf-next`/`pdf-zoom-out`/`pdf-zoom-in`/`pdf-fit-width`/`pdf-zoom-label`);真实点击翻页(第 1↔2 页,saveProgress 落盘 bookId+pdfPage)、缩放 5 击 100→150→100、适应宽度切换(标签+checked+saveProgress pdfFitWidth)、原生跳页字段输入 2+Enter 跳页、Escape 与 Tab 焦点+Enter 双路返回详情、重进原版无残留;全程零 pageerror/console error;无 WebGL2 走错误页断言 |
+| gpu-audio-production-gpu | 生产页真实 `App.vue` 的 GPU 音频阅读(t215c,#215):`gpu-audio-host` 出现、恰 1 张 WebGL2 canvas、隐藏 `<audio>` 引擎(`data-role="gpu-audio-engine"`)src=tone.wav、宿主内无 `<img>`/`<button>`、全局无旧 `.mo-audio`/`.mo-video`/`.mo-controls`;壳语义节点 `audio-book`/`audio-title`/`audio-source-label`/`audio-prev`/`audio-toggle`/`audio-next`/`audio-progress`/`audio-time`;真实点击下一章→第2章、真实点击播放→saveProgress {bookId:b3, chapterIndex:1, position>0};移动视口截图 `gpu-audio-production-gpu-mobile`;全程零 pageerror/console error;无 WebGL2 走错误页断言 |
+| gpu-video-production-gpu | 生产页真实 `App.vue` 的 GPU 视频阅读(t215c,#215):`gpu-video-host` 出现、恰 1 张 WebGL2 canvas、唯一 `<video>` 叠层(`data-role="gpu-video-overlay"`)src=clip.webm 且 `elementFromPoint` 视频中心===叠层、全局无旧 `.mo-audio`/`.mo-video`/`.mo-controls`;壳语义节点 `video-book`/`video-title`/`video-source-label`/`video-toggle`/`video-next`/`video-progress`/`video-time`;真实点击下一章→第2章、真实点击播放→saveProgress {bookId:b4, chapterIndex:1, position>0};移动视口截图 `gpu-video-production-gpu-mobile`;全程零 pageerror/console error;无 WebGL2 走错误页断言 |
 | gpu-text-reader-smoke-gpu | `mountGpuTextReader` 控制器冒烟(独立主机 gpu-text-reader-smoke.html):getContent/convertChinese(简→繁)/getPinyinMap 桥、原生搜索输入框、close 后语义容器清除且 root 销毁;无 WebGL2 走错误页 |
 
 ### 共享 WebGL2 渲染器底座(#196)
@@ -463,17 +465,20 @@ DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`
 
 1. **无真实 DSH 服务端**:远程方法走内存 mock,验的是「插件在真实浏览器里
    加载构建产物并正确驱动 UI」这条缝,不是服务端实现。
-2. **文字阅读、产品页面与漫画阅读已迁 GPU,音视频/PDF 阅读器仍 DOM**:`App.vue` 文本阅读经
+2. **文字阅读、产品页面、漫画阅读与音视频阅读已迁 GPU**:`App.vue` 文本阅读经
    `mountGpuTextReader`(ReaderShell+ReaderScene+六桥)走共享 WebGL2 渲染层,旧 DOM
    文字阅读已由 t204d1(d896034)删除;`webgl2-render-path` 为 normal 用例(带环境守卫):
    有 WebGL2 断言 `gpu-reader-host` 内 ≥1 张 WebGL2 canvas,无 WebGL2 断言错误页且不回落。
    第二期(#206–#212,前置 #205)产品页面(书库/详情/发现/书源/订阅/我的与存储等 9 壳路由)已 GPU
    壳化、旧壳 DOM 已删除(见「GPU 壳与第二期生产页面」节);漫画界面已由 t213c(#213)
-   切 `mountGpuComicReader` GPU 宿主(旧 ComicReader.vue DOM 已删);PDF/音视频界面
-   仍为 DOM,属第三期。
-3. **PDF 原版不可达**:mock 的 `getLocalPdfStatus` 返回 `available=false`,
-   PDF 回落文本模式;原版 pdfjs 渲染路径(依赖 `./pdf.worker.mjs`,宿主未服务该
-   静态文件)如实记录为缺口(即当前唯一 known-fail 用例)。
+   切 `mountGpuComicReader` GPU 宿主(旧 ComicReader.vue DOM 已删);PDF 界面已由 t214c(#214)
+   切 `mountGpuPdfReader` GPU 宿主(PdfShell);音视频界面已由 t215c(#215)切
+   `mountGpuAudioReader`/`mountGpuVideoReader` GPU 宿主(AudioShell/VideoShell,旧
+   AudioReader.vue/VideoReader.vue/MediaControls.vue DOM 已删)。
+3. **PDF 原版可达性(t214c 已闭环)**:t214c(#214)前 mock 的 `getLocalPdfStatus`
+   返回 `available=false`、PDF 回落文本模式、原版路径记为 known-fail;t214c 后 mock
+   为本地 PDF 提供夹具原文件(`getLocalPdfStatus` → `/e2e-fixture.pdf`,夹具由 server.mjs
+   现场生成),原版路径真实启用,`reader-pdf-original` 转 normal 用例。E2E 现无 known-fail 用例。
 4. **视频取决于 Chromium 录制**:视频素材由 Chromium `recordVideo` 现场录制;
    录制不可用时 `reader-video` 如实失败,不伪造素材。
 5. **浏览器引擎可用性**:三个引擎都需要本机已安装(见
@@ -487,7 +492,9 @@ DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`
    `ReaderShell`(文字阅读)与第二期 GPU 应用壳的 9 条壳路由(产品页面);
    验收经生产页面用例、独立场景页(controls-smoke/reader-shell-smoke 等)与
    `gpu-phase2-acceptance-gpu`(语义层/焦点/探针)。漫画界面已由 t213c(#213)接入
-   (`mountGpuComicReader` + ComicShell 壳语义层);PDF/音视频界面的接入仍属第三期。
+   (`mountGpuComicReader` + ComicShell 壳语义层);PDF 界面已由 t214c(#214)接入
+   (`mountGpuPdfReader` + PdfShell);音视频界面已由 t215c(#215)接入
+   (`mountGpuAudioReader`/`mountGpuVideoReader` + AudioShell/VideoShell)。
 
 ## 新增用例约定
 

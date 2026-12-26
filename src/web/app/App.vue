@@ -3,8 +3,10 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } fr
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&inline'
 import { mountGpuPdfReader } from '../reader/gpu-pdf-reader'
 import type { GpuPdfReaderHandle } from '../reader/gpu-pdf-reader'
-import AudioReader from '../reader/AudioReader.vue'
-import VideoReader from '../reader/VideoReader.vue'
+import { mountGpuAudioReader } from '../reader/gpu-audio-reader'
+import type { GpuAudioReaderHandle } from '../reader/gpu-audio-reader'
+import { mountGpuVideoReader } from '../reader/gpu-video-reader'
+import type { GpuVideoReaderHandle } from '../reader/gpu-video-reader'
 import { mountGpuTextReader } from '../reader/gpu-text-reader'
 import type { GpuTextReaderHandle } from '../reader/gpu-text-reader'
 import { mountGpuComicReader } from '../reader/gpu-comic-reader'
@@ -998,6 +1000,163 @@ watch(
   ([active]) => {
     if (active) void mountGpuPdf()
     else destroyGpuPdf()
+  },
+  { flush: 'post' },
+)
+// ---- #194 #215 t215c：GPU 音频阅读（mountGpuAudioReader）接入 ----
+/** GPU 音频阅读宿主机 div（.mo-reader-canvas 内，占满宽高）。 */
+const gpuAudioHost = ref<HTMLDivElement | null>(null)
+/** 当前 GPU 音频阅读控制器句柄（null = 未挂载/已销毁）。 */
+let gpuAudioHandle: GpuAudioReaderHandle | null = null
+/** 挂载竞态 token：独立于文字/漫画/PDF；每次挂载/销毁递增，异步挂载完成时 token 不符则自毁。 */
+let gpuAudioMountToken = 0
+/** GPU 音频阅读是否激活——挂载 watch 据此挂载/销毁 GPU 控制器（模板分支保持 readerKind === 'audio'，见模板注释）。 */
+const gpuAudioActive = computed(() => view.value === 'reader' && readerKind.value === 'audio')
+
+function destroyGpuAudio(): void {
+  gpuAudioMountToken++
+  if (gpuAudioHandle) {
+    const handle = gpuAudioHandle
+    gpuAudioHandle = null
+    try {
+      handle.destroy() // destroy 先拆隐藏 <audio>/canvas/语义层/监听
+    } catch {
+      /* 销毁失败不阻塞切换 */
+    }
+  }
+}
+
+async function mountGpuAudio(): Promise<void> {
+  destroyGpuAudio()
+  const token = ++gpuAudioMountToken
+  await nextTick()
+  if (token !== gpuAudioMountToken) return
+  const host = gpuAudioHost.value
+  if (!host) return
+  const book = currentBook.value
+  if (!book?.id) return
+  try {
+    const handle = await mountGpuAudioReader(host, {
+      src: readerMedia.value,
+      title: readerDisplayTitle.value,
+      bookName: book.name || '',
+      initialPosition: initialPage.value,
+      local: readerLocal.value,
+      autoPlay: audioAutoPlay.value,
+      // 进度落盘由 App 负责（onMediaProgress 1200ms 防抖 saveProgress），控制器只回 onProgress。
+      onPrev: (continuePlay: boolean) => {
+        onAudioAdjacent(-1, continuePlay)
+      },
+      onNext: (continuePlay: boolean) => {
+        onAudioAdjacent(1, continuePlay)
+      },
+      onProgress: (seconds: number) => {
+        onMediaProgress(seconds)
+      },
+      onEnded: () => {
+        onAudioEnded()
+      },
+      onAutoplayHandled: () => {
+        onAudioAutoplayHandled()
+      },
+      onPlayState: (playing: boolean) => {
+        onAudioPlayState(playing)
+      },
+      onMediaError: (info) => {
+        onReaderMediaError(info)
+      },
+    })
+    if (token !== gpuAudioMountToken) {
+      handle.destroy()
+      return
+    }
+    gpuAudioHandle = handle
+  } catch {
+    // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
+  }
+}
+
+watch(
+  // readerMedia 也入依赖：本地失效在线回退（onReaderMediaError）只换 src 不换章，需重挂换源。
+  [gpuAudioActive, () => currentBook.value?.id, () => currentChapter.value, () => readerMedia.value],
+  ([active]) => {
+    if (active) void mountGpuAudio()
+    else destroyGpuAudio()
+  },
+  { flush: 'post' },
+)
+// ---- #194 #215 t215c：GPU 视频阅读（mountGpuVideoReader）接入 ----
+/** GPU 视频阅读宿主机 div（.mo-reader-canvas 内，占满宽高）。 */
+const gpuVideoHost = ref<HTMLDivElement | null>(null)
+/** 当前 GPU 视频阅读控制器句柄（null = 未挂载/已销毁）。 */
+let gpuVideoHandle: GpuVideoReaderHandle | null = null
+/** 挂载竞态 token：独立于文字/漫画/PDF/音频；每次挂载/销毁递增，异步挂载完成时 token 不符则自毁。 */
+let gpuVideoMountToken = 0
+/** GPU 视频阅读是否激活——挂载 watch 据此挂载/销毁 GPU 控制器（模板分支保持 readerKind === 'video'，见模板注释）。 */
+const gpuVideoActive = computed(() => view.value === 'reader' && readerKind.value === 'video')
+
+function destroyGpuVideo(): void {
+  gpuVideoMountToken++
+  if (gpuVideoHandle) {
+    const handle = gpuVideoHandle
+    gpuVideoHandle = null
+    try {
+      handle.destroy() // destroy 先拆原生 <video> 叠层/canvas/语义层/监听
+    } catch {
+      /* 销毁失败不阻塞切换 */
+    }
+  }
+}
+
+async function mountGpuVideo(): Promise<void> {
+  destroyGpuVideo()
+  const token = ++gpuVideoMountToken
+  await nextTick()
+  if (token !== gpuVideoMountToken) return
+  const host = gpuVideoHost.value
+  if (!host) return
+  const book = currentBook.value
+  if (!book?.id) return
+  try {
+    const handle = await mountGpuVideoReader(host, {
+      src: readerMedia.value,
+      title: readerDisplayTitle.value,
+      bookName: book.name || '',
+      initialPosition: initialPage.value,
+      local: readerLocal.value,
+      onPrev: () => {
+        openAdjacent(-1)
+      },
+      onNext: () => {
+        openAdjacent(1)
+      },
+      // 进度落盘由 App 负责（onMediaProgress 1200ms 防抖 saveProgress），控制器只回 onProgress。
+      onProgress: (seconds: number) => {
+        onMediaProgress(seconds)
+      },
+      onEnded: () => {
+        openAdjacent(1)
+      },
+      onMediaError: (info) => {
+        onReaderMediaError(info)
+      },
+    })
+    if (token !== gpuVideoMountToken) {
+      handle.destroy()
+      return
+    }
+    gpuVideoHandle = handle
+  } catch {
+    // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
+  }
+}
+
+watch(
+  // readerMedia 也入依赖：本地失效在线回退（onReaderMediaError）只换 src 不换章，需重挂换源。
+  [gpuVideoActive, () => currentBook.value?.id, () => currentChapter.value, () => readerMedia.value],
+  ([active]) => {
+    if (active) void mountGpuVideo()
+    else destroyGpuVideo()
   },
   { flush: 'post' },
 )
@@ -11455,35 +11614,28 @@ onMounted(async () => {
             data-testid="gpu-comic-host"
             style="width:100%;height:100%;position:relative;overflow:hidden"
           ></div>
-          <AudioReader
+          <!-- #t215c：音频阅读已切 mountGpuAudioReader（GPU 宿主，canvas+语义层+隐藏 <audio> 引擎）；旧音频 DOM 组件已删。
+               模板分支条件保持 readerKind === 'audio'（原音频分支条件，不动）：
+               #t212a 契约（test/gpu-phase2.test.js）禁止模板新增含 gpu 的 v-if 开关，故挂载 watch 用 gpuAudioActive，模板不重复。
+               audioAutoPlay/autoPlay、onPlayState、播完进下一章、本地失效在线回退（readerMedia 变化重挂）都由挂载块接线。 -->
+          <div
             v-else-if="readerKind === 'audio'"
-            :src="readerMedia"
-            :title="readerDisplayTitle"
-            :book-name="currentBook?.name || ''"
-            :initial-position="initialPage"
-            :local="readerLocal"
-            :auto-play="audioAutoPlay"
-            @progress="onMediaProgress"
-            @ended="onAudioEnded"
-            @autoplay-handled="onAudioAutoplayHandled"
-            @play-state="onAudioPlayState"
-            @prev="onAudioAdjacent(-1, $event)"
-            @next="onAudioAdjacent(1, $event)"
-            @media-error="onReaderMediaError"
-          />
-          <VideoReader
+            ref="gpuAudioHost"
+            class="mo-gpu-reader-host"
+            data-testid="gpu-audio-host"
+            style="width:100%;height:100%;position:relative;overflow:hidden"
+          ></div>
+          <!-- #t215c：视频阅读已切 mountGpuVideoReader（GPU 宿主，canvas+语义层+原生 <video> 叠层按 videoRect 定位）；旧视频 DOM 组件已删。
+               模板分支条件保持 readerKind === 'video'（原视频分支条件，不动）：
+               #t212a 契约（test/gpu-phase2.test.js）禁止模板新增含 gpu 的 v-if 开关，故挂载 watch 用 gpuVideoActive，模板不重复。
+               视频无 autoPlay/playState（t215b 接口），播完 openAdjacent(1) 与旧分支一致。 -->
+          <div
             v-else-if="readerKind === 'video'"
-            :src="readerMedia"
-            :title="readerDisplayTitle"
-            :book-name="currentBook?.name || ''"
-            :initial-position="initialPage"
-            :local="readerLocal"
-            @progress="onMediaProgress"
-            @ended="openAdjacent(1)"
-            @prev="openAdjacent(-1)"
-            @next="openAdjacent(1)"
-            @media-error="onReaderMediaError"
-          />
+            ref="gpuVideoHost"
+            class="mo-gpu-reader-host"
+            data-testid="gpu-video-host"
+            style="width:100%;height:100%;position:relative;overflow:hidden"
+          ></div>
           <p v-else-if="busy" class="muted mo-reader-loading">加载中…</p>
           <p v-else-if="!chapterError" class="muted mo-reader-loading">（空章节）</p>
           <StatePanel

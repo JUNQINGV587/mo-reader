@@ -2,74 +2,6 @@
   "browser": "webkit",
   "cases": [
     {
-      "name": "reader-audio",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2580,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 ♪ 有声·测试 全文 在线 0:00 / 0:02 定时 倍速 音频加载失败（代理播放失败或网络异常）：/media/tone.wav 在浏览器打开",
-        "counts": {
-          "img": 0,
-          "audio": 1,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "audio-reader",
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 3572,
-        "frameCount": 216,
-        "avgFrameMs": 16.51,
-        "p50FrameMs": 16,
-        "p95FrameMs": 22,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-video",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2792,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 视频·测试 全文 在线 0:00 / 0:03 全屏",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 1,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader",
-          "video-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 3805,
-        "frameCount": 230,
-        "avgFrameMs": 16.53,
-        "p50FrameMs": 16,
-        "p95FrameMs": 18,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
       "name": "webgl2-render-path",
       "kind": "normal",
       "status": "pass",
@@ -3562,6 +3494,138 @@
         "avgFrameMs": 18,
         "p50FrameMs": 16,
         "p95FrameMs": 29,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-audio",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3055,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 1,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 3554,
+        "frameCount": 165,
+        "avgFrameMs": 21.49,
+        "p50FrameMs": 16,
+        "p95FrameMs": 52,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-video",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2888,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 1,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 4059,
+        "frameCount": 215,
+        "avgFrameMs": 18.84,
+        "p50FrameMs": 16,
+        "p95FrameMs": 25,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-audio-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 9612,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 1,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 10741,
+        "frameCount": 640,
+        "avgFrameMs": 16.78,
+        "p50FrameMs": 16,
+        "p95FrameMs": 17,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-video-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 8897,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 1,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 10065,
+        "frameCount": 592,
+        "avgFrameMs": 16.99,
+        "p50FrameMs": 16,
+        "p95FrameMs": 17,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0

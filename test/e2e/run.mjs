@@ -1238,13 +1238,21 @@ const CASES = [
         await assertNoWebGL2ErrorPage(t, 'reader-audio');
         return;
       }
+      // #194 #215 t215c:音频阅读已切 GPU 宿主(mountGpuAudioReader,真实 App.vue 接线)——
+      // 保留原 <audio> src 断言(控制器创建隐藏引擎 <audio>),新增 GPU 宿主/壳语义节点断言,
+      // 旧音视频组件类(.mo-audio/.mo-video/.mo-controls)应全局清零。
       await openBookFromShelf(t.page, '有声·测试');
       await openFirstChapter(t.page);
+      const host = t.page.locator('[data-testid="gpu-audio-host"]');
+      await host.waitFor({ state: 'visible', timeout: 20000 });
       await t.page.waitForTimeout(600);
-      const audio = t.page.locator('audio').first();
-      assert(await audio.count(), '音频阅读器应渲染 <audio>');
+      const audio = t.page.locator('audio[data-role="gpu-audio-engine"]');
+      assert(await audio.count(), 'GPU 音频宿主应渲染隐藏引擎 <audio>');
       const src = await audio.getAttribute('src');
       assertIncludes(src || '', 'tone.wav', `音频 src 应指向 mock 音频(实际 ${src})`);
+      await t.page.waitForSelector('[data-semantic-id="audio-toggle"]', { timeout: 10000 });
+      const legacyClasses = await t.page.evaluate(() => document.querySelectorAll('.mo-audio, .mo-video, .mo-controls').length);
+      assert(legacyClasses === 0, `旧音视频组件类应已删除(实际 ${legacyClasses})`);
       const playState = await audio.evaluate((el) => {
         el.muted = true;
         return el.play().then(() => 'played').catch((e) => 'blocked:' + e.name);
@@ -1262,14 +1270,318 @@ const CASES = [
         await assertNoWebGL2ErrorPage(t, 'reader-video');
         return;
       }
+      // #194 #215 t215c:视频阅读已切 GPU 宿主(mountGpuVideoReader,真实 App.vue 接线)——
+      // 保留原 <video> src 断言(控制器创建唯一 <video> 叠层),新增 GPU 宿主/壳语义节点断言,
+      // 旧音视频组件类应全局清零。
       await openBookFromShelf(t.page, '视频·测试');
       await openFirstChapter(t.page);
+      const host = t.page.locator('[data-testid="gpu-video-host"]');
+      await host.waitFor({ state: 'visible', timeout: 20000 });
       await t.page.waitForTimeout(800);
-      const video = t.page.locator('video').first();
-      assert(await video.count(), '视频阅读器应渲染 <video>');
+      const video = t.page.locator('video[data-role="gpu-video-overlay"]');
+      assert(await video.count(), 'GPU 视频宿主应渲染 <video> 叠层');
       const src = await video.getAttribute('src');
       assertIncludes(src || '', 'clip.webm', `视频 src 应指向 mock 视频(实际 ${src})`);
+      await t.page.waitForSelector('[data-semantic-id="video-toggle"]', { timeout: 10000 });
+      const legacyClasses = await t.page.evaluate(() => document.querySelectorAll('.mo-audio, .mo-video, .mo-controls').length);
+      assert(legacyClasses === 0, `旧音视频组件类应已删除(实际 ${legacyClasses})`);
       await t.shot('reader-video');
+    },
+  },
+  {
+    name: 'gpu-audio-production-gpu',
+    async run(t) {
+      // #194 #215 t215c 生产路径音频阅读集成用例(真实 App.vue + mountGpuAudioReader,非冒烟页)。
+      // 覆盖:home→详情→开章→GPU 音频宿主(恰 1 张 WebGL2 canvas、隐藏 <audio> 引擎 src=tone.wav、
+      // 宿主内无 <img>/<button>、全局无旧音视频组件类),壳语义节点(audio-book/title/source-label/
+      // prev/toggle/next/progress/time),真实点击下一章→第2章,真实点击播放→进度回写
+      // (saveProgress chapterIndex=1 position>0),移动视口截图,全程零 pageerror/console error。
+      // mock:b3 有声·测试(本卡内变异 totalChapterNum=2,/media/tone.wav 2 秒)。用例结束恢复
+      // store(totalChapterNum=1、progress=null),防跨用例污染。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      const restoreStore = async () => {
+        try {
+          await t.page.evaluate(() => {
+            const b = window.__E2E__.mock.store.books.find((x) => x.id === 'b3');
+            if (b) { b.totalChapterNum = 1; b.progress = null; }
+          });
+        } catch { /* 尽力恢复,不阻塞用例结论 */ }
+      };
+      try {
+        // 本地 helper:语义节点视口中心点击(与 gpu-comic-production-gpu 同口径;语义层
+        // pointer-events:none,命中走 canvas 坐标;节点在视口外时先滚轮滚入)。
+        const clickNode = async (id) => {
+          const vh = t.page.viewportSize()?.height ?? 800;
+          let box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `GPU 音频壳语义节点 ${id} 应有矩形`);
+          for (let i = 0; i < 10; i++) {
+            if (box.y >= 4 && box.y + box.height <= vh - 4) break;
+            const delta = box.y < 4 ? -(4 - box.y) : box.y + box.height - vh + 4;
+            await t.page.mouse.move(640, Math.round(vh / 2));
+            await t.page.mouse.wheel(0, Math.round(delta));
+            await t.page.waitForTimeout(120);
+            box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+            assert(box, `GPU 音频壳语义节点 ${id} 滚动后应有矩形`);
+          }
+          assert(box.y >= 0 && box.y + box.height <= vh, `语义节点 ${id} 应能滚入视口(y=${box.y} h=${box.height} vh=${vh})`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        // 无 WebGL2 引擎:回 home 如实断言错误页(与 gpu-comic-production-gpu 同已知坑)。
+        if (!(await hasWebGL2(t.page))) {
+          await assertNoWebGL2ErrorPage(t, 'gpu-audio-production-gpu');
+          return;
+        }
+        // #t215c:mock 宿主 /media/ 路由恒回 200、不支持 Range;WebKit 媒体加载器对 range 请求
+        // 收到 200 会直接拒载(err=2 "Received unexpected 200 HTTP status code for range
+        // request"),音频无法起播(Chromium/Firefox 宽容、WebKit 严格)。此处在用例内为
+        // tone.wav 补 Range/206 支持(等价真实静态服务器 accept-ranges 行为),不改 app 代码
+        // 路径;Chromium 行为不变(原本就播),仅让 WebKit 与生产一致。
+        await t.page.route('**/media/tone.wav', async (route) => {
+          try {
+            const rangeHeader = route.request().headers()['range'] || '';
+            const upstream = await fetch(route.request().url());
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            const total = buf.length;
+            const headers = { 'content-type': 'audio/wav', 'cache-control': 'no-store', 'accept-ranges': 'bytes' };
+            const m = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+            if (m) {
+              const start = m[1] ? parseInt(m[1], 10) : 0;
+              const end = m[2] ? Math.min(parseInt(m[2], 10), total - 1) : total - 1;
+              await route.fulfill({
+                status: 206,
+                headers: { ...headers, 'content-range': `bytes ${start}-${end}/${total}`, 'content-length': String(end - start + 1) },
+                body: buf.subarray(start, end + 1),
+              });
+            } else {
+              await route.fulfill({
+                status: 200,
+                headers: { ...headers, 'content-length': String(total) },
+                body: buf,
+              });
+            }
+          } catch {
+            await route.continue().catch(() => {});
+          }
+        });
+        await gotoShelf(t.page);
+        // 变异 store 必须在 gotoShelf 后(reload 会重建 store);openBookFromShelf 内部
+        // gotoShelf 从书库幂等不 reload。清 progress 让 ch1 从 0 起,排除前用例残留。
+        const mutated = await t.page.evaluate(() => {
+          const b = window.__E2E__.mock.store.books.find((x) => x.id === 'b3');
+          if (!b) return false;
+          b.totalChapterNum = 2;
+          b.progress = null;
+          return true;
+        });
+        assert(mutated, 'mock store 应有 b3 有声·测试(totalChapterNum 变异目标)');
+        await openBookFromShelf(t.page, '有声·测试');
+        await openFirstChapter(t.page);
+        // 1) GPU 音频宿主:出现、恰 1 张 canvas(WebGL2)、隐藏 <audio> 引擎 src=tone.wav、
+        //    宿主内无 <img>/<button>、全局无旧音视频组件类。
+        const host = t.page.locator('[data-testid="gpu-audio-host"]');
+        await host.waitFor({ state: 'visible', timeout: 20000 });
+        await t.page.waitForTimeout(800); // 等首帧渲染与音频元数据
+        const canvases = await host.locator('canvas').count();
+        assert(canvases === 1, `GPU 音频宿主应恰 1 张 canvas(实际 ${canvases})`);
+        const glOk = await t.page.evaluate(() => {
+          const c = document.querySelector('[data-testid="gpu-audio-host"] canvas');
+          if (!c) return false;
+          try { return !!c.getContext('webgl2'); } catch { return false; }
+        });
+        assert(glOk, '宿主 canvas 应为 WebGL2 上下文');
+        const engine = host.locator('audio[data-role="gpu-audio-engine"]');
+        assert(await engine.count() === 1, `GPU 音频宿主应恰 1 个隐藏 <audio> 引擎(实际 ${await engine.count()})`);
+        const audioSrc = await engine.getAttribute('src');
+        assertIncludes(audioSrc || '', 'tone.wav', `音频引擎 src 应指向 mock 音频(实际 ${audioSrc})`);
+        const imgsInHost = await host.locator('img').count();
+        assert(imgsInHost === 0, `GPU 音频宿主内不应有 <img>(实际 ${imgsInHost})`);
+        const buttonsInHost = await host.locator('button').count();
+        assert(buttonsInHost === 0, `GPU 音频宿主内不应有 <button>(控件由共享渲染层绘制,实际 ${buttonsInHost})`);
+        const legacyClasses = await t.page.evaluate(() => document.querySelectorAll('.mo-audio, .mo-video, .mo-controls').length);
+        assert(legacyClasses === 0, `旧音视频组件类应已删除:全局无 .mo-audio/.mo-video/.mo-controls(实际 ${legacyClasses})`);
+        // 2) 壳语义节点(ready 阶段):书/标题/来源/上一章/播放/下一章/进度/时间。
+        for (const id of ['audio-book', 'audio-title', 'audio-source-label', 'audio-prev', 'audio-toggle', 'audio-next', 'audio-progress', 'audio-time']) {
+          await t.page.waitForSelector(`[data-semantic-id="${id}"]`, { timeout: 10000 });
+        }
+        await t.shot('gpu-audio-production-gpu');
+        // 3) 真实点击下一章:第1章→第2章,audio-title=第2章(未播放时点击,continuePlay=false,
+        //    不连续播放;audio-next 的 continuePlay 取当前 playing 态,gpu-audio-reader case 'next')。
+        await clickNode('audio-next');
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="audio-title"]')?.getAttribute('aria-label') === '第2章',
+          null, { timeout: 10000 },
+        );
+        await t.page.waitForSelector('[data-semantic-id="audio-toggle"]', { timeout: 10000 }); // 等 ch2 重挂载 ready
+        // 4) 真实点击播放→进度回写:timeupdate→onProgress→trailing 1200ms debounce
+        //    saveProgress {bookId:b3, chapterIndex:1, position>0}(tone.wav 2 秒,播完无下一章停住)。
+        const mark = await t.page.evaluate(() => (window.__E2E__.mock.store.calls || []).length);
+        await clickNode('audio-toggle');
+        await t.page.waitForFunction((from) => {
+          const calls = window.__E2E__.mock.store.calls || [];
+          return calls.slice(from).some((c) => {
+            if (c.method !== 'saveProgress') return false;
+            const p = c.args && c.args[0];
+            return !!p && p.bookId === 'b3' && p.chapterIndex === 1 && Number(p.position) > 0;
+          });
+        }, mark, { timeout: 15000 });
+        // 5) 移动视口截图(与 gpu-comic-production-gpu 同口径)。
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400);
+        await t.shot('gpu-audio-production-gpu-mobile');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        // 6) 收尾:全程零 pageerror/console error。
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t215c gpu-audio-production-gpu 全步骤通过(GPU 音频宿主恰 1 WebGL2 canvas/隐藏 <audio> 引擎 src=tone.wav/无旧 DOM/语义节点/真实点击下一章→第2章/真实点击播放→saveProgress position>0/移动截图/零错误)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await restoreStore();
+      }
+    },
+  },
+  {
+    name: 'gpu-video-production-gpu',
+    async run(t) {
+      // #194 #215 t215c 生产路径视频阅读集成用例(真实 App.vue + mountGpuVideoReader,非冒烟页)。
+      // 覆盖:home→详情→开章→GPU 视频宿主(恰 1 张 WebGL2 canvas、唯一 <video> 叠层 src=clip.webm、
+      // 叠层命中 elementFromPoint 中心、全局无旧音视频组件类),壳语义节点(video-book/title/
+      // source-label/toggle/next/progress/time),真实点击下一章→第2章,真实点击播放→进度回写
+      // (saveProgress chapterIndex=1 position>0),移动视口截图,全程零 pageerror/console error。
+      // mock:b4 视频·测试(本卡内变异 totalChapterNum=2,/media/clip.webm 2.2 秒)。用例结束恢复
+      // store(totalChapterNum=1、progress=null),防跨用例污染。
+      assert(t.hasVideo, 'mock 环境没有生成 mp4(ffmpeg 不可用,如实失败)');
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      const restoreStore = async () => {
+        try {
+          await t.page.evaluate(() => {
+            const b = window.__E2E__.mock.store.books.find((x) => x.id === 'b4');
+            if (b) { b.totalChapterNum = 1; b.progress = null; }
+          });
+        } catch { /* 尽力恢复,不阻塞用例结论 */ }
+      };
+      try {
+        // 本地 helper:语义节点视口中心点击(与 gpu-comic-production-gpu 同口径)。
+        const clickNode = async (id) => {
+          const vh = t.page.viewportSize()?.height ?? 800;
+          let box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `GPU 视频壳语义节点 ${id} 应有矩形`);
+          for (let i = 0; i < 10; i++) {
+            if (box.y >= 4 && box.y + box.height <= vh - 4) break;
+            const delta = box.y < 4 ? -(4 - box.y) : box.y + box.height - vh + 4;
+            await t.page.mouse.move(640, Math.round(vh / 2));
+            await t.page.mouse.wheel(0, Math.round(delta));
+            await t.page.waitForTimeout(120);
+            box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+            assert(box, `GPU 视频壳语义节点 ${id} 滚动后应有矩形`);
+          }
+          assert(box.y >= 0 && box.y + box.height <= vh, `语义节点 ${id} 应能滚入视口(y=${box.y} h=${box.height} vh=${vh})`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        // 无 WebGL2 引擎:回 home 如实断言错误页(与 gpu-comic-production-gpu 同已知坑)。
+        if (!(await hasWebGL2(t.page))) {
+          await assertNoWebGL2ErrorPage(t, 'gpu-video-production-gpu');
+          return;
+        }
+        await gotoShelf(t.page);
+        // 变异 store 必须在 gotoShelf 后(reload 会重建 store);openBookFromShelf 内部
+        // gotoShelf 从书库幂等不 reload。清 progress 让 ch1 从 0 起,排除前用例残留。
+        const mutated = await t.page.evaluate(() => {
+          const b = window.__E2E__.mock.store.books.find((x) => x.id === 'b4');
+          if (!b) return false;
+          b.totalChapterNum = 2;
+          b.progress = null;
+          return true;
+        });
+        assert(mutated, 'mock store 应有 b4 视频·测试(totalChapterNum 变异目标)');
+        await openBookFromShelf(t.page, '视频·测试');
+        await openFirstChapter(t.page);
+        // 1) GPU 视频宿主:出现、恰 1 张 canvas(WebGL2)、唯一 <video> 叠层 src=clip.webm、
+        //    叠层命中 elementFromPoint 中心、全局无旧音视频组件类。
+        const host = t.page.locator('[data-testid="gpu-video-host"]');
+        await host.waitFor({ state: 'visible', timeout: 20000 });
+        await t.page.waitForTimeout(800); // 等首帧渲染与视频元数据
+        const canvases = await host.locator('canvas').count();
+        assert(canvases === 1, `GPU 视频宿主应恰 1 张 canvas(实际 ${canvases})`);
+        const glOk = await t.page.evaluate(() => {
+          const c = document.querySelector('[data-testid="gpu-video-host"] canvas');
+          if (!c) return false;
+          try { return !!c.getContext('webgl2'); } catch { return false; }
+        });
+        assert(glOk, '宿主 canvas 应为 WebGL2 上下文');
+        const overlay = host.locator('video[data-role="gpu-video-overlay"]');
+        assert(await overlay.count() === 1, `GPU 视频宿主应恰 1 个 <video> 叠层(实际 ${await overlay.count()})`);
+        const videoSrc = await overlay.getAttribute('src');
+        assertIncludes(videoSrc || '', 'clip.webm', `视频叠层 src 应指向 mock 视频(实际 ${videoSrc})`);
+        const hit = await t.page.evaluate(() => {
+          const v = document.querySelector('[data-testid="gpu-video-host"] video[data-role="gpu-video-overlay"]');
+          if (!v) return { ok: false, why: 'no-video' };
+          const r = v.getBoundingClientRect();
+          if (!(r.width > 0 && r.height > 0)) return { ok: false, why: 'zero-rect', w: r.width, h: r.height };
+          const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return {
+            ok: el === v,
+            why: el === v ? '' : (el ? `${el.tagName}.${String(el.getAttribute('data-role') || el.className || '')}` : 'null'),
+            w: Math.round(r.width),
+            h: Math.round(r.height),
+          };
+        });
+        assert(hit.ok, `视频中心 elementFromPoint 应命中 <video> 叠层(实际 ${JSON.stringify(hit)})`);
+        const legacyClasses = await t.page.evaluate(() => document.querySelectorAll('.mo-audio, .mo-video, .mo-controls').length);
+        assert(legacyClasses === 0, `旧音视频组件类应已删除:全局无 .mo-audio/.mo-video/.mo-controls(实际 ${legacyClasses})`);
+        // 2) 壳语义节点(ready 阶段):书/标题/来源/播放/下一章/进度/时间。
+        for (const id of ['video-book', 'video-title', 'video-source-label', 'video-toggle', 'video-next', 'video-progress', 'video-time']) {
+          await t.page.waitForSelector(`[data-semantic-id="${id}"]`, { timeout: 10000 });
+        }
+        await t.shot('gpu-video-production-gpu');
+        // 3) 真实点击下一章:第1章→第2章,video-title=第2章(视频 onNext 无 continuePlay,
+        //    openAdjacent(1) 切章;gpu-video-reader case 'next')。
+        await clickNode('video-next');
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="video-title"]')?.getAttribute('aria-label') === '第2章',
+          null, { timeout: 10000 },
+        );
+        await t.page.waitForSelector('[data-semantic-id="video-toggle"]', { timeout: 10000 }); // 等 ch2 重挂载 ready
+        // 4) 真实点击播放→进度回写:timeupdate→onProgress→trailing 1200ms debounce
+        //    saveProgress {bookId:b4, chapterIndex:1, position>0}(clip.webm 2.2 秒,播完无下一章停住)。
+        const mark = await t.page.evaluate(() => (window.__E2E__.mock.store.calls || []).length);
+        await clickNode('video-toggle');
+        await t.page.waitForFunction((from) => {
+          const calls = window.__E2E__.mock.store.calls || [];
+          return calls.slice(from).some((c) => {
+            if (c.method !== 'saveProgress') return false;
+            const p = c.args && c.args[0];
+            return !!p && p.bookId === 'b4' && p.chapterIndex === 1 && Number(p.position) > 0;
+          });
+        }, mark, { timeout: 15000 });
+        // 5) 移动视口截图(与 gpu-comic-production-gpu 同口径)。
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400);
+        await t.shot('gpu-video-production-gpu-mobile');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        // 6) 收尾:全程零 pageerror/console error。
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t215c gpu-video-production-gpu 全步骤通过(GPU 视频宿主恰 1 WebGL2 canvas/唯一 <video> 叠层 src=clip.webm/elementFromPoint 命中/无旧 DOM/语义节点/真实点击下一章→第2章/真实点击播放→saveProgress position>0/移动截图/零错误)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await restoreStore();
+      }
     },
   },
   {
