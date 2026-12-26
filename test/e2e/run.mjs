@@ -1109,13 +1109,125 @@ const CASES = [
       }
       await openBookFromShelf(t.page, '漫画·测试');
       await openFirstChapter(t.page);
-      await t.page.waitForTimeout(800);
-      const imgs = t.page.locator('img[src*="comic-"]');
-      const n = await imgs.count();
-      assert(n >= 1, `漫画阅读器应渲染图片(实际 ${n} 张)`);
-      const loaded = await imgs.first().evaluate((el) => el.complete && el.naturalWidth > 0);
-      assert(loaded, '漫画图片应加载完成(naturalWidth>0)');
+      // #t213c:漫画阅读已切 mountGpuComicReader(GPU 宿主),旧 <img> DOM 已删——
+      // 断言宿主内恰 1 张 canvas、无 <img>,全局无旧 img[src*="comic-"],壳语义节点齐全。
+      const host = t.page.locator('[data-testid="gpu-comic-host"]');
+      await host.waitFor({ state: 'visible', timeout: 20000 });
+      await t.page.waitForTimeout(800); // 等首帧渲染与图片解码
+      const canvases = await host.locator('canvas').count();
+      assert(canvases === 1, `GPU 漫画宿主应恰 1 张 canvas(实际 ${canvases})`);
+      const imgsInHost = await host.locator('img').count();
+      assert(imgsInHost === 0, `GPU 漫画宿主内不应有 <img>(实际 ${imgsInHost})`);
+      const legacyImgs = await t.page.locator('img[src*="comic-"]').count();
+      assert(legacyImgs === 0, `旧漫画 DOM 应已删除:全局无 img[src*="comic-"](实际 ${legacyImgs})`);
+      assert((await t.page.locator('[data-semantic-id="comic-back"]').count()) >= 1, '壳层应有 comic-back 语义节点');
+      assert((await t.page.locator('[data-semantic-id="comic-quality-toggle"]').count()) >= 1, '壳层应有 comic-quality-toggle 语义节点');
       await t.shot('reader-comic');
+    },
+  },
+  {
+    name: 'gpu-comic-production-gpu',
+    async run(t) {
+      // #194 #213 t213c 生产路径漫画阅读集成用例(真实 App.vue + mountGpuComicReader,非冒烟页)。
+      // 覆盖:home→详情→开章→GPU 漫画宿主(恰 1 张 WebGL2 canvas、无旧 <img>/media-source-label)、
+      // 壳语义节点(comic-back/comic-quality-toggle)、真实点击画质→面板 5 节点、灰度真实点击→aria-checked 翻转、
+      // Escape 关面板、移动视口截图、comic-back→回详情页(详情语义节点出现),全程零 pageerror/console error。
+      // mock:b2 漫画·测试 1 章 3 页(/media/comic-1..3.png)。chromium 基线(webkit 同构若支持)。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper:语义节点视口中心点击(与 gpu-sources-production-gpu 同口径;
+        // 语义层 pointer-events:none,命中走 canvas 坐标;节点在视口外时先滚轮滚入)。
+        const clickNode = async (id) => {
+          const vh = t.page.viewportSize()?.height ?? 800;
+          let box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `GPU 漫画壳语义节点 ${id} 应有矩形`);
+          for (let i = 0; i < 10; i++) {
+            if (box.y >= 4 && box.y + box.height <= vh - 4) break;
+            const delta = box.y < 4 ? -(4 - box.y) : box.y + box.height - vh + 4;
+            await t.page.mouse.move(640, Math.round(vh / 2));
+            await t.page.mouse.wheel(0, Math.round(delta));
+            await t.page.waitForTimeout(120);
+            box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+            assert(box, `GPU 漫画壳语义节点 ${id} 滚动后应有矩形`);
+          }
+          assert(box.y >= 0 && box.y + box.height <= vh, `语义节点 ${id} 应能滚入视口(y=${box.y} h=${box.height} vh=${vh})`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(250);
+        };
+        const attr = async (id, name) => t.page.getAttribute(`[data-semantic-id="${id}"]`, name);
+        // 面板节点 DOM 离开 = 关面板那一帧已绘制(壳 layout 与语义 DOM 同帧更新);立刻点会被面板遮罩吞。
+        const waitForNodeGone = (id) => t.page.waitForFunction((nid) => !document.querySelector(`[data-semantic-id="${nid}"]`), id, { timeout: 5000 });
+        // 无 WebGL2 引擎:回 home 如实断言错误页,不等漫画 canvas(已知坑)。
+        if (!(await hasWebGL2(t.page))) {
+          await assertNoWebGL2ErrorPage(t, 'gpu-comic-production-gpu');
+          return;
+        }
+        await openBookFromShelf(t.page, '漫画·测试');
+        await openFirstChapter(t.page);
+        // 1) GPU 漫画宿主:出现、恰 1 张 canvas(WebGL2)、宿主内无 <img>、全局无旧漫画 DOM。
+        const host = t.page.locator('[data-testid="gpu-comic-host"]');
+        await host.waitFor({ state: 'visible', timeout: 20000 });
+        await t.page.waitForTimeout(800); // 等首帧渲染与图片解码
+        const canvases = await host.locator('canvas').count();
+        assert(canvases === 1, `GPU 漫画宿主应恰 1 张 canvas(实际 ${canvases})`);
+        const glOk = await t.page.evaluate(() => {
+          const c = document.querySelector('[data-testid="gpu-comic-host"] canvas');
+          if (!c) return false;
+          try { return !!c.getContext('webgl2'); } catch { return false; }
+        });
+        assert(glOk, '宿主 canvas 应为 WebGL2 上下文');
+        const imgsInHost = await host.locator('img').count();
+        assert(imgsInHost === 0, `GPU 漫画宿主内不应有 <img>(实际 ${imgsInHost})`);
+        const legacyImgs = await t.page.locator('img[src*="comic-"]').count();
+        assert(legacyImgs === 0, `旧漫画 DOM 应已删除:全局无 img[src*="comic-"](实际 ${legacyImgs})`);
+        const legacyLabel = await t.page.locator('[data-testid="media-source-label"]').count();
+        assert(legacyLabel === 0, `旧顶条来源标签 media-source-label 应已删除(实际 ${legacyLabel})`);
+        // 2) 壳语义节点:返回 + 画质开关。
+        assert((await t.page.locator('[data-semantic-id="comic-back"]').count()) >= 1, '壳层应有 comic-back 语义节点');
+        assert((await t.page.locator('[data-semantic-id="comic-quality-toggle"]').count()) >= 1, '壳层应有 comic-quality-toggle 语义节点');
+        await t.shot('gpu-comic-production-gpu');
+        // 3) 画质开关真实点击→面板 5 节点(亮度/对比度/灰度/墨水屏/复位)。
+        await clickNode('comic-quality-toggle');
+        for (const id of ['comic-brightness-slider', 'comic-contrast-slider', 'comic-grayscale-toggle', 'comic-ink-toggle', 'comic-quality-reset']) {
+          await t.page.waitForSelector(`[data-semantic-id="${id}"]`, { timeout: 5000 });
+        }
+        // 4) 灰度开关真实点击→aria-checked 无→'true'(语义层仅 true 时写属性,不依赖像素);Escape 关面板。
+        const checkedBefore = await attr('comic-grayscale-toggle', 'aria-checked');
+        assert(checkedBefore === null, `灰度默认应关(无 aria-checked,实际 ${checkedBefore})`);
+        await clickNode('comic-grayscale-toggle');
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="comic-grayscale-toggle"]')?.getAttribute('aria-checked') === 'true',
+          null, { timeout: 5000 },
+        );
+        // 验收 #3 要求截图目视确认画质面板:面板打开+灰度已翻转时补一张(生产页,非冒烟页)。
+        await t.shot('gpu-comic-production-gpu-panel');
+        // 键盘监听在 canvas 上(input.ts keydown);先聚焦画布再按 Escape(冒烟 7c-8 同口径)。
+        await t.page.evaluate(() => document.querySelector('[data-testid="gpu-comic-host"] canvas')?.focus());
+        await t.page.keyboard.press('Escape');
+        await waitForNodeGone('comic-quality-reset');
+        // 5) 移动视口截图(与 gpu-profile-production-gpu 同口径)。
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400);
+        await t.shot('gpu-comic-production-gpu-mobile');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(400);
+        // 6) comic-back→回详情页:漫画宿主销毁、详情语义节点出现。
+        await clickNode('comic-back');
+        await t.page.waitForFunction(() => !document.querySelector('[data-testid="gpu-comic-host"]'), null, { timeout: 10000 });
+        await t.page.waitForSelector('[data-semantic-id^="detail-chapter-"]', { timeout: 10000 });
+        // 7) 收尾:全程零 pageerror/console error。
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t213c gpu-comic-production-gpu 全步骤通过(GPU 漫画宿主恰 1 canvas/无旧 DOM/壳语义节点/画质面板 5 节点真实点击/灰度 aria-checked/Escape 关面板/移动截图/comic-back 回详情/零错误)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
     },
   },
   {

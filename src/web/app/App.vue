@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import ComicReader from '../reader/ComicReader.vue'
 import PdfReader from '../reader/PdfReader.vue'
 import AudioReader from '../reader/AudioReader.vue'
 import VideoReader from '../reader/VideoReader.vue'
 import { mountGpuTextReader } from '../reader/gpu-text-reader'
 import type { GpuTextReaderHandle } from '../reader/gpu-text-reader'
+import { mountGpuComicReader } from '../reader/gpu-comic-reader'
+import type { GpuComicReaderHandle } from '../reader/gpu-comic-reader'
 import { mountGpuAppShell } from './gpu-app-shell'
 import type { GpuAppShellHandle, GpuHomeAction, GpuShelfAction } from './gpu-app-shell'
 import { buildHomeView, homeShellStatus, homeVersionLabel, mapHomeAction } from './gpu-home-bindings'
@@ -833,6 +834,95 @@ watch(
   ([active]) => {
     if (active) void mountGpuText()
     else destroyGpuText()
+  },
+  { flush: 'post' },
+)
+// ---- #194 t213c：GPU 漫画阅读（mountGpuComicReader）接入 ----
+/** GPU 漫画阅读宿主机 div（.mo-reader-canvas 内，占满宽高）。 */
+const gpuComicHost = ref<HTMLDivElement | null>(null)
+/** 当前 GPU 漫画阅读控制器句柄（null = 未挂载/已销毁）。 */
+let gpuComicHandle: GpuComicReaderHandle | null = null
+/** 挂载竞态 token：独立于文字阅读；每次挂载/销毁递增，异步挂载完成时 token 不符则自毁。 */
+let gpuComicMountToken = 0
+/** GPU 漫画阅读是否激活——挂载 watch 据此挂载/销毁 GPU 控制器（模板分支保持 readerKind === 'images'，见模板注释）。 */
+const gpuComicActive = computed(() => view.value === 'reader' && readerKind.value === 'images')
+
+function destroyGpuComic(): void {
+  gpuComicMountToken++
+  if (gpuComicHandle) {
+    const handle = gpuComicHandle
+    gpuComicHandle = null
+    try {
+      handle.destroy() // destroy 先发待存进度，再拆 canvas/语义层/监听
+    } catch {
+      /* 销毁失败不阻塞切换 */
+    }
+  }
+}
+
+async function mountGpuComic(): Promise<void> {
+  destroyGpuComic()
+  const token = ++gpuComicMountToken
+  await nextTick()
+  if (token !== gpuComicMountToken) return
+  const host = gpuComicHost.value
+  if (!host) return
+  const book = currentBook.value
+  if (!book?.id || !book.origin) return
+  try {
+    const handle = await mountGpuComicReader(host, {
+      call: (method: string, params?: Record<string, unknown>) => call(method, params),
+      book: { id: book.id, name: book.name, origin: book.origin },
+      chapterIndex: chapterIndex.value,
+      chapterTitle: currentChapter.value?.title ?? '',
+      chapterUrl: currentChapter.value?.url ?? '',
+      images: readerImages.value,
+      title: readerDisplayTitle.value,
+      local: readerLocal.value,
+      initialPage: initialPage.value,
+      settings: {
+        comicBrightness: effectiveSettings.value.comicBrightness,
+        comicContrast: effectiveSettings.value.comicContrast,
+        comicGrayscale: effectiveSettings.value.comicGrayscale,
+        comicInkMode: effectiveSettings.value.comicInkMode,
+      },
+      pointerCoarse: coarsePointer.value,
+      onBack: () => {
+        leaveReader()
+      },
+      // 进度落盘由 GPU 控制器负责（600ms 防抖 + destroy flush），这里只同步页码状态。
+      onPage: (p) => onPage(p),
+      onMediaError: (info) => {
+        onReaderMediaError(info)
+      },
+      onAdjacent: (delta) => {
+        openAdjacent(delta)
+      },
+      // 壳层只回传原始 patch；与当前生效设置合并成四字段再交 onComicQuality（按书 400ms 防抖保存）。
+      onQuality: (patch) => {
+        onComicQuality({
+          brightness: patch.brightness ?? effectiveSettings.value.comicBrightness ?? 100,
+          contrast: patch.contrast ?? effectiveSettings.value.comicContrast ?? 100,
+          grayscale: patch.grayscale ?? effectiveSettings.value.comicGrayscale ?? false,
+          inkMode: patch.inkMode ?? effectiveSettings.value.comicInkMode ?? false,
+        })
+      },
+    })
+    if (token !== gpuComicMountToken) {
+      handle.destroy()
+      return
+    }
+    gpuComicHandle = handle
+  } catch {
+    // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
+  }
+}
+
+watch(
+  [gpuComicActive, () => currentBook.value?.id, () => currentChapter.value],
+  ([active]) => {
+    if (active) void mountGpuComic()
+    else destroyGpuComic()
   },
   { flush: 'post' },
 )
@@ -7133,21 +7223,11 @@ async function confirmSwitch() {
   }
 }
 
-/** 漫画翻到新页：页码是图片页的进度（文字阅读已无页码，位置由 anchor 事件保存）。 */
+/** 漫画翻到新页：页码是图片页的进度（文字阅读已无页码，位置由 anchor 事件保存）。
+ *  #t213c：进度落盘由 GPU 控制器负责（600ms 防抖 saveProgress + destroy flush），
+ *  这里只同步页码状态，不再双写 saveProgress。 */
 function onPage(payload: { page: number; total: number }) {
   initialPage.value = payload.page
-  if (!currentBook.value?.id) return
-  if (pageTimer) clearTimeout(pageTimer)
-  pageTimer = setTimeout(() => {
-    if (!currentBook.value?.id || !currentChapter.value) return
-    call('saveProgress', {
-      bookId: currentBook.value.id,
-      chapterIndex: chapterIndex.value,
-      chapterTitle: currentChapter.value.title,
-      chapterUrl: currentChapter.value.url,
-      position: payload.page,
-    }).catch(() => undefined)
-  }, 600)
 }
 
 let comicQualityTimer: ReturnType<typeof setTimeout> | null = null
@@ -11305,21 +11385,17 @@ onMounted(async () => {
               <button class="mo-btn" data-testid="pdf-error-back" @click="closePdfReader">返回详情</button>
             </div>
           </div>
-          <ComicReader
+          <!-- #t213c：漫画阅读已切 mountGpuComicReader（GPU 宿主，canvas+语义层）；旧 ComicReader.vue DOM 已删。
+               模板分支条件保持 readerKind === 'images'（原 ComicReader 分支条件，不动）：
+               .mo-reader-canvas 在 .mo-shell v-if="view === 'reader'" 内，链内它与 gpuComicActive 等价；
+               #t212a 契约（test/gpu-phase2.test.js）禁止模板新增含 gpu 的 v-if 开关，故挂载 watch 用 gpuComicActive，模板不重复。 -->
+          <div
             v-else-if="readerKind === 'images'"
-            :images="readerImages"
-            :title="readerDisplayTitle"
-            :initial-page="initialPage"
-            :local="readerLocal"
-            :brightness="effectiveSettings.comicBrightness"
-            :contrast="effectiveSettings.comicContrast"
-            :grayscale="effectiveSettings.comicGrayscale"
-            :ink-mode="effectiveSettings.comicInkMode"
-            @page="onPage"
-            @media-error="onReaderMediaError"
-            @quality="onComicQuality"
-            @adjacent="openAdjacent"
-          />
+            ref="gpuComicHost"
+            class="mo-gpu-reader-host"
+            data-testid="gpu-comic-host"
+            style="width:100%;height:100%;position:relative;overflow:hidden"
+          ></div>
           <AudioReader
             v-else-if="readerKind === 'audio'"
             :src="readerMedia"

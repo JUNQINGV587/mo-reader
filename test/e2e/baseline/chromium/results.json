@@ -2,40 +2,6 @@
   "browser": "chromium",
   "cases": [
     {
-      "name": "reader-comic",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2746,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 在线 画质 全文",
-        "counts": {
-          "img": 3,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "comic-reader",
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 35724,
-        "frameCount": 1963,
-        "avgFrameMs": 18.19,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.799999999999272,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 157,
-        "longTaskTotalMs": 498
-      }
-    },
-    {
       "name": "reader-audio",
       "kind": "normal",
       "status": "pass",
@@ -2528,6 +2494,70 @@
         "longTaskCount": 4,
         "maxLongTaskMs": 123,
         "longTaskTotalMs": 402
+      }
+    },
+    {
+      "name": "reader-comic",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3350,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 4096,
+        "frameCount": 178,
+        "avgFrameMs": 23.03,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 49.89999999999999,
+        "longTaskCount": 10,
+        "maxLongTaskMs": 271,
+        "longTaskTotalMs": 1245
+      }
+    },
+    {
+      "name": "gpu-comic-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 8114,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 9430,
+        "frameCount": 513,
+        "avgFrameMs": 18.39,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.800000000000182,
+        "longTaskCount": 9,
+        "maxLongTaskMs": 181,
+        "longTaskTotalMs": 848
       }
     }
   ],
