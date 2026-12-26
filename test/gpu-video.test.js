@@ -267,6 +267,24 @@ test('videoTextAnchor:锚点语义 + external 文案绘制范围落在视口内'
   }
 })
 
+test('videoTextAnchor:总时长文本右锚点=矩形右缘,绘制范围不压进度条', () => {
+  // #215 t215d:align:'right' 必须锚到矩形右缘 rect.x+width。传左缘 rect.x 时 pen=rect.x-w,
+  // 文本整体左移压进度条右缘(旧 bug)。绘制范围按 rect.width 上界(drawText maxWidth 截断口径):
+  // [anchor-w, anchor] ⊆ [rect.x, rect.x+width],且左缘 ≥ 进度条右缘(两者之间隔 rowGap)。
+  for (const [vw, vh] of [[1280, 800], [720, 900], [600, 800], [390, 844]]) {
+    const l = videoLayout(vw, vh, makeState())
+    const rect = l.timeTotal
+    assert.ok(rect && rect.width > 0, `${vw}x${vh} 就绪态应有 timeTotal 矩形`)
+    const anchor = videoTextAnchor(rect, 'right')
+    assert.equal(anchor, rect.x + rect.width, `${vw}x${vh} 右锚点应等于矩形右缘`)
+    assert.ok(anchor - rect.width >= rect.x - 1e-9, `${vw}x${vh} 时长文本绘制左缘不应越过矩形左缘`)
+    assert.ok(anchor <= rect.x + rect.width + 1e-9, `${vw}x${vh} 时长文本绘制右缘不应越过矩形右缘`)
+    assert.ok(anchor - rect.width >= l.progress.x + l.progress.width, `${vw}x${vh} 时长文本不应压进度条右缘`)
+    // 反证旧 bug:旧锚点 rect.x + align:'right' 绘制右缘=rect.x,落进进度条(压宽=rect.width-rowGap>0)。
+    assert.ok(rect.x - rect.width < l.progress.x + l.progress.width, `${vw}x${vh} 旧锚点绘制范围应压进度条,证明必须用右缘`)
+  }
+})
+
 test('布局 loading/error:视频区保留,loading 有消息,error 控件禁用', () => {
   const ld = videoLayout(VW, VH, makeState({ phase: 'loading' }))
   assert.ok(ld.video && ld.video.width > 0 && ld.video.height > 0, 'loading 视频矩形应存在且面积>0')

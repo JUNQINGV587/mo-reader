@@ -196,6 +196,19 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /**
+ * 文本锚点(纯函数,与 ui-text.ts drawText 的 align 语义配套)。
+ * drawText 的 x 参数是「对齐边」而非矩形左缘:left=左缘、center=中心、right=右缘。
+ * 把矩形左缘 rect.x 传给 align:'right' 会让文本整体左移、压住进度条右缘
+ * (#194 规格 #215 t215d 复核:总时长文本)。left → rect.x;
+ * center → rect.x + rect.width / 2;right → rect.x + rect.width。
+ */
+export function audioTextAnchor(rect: AudioRect, align: 'left' | 'center' | 'right'): number {
+  if (align === 'center') return rect.x + rect.width / 2
+  if (align === 'right') return rect.x + rect.width
+  return rect.x
+}
+
+/**
  * 计算音频卡片布局。宽屏(vw≥720)封面居左、信息右列;窄屏封面居中置顶、信息在下。
  * error/external/empty 隐藏传输/字段(对应矩形 null),只留信息头 + 消息区。
  * loading 传输在(进度不可拖由 AudioScene 处理)、字段供给、加 loading 消息。
@@ -701,7 +714,8 @@ export class AudioScene implements RenderScene {
     // 时间 + 进度
     if (l.timeCurrent && l.timeTotal && l.progress && this.uiText) {
       this.uiText.drawText(env, audioFormatTime(st.current), l.timeCurrent.x, l.timeCurrent.y + 3, 13, CSS_MUTED, { align: 'left' })
-      this.uiText.drawText(env, audioFormatTime(st.duration), l.timeTotal.x, l.timeTotal.y + 3, 13, CSS_MUTED, { align: 'right' })
+      // #215 t215d:align:'right' 的 x 是右缘锚点,必须取 rect.x+width;传左缘 rect.x 会整体左压进度条。
+      this.uiText.drawText(env, audioFormatTime(st.duration), audioTextAnchor(l.timeTotal, 'right'), l.timeTotal.y + 3, 13, CSS_MUTED, { align: 'right' })
       this.drawProgress(env, l.progress, st)
     }
 
@@ -789,4 +803,3 @@ export class AudioScene implements RenderScene {
     env.draw.roundRect(thumbX - thumbR, p.y + p.height / 2 - thumbR, thumbR * 2, thumbR * 2, thumbR, PALETTE.accent, 1)
   }
 }
-

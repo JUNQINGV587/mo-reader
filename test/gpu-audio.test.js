@@ -34,6 +34,7 @@ const {
   audioExternalOnly,
   audioIsM3u8,
   audioLayout,
+  audioTextAnchor,
   audioShellHit,
   audioSeekRatio,
   audioShellFocusOrder,
@@ -495,5 +496,28 @@ test('audioLayout:进度条与定时/倍速字段区不重叠', () => {
     assert.ok(!intersects(l.progress, l.rateField), `${vw} 进度与 rateField 不重叠`)
     // 命中进度条中点得 seek,命中字段区得 null(已在 12 覆盖,此处复核矩形分离)
     assert.equal(audioShellHit(l, center(l.progress).x, center(l.progress).y), 'seek')
+  }
+})
+
+// ---------- 29. 总时长文本右对齐锚点(#215 t215d) ----------
+test('audioTextAnchor:总时长文本右锚点=矩形右缘,绘制范围不压进度条', () => {
+  // 纯函数锚点语义(与 ui-text.ts drawText 配套):left=左缘/center=中心/right=右缘。
+  const r = { x: 20, y: 100, width: 52, height: 20 }
+  assert.equal(audioTextAnchor(r, 'left'), 20)
+  assert.equal(audioTextAnchor(r, 'center'), 46)
+  assert.equal(audioTextAnchor(r, 'right'), 72)
+  // 就绪态 timeTotal 矩形在;右锚点=矩形右缘;绘制范围按 rect.width(TIME_W)上界:
+  // [anchor-w, anchor] ⊆ [rect.x, rect.x+width],且不压进度条(进度条右缘=rect.x-PROGRESS_GAP)。
+  for (const [vw, vh] of [[VW, VH], [390, 844]]) {
+    const l = audioLayout(vw, vh, makeState())
+    const rect = l.timeTotal
+    assert.ok(rect && rect.width > 0, `${vw}x${vh} 就绪态应有 timeTotal 矩形`)
+    const anchor = audioTextAnchor(rect, 'right')
+    assert.equal(anchor, rect.x + rect.width, `${vw}x${vh} 右锚点应等于矩形右缘`)
+    assert.ok(anchor - rect.width >= rect.x - 1e-9, `${vw}x${vh} 时长文本绘制左缘不应越过矩形左缘`)
+    assert.ok(anchor <= rect.x + rect.width + 1e-9, `${vw}x${vh} 时长文本绘制右缘不应越过矩形右缘`)
+    assert.ok(anchor - rect.width >= l.progress.x + l.progress.width, `${vw}x${vh} 时长文本不应压进度条右缘`)
+    // 反证旧 bug:旧锚点 rect.x + align:'right' 绘制右缘=rect.x,落进进度条。
+    assert.ok(rect.x - rect.width < l.progress.x + l.progress.width, `${vw}x${vh} 旧锚点绘制范围应压进度条,证明必须用右缘`)
   }
 })

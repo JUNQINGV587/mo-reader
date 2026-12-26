@@ -635,7 +635,8 @@ export class VideoScene implements RenderScene {
     if (l.timeCurrent && l.timeTotal && l.progress && this.uiText) {
       const timeInk = dim ? 'rgb(110, 107, 101)' : CSS_MUTED
       this.uiText.drawText(env, videoFormatTime(st.current), l.timeCurrent.x, l.timeCurrent.y + 3, 13, timeInk, { align: 'left' })
-      this.uiText.drawText(env, videoFormatTime(st.duration), l.timeTotal.x, l.timeTotal.y + 3, 13, timeInk, { align: 'right' })
+      // #215 t215d:align:'right' 的 x 是右缘锚点,必须取 rect.x+width;传左缘 rect.x 会整体左压进度条。
+      this.uiText.drawText(env, videoFormatTime(st.duration), videoTextAnchor(l.timeTotal, 'right'), l.timeTotal.y + 3, 13, timeInk, { align: 'right' })
       this.drawProgress(env, l.progress, st, dim)
     }
 
