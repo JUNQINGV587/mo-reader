@@ -27501,6 +27501,301 @@ await openBookFromShelf(t.page, '三体');
       }
     },
   },
+  {
+    name: 'gpu-pdf-reader-smoke-gpu',
+    async run(t) {
+      // #t214a (#194 #214 第一张卡) 原版 PDF 阅读:render/pdf-scene 纯函数 + PdfScene +
+      // reader/gpu-pdf-reader 挂载控制器 + 冒烟页。流程:挂载校验(canvas=1/无 DOM 文本/无 img/
+      // 无 input)→ 首屏 page=0 total=3 + onPage/saveProgress 防抖参数逐字 → 页0 红色像素 →
+      // setPage 越界夹取(-5→0,99→2)+ 页1 横版蓝色像素 → setZoom/stepZoom 50..300 夹取 →
+      // toggleFitWidth fitZoom=210 + 滚轮滚动夹紧 → 空 src error + retry 仍 error →
+      // 坏 URL /missing.pdf(必 404 一次)error + retry 恢复 ready → destroy 幂等无残留定时器。
+      // server.mjs 是固定路由表(本卡白名单外),故本用例自带临时静态服务,只服务冒烟页、
+      // bundle、pdfjs worker 与 PDF 夹具;坏 URL 404 属夹具预期,按 location(/missing.pdf)过滤噪声。
+      const { createServer } = await import('node:http');
+      // --- 3 页 PDF 夹具生成器(ASCII 字节精确 xref;/Length 精确;纯矢量色块无字体引用)---
+      // 页0 竖版 595×842 红底、页1 横版 842×595 蓝底、页2 竖版 595×842 绿底;每页带白色横带
+      // 与两条深色细条(供视觉核对),中心采样点落在纯色底上。
+      const makePdfFixture = () => {
+        const chunks = [];
+        let offset = 0;
+        const offsets = [];
+        const push = (s) => { const b = Buffer.from(s, 'ascii'); chunks.push(b); offset += b.length; };
+        const objStart = (n) => { offsets[n] = offset; };
+        push('%PDF-1.4\n');
+        objStart(1); push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+        objStart(2); push('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>\nendobj\n');
+        objStart(3); push('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents 6 0 R >>\nendobj\n');
+        objStart(4); push('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << >> /Contents 7 0 R >>\nendobj\n');
+        objStart(5); push('5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents 8 0 R >>\nendobj\n');
+        const pageContent = (w, h, bg, band) => {
+          const r = (v) => Math.round(v * 1000) / 1000;
+          return [
+            'q',
+            `${bg[0]} ${bg[1]} ${bg[2]} rg`,
+            `0 0 ${w} ${h} re f`,
+            `${band[0]} ${band[1]} ${band[2]} rg`,
+            `${r(w * 0.1)} ${r(h * 0.78)} ${r(w * 0.8)} ${r(h * 0.12)} re f`,
+            '0.15 0.15 0.18 rg',
+            `${r(w * 0.1)} ${r(h * 0.72)} ${r(w * 0.55)} ${r(h * 0.025)} re f`,
+            `${r(w * 0.1)} ${r(h * 0.67)} ${r(w * 0.7)} ${r(h * 0.018)} re f`,
+            'Q',
+          ].join('\n');
+        };
+        const streamObj = (n, content) => {
+          objStart(n);
+          push(`${n} 0 obj\n<< /Length ${content.length} >>\nstream\n`);
+          push(content);
+          push('\nendstream\nendobj\n');
+        };
+        streamObj(6, pageContent(595, 842, [0.85, 0.3, 0.25], [0.96, 0.95, 0.9]));
+        streamObj(7, pageContent(842, 595, [0.25, 0.45, 0.85], [0.93, 0.95, 0.97]));
+        streamObj(8, pageContent(595, 842, [0.3, 0.62, 0.35], [0.94, 0.96, 0.92]));
+        const xrefOffset = offset;
+        push('xref\n0 9\n');
+        push('0000000000 65535 f \n');
+        for (let i = 1; i <= 8; i += 1) push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+        push(`trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+        return Buffer.concat(chunks);
+      };
+      const PDF_FIXTURE = makePdfFixture();
+      const missingHits = { '/missing.pdf': 0 };
+      const smokeServer = createServer(async (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          const p = url.pathname;
+          if (p === '/gpu-pdf-reader-smoke.html') {
+            const body = await readFile(join(HERE, 'host', 'gpu-pdf-reader-smoke.html'));
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (p === '/gpu-pdf-reader-smoke.js') {
+            const body = await readFile(join(HERE, '..', '..', 'dist', 'client', 'gpu-pdf-reader-smoke.js'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(body);
+            return;
+          }
+          if (p === '/pdf.worker.min.mjs') {
+            const body = await readFile(join(HERE, '..', '..', 'node_modules', 'pdfjs-dist', 'build', 'pdf.worker.min.mjs'));
+            res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', 'content-length': body.length });
+            res.end(body);
+            return;
+          }
+          if (p === '/missing.pdf') {
+            missingHits[p] += 1;
+            if (missingHits[p] === 1) {
+              // 第一次必 404:制造文档级加载失败;后续 200 供 retry 恢复。
+              res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+              res.end('not found');
+            } else {
+              res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store', 'content-length': PDF_FIXTURE.length });
+              res.end(PDF_FIXTURE);
+            }
+            return;
+          }
+          if (p === '/fixture.pdf') {
+            res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store', 'content-length': PDF_FIXTURE.length });
+            res.end(PDF_FIXTURE);
+            return;
+          }
+          res.writeHead(404, { 'content-type': 'text/plain' });
+          res.end('not found');
+        } catch (err) {
+          res.writeHead(500, { 'content-type': 'text/plain' });
+          res.end(String((err && err.message) ?? err));
+        }
+      });
+      await new Promise((resolve) => smokeServer.listen(0, '127.0.0.1', resolve));
+      const smokeUrl = `http://127.0.0.1:${smokeServer.address().port}/gpu-pdf-reader-smoke.html`;
+      const consoleErrs = [];
+      const pageErrors = [];
+      // 坏 URL /missing.pdf 第一次 404 属夹具预期:资源加载噪声按 location 过滤,其余计入 console error。
+      const onConsole = (msg) => {
+        if (msg.type() !== 'error') return;
+        const text = msg.text().slice(0, 200);
+        if (/^Failed to load resource/i.test(text)) {
+          let loc = null;
+          try { loc = msg.location(); } catch { /* 老引擎可能无 location */ }
+          if (!loc || (typeof loc.url === 'string' && loc.url.includes('/missing.pdf'))) return;
+        }
+        consoleErrs.push(text);
+      };
+      const onPageError = (err) => pageErrors.push(String((err && err.message) || err).slice(0, 200));
+      t.page.on('console', onConsole);
+      t.page.on('pageerror', onPageError);
+      const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+      const pdfState = () => t.page.evaluate(() => window.__GPU_PDF__.state());
+      const pdfCalls = () => t.page.evaluate(() => window.__GPU_PDF__.calls());
+      const pdfEvents = () => t.page.evaluate(() => window.__GPU_PDF__.events());
+      const pdfSaved = () => t.page.evaluate(() => window.__GPU_PDF__.saved());
+      const pdfWait = (fn, arg, timeout = 10000) => t.page.waitForFunction(fn, arg, { timeout, polling: 100 });
+      const pixelAt = (x, y) => t.page.evaluate(({ x, y }) => window.__GPU_PDF__.pixel(x, y), { x, y });
+      // 等场景就绪(phase=ready 且非渲染中),可附加 scene 字段精确匹配。
+      const waitScene = (expect, timeout = 15000) =>
+        pdfWait((e) => {
+          const s = window.__GPU_PDF__.state();
+          if (!s.scene) return false;
+          if (s.scene.phase !== 'ready' || s.scene.drawing) return false;
+          for (const k of Object.keys(e || {})) if (s.scene[k] !== e[k]) return false;
+          return true;
+        }, expect ?? null, timeout);
+      // 等错误态(message 精确匹配)。
+      const waitError = (message, timeout = 12000) =>
+        pdfWait((m) => {
+          const s = window.__GPU_PDF__.state();
+          return !!s.scene && s.scene.phase === 'error' && s.scene.message === m;
+        }, message, timeout);
+      try {
+        await t.page.goto(smokeUrl, { waitUntil: 'domcontentloaded' });
+        await pdfWait(() => window.__GPU_PDF__ && window.__GPU_PDF__.ready === true, null, 20000);
+        const st0 = await pdfState();
+        assert(st0.error === null, `挂载不应报错(实际 ${st0.error})`);
+        if (!st0.webgl2) {
+          assert(st0.rendererStatus === 'no-webgl2', `无 WebGL2 应报 no-webgl2(实际 ${st0.rendererStatus})`);
+          assert(st0.canvasCount === 0, `无 WebGL2 不应产生 canvas(实际 ${st0.canvasCount})`);
+          assert(st0.rootExists === true, '无 WebGL2 根节点应仍在');
+          assert(consoleErrs.length === 0 && pageErrors.length === 0, '无 WebGL2 环境应无 console/pageerror');
+          t.log('#t214a 引擎无 WebGL2(环境事实):挂载走 no-webgl2 分支,无 canvas 无错误;跳过 GPU 断言');
+          return;
+        }
+        // ---- 1) 挂载结构:canvas 恰 1、无 DOM 文本、无 <img>、无 <input>、renderer ready ----
+        assert(st0.canvasCount === 1, `挂载后 canvas 应恰 1 个(实际 ${st0.canvasCount})`);
+        assert(st0.imgCount === 0, `不应产生 <img> 子节点(实际 ${st0.imgCount})`);
+        assert(st0.inputCount === 0, `不应产生 <input> 子节点(实际 ${st0.inputCount})`);
+        assert(st0.bodyText === '', `body 应无 DOM 文本(实际 "${st0.bodyText}")`);
+        assert(st0.rendererStatus === 'ready', `rendererStatus 应为 ready(实际 ${st0.rendererStatus})`);
+        assert(st0.mountCount === 1, `mountCount 应为 1(实际 ${st0.mountCount})`);
+        t.log('#t214a 步骤1:挂载 canvas=1/无 DOM 文本/无 img/无 input/renderer ready OK');
+        // ---- 2) 首屏就绪:total=3 page=0 zoom=100 非适应宽度;onPage 转发;saveProgress 防抖参数逐字 ----
+        await waitScene({ page: 0, total: 3 });
+        const st1 = await pdfState();
+        assert(st1.scene.zoom === 100, `初始 zoom 应为 100(实际 ${st1.scene.zoom})`);
+        assert(st1.scene.fitWidth === false, `初始 fitWidth 应为 false(实际 ${st1.scene.fitWidth})`);
+        await t.page.waitForTimeout(450); // 300ms 防抖 + 余量
+        const saves0 = await pdfSaved();
+        assert(saves0.length >= 1, `首屏进度应已落盘(实际 ${saves0.length} 次)`);
+        const sp0 = saves0[saves0.length - 1];
+        assert(sp0.bookId === 'gpu-pdf-smoke-book', `saveProgress bookId 应正确(实际 ${sp0.bookId})`);
+        assert(sp0.pdfPage === 0, `saveProgress pdfPage 应为 0(实际 ${sp0.pdfPage})`);
+        assert(sp0.pdfZoom === 100, `saveProgress pdfZoom 应为 100(实际 ${sp0.pdfZoom})`);
+        assert(sp0.pdfFitWidth === false, `saveProgress pdfFitWidth 应为 false(实际 ${sp0.pdfFitWidth})`);
+        const pageEvents = (await pdfEvents()).filter((e) => e.type === 'page');
+        assert(pageEvents.length >= 1, `onPage 应收到转发(实际 ${pageEvents.length})`);
+        // 页0 中心像素应为红底(217,77,64 附近);等一帧渲染 settle。
+        await t.page.waitForTimeout(200);
+        const p0 = await pixelAt(640, 400);
+        assert(p0 && p0.r > 180 && p0.g < 120 && p0.b < 110, `页0 中心应为红底(实际 ${JSON.stringify(p0)})`);
+        await t.shot('gpu-pdf-reader-smoke-gpu');
+        t.log('#t214a 步骤2:首屏 total=3 page=0 zoom=100/onPage+saveProgress 防抖参数逐字(bookId/pdfPage/pdfZoom/pdfFitWidth)/页0 红色像素 OK');
+        // ---- 3) setPage 越界夹取 + 页1 横版蓝底像素 ----
+        await t.page.evaluate(() => window.__GPU_PDF__.setPage(1));
+        await waitScene({ page: 1 });
+        await t.page.waitForTimeout(450);
+        const saves1 = await pdfSaved();
+        assert(saves1[saves1.length - 1].pdfPage === 1, `切页后 pdfPage 应为 1(实际 ${saves1[saves1.length - 1].pdfPage})`);
+        await t.page.waitForTimeout(200);
+        const p1 = await pixelAt(640, 400);
+        assert(p1 && p1.b > 180 && p1.r < 110, `页1 中心应为蓝底(实际 ${JSON.stringify(p1)})`);
+        await t.page.evaluate(() => window.__GPU_PDF__.setPage(-5));
+        await waitScene({ page: 0 });
+        await t.page.evaluate(() => window.__GPU_PDF__.setPage(99));
+        await waitScene({ page: 2 });
+        t.log('#t214a 步骤3:setPage(1) 蓝底像素 + 越界夹取(-5→0,99→2)OK');
+        // ---- 4) setZoom/stepZoom 50..300 夹取 ----
+        await t.page.evaluate(() => window.__GPU_PDF__.setPage(0));
+        await waitScene({ page: 0 });
+        await t.page.evaluate(() => window.__GPU_PDF__.setZoom(150));
+        await waitScene({});
+        const stZ = await pdfState();
+        assert(stZ.scene.zoom === 150, `setZoom(150) 后 zoom 应为 150(实际 ${stZ.scene.zoom})`);
+        assert(stZ.scene.fitWidth === false, `手动缩放应退出适应宽度(实际 fitWidth=${stZ.scene.fitWidth})`);
+        const zEvents = (await pdfEvents()).filter((e) => e.type === 'page' && e.zoom === 150);
+        assert(zEvents.length >= 1, `onPage 应带 zoom=150(实际 ${zEvents.length})`);
+        await t.shot('gpu-pdf-reader-smoke-zoom');
+        await t.page.evaluate(() => window.__GPU_PDF__.setZoom(300));
+        await waitScene({});
+        await t.page.evaluate(() => window.__GPU_PDF__.stepZoom(10));
+        await t.page.waitForTimeout(150);
+        assert((await pdfState()).scene.zoom === 300, `300% 上 stepZoom(+10) 应夹在 300(实际 ${(await pdfState()).scene.zoom})`);
+        await t.page.evaluate(() => window.__GPU_PDF__.setZoom(50));
+        await waitScene({});
+        await t.page.evaluate(() => window.__GPU_PDF__.stepZoom(-10));
+        await t.page.waitForTimeout(150);
+        assert((await pdfState()).scene.zoom === 50, `50% 上 stepZoom(-10) 应夹在 50(实际 ${(await pdfState()).scene.zoom})`);
+        t.log('#t214a 步骤4:setZoom(150)+onPage zoom 转发 / stepZoom 300..50 夹取 OK');
+        // ---- 5) toggleFitWidth:fitZoom=210(1248/595)+ 滚轮滚动夹紧 ----
+        await t.page.evaluate(() => window.__GPU_PDF__.setZoom(100));
+        await waitScene({});
+        await t.page.evaluate(() => window.__GPU_PDF__.toggleFitWidth());
+        await waitScene({});
+        const stF = await pdfState();
+        assert(stF.scene.fitWidth === true, `toggleFitWidth 后 fitWidth 应为 true(实际 ${stF.scene.fitWidth})`);
+        assert(stF.scene.zoom === 210, `适应宽度 zoom 应为 fitZoom=210(1248/595≈2.0975→210),实际 ${stF.scene.zoom}`);
+        const fEvents = (await pdfEvents()).filter((e) => e.type === 'page' && e.fitWidth === true);
+        assert(fEvents.length >= 1, `onPage 应带 fitWidth=true(实际 ${fEvents.length})`);
+        await t.page.waitForTimeout(450);
+        const savesF = await pdfSaved();
+        const spF = savesF[savesF.length - 1];
+        assert(spF.pdfFitWidth === true, `适应宽度落盘 pdfFitWidth 应为 true(实际 ${spF.pdfFitWidth})`);
+        assert(spF.pdfZoom === 210, `适应宽度落盘 pdfZoom 应为 210(实际 ${spF.pdfZoom})`);
+        // 适应宽度下内容高于视口(drawH≈1766>800),滚轮应向下滚动且夹紧在 maxScroll 内。
+        await t.page.mouse.move(640, 400);
+        await t.page.mouse.wheel(0, 100);
+        await t.page.waitForTimeout(200);
+        const stW = await pdfState();
+        assert(stW.scene.scrollY > 0, `滚轮后 scrollY 应 > 0(实际 ${stW.scene.scrollY})`);
+        assert(stW.scene.scrollY <= stW.scene.maxScroll + 0.5, `scrollY 应夹紧在 maxScroll 内(${stW.scene.scrollY} > ${stW.scene.maxScroll})`);
+        t.log('#t214a 步骤5:toggleFitWidth fitZoom=210+落盘 pdfFitWidth/pdfZoom / 滚轮滚动夹紧 OK');
+        // ---- 6) 空 src:error「没有可用的原版 PDF 地址」;retry 仍 error(不悬挂)----
+        await t.page.evaluate(() => window.__GPU_PDF__.open(''));
+        await waitError('没有可用的原版 PDF 地址');
+        const stE = await pdfState();
+        assert(stE.canvasCount === 1, `空 src 错误态仍应有 canvas(实际 ${stE.canvasCount})`);
+        await t.page.evaluate(() => window.__GPU_PDF__.retry());
+        await t.page.waitForTimeout(300);
+        assert((await pdfState()).scene.phase === 'error', `空 src retry 后仍应 error(实际 ${(await pdfState()).scene.phase})`);
+        t.log('#t214a 步骤6:空 src error 文案精确 + retry 仍 error 不悬挂 OK');
+        // ---- 7) 坏 URL /missing.pdf(必 404 一次)→ error;retry 第二次 200 恢复 ready ----
+        await t.page.evaluate(() => window.__GPU_PDF__.open('/missing.pdf'));
+        // 只等错误相位;文案不精确匹配(端口与 pdfjs 404 措辞随环境变),只断言前缀与 404/地址线索。
+        await pdfWait(() => {
+          const s = window.__GPU_PDF__.state();
+          return !!s.scene && s.scene.phase === 'error';
+        }, null, 15000);
+        const stB = await pdfState();
+        assert(stB.scene.message.includes('原版 PDF 加载失败'), `坏 URL 错误文案应含「原版 PDF 加载失败」(实际 ${stB.scene.message})`);
+        assert(/404|missing\.pdf/i.test(stB.scene.message), `坏 URL 错误文案应提及 404 或地址(实际 ${stB.scene.message})`);
+        await t.shot('gpu-pdf-reader-smoke-error');
+        const hitsBeforeRetry = missingHits['/missing.pdf'];
+        assert(hitsBeforeRetry >= 1, `坏 URL 首次应至少请求一次拿 404(实际 ${hitsBeforeRetry})`);
+        await t.page.evaluate(() => window.__GPU_PDF__.retry());
+        await waitScene({ total: 3 });
+        assert(missingHits['/missing.pdf'] > hitsBeforeRetry, `retry 应再次请求 /missing.pdf 拿 200(${hitsBeforeRetry}→${missingHits['/missing.pdf']})`);
+        t.log('#t214a 步骤7:坏 URL 404→error 文案 + retry 再次请求 200 恢复 ready OK');
+        // ---- 8) destroy 幂等:根节点移除、canvas 清零、无残留定时器(calls 稳定)----
+        const mountCallsBefore = (await pdfState()).mountCount;
+        await t.page.evaluate(() => window.__GPU_PDF__.destroy());
+        await t.page.waitForTimeout(200);
+        const stD = await pdfState();
+        assert(stD.rootExists === false, `destroy 后根节点应移除(实际 rootExists=${stD.rootExists})`);
+        assert(stD.canvasCount === 0, `destroy 后 canvas 应清零(实际 ${stD.canvasCount})`);
+        await t.page.evaluate(() => window.__GPU_PDF__.destroy()); // 二次 destroy 幂等
+        await t.page.waitForTimeout(100);
+        assert((await pdfState()).mountCount === mountCallsBefore, `二次 destroy 不应增加 mountCount`);
+        const callsAtDestroy = (await pdfCalls()).length;
+        await t.page.waitForTimeout(500); // > 300ms 防抖:若有残留定时器会在此追加调用
+        assert((await pdfCalls()).length === callsAtDestroy, `destroy 后不应有残留定时器追加 saveProgress(此前 ${callsAtDestroy},实际 ${(await pdfCalls()).length})`);
+        assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        t.log('#t214a gpu-pdf-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/无 img/无 input/首屏 total=3 page=0/页0 红·页1 蓝像素/setPage 越界夹取/setZoom·stepZoom 50..300 夹取/toggleFitWidth fitZoom=210+滚轮夹紧/空 src error+retry/坏 URL 404+retry 恢复/destroy 幂等无残留定时器/零 console error);旧基线条目零改');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+        await new Promise((resolve) => smokeServer.close(resolve));
+      }
+    },
+  },
 ];
 
 // ---------- 单浏览器执行 ----------
