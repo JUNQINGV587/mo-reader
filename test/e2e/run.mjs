@@ -564,6 +564,66 @@ async function shellClickNode(t, id) {
   await t.page.mouse.click(pt.x, pt.y);
   await t.page.waitForTimeout(150);
 }
+/**
+ * #194 #212:引擎能力探测——页内新建 canvas 取 webgl2 上下文(try/catch)。
+ * headless firefox 无 WebGL2(环境事实)返回 false;chromium/webkit 返回 true。
+ */
+async function hasWebGL2(page) {
+  return page.evaluate(() => {
+    const c = document.createElement('canvas');
+    try { return !!c.getContext('webgl2'); } catch { return false; }
+  });
+}
+/**
+ * #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实;ADR-0002 严格支持面)的如实断言口径,
+ * 与 gpu-home-production-gpu / gpu-search-production-gpu 既有无 WebGL2 分支同口径:
+ * 回 home 起点,等唯一可见视图 = 错误页,断言原因/无 canvas/不回落旧壳旧首页 DOM。不产截图。
+ */
+async function assertNoWebGL2ErrorPage(t, where) {
+  await t.page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+  await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+  const errPage = t.page.locator('[data-testid="render-error-page"]');
+  assert((await errPage.count()) === 1, `${where}: 无 WebGL2 引擎错误页应是唯一可见视图`);
+  const reason = await errPage.getAttribute('data-render-error');
+  assert(reason === 'webgl2-unavailable', `${where}: 错误页原因应为 webgl2-unavailable(实际 ${reason})`);
+  const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
+  assert(canvases === 0, `${where}: 无 WebGL2 引擎应无 canvas(实际 ${canvases})`);
+  const old = await t.page.evaluate(() => ({
+    head: document.querySelectorAll('.mo-head').length,
+    shell: document.querySelectorAll('.mo-shell').length,
+    homePane: document.querySelectorAll('[data-testid="home-pane"]').length,
+  }));
+  assert(old.head === 0 && old.shell === 0 && old.homePane === 0, `${where}: 不得回落旧壳/旧首页 DOM(实际 ${JSON.stringify(old)})`);
+  t.log(`无 WebGL2 引擎(${where},环境事实):home 错误页如实断言,无 canvas、不回落旧壳,不产截图`);
+}
+/**
+ * #194 #212 Part A:等语义节点 rect 连续两帧一致再返回(渲染循环追上状态变更);超时回最后采样。
+ * 修 race:settle 时 state() 同步变更,但语义注册表要下一帧 drawDictPanel 才重发布(滞后 1–2 帧);
+ * 若状态变更改变面板高度,注册表仍是旧布局 rect,shellClickNode 按旧 rect 算点击点 →
+ * 实时 hit-test 用新布局 → 点击落空进画布、动作不触发。等 rect 稳定 = 点「已渲染到位」的按钮。
+ */
+async function waitNodeRectStable(t, id, maxMs = 2500) {
+  const read = () =>
+    t.page.evaluate((nid) => {
+      const sd = window.__SHELL__.semanticDom();
+      const n = sd && sd.container ? sd.container.nodes.find((x) => x.id === nid) : null;
+      return n ? { l: n.left, t: n.top, w: n.width, h: n.height } : null;
+    }, id);
+  const t0 = Date.now();
+  let prev = await read();
+  let cur = prev;
+  while (Date.now() - t0 < maxMs) {
+    await t.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null)))));
+    cur = await read();
+    if (cur !== null && prev !== null && cur.l === prev.l && cur.t === prev.t && cur.w === prev.w && cur.h === prev.h) {
+      return cur;
+    }
+    prev = cur;
+  }
+  t.log(`waitNodeRectStable: ${id} 在 ${maxMs}ms 内未稳定,按最后采样点击(last=${JSON.stringify(cur)})`);
+  return cur;
+}
 /** 壳层无 WebGL2 时的既有 guard(reader 用例同口径):错误页如实断言后通过。 */
 async function shellNoWebgl2Guard(t) {
   const st = await shellState(t);
@@ -594,6 +654,12 @@ const CASES = [
   {
     name: 'boot-shelf',
     async run(t) {
+      // #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实)前置守卫——本用例依赖 GPU 书库语义节点,
+      // 无 GL 时书库路由空白(旧书库 DOM 已删),导航必超时;回 home 如实断言错误页(口径同 gpu-home-production-gpu)。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'boot-shelf');
+        return;
+      }
       // #t205b:默认落地 GPU 首页——先经首页进入旧书库,再做原有旧书库断言与快照(断言/快照口径不变)。
       await gotoShelf(t.page);
       // #t206e:书库挂 GPU 场景——种子书在语义层(aria-label)而非 DOM 文本;等三本种子卡出现。
@@ -623,6 +689,11 @@ const CASES = [
   {
     name: 'shelf-gpu',
     async run(t) {
+      // #194 #212:无 WebGL2 引擎前置守卫——书库路由 GPU 场景依赖 WebGL2,无 GL 时书库空白必超时;回 home 如实断言错误页。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'shelf-gpu');
+        return;
+      }
       // #t206e 生产路径验收缝:书库路由 GPU 场景接线、主要动作端到端、旧书库 DOM 不存在。
       const page = t.page;
       const semLoc = (id) => page.locator(`[data-semantic-id="${id}"]`);
@@ -958,6 +1029,11 @@ const CASES = [
       // 旧 mo-shell 不再渲染,[data-testid="nav-rss"] 改壳语义节点 nav-rss。
       // #194 t210b:rss 也变壳路由——订阅段 body 文本断言改壳语义节点 rss-source-main-0,
       // 订阅段之后回「我的」改壳语义节点 nav-profile(旧 [data-testid] 在壳路由不渲染)。
+      // #194 #212:无 WebGL2 引擎前置守卫——壳路由语义节点依赖 WebGL2,无 GL 必超时;回 home 如实断言错误页。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'nav-pages');
+        return;
+      }
       await gotoShelf(t.page);
       // 发现
       await semNodeClick(t.page, 'nav-explore');
@@ -1002,6 +1078,11 @@ const CASES = [
   {
     name: 'detail-toc',
     async run(t) {
+      // #194 #212:无 WebGL2 引擎前置守卫——详情 GPU 壳依赖 WebGL2,无 GL 时导航必超时;回 home 如实断言错误页。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'detail-toc');
+        return;
+      }
       await openBookFromShelf(t.page, '三体');
       // #194 t207c: 详情改由 GPU 壳渲染(旧详情 DOM 已删);画布文本不进 innerText,
       // 旧 snap.body「刘慈欣」「3 章」断言不再成立——按卡改语义节点判据:书名 heading 节点
@@ -1021,6 +1102,11 @@ const CASES = [
   {
     name: 'reader-comic',
     async run(t) {
+      // #194 #212:无 WebGL2 引擎前置守卫——漫画阅读依赖 GPU 壳导航,无 GL 必超时;回 home 如实断言错误页。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'reader-comic');
+        return;
+      }
       await openBookFromShelf(t.page, '漫画·测试');
       await openFirstChapter(t.page);
       await t.page.waitForTimeout(800);
@@ -1035,6 +1121,11 @@ const CASES = [
   {
     name: 'reader-audio',
     async run(t) {
+      // #194 #212:无 WebGL2 引擎前置守卫——音频阅读依赖 GPU 壳导航,无 GL 必超时;回 home 如实断言错误页。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'reader-audio');
+        return;
+      }
       await openBookFromShelf(t.page, '有声·测试');
       await openFirstChapter(t.page);
       await t.page.waitForTimeout(600);
@@ -1054,6 +1145,11 @@ const CASES = [
     name: 'reader-video',
     async run(t) {
       assert(t.hasVideo, 'mock 环境没有生成 mp4(ffmpeg 不可用,如实失败)');
+      // #194 #212:无 WebGL2 引擎前置守卫——视频阅读依赖 GPU 壳导航,无 GL 必超时;回 home 如实断言错误页。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'reader-video');
+        return;
+      }
       await openBookFromShelf(t.page, '视频·测试');
       await openFirstChapter(t.page);
       await t.page.waitForTimeout(800);
@@ -1082,29 +1178,26 @@ const CASES = [
       // 生产 GPU 文字阅读后,chromium/webkit 已有真实 WebGL2 路径,gap-closed。改为带环境守卫的
       // 普通用例:有 WebGL2 断言 gpu-reader-host 内 ≥1 张 WebGL2 canvas;无 WebGL2(firefox headless
       // 环境事实)断言严格支持面错误页、无 canvas、不回落旧 DOM 文字阅读。与 gpu-reader-production-gpu 同口径。
-      await openBookFromShelf(t.page, '三体');
-      await openFirstChapter(t.page);
+      // #194 #212:探测提前到导航之前——无 WebGL2 引擎(headless firefox 等,环境事实)进不了场景路径
+      // (gotoShelf 依赖 GPU 书库语义节点,无 GL 时书库空白必超时),直接回 home 如实断言错误页;
+      // 原分支断言(错误页原因/无 canvas/不回落旧 DOM 文字阅读/正文不含书名)在 home 口径如实落地。
       const webgl2 = await t.page.evaluate(() => {
         const c = document.createElement('canvas');
         try { return !!c.getContext('webgl2'); } catch { return false; }
       });
       if (!webgl2) {
-        // firefox 等无 WebGL2 引擎:错误页照常,无 canvas,不回落旧 DOM 文字阅读,页面不崩。
-        await t.page.waitForSelector('[data-testid="gpu-reader-host"]', { timeout: 20000 });
-        await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
-        const reason = await t.page.getAttribute('[data-testid="render-error-page"]', 'data-render-error');
-        assert(reason === 'webgl2-unavailable', `无 WebGL2 引擎应显示 webgl2-unavailable 错误页(实际 ${reason})`);
-        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
-        assert(canvases === 0, `无 WebGL2 引擎应无 canvas(实际 ${canvases})`);
+        await assertNoWebGL2ErrorPage(t, 'webgl2-render-path');
         const oldDom = await t.page.evaluate(() => ({
           scroll: document.querySelectorAll('.mo-scroll-host,.mo-scroll-content').length,
           text: document.body.innerText.includes('黑暗森林'),
         }));
         assert(oldDom.scroll === 0, '无 WebGL2 引擎不得保留旧 DOM 文字阅读(.mo-scroll-host/.mo-scroll-content 应为 0)');
         assert(!oldDom.text, '无 WebGL2 引擎正文不得以 DOM 铺出(不应含「黑暗森林」)');
-        t.log('引擎无 WebGL2(环境事实):GPU 宿主 + 错误页原样断言,无 canvas、不回落旧 DOM');
+        t.log('引擎无 WebGL2(环境事实):home 错误页原样断言,无 canvas、不回落旧 DOM(场景导航不可达,口径同 gpu-home-production-gpu)');
         return;
       }
+      await openBookFromShelf(t.page, '三体');
+      await openFirstChapter(t.page);
       // 有 WebGL2 引擎(chromium/webkit):生产 GPU 文字阅读挂载,gpu-reader-host 内 ≥1 张 WebGL2 canvas。
       await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
       const gl = await t.page.evaluate(() => {
@@ -1190,17 +1283,11 @@ const CASES = [
         }
       });
 
-      await openBookFromShelf(t.page, '三体');
-      await openFirstChapter(t.page);
-
+      // #194 #212:无 WebGL2 分支提前到导航之前——无 WebGL2 引擎(headless firefox 等,环境事实)
+      // 进不了场景路径(gotoShelf 依赖 GPU 书库语义节点,无 GL 时书库空白必超时),直接回 home
+      // 如实断言错误页;原分支断言(错误页原因/无 canvas/不回落旧 DOM 文字阅读/全程无 pageerror)在此落地。
       if (!webgl2) {
-        // firefox 等无 WebGL2 引擎:错误页照常,无 canvas,不回落旧 DOM 文字阅读,页面不崩。
-        await t.page.waitForSelector('[data-testid="gpu-reader-host"]', { timeout: 20000 });
-        await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
-        const reason = await t.page.getAttribute('[data-testid="render-error-page"]', 'data-render-error');
-        assert(reason === 'webgl2-unavailable', `无 WebGL2 引擎应显示 webgl2-unavailable 错误页(实际 ${reason})`);
-        const canvases = await t.page.evaluate(() => document.querySelectorAll('canvas').length);
-        assert(canvases === 0, `无 WebGL2 引擎应无 canvas(实际 ${canvases})`);
+        await assertNoWebGL2ErrorPage(t, 'gpu-reader-production-gpu');
         const oldDom = await t.page.evaluate(() => ({
           scroll: document.querySelectorAll('.mo-scroll-host, .mo-scroll-content').length,
           text: document.body.innerText.includes('黑暗森林'),
@@ -1208,9 +1295,12 @@ const CASES = [
         assert(oldDom.scroll === 0, '无 WebGL2 引擎不得保留旧 DOM 文字阅读(.mo-scroll-host/.mo-scroll-content 应为 0)');
         assert(!oldDom.text, '无 WebGL2 引擎正文不得以 DOM 铺出(不应含「黑暗森林」)');
         assert(pageErrors.length === 0, `用例全程应无 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-        t.log('引擎无 WebGL2(环境事实):GPU 宿主 + 错误页原样断言,无 canvas、不回落旧 DOM');
+        t.log('引擎无 WebGL2(环境事实):home 错误页原样断言,无 canvas、不回落旧 DOM');
         return; // 不产截图
       }
+
+      await openBookFromShelf(t.page, '三体');
+      await openFirstChapter(t.page);
 
       // chromium/webkit:等首帧 canvas(首帧上限 15s + 加载,超时给足,不靠固定 sleep 碰运气)。
       await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
@@ -1460,6 +1550,13 @@ const CASES = [
       t.page.on('pageerror', (e) => pageErrors.push(String((e && e.message) || e)));
       const caseConsoleErrors = [];
       t.page.on('console', (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); });
+      // #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实)前置守卫——本用例依赖 GPU 目录语义节点,
+      // 无 GL 时场景导航必超时;回 home 如实断言错误页(口径同 gpu-home-production-gpu),监听器已注册、pageErrors 照常归零断言。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'gpu-reader-toc-production-gpu');
+        assert(pageErrors.length === 0, `用例全程应无 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        return;
+      }
       // 本地 helper(与 gpu-reader-production-gpu 同形):语义节点中心/坐标点击/旧抽屉计数。
       const nodeCenter = async (id) => {
         const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
@@ -14116,6 +14213,7 @@ await openBookFromShelf(t.page, '三体');
         assert(byId['selection-note'].disabled === true, '跨章选区:笔记应禁用');
         assert(byId['selection-copy'].disabled === false, '跨章选区:复制应可用');
         // 点查词 → 模态词典面板:标题查词、原生输入框聚焦且初值=选区文本、规则+自动查询。
+        await waitNodeRectStable(t, 'selection-dict');
         await shellClickNode(t, 'selection-dict');
         await shellWaitNode(t, 'dict-dialog');
         const dlg = await nodeById('dict-dialog');
@@ -14176,6 +14274,7 @@ await openBookFromShelf(t.page, '三体');
         assert(n !== null && n.role === 'button' && n.name === '查词', `selection-dict 语义应为 button/查词(实际 ${n && n.role}/${n && n.name})`);
         assert(n.width >= 44 && n.height >= 44, 'selection-dict 语义 bounds 应 ≥44');
         const callsBefore = (await dictCalls()).filter((c) => c.method === 'lookupDict').length;
+        await waitNodeRectStable(t, 'selection-dict');
         await shellClickNode(t, 'selection-dict');
         await shellWaitNode(t, 'dict-dialog');
         const dlg = await nodeById('dict-dialog');
@@ -14307,6 +14406,9 @@ await openBookFromShelf(t.page, '三体');
         );
         // 长文滚动:100 行释义 → 滚动条 > 0 → 大幅滚动钳制 → 按钮不动/激活不变。
         await setDictLookupLongText(100);
+        // #194 #212:长文改变面板高度(busy/none 矮态 vs results 高态),语义注册表滞后 1–2 帧;
+        // 等 rect 稳定再点,避免按旧布局 rect 算点落空(RCA:t212-dict-flake-fix 根因 A)。
+        await waitNodeRectStable(t, 'dict-lookup');
         await shellClickNode(t, 'dict-lookup');
         await waitS(
           () => {
@@ -14459,6 +14561,7 @@ await openBookFromShelf(t.page, '三体');
         await shellWaitNode(t, 'selection-dict');
         // 列表失败:错误提示 + 重试;无标签/无空态/查询禁用。
         await setDictRulesFailNext(true);
+        await waitNodeRectStable(t, 'selection-dict');
         await shellClickNode(t, 'selection-dict');
         await shellWaitNode(t, 'dict-dialog');
         await waitS(() => (window.__SHELL__.state().dict.rulesError || '').includes('字典列表加载失败'), 8000);
@@ -14489,6 +14592,7 @@ await openBookFromShelf(t.page, '三体');
         await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
         await shellWaitNode(t, 'selection-dict');
         await setDictRulesFailNext(true);
+        await waitNodeRectStable(t, 'selection-dict');
         await shellClickNode(t, 'selection-dict');
         await shellWaitNode(t, 'dict-dialog');
         await waitS(() => (window.__SHELL__.state().dict.rulesError || '').includes('字典列表加载失败'), 8000);
@@ -14510,6 +14614,7 @@ await openBookFromShelf(t.page, '三体');
         const lookupBefore = (await dictCalls()).filter((c) => c.method === 'lookupDict').length;
         await setDictRules([]);
         await shellWaitNode(t, 'selection-dict');
+        await waitNodeRectStable(t, 'selection-dict');
         await shellClickNode(t, 'selection-dict');
         await waitS(() => window.__SHELL__.state().dict.rulesCount === 0, 8000);
         d = await dictState();
@@ -14527,6 +14632,7 @@ await openBookFromShelf(t.page, '三体');
         await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
         await setDictRules([{ id: 'dict-x', name: '停用字典', enabled: false }]);
         await shellWaitNode(t, 'selection-dict');
+        await waitNodeRectStable(t, 'selection-dict');
         await shellClickNode(t, 'selection-dict');
         await waitS(() => window.__SHELL__.state().dict.rulesCount === 0, 8000);
         assert((await nodeById('dict-empty')) !== null, '全停用规则也应空态');
@@ -14543,6 +14649,7 @@ await openBookFromShelf(t.page, '三体');
         async function fillDictQueryBeforeReopen() {
           // 先在当前面板改词,验证重开后被重置。
         await shellWaitNode(t, 'selection-dict');
+          await waitNodeRectStable(t, 'selection-dict');
           await shellClickNode(t, 'selection-dict');
           await shellWaitNode(t, 'dict-dialog');
           await waitDictInputFocused();
@@ -14553,6 +14660,7 @@ await openBookFromShelf(t.page, '三体');
           await waitS(() => window.__SHELL__.state().dict.panelOpen === false, 5000);
         }
         await shellWaitNode(t, 'selection-dict');
+        await waitNodeRectStable(t, 'selection-dict');
         await shellClickNode(t, 'selection-dict');
         await shellWaitNode(t, 'dict-dialog');
         await waitDictInputFocused();
@@ -14590,6 +14698,7 @@ await openBookFromShelf(t.page, '三体');
         assert(dClosed.panelOpen === false && dClosed.query === '' && dClosed.results.length === 0, '关闭后状态应复位');
         // 遮罩点击关闭。
         await shellWaitNode(t, 'selection-dict');
+        await waitNodeRectStable(t, 'selection-dict');
         await shellClickNode(t, 'selection-dict');
         await shellWaitNode(t, 'dict-dialog');
         await t.page.mouse.click(16, 16);
@@ -14607,6 +14716,7 @@ await openBookFromShelf(t.page, '三体');
         });
         await waitS(() => window.__SHELL__.state().selectionBar !== null, 5000);
         await shellWaitNode(t, 'selection-dict');
+        await waitNodeRectStable(t, 'selection-dict');
         await shellClickNode(t, 'selection-dict');
         await shellWaitNode(t, 'dict-dialog');
         await waitS(
@@ -19748,6 +19858,17 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForFunction(() => window.__SEARCH__ && window.__SEARCH__.ready, undefined, { timeout: 15000 });
         await t.page.evaluate(() => window.__SEARCH__.open());
         await t.page.waitForTimeout(300);
+        // #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实)守卫——冒烟页同为严格支持面:
+        // open() 后渲染器报 webgl2-unavailable,错误页即唯一可见视图;不进路由/语义断言(有 GL 引擎零变化)。
+        if (!(await hasWebGL2(t.page))) {
+          await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+          const errPage = t.page.locator('[data-testid="render-error-page"]');
+          assert((await errPage.count()) === 1, '无 WebGL2 错误页应是唯一可见视图(gpu-search-gpu)');
+          assert((await errPage.getAttribute('data-render-error')) === 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
+          assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, '无 WebGL2 引擎应无 canvas');
+          t.log('无 WebGL2 引擎(gpu-search-gpu,环境事实):错误页如实断言,不产截图');
+          return;
+        }
         let st = await searchState();
         assert(st.opened === true, `壳应已挂载(实际 ${st.opened})`);
         assert(st.route === 'search', `初始路由应为 search(实际 ${st.route})`);
@@ -20260,6 +20381,17 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForFunction(() => window.__EXPLORE__ && window.__EXPLORE__.ready, undefined, { timeout: 15000 });
         await t.page.evaluate(() => window.__EXPLORE__.open());
         await t.page.waitForTimeout(300);
+        // #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实)守卫——冒烟页同为严格支持面:
+        // open() 后渲染器报 webgl2-unavailable,错误页即唯一可见视图;不进路由/语义断言(有 GL 引擎零变化)。
+        if (!(await hasWebGL2(t.page))) {
+          await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+          const errPage = t.page.locator('[data-testid="render-error-page"]');
+          assert((await errPage.count()) === 1, '无 WebGL2 错误页应是唯一可见视图(gpu-explore-gpu)');
+          assert((await errPage.getAttribute('data-render-error')) === 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
+          assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, '无 WebGL2 引擎应无 canvas');
+          t.log('无 WebGL2 引擎(gpu-explore-gpu,环境事实):错误页如实断言,不产截图');
+          return;
+        }
         let st = await exploreState();
         assert(st.opened === true, `壳应已挂载(实际 ${st.opened})`);
         assert(st.route === 'explore', `初始路由应为 explore(实际 ${st.route})`);
@@ -20692,6 +20824,17 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForFunction(() => window.__SOURCES__ && window.__SOURCES__.ready, undefined, { timeout: 15000 });
         await t.page.evaluate(() => window.__SOURCES__.open());
         await t.page.waitForTimeout(300);
+        // #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实)守卫——冒烟页同为严格支持面:
+        // open() 后渲染器报 webgl2-unavailable,错误页即唯一可见视图;不进路由/语义断言(有 GL 引擎零变化)。
+        if (!(await hasWebGL2(t.page))) {
+          await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+          const errPage = t.page.locator('[data-testid="render-error-page"]');
+          assert((await errPage.count()) === 1, '无 WebGL2 错误页应是唯一可见视图(gpu-sources-gpu)');
+          assert((await errPage.getAttribute('data-render-error')) === 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
+          assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, '无 WebGL2 引擎应无 canvas');
+          t.log('无 WebGL2 引擎(gpu-sources-gpu,环境事实):错误页如实断言,不产截图');
+          return;
+        }
         const st = await sourcesState();
         assert(st.opened === true, `壳应已挂载(实际 ${st.opened})`);
         assert(st.route === 'sources', `初始路由应为 sources(实际 ${st.route})`);
@@ -21751,6 +21894,17 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForFunction(() => window.__RSS__ && window.__RSS__.ready, undefined, { timeout: 15000 });
         await t.page.evaluate(() => window.__RSS__.open());
         await t.page.waitForTimeout(300);
+        // #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实)守卫——冒烟页同为严格支持面:
+        // open() 后渲染器报 webgl2-unavailable,错误页即唯一可见视图;不进路由/语义断言(有 GL 引擎零变化)。
+        if (!(await hasWebGL2(t.page))) {
+          await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+          const errPage = t.page.locator('[data-testid="render-error-page"]');
+          assert((await errPage.count()) === 1, '无 WebGL2 错误页应是唯一可见视图(gpu-rss-gpu)');
+          assert((await errPage.getAttribute('data-render-error')) === 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
+          assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, '无 WebGL2 引擎应无 canvas');
+          t.log('无 WebGL2 引擎(gpu-rss-gpu,环境事实):错误页如实断言,不产截图');
+          return;
+        }
         const st = await rssState();
         assert(st.opened === true, `壳应已挂载(实际 ${st.opened})`);
         assert(st.route === 'rss', `初始路由应为 rss(实际 ${st.route})`);
@@ -22133,6 +22287,13 @@ await openBookFromShelf(t.page, '三体');
       const pageErrors = [];
       const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
       page.on('pageerror', onPageError);
+      // #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实)前置守卫——本用例依赖 GPU 详情语义节点,
+      // 无 GL 时导航必超时;回 home 如实断言错误页(口径同 gpu-home-production-gpu),监听器已注册、pageErrors 照常归零断言。
+      if (!(await hasWebGL2(t.page))) {
+        await assertNoWebGL2ErrorPage(t, 'gpu-detail-production-gpu');
+        assert(pageErrors.length === 0, `用例全程应无 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        return;
+      }
       const clickNode = async (id) => {
         const box = await page.locator(`[data-semantic-id="${id}"]`).boundingBox();
         assert(box, `GPU 壳语义节点 ${id} 应有矩形`);
@@ -25103,6 +25264,17 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForFunction(() => window.__PROFILE__ && window.__PROFILE__.ready, undefined, { timeout: 15000 });
         await t.page.evaluate(() => window.__PROFILE__.open());
         await t.page.waitForTimeout(300);
+        // #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实)守卫——冒烟页同为严格支持面:
+        // open() 后渲染器报 webgl2-unavailable,错误页即唯一可见视图;不进路由/语义断言(有 GL 引擎零变化)。
+        if (!(await hasWebGL2(t.page))) {
+          await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+          const errPage = t.page.locator('[data-testid="render-error-page"]');
+          assert((await errPage.count()) === 1, '无 WebGL2 错误页应是唯一可见视图(gpu-profile-gpu)');
+          assert((await errPage.getAttribute('data-render-error')) === 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
+          assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, '无 WebGL2 引擎应无 canvas');
+          t.log('无 WebGL2 引擎(gpu-profile-gpu,环境事实):错误页如实断言,不产截图');
+          return;
+        }
         const st = await profState();
         assert(st.opened === true, `壳应挂载(实际 ${st.opened})`);
         assert(st.route === 'profile', `初始路由应为 profile(实际 ${st.route})`);
@@ -26308,6 +26480,17 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForFunction(() => window.__STORAGE__ && window.__STORAGE__.ready, undefined, { timeout: 15000 });
         await t.page.evaluate(() => window.__STORAGE__.open());
         await t.page.waitForTimeout(300);
+        // #194 #212:无 WebGL2 引擎(headless firefox 等,环境事实)守卫——冒烟页同为严格支持面:
+        // open() 后渲染器报 webgl2-unavailable,错误页即唯一可见视图;不进路由/语义断言(有 GL 引擎零变化)。
+        if (!(await hasWebGL2(t.page))) {
+          await t.page.waitForSelector('[data-testid="render-error-page"]', { timeout: 20000 });
+          const errPage = t.page.locator('[data-testid="render-error-page"]');
+          assert((await errPage.count()) === 1, '无 WebGL2 错误页应是唯一可见视图(gpu-storage-gpu)');
+          assert((await errPage.getAttribute('data-render-error')) === 'webgl2-unavailable', '错误页原因应为 webgl2-unavailable');
+          assert((await t.page.evaluate(() => document.querySelectorAll('canvas').length)) === 0, '无 WebGL2 引擎应无 canvas');
+          t.log('无 WebGL2 引擎(gpu-storage-gpu,环境事实):错误页如实断言,不产截图');
+          return;
+        }
         let st = await stState();
         assert(st.opened === true, `壳应挂载(实际 ${st.opened})`);
         assert(st.route === 'storage', `初始路由应为 storage(实际 ${st.route})`);

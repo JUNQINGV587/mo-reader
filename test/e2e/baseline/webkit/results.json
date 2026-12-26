@@ -3349,6 +3349,37 @@
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
       }
+    },
+    {
+      "name": "shelf-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 16270,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 1,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 16710,
+        "frameCount": 1000,
+        "avgFrameMs": 16.7,
+        "p50FrameMs": 16,
+        "p95FrameMs": 24,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
     }
   ],
   "startedAt": "2026-12-19T00:57:16.174Z"
