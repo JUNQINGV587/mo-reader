@@ -42,6 +42,12 @@ const stubScene = (state) => {
     isAnimating() {
       return false
     },
+    // #t216c-fix:视频壳 relayoutStatus 写状态区预留(VideoScene.setStatusInset 同签名);
+    // stub 记录入参即可(其余三壳不调此方法,入参断言在 gpu-video.test.js)。
+    statusInsets: [],
+    setStatusInset(inset) {
+      this.statusInsets.push(inset)
+    },
     // comic/pdf 场景激活路径用不到的方法位:激活状态条动作不应触达。
     retryAllBroken() {
       throw new Error('stub: 不应触达 retryAllBroken')

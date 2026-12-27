@@ -28498,6 +28498,8 @@ await openBookFromShelf(t.page, '三体');
       // setMuted+play → seek/键盘 ±5s 夹紧 → 点 next·prev 事件 → 全屏(headless 宽容)→
       // missing.webm 404 错误态 → 外部播放器态(video 隐藏)→ 空 src → destroy 幂等+重挂 →
       // 移动端 390×844 无溢出 → 桌面/错误/外部/移动截图。
+      // #t216c-fix 追加步骤⑬:状态条避让原生 <video> 叠层(注入媒体回退形态+重下动作,
+      // 状态节点 boundingBox 与 <video> boundingBox 不相交 + 动作可点/Enter 激活 + 新截图)。
       // 视频夹具:全局 server 的 /media/clip.webm 由 recordVideo 生成(t.hasVideo 声明);但全局
       // /media/ 路由不支持 Range(chromium seekable=[0,0],实测),故本用例仿 t215a tone.wav 先例
       // 自带 /media/clip.webm 路由(先把字节取回内存,按 Range 回 206+accept-ranges),src 用
@@ -28789,9 +28791,82 @@ await openBookFromShelf(t.page, '三体');
         await t.shot('gpu-video-reader-smoke-mobile');
         await t.page.setViewportSize({ width: 1280, height: 800 });
         t.log(`#t215b 步骤⑫:移动端 390×844 无横向溢出(scrollW=${ov.sw} clientW=${ov.cw})/视频宽=${st12.videoRect.width.toFixed(0)} + 截图 OK`);
+        // ---- ⑬ #t216c-fix:状态条避让原生 <video> 叠层(复核 blocking 直接回归断言)----
+        // 旧布局:videoLayout availTop=60 未避开状态行,1280×800 4:3 内容状态条被不透明
+        // <video> 叠层遮盖 22.7%(1280×700 16:9 为 100%、9:16 为 51.8%,复核实算见
+        // t216c-review-video-overlap.mjs)。修复:videoStatusInset(状态行底缘)→ 视频 availTop
+        // 下移/缩小。本步注入带动作按钮的媒体回退形态状态,断言语义节点几何与 <video> 不相交、
+        // 动作按钮点击/Enter 激活、videoRect≡DOM、视频中心 elementFromPoint 仍为 <video>。
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(250);
+        await mountVideo({ src: clipUrl, title: '测试章节', bookName: '视频·测试', local: false });
+        await waitPhase('ready');
+        await t.page.waitForTimeout(300);
+        const statusText13 = '本地文件已失效，请重新下载后阅读本章内容';
+        await t.page.evaluate((text) => {
+          window.__GPU_VIDEO__.setStatus({ tone: 'notice', text, action: { label: '重下本章' } });
+        }, statusText13);
+        await t.page.waitForSelector('[data-semantic-id="reader-status"]', { timeout: 6000 });
+        await t.page.waitForSelector('[data-semantic-id="reader-status-action"]', { timeout: 6000 });
+        // 语义节点 name/role(aria-label = 节点 name)。
+        const statusAria13 = await t.page.getAttribute('[data-semantic-id="reader-status"]', 'aria-label');
+        const actionAria13 = await t.page.getAttribute('[data-semantic-id="reader-status-action"]', 'aria-label');
+        assert(statusAria13 === statusText13, `reader-status aria-label 应为状态文本(实际 "${statusAria13}")`);
+        assert(actionAria13 === '重下本章', `reader-status-action aria-label 应逐字「重下本章」(实际 "${actionAria13}")`);
+        const nodes13 = await videoNodes();
+        assert(nodes13.find((n) => n.id === 'reader-status')?.role === 'status', `reader-status role 应为 status(实际 ${JSON.stringify(nodes13.find((n) => n.id === 'reader-status'))})`);
+        assert(nodes13.find((n) => n.id === 'reader-status-action')?.role === 'button', 'reader-status-action role 应为 button');
+        // 几何不重叠(blocking 直接回归断言):状态/动作节点 boundingBox 与 <video> boundingBox 不相交。
+        const geom13 = await t.page.evaluate(() => {
+          const norm = (r) => (r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null);
+          const sem = (id) => norm(document.querySelector(`[data-semantic-id="${id}"]`)?.getBoundingClientRect());
+          return {
+            status: sem('reader-status'),
+            action: sem('reader-status-action'),
+            video: norm(document.querySelector('video')?.getBoundingClientRect()),
+          };
+        });
+        assert(geom13.status && geom13.action && geom13.video, `状态/视频矩形应可测(实际 ${JSON.stringify(geom13)})`);
+        const inter13 = (a, b) =>
+          Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
+          Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+        assert(inter13(geom13.status, geom13.video) <= 0.5, `状态条不应与 <video> 相交(status=${JSON.stringify(geom13.status)} video=${JSON.stringify(geom13.video)})`);
+        assert(inter13(geom13.action, geom13.video) <= 0.5, `动作按钮不应与 <video> 相交(action=${JSON.stringify(geom13.action)} video=${JSON.stringify(geom13.video)})`);
+        assert(geom13.status.y + geom13.status.height <= geom13.video.y + 0.5, `状态条应在视频上方(status 底=${(geom13.status.y + geom13.status.height).toFixed(1)} video 顶=${geom13.video.y.toFixed(1)})`);
+        // 重排后叠层一致:DOM <video> 矩形与壳层 videoRect 同口径(≤2px,步骤③同断言)。
+        const st13 = await videoState();
+        assert(st13.videoRect && Math.abs(st13.videoRect.y - geom13.video.y) <= 2 && Math.abs(st13.videoRect.height - geom13.video.height) <= 2,
+          `注入状态后 videoRect 应与 DOM 一致 ≤2px(rect=${JSON.stringify(st13.videoRect)} dom=${JSON.stringify(geom13.video)})`);
+        // elementFromPoint(视频中心) 仍为 <video>(状态条已移出视频矩形,不吞视频交互)。
+        const hit13 = await t.page.evaluate(() => {
+          const v = document.querySelector('video');
+          const r = v.getBoundingClientRect();
+          return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === v;
+        });
+        assert(hit13 === true, 'elementFromPoint(视频中心) 应仍为 <video>');
+        await t.shot('gpu-video-reader-smoke-status');
+        // 动作按钮可点击(语义层 pointer-events:none → 点击落画布 → 壳层状态命中)→ statusAction 回调。
+        const beforeAct13 = (await videoEvents()).length;
+        await clickNode('reader-status-action');
+        await t.page.waitForTimeout(300);
+        const evAct13 = (await videoEvents()).slice(beforeAct13);
+        assert(evAct13.some((e) => e.startsWith('statusAction')), `点动作按钮应触发 statusAction 回调(实际 ${JSON.stringify(evAct13)})`);
+        // 键盘 Enter 激活:点击已聚焦动作按钮(focusId=reader-status-action);canvas 取 DOM 焦点后 Enter 再激活。
+        const activeTag13 = await t.page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
+        if (activeTag13 !== 'CANVAS') {
+          await t.page.evaluate(() => document.querySelector('canvas')?.focus());
+        }
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(300);
+        const evEnter13 = (await videoEvents()).slice(beforeAct13 + evAct13.length);
+        assert(evEnter13.some((e) => e.startsWith('statusAction')), `Enter 应再触发 statusAction 回调(实际 ${JSON.stringify(evEnter13)})`);
+        // 清状态(恢复常态阅读;状态条 GPU 绘制,本用例结束快照 body 仍为空,不影响基线快照)。
+        await t.page.evaluate(() => window.__GPU_VIDEO__.setStatus(null));
+        await t.page.waitForTimeout(200);
+        t.log(`#t216c-fix 步骤⑬:状态条避让—reader-status(aria=${String(statusAria13).slice(0, 12)}…)/reader-status-action(重下本章) 节点在/与 <video> 不相交(status 底=${(geom13.status.y + geom13.status.height).toFixed(1)} < video 顶=${geom13.video.y.toFixed(1)})/videoRect≡DOM/视频中心 elementFromPoint=video/点击+Enter 触发 statusAction + 截图 OK`);
         assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-        t.log('#t215b gpu-video-reader-smoke-gpu 全步骤通过(挂载 canvas=1/<video>=1/无 DOM 文本/语义节点集合文案/叠层几何 elementFromPoint+居中+aspect 重排/setMuted+play+current 前进+时间文本/seek+键盘 ±5s 夹紧/点 next·prev 事件/全屏宽容/missing.webm 404 错误态/外部态 video 隐藏/空 src/destroy 幂等重挂/移动端无溢出/桌面·错误·外部·移动截图/零 console error)');
+        t.log('#t215b gpu-video-reader-smoke-gpu 全步骤通过(挂载 canvas=1/<video>=1/无 DOM 文本/语义节点集合文案/叠层几何 elementFromPoint+居中+aspect 重排/setMuted+play+current 前进+时间文本/seek+键盘 ±5s 夹紧/点 next·prev 事件/全屏宽容/missing.webm 404 错误态/外部态 video 隐藏/空 src/destroy 幂等重挂/移动端无溢出/#t216c-fix 状态条避让 <video> 不相交+动作可点/桌面·错误·外部·移动·状态截图/零 console error)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);

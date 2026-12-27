@@ -38,6 +38,7 @@ import {
 import {
   VideoScene,
   videoLayout,
+  videoStatusInset,
   videoShellHit,
   videoShellFocusOrder,
   videoShellNextFocus,
@@ -246,7 +247,6 @@ export class VideoShell implements RenderScene {
   mount(env: SceneEnv): void {
     this.env = env
     this.scene.mount(env)
-    this.layout = videoLayout(env.width, env.height, this.scene.statePublic())
     this.fonts = new FontManager()
     this.uiText = new UiTextRenderer(this.fonts, env.cache)
     this.relayoutStatus()
@@ -275,7 +275,7 @@ export class VideoShell implements RenderScene {
 
   setState(partial: Partial<VideoSceneState>): void {
     this.scene.setState(partial)
-    if (this.env) this.layout = videoLayout(this.env.width, this.env.height, this.scene.statePublic())
+    this.relayoutStatus()
     this.syncRegistry()
     this.syncVideoRect()
     this.env?.requestFrame()
@@ -328,22 +328,35 @@ export class VideoShell implements RenderScene {
     return this.statusStack.view()
   }
 
-  /** 状态行布局重算(信息头之下;绘制/命中/语义共用同一布局)。 */
+  /**
+   * 状态行 + 视频避让布局重算(#t216c-fix;绘制/命中/语义/叠层矩形共用同一布局):
+   * 1. 状态行:topInset = 信息头底 + 8(信息头几何与状态区/inset 无关,恒定);
+   * 2. 视频避让:状态行底缘经 videoStatusInset 算 inset → videoLayout(w,h,state,inset)
+   *    重算最终布局(状态条在视频上方,视频下移/缩小,状态行矩形与 layout.video 不相交);
+   * 3. 场景同步:setStatusInset 让 VideoScene 绘制的视频边框/消息区同一口径。
+   * 收敛性:步骤 1 只依赖信息头(与 inset 无关)→ 步骤 2 的 inset 不影响步骤 1 的行几何,
+   * 一次重排即不动点(无需迭代;单测 gpu-video.test.js 锁定「状态行与视频不相交」)。
+   */
   private relayoutStatus(): void {
-    if (!this.env || !this.layout) {
+    if (!this.env) {
       this.statusRows = []
       return
     }
-    const head = this.layout.bookName
+    const state = this.scene.statePublic()
+    const head = (this.layout ?? videoLayout(this.env.width, this.env.height, state)).bookName
     const topInset = head ? head.y + head.height + 8 : 8
     const measure = makeReaderStatusMeasure(this.uiText ? (s: string) => this.uiText!.measure(s, STATUS_FONT) : null)
-    this.statusRows = readerStatusRows(
+    const rows = readerStatusRows(
       this.env.width,
       this.env.height,
       { top: topInset, bottom: 0, left: 0, right: 0 },
       this.statusStack.specs(),
       measure,
     )
+    this.statusRows = rows
+    const statusBottom = rows.length > 0 ? Math.max(...rows.map((r) => r.banner.y + r.banner.height)) : 0
+    this.layout = videoLayout(this.env.width, this.env.height, state, videoStatusInset(statusBottom))
+    this.scene.setStatusInset(videoStatusInset(statusBottom))
   }
 
   /** 激活动作按钮(行号 → spec.action.onActivate;禁用/忙碌不响应;异常隔离)。 */
@@ -360,12 +373,17 @@ export class VideoShell implements RenderScene {
 
   draw(env: SceneEnv, dtMs: number): void {
     this.env = env
-    this.layout = videoLayout(env.width, env.height, this.scene.statePublic())
-    this.scene.draw(env, dtMs)
-    // #t216c 状态条:画在 WebGL2 画布上(原生 video 叠层之下),信息头之下、避开视频画面区域。
+    // #t216c-fix 状态条/视频避让先重算(场景绘制的视频边框与壳层布局同一口径),再画场景。
     this.relayoutStatus()
+    this.scene.draw(env, dtMs)
+    // #t216c 状态条:画在 WebGL2 画布上(原生 video 叠层之下),信息头之下;
+    // 布局已经 videoStatusInset 避让,状态行矩形在视频矩形之外(不被不透明叠层遮盖)。
     if (this.statusRows.length > 0 && this.uiText) {
       drawReaderStatusRows(env, this.statusRows, this.uiText)
+      // #t216c-fix:提交本帧状态文字批量(pdf/comic/文字壳 draw 末均有此步;video/audio 壳此前
+      // 缺失 → 状态文字仅靠 collect() 新字形时的偶然 flush 画出首帧横幅,动作按钮标签永不可见
+      // 且批量每帧泄漏增长)。无状态行时不进本分支,旧布局/旧截图零改。
+      this.uiText.flushQuads(env)
     }
     this.drawFocusRing(env)
     this.syncRegistry()

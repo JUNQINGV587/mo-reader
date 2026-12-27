@@ -7,6 +7,8 @@ import test from 'node:test'
  * 语义节点)与 VideoShell 的 videoRect()(假 env,构造与 mount 不触 DOM);
  * VideoScene/VideoShell 绘制与控制器(依赖渲染器/DOM/hls)由 E2E gpu-video-reader-smoke-gpu 覆盖。
  * 从 dist/test/video-{scene,shell}.js 导入(build:video-reader 的 esm 产物,与 gpu-audio.test.js 同口径)。
+ * 状态组件纯函数(readerStatusRows 等)直接引源码 .ts(node 24 类型剥离,与
+ * gpu-reader-status.test.js 同口径;ui-reader-status 只允许 import type)。
  *
  * 口径约定(实现与测试共同遵守):
  * - 时间格式与 MediaControls 一致:m:ss / h:mm:ss,非有限或负 → '0:00',floor 夹整秒。
@@ -16,6 +18,8 @@ import test from 'node:test'
  * - external/empty:video=null、控件不布局;进度条 role=status(SemanticRole 无 slider)。
  * - videoRect():壳层当前布局的视频矩形;external/empty → null;aspect 变化经 setState 重排。
  */
+import { readerStatusRows } from '../src/web/render/ui-reader-status.ts'
+
 const V = await import('../dist/test/video-scene.js')
 const S = await import('../dist/test/video-shell.js')
 
@@ -42,6 +46,8 @@ const {
   VIDEO_FULLSCREEN_TEXT,
   VIDEO_EXIT_FULLSCREEN_TEXT,
   VIDEO_DEFAULT_ASPECT,
+  videoStatusInset,
+  VIDEO_AVAIL_TOP,
 } = V
 const { videoShellNodes, VideoShell } = S
 
@@ -582,4 +588,131 @@ test('VideoShell:external/empty 相位直接挂载也回调一次 onVideoRectCha
   assert.equal(rects3.length, 2, '转 external 应再回调一次')
   assert.equal(rects3[1], null, '转 external 回调应为 null')
   shell3.unmount()
+})
+
+// ---------------------------------------------------------------------------
+// 11. #t216c-fix 状态条与视频避让几何(复核 blocking:状态条曾被不透明 <video> 叠层遮盖)
+//     口径:壳层 relayoutStatus = 状态行(topInset=信息头底+8)→ videoStatusInset(状态行底缘)
+//     → videoLayout(w,h,state,inset)(视频 availTop 下移/缩小)。无状态行 inset=0,旧布局逐字不变。
+// ---------------------------------------------------------------------------
+
+const FALLBACK_TEXT = '本地文件已失效，请重新下载后阅读本章内容'
+const LONG_TEXT = '本地文件已失效，请重新下载后阅读本章内容后再继续阅读当前章节的正文内容'
+const fallbackSpec = () => ({ tone: 'notice', text: FALLBACK_TEXT, action: { label: '重下本章' } })
+
+/** 壳层 relayoutStatus 算法复刻(测试同口径):状态行 → 避让 inset → 最终布局。 */
+function shellAvoidLayout(vw, vh, state, specs) {
+  const base = videoLayout(vw, vh, state)
+  const head = base.bookName
+  const topInset = head ? head.y + head.height + 8 : 8
+  const rows = readerStatusRows(vw, vh, { top: topInset, bottom: 0, left: 0, right: 0 }, specs)
+  const statusBottom = rows.length > 0 ? Math.max(...rows.map((r) => r.banner.y + r.banner.height)) : 0
+  const inset = videoStatusInset(statusBottom)
+  return { base, rows, inset, statusBottom, layout: videoLayout(vw, vh, state, inset) }
+}
+
+test('#t216c-fix:无状态行 → 旧布局逐字不变(videoStatusInset 边界 + 第4参 0 ≡ 缺省)', () => {
+  assert.equal(videoStatusInset(0), 0)
+  assert.equal(videoStatusInset(-5), 0)
+  assert.equal(videoStatusInset(VIDEO_AVAIL_TOP - 20), 0, '状态区未超默认 availTop → 0(视频本就在其下)')
+  const i60 = videoStatusInset(VIDEO_AVAIL_TOP)
+  assert.ok(i60 > 0, '恰在 availTop → 仍下推一个间距(视频不得贴状态条)')
+  assert.equal(videoStatusInset(VIDEO_AVAIL_TOP + 1), i60 + 1, 'inset 随状态行底缘线性增长')
+  assert.equal(videoStatusInset(108), 108 + i60 - VIDEO_AVAIL_TOP)
+  for (const [vw, vh, st] of [
+    [1280, 700, makeState()],
+    [1280, 800, makeState({ videoAspect: 4 / 3 })],
+    [390, 844, makeState()],
+    [1280, 700, makeState({ phase: 'loading' })],
+    [1280, 700, makeState({ phase: 'error' })],
+    [1280, 700, makeState({ phase: 'external' })],
+    [1280, 700, makeState({ phase: 'empty' })],
+  ]) {
+    assert.deepEqual(videoLayout(vw, vh, st, 0), videoLayout(vw, vh, st), `${vw}x${vh} ${st.phase}: 第4参 0 应与旧调用逐字一致`)
+    assert.deepEqual(videoLayout(vw, vh, st, videoStatusInset(0)), videoLayout(vw, vh, st), `${vw}x${vh} ${st.phase}: inset 0 应逐字一致`)
+  }
+})
+
+test('#t216c-fix:状态行与视频不相交(7 组视口/相位:1 行/2 行 + 动作按钮)', () => {
+  const cases = [
+    { vw: 1280, vh: 700, aspect: 16 / 9, phase: 'ready', two: false }, // 复核实算:旧布局重叠 100%
+    { vw: 1280, vh: 720, aspect: 16 / 9, phase: 'ready', two: true }, // 默认视口,2 行
+    { vw: 1280, vh: 800, aspect: 4 / 3, phase: 'ready', two: false }, // E2E 视口/4:3 内容(旧布局 22.7%)
+    { vw: 390, vh: 844, aspect: 16 / 9, phase: 'ready', two: true }, // 窄屏分支,2 行
+    { vw: 1280, vh: 700, aspect: 9 / 16, phase: 'ready', two: false }, // 竖屏视频(旧布局 51.8%)
+    { vw: 1280, vh: 700, aspect: 16 / 9, phase: 'loading', two: false }, // loading(底部预留含消息槽)
+    { vw: 1280, vh: 700, aspect: 16 / 9, phase: 'error', two: true }, // error(视频区保留,2 行)
+  ]
+  for (const c of cases) {
+    const state = makeState({ phase: c.phase, videoAspect: c.aspect })
+    const specs = c.two
+      ? [{ tone: 'notice', text: LONG_TEXT, action: { label: '重下本章' } }, { tone: 'info', text: '低对比度提示：可调整背景色阅读' }]
+      : [fallbackSpec()]
+    const { rows, inset, statusBottom, layout } = shellAvoidLayout(c.vw, c.vh, state, specs)
+    const tag = `${c.vw}x${c.vh} ${c.phase} aspect=${c.aspect.toFixed(2)} ${c.two ? '2行' : '1行'}`
+    assert.ok(rows.length >= 1, `${tag}: 状态行应存在`)
+    assert.equal(rows.length, c.two ? 2 : 1, `${tag}: 行数应 ${c.two ? 2 : 1}(实际 ${rows.length})`)
+    assert.ok(inset > 0, `${tag}: 有状态行 inset 应 >0(实际 ${inset})`)
+    assert.equal(statusBottom, Math.max(...rows.map((r) => r.banner.y + r.banner.height)), `${tag}: statusBottom 口径`)
+    for (const row of rows) {
+      assert.equal(intersects(row.banner, layout.video), false, `${tag}: 状态行 banner 不应与 video 相交(banner=${JSON.stringify(row.banner)} video=${JSON.stringify(layout.video)})`)
+      assert.ok(row.banner.x >= 0 && row.banner.x + row.banner.width <= c.vw + 0.01, `${tag}: banner 水平应在视口内`)
+      assert.ok(row.banner.y >= 0 && row.banner.y + row.banner.height <= c.vh + 0.01, `${tag}: banner 垂直应在视口内`)
+      if (row.action) {
+        assert.ok(row.action.x >= row.banner.x && row.action.x + row.action.width <= row.banner.x + row.banner.width + 0.01, `${tag}: 动作按钮应水平在 banner 内`)
+        assert.ok(row.action.y >= row.banner.y && row.action.y + row.action.height <= row.banner.y + row.banner.height + 0.01, `${tag}: 动作按钮应垂直在 banner 内`)
+      }
+    }
+    // 视频区自身不回归:存在、在视口内、状态行之下、不压控件条。
+    assert.ok(layout.video && layout.video.width > 0 && layout.video.height > 0, `${tag}: video 矩形应存在且面积>0`)
+    assert.ok(layout.video.y >= statusBottom, `${tag}: 视频顶不应高于状态行底(实际 video.y=${layout.video.y} statusBottom=${statusBottom})`)
+    assert.ok(layout.video.y + layout.video.height <= layout.controls.y + 0.01, `${tag}: 视频底不应压过控件条`)
+    assert.ok(layout.video.x >= 0 && layout.video.x + layout.video.width <= c.vw + 0.01 && layout.video.y >= 0 && layout.video.y + layout.video.height <= c.vh + 0.01, `${tag}: video 矩形应在视口内`)
+    // 收敛性:状态行几何只依赖信息头(与 inset 无关)→ 二次重排逐字相同(一次即不动点)。
+    const head2 = layout.bookName
+    const rows2 = readerStatusRows(c.vw, c.vh, { top: head2.y + head2.height + 8, bottom: 0, left: 0, right: 0 }, specs)
+    assert.deepEqual(rows2.map((r) => r.banner), rows.map((r) => r.banner), `${tag}: 二次重排状态行几何应相同(收敛)`)
+  }
+})
+
+test('#t216c-fix:VideoShell 实接线—setStatus 后状态/动作节点与 videoRect 不相交,动作可点激活', () => {
+  const scene = new V.VideoScene(makeState())
+  const shell = new VideoShell(scene, {})
+  shell.mount(fakeEnv(1280, 700))
+  let hits = 0
+  shell.setStatus({ tone: 'notice', text: FALLBACK_TEXT, action: { label: '重下本章', onActivate: () => (hits += 1) } })
+  const byId = Object.fromEntries(shell.nodes().map((n) => [n.id, n]))
+  assert.ok(byId['reader-status'] && byId['reader-status'].bounds, '应有 reader-status 节点')
+  assert.ok(byId['reader-status-action'] && byId['reader-status-action'].bounds, '应有动作节点')
+  assert.equal(byId['reader-status'].role, 'status', 'notice 态应为 status')
+  assert.equal(byId['reader-status-action'].role, 'button')
+  const v = shell.videoRect()
+  assert.ok(v, 'ready 态 videoRect 应存在')
+  assert.equal(intersects(byId['reader-status'].bounds, v), false, '状态条 banner 不应与 videoRect 相交')
+  assert.equal(intersects(byId['reader-status-action'].bounds, v), false, '动作按钮不应与 videoRect 相交')
+  assert.ok(byId['reader-status'].bounds.y + byId['reader-status'].bounds.height <= v.y + 0.01, '状态条应在视频上方')
+  assert.ok(byId['reader-status'].bounds.y >= 0 && byId['reader-status'].bounds.y + byId['reader-status'].bounds.height <= 700, '状态条应在视口内')
+  // 点动作按钮 → 回调激活(状态条命中优先,不透传场景)。
+  const ac = byId['reader-status-action'].bounds
+  shell.onInput({ type: 'pointerdown', x: ac.x + ac.width / 2, y: ac.y + ac.height / 2, pointerId: 1, button: 0 })
+  assert.equal(hits, 1, '点动作按钮应激活回调')
+  // 点视频区中心 → 不激活状态动作(状态条已避开视频矩形)。
+  shell.onInput({ type: 'pointerdown', x: v.x + v.width / 2, y: v.y + v.height / 2, pointerId: 1, button: 0 })
+  assert.equal(hits, 1, '点视频区不应激活状态动作')
+  // 清空状态 → 视频回到旧布局顶(availTop=60 口径,1280×700 16:9 视频撑满)。
+  shell.setStatus(null)
+  const v0 = shell.videoRect()
+  assert.ok(v0 && v0.y <= 60 + 0.01, `清空状态后视频应回旧布局(实际 y=${v0?.y})`)
+  shell.unmount()
+})
+
+test('#t216c-fix:VideoScene.setStatusInset—场景布局与壳层布局视频矩形同口径(边框对齐叠层)', () => {
+  const scene = new V.VideoScene(makeState())
+  const shell = new VideoShell(scene, {})
+  shell.mount(fakeEnv(1280, 700))
+  assert.equal(scene.getLayout().video.y, shell.videoRect().y, '无状态:场景/壳层视频矩形同口径')
+  shell.setStatus({ tone: 'notice', text: FALLBACK_TEXT, action: { label: '重下本章' } })
+  assert.equal(scene.getLayout().video.y, shell.videoRect().y, '有状态:场景/壳层视频矩形同口径(场景边框与原生叠层对齐)')
+  assert.ok(scene.getLayout().video.y > 60, `视频应被状态行下推(旧口径顶 60;实际 ${scene.getLayout().video.y})`)
+  shell.unmount()
 })

@@ -12,6 +12,7 @@ import {
   type GpuVideoReaderMountOptions,
 } from './gpu-video-reader'
 import type { VideoRect } from '../render/video-scene'
+import type { ReaderStatusSpec } from '../render/ui-reader-status'
 
 interface SmokeView {
   rendererStatus: string
@@ -135,6 +136,14 @@ function bootSrc(): string {
   }
 }
 
+// #t216c-fix 状态条冒烟:动作回调包一层 statusAction 事件(E2E 点按钮/Enter 后断言回调触发)。
+function wrapStatusSpec(spec: ReaderStatusSpec | null | undefined): ReaderStatusSpec | null | undefined {
+  if (!spec || !spec.action) return spec
+  const inner = spec.action.onActivate
+  const label = spec.action.label
+  return { ...spec, action: { ...spec.action, onActivate: () => { pushEvent('statusAction', label); inner?.() } } }
+}
+
 const api = {
   ready: false,
   bootError: null as string | null,
@@ -159,6 +168,17 @@ const api = {
   setSrc: (src: string) => {
     handle?.setSrc(src)
   },
+  // ---- #t216c-fix 状态条注入(媒体回退提示+重下动作等;E2E 几何不重叠/可点断言用)----
+  setStatus: (spec: ReaderStatusSpec | null) => {
+    handle?.setStatus(wrapStatusSpec(spec) ?? null)
+  },
+  setStatuses: (specs: readonly (ReaderStatusSpec | null | undefined)[]) => {
+    handle?.setStatuses(specs.map(wrapStatusSpec))
+  },
+  showToast: (spec: ReaderStatusSpec) => {
+    handle?.showToast(wrapStatusSpec(spec) as ReaderStatusSpec)
+  },
+  statusView: () => handle?.statusView() ?? { loading: null, persistent: [], toast: null },
   toggleFullscreen: () => {
     handle?.toggleFullscreen()
   },

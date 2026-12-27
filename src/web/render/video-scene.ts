@@ -176,9 +176,25 @@ const BADGE_W = 52
 const BADGE_H = 20
 const HEAD_GAP = 10
 const MAX_VIDEO_W = 960
+/** 视频可用区默认顶部(信息头下缘 + GAP;videoLayout 内部 availTop 同口径)。 */
+export const VIDEO_AVAIL_TOP = PAD + HEAD_H + GAP
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
+}
+
+/**
+ * 视频区状态避让 inset(videoLayout 的 statusInset 参数用):
+ * statusBottom = 状态行区域底缘 y(绝对坐标;≤0 = 无状态行)。
+ * 有状态行时视频 availTop 下移到 statusBottom + GAP(状态条在视频上方、隔一个 GAP);
+ * 无状态行或状态区未超过默认 availTop → 0(旧布局逐字不变)。
+ * #t216c-fix:视频壳状态条与原生 <video> 叠层重叠修复——壳层据状态行底缘算 inset,
+ * 再以此重算布局,视频下移/缩小,状态条落在视频矩形之外(不被不透明叠层遮盖/吞点击)。
+ */
+export function videoStatusInset(statusBottom: number): number {
+  const b = Math.ceil(statusBottom)
+  if (!(b > 0)) return 0
+  return Math.max(0, b + GAP - VIDEO_AVAIL_TOP)
 }
 
 /**
@@ -199,6 +215,9 @@ export function videoTextAnchor(rect: VideoRect, align: 'left' | 'center' | 'rig
  * - padding 16;顶条高 32 在顶部;控件条高 48 在底部;
  * - 视频矩形宽 min(vw-32, 960),按 state.videoAspect(未就绪 16/9)算高,
  *   夹进可用高度(顶条下、控件/消息区上),水平居中、垂直居中于主体区;
+ * - statusInset(可选,缺省 0):状态区额外顶部预留(px)——视频 availTop/availH/video.y
+ *   把它算进去(状态条在视频上方,视频下移/缩小)。缺省 0 时旧调用/旧布局逐字不变;
+ *   壳层经 videoStatusInset(状态行底缘)取值,external/empty 相位无视频、inset 不参与;
  * - 窄屏(vw≤600)视频占满宽(vw-32),控件单行紧凑不溢出;
  * - 视频矩形只在 loading/ready/error 存在且面积>0(error 保留黑底视频区,同旧);
  *   external/empty 时 video=null、控件不布局;
@@ -206,7 +225,7 @@ export function videoTextAnchor(rect: VideoRect, align: 'left' | 'center' | 'rig
  * - loading:加载中消息在视频与控件之间(视频叠层不透明,消息不能画进视频区);
  * - 所有关键矩形夹在 [0,vw]×[0,vh] 内。
  */
-export function videoLayout(vw: number, vh: number, state: VideoSceneState): VideoSceneLayout {
+export function videoLayout(vw: number, vh: number, state: VideoSceneState, statusInset = 0): VideoSceneLayout {
   const phase = state.phase
   const narrow = vw <= 600
   const innerW = Math.max(0, vw - PAD * 2)
@@ -288,7 +307,7 @@ export function videoLayout(vw: number, vh: number, state: VideoSceneState): Vid
   if (isLoading) bottomReserve += GAP + MSG_H
 
   const controlsY = Math.max(PAD + HEAD_H + GAP, vh - PAD - CONTROLS_H)
-  const availTop = PAD + HEAD_H + GAP
+  const availTop = PAD + HEAD_H + GAP + Math.max(0, statusInset)
   const availH = Math.max(40, controlsY - GAP - bottomReserve - availTop)
 
   // 视频矩形:宽 min(vw-32,960) 按 aspect 算高,夹进可用高度,居中于主体区。
@@ -532,6 +551,8 @@ export class VideoScene implements RenderScene {
   private layout: VideoSceneLayout | null = null
   private dragging = false
   private dragRatio = 0
+  /** 状态区额外顶部预留(VideoShell 经 setStatusInset 写入;绘制/布局同口径,见 videoLayout)。 */
+  private statusInset = 0
 
   constructor(state: VideoSceneState, cb: VideoSceneCallbacks = {}) {
     this.state = state
@@ -542,7 +563,7 @@ export class VideoScene implements RenderScene {
     this.env = env
     this.fonts = new FontManager()
     this.uiText = new UiTextRenderer(this.fonts, env.cache)
-    this.layout = videoLayout(env.width, env.height, this.state)
+    this.layout = videoLayout(env.width, env.height, this.state, this.statusInset)
   }
 
   unmount(): void {
@@ -555,7 +576,19 @@ export class VideoScene implements RenderScene {
 
   setState(partial: Partial<VideoSceneState>): void {
     this.state = { ...this.state, ...partial }
-    if (this.env) this.layout = videoLayout(this.env.width, this.env.height, this.state)
+    if (this.env) this.layout = videoLayout(this.env.width, this.env.height, this.state, this.statusInset)
+  }
+
+  /**
+   * 状态区预留写入(VideoShell.relayoutStatus 调用):setInset 后重算布局(env 在时),
+   * 使场景绘制的视频边框/消息区与壳层布局(原生叠层矩形来源)同一口径。
+   * 缺省 0 = 无状态区(旧口径)。
+   */
+  setStatusInset(inset: number): void {
+    const next = Math.max(0, inset)
+    if (this.statusInset === next) return
+    this.statusInset = next
+    if (this.env) this.layout = videoLayout(this.env.width, this.env.height, this.state, this.statusInset)
   }
 
   statePublic(): VideoSceneState {
@@ -576,7 +609,7 @@ export class VideoScene implements RenderScene {
 
   draw(env: SceneEnv, _dtMs: number): void {
     this.env = env
-    this.layout = videoLayout(env.width, env.height, this.state)
+    this.layout = videoLayout(env.width, env.height, this.state, this.statusInset)
     this.drawScene(env, this.layout)
   }
 
