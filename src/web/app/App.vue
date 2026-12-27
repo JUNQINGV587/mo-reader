@@ -299,11 +299,8 @@ type PendingConfirm = {
   bookmark?: any
   note?: any
 }
-const pendingConfirm = ref<PendingConfirm | null>(null)
-const confirmBusy = ref(false)
-const confirmError = ref('')
-const confirmCancelButton = ref<HTMLButtonElement | null>(null)
-let confirmReturnFocus: HTMLElement | null = null
+// #t216b:确认弹层迁 GPU 应用壳对话框(旧状态 refs 与模板 ref 随 DOM 删除);
+// PendingConfirm 类型与 requestConfirm/acceptConfirm 保留,目标对象经 openDialog 闭包传递。
 
 const sources = ref<any[]>([])
 const homeSourcesCount = computed(() =>
@@ -629,7 +626,6 @@ const dualColumnAvailable = computed(() =>
   dualColumnAvailability(viewportWidth.value, settings.value.padding),
 )
 let settingsPersistTimer: ReturnType<typeof setTimeout> | null = null
-let panelFocusTimer: ReturnType<typeof setTimeout> | undefined
 const readerRef = ref<any>(null)
 const initialPage = ref(0)
 /** 滚动阅读的位置锚点：章序号 + 段序号 + 段内字符偏移（#179，存哪读哪）。 */
@@ -1089,53 +1085,8 @@ function onCoarsePointerChange(event: MediaQueryListEvent) {
 }
 
 
-const confirmPanelRef = ref<HTMLElement | null>(null)
-const dialogInerted = new Set<HTMLElement>()
-
-function activeDialogPanel(): { name: string; root: HTMLElement } | null {
-  const candidates: Array<[string, boolean, HTMLElement | null]> = [
-    ['confirm', Boolean(pendingConfirm.value), confirmPanelRef.value],
-  ]
-  for (const [name, open, root] of candidates) {
-    if (open && root) return { name, root }
-  }
-  return null
-}
-
-function clearDialogInert() {
-  for (const node of dialogInerted) node.inert = false
-  dialogInerted.clear()
-}
-
-/**
- * 把当前对话框之外的兄弟节点设为 inert：键盘 Tab 与读屏都不会再进入背景。
- * 只走对话框到 .mo 根节点的祖先链，保留路径上的容器可聚焦。
- */
-function syncDialogInert() {
-  clearDialogInert()
-  const active = activeDialogPanel()
-  if (!active) return
-  const scope = active.root.closest<HTMLElement>('.mo')
-  if (!scope) return
-  let node: HTMLElement = active.root
-  while (node !== scope) {
-    const parent = node.parentElement
-    if (!parent) break
-    for (const sibling of Array.from(parent.children)) {
-      if (sibling === node || !(sibling instanceof HTMLElement)) continue
-      if (sibling.contains(active.root)) continue
-      if (sibling.tagName === 'SCRIPT' || sibling.tagName === 'STYLE') continue
-      sibling.inert = true
-      dialogInerted.add(sibling)
-    }
-    node = parent
-  }
-}
-
-// 确认弹层打开/关闭时同步背景 inert（t216b 迁 GPU 后随 pendingConfirm 一并移除）。
-watch(pendingConfirm, () => {
-  nextTick(syncDialogInert)
-})
+// #t216b:确认弹层背景 inert 机制随旧 DOM 删除(其唯一候选就是确认弹层;
+// GPU 壳弹窗的焦点陷阱/背景隔离在画布层,语义层由 registry 承载)。
 
 const customFonts = ref<Array<{ id: string; name: string; fileName: string; size: number }>>([])
 const activeFontFamily = ref('')
@@ -1215,18 +1166,45 @@ async function checkAutoTask() {
   await runAutoTaskNow()
 }
 
+/** #t216b 关于弹层正文行:旧 DOM 模板口径逐字(版本行/构建时间/note/最近错误/暂无记录/错误行)。
+ *  note 为空时旧模板渲染空 <p>(无文案),这里跳过空行。 */
+function aboutLines(): string[] {
+  const info = aboutInfo.value
+  const lines: string[] = [
+    `墨读 v${info?.version || version.value} · Node ${info?.node || '—'} · ${info?.platform || '—'}`,
+  ]
+  if (info?.builtAt) lines.push(`构建时间 ${info.builtAt}`)
+  if (info?.note) lines.push(String(info.note))
+  lines.push('最近错误')
+  if (!appErrors.value.length) lines.push('暂无记录')
+  else for (const entry of appErrors.value) lines.push(`${entry?.at ?? ''} ${entry?.message ?? ''}`.trim())
+  return lines
+}
+
 async function openAbout() {
-  aboutOpen.value = true
-  aboutBusy.value = true
+  // #t216b:关于弹层迁 GPU 应用壳(旧模板块删除)。读取中以正文行「读取中…」
+  // 占位,数据到位后 updateDialog 刷新正文;额外按钮「清空」→ clearAppLogs 刷新对话框。
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.openDialog({
+    id: 'app-about',
+    name: '关于与日志',
+    lines: ['读取中…'],
+    confirmLabel: '关闭',
+    hideCancel: true,
+    extraLabel: '清空',
+    onExtra: () => {
+      void clearAppLogs()
+    },
+  })
   try {
     const [info, logs] = await Promise.all([call('getAboutInfo'), call('listAppErrors')])
     aboutInfo.value = info
     appErrors.value = logs?.errors ?? []
   } catch (error) {
     aboutInfo.value = { note: errorText(error) }
-  } finally {
-    aboutBusy.value = false
   }
+  if (handle.getDialog()?.id === 'app-about') handle.updateDialog({ lines: aboutLines() })
 }
 
 async function clearAppLogs() {
@@ -1236,6 +1214,9 @@ async function clearAppLogs() {
   } catch {
     // 清日志失败不影响查看
   }
+  // #t216b:清空后刷新关于弹层正文(仅在关于弹层开着时更新)。
+  const handle = homeShellHandle
+  if (handle?.getDialog()?.id === 'app-about') handle.updateDialog({ lines: aboutLines() })
 }
 
 let pageTimer: ReturnType<typeof setTimeout> | undefined
@@ -1936,8 +1917,8 @@ const exportWebdavMessage = ref('')
 const autoTask = ref({ enabled: false, intervalMinutes: 60, target: 'shelf', lastAt: '', lastMessage: '' })
 const autoTaskBusy = ref(false)
 const autoTaskNotice = ref('')
-const aboutOpen = ref(false)
-const aboutBusy = ref(false)
+// #t216b:关于弹层的两个开关状态 ref 随旧 DOM 删除(读取中态由 GPU 对话框正文行承载);
+// aboutInfo/appErrors 仍服务关于弹层数据(aboutLines/clearAppLogs)。
 const aboutInfo = ref<any>(null)
 const appErrors = ref<any[]>([])
 let autoTaskTimer: ReturnType<typeof setInterval> | undefined
@@ -3845,9 +3826,6 @@ onUnmounted(() => {
     autoTaskTimer = undefined
   }
   window.removeEventListener('resize', syncViewportWidth)
-  document.removeEventListener('focusin', keepPanelFieldVisible)
-  clearDialogInert()
-  if (panelFocusTimer) clearTimeout(panelFocusTimer)
   document.removeEventListener('visibilitychange', onReaderVisibilityChange)
   document.removeEventListener('visibilitychange', onBundleVisibility)
   window.speechSynthesis?.removeEventListener?.('voiceschanged', loadSpeechVoices)
@@ -5761,42 +5739,32 @@ function removeNote(note: any) {
 }
 
 function requestConfirm(config: PendingConfirm) {
-  if (confirmBusy.value) return
-  if (!pendingConfirm.value) confirmReturnFocus = document.activeElement as HTMLElement | null
-  pendingConfirm.value = { ...config, bookIds: config.bookIds ? [...config.bookIds] : undefined }
-  confirmError.value = ''
-  void nextTick(() => confirmCancelButton.value?.focus())
-}
-
-function restoreConfirmFocus() {
-  const target = confirmReturnFocus
-  confirmReturnFocus = null
-  void nextTick(() => {
-    // 确认框可能盖在笔记/书签面板上；先解除背景 inert，再回焦到触发按钮。
-    clearDialogInert()
-    if (target?.isConnected) {
-      target.focus()
-      return
-    }
-    // 被删的那一行连同触发按钮一起卸载了：回到仍在打开的面板，或主内容区。
-    const panel = activeDialogPanel()?.root
-    const fallback = panel ?? document.querySelector<HTMLElement>('.mo-body')
-    fallback?.focus()
+  // #t216b:确认弹层迁 GPU 应用壳(旧模板块与状态删除)。三个活调用方
+  // (removeSource←书源路由 / removeSelectedBooks←书库路由 / askDeleteNote←足迹路由
+  // note-remove)都在壳路由,homeShellHandle 在位;非壳路由无弹层(查过:无其它调用方)。
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.openDialog({
+    id: 'app-confirm',
+    name: config.title,
+    body: config.message,
+    confirmLabel: config.confirmText,
+    cancelLabel: '取消',
+    // closeOnConfirm=false:异步动作驱动 busy/error/关闭(旧 acceptConfirm 口径)。
+    closeOnConfirm: false,
+    onConfirm: () => {
+      void acceptConfirm(config)
+    },
   })
 }
 
-function closeConfirm() {
-  if (confirmBusy.value) return
-  pendingConfirm.value = null
-  confirmError.value = ''
-  restoreConfirmFocus()
-}
-
-async function acceptConfirm() {
-  const target = pendingConfirm.value
-  if (!target || confirmBusy.value) return
-  confirmBusy.value = true
-  confirmError.value = ''
+async function acceptConfirm(target: PendingConfirm) {
+  // #t216b:异步动作在 GPU 壳对话框内执行——执行中忙碌(「处理中…」+按钮禁用),
+  // 失败把错误写入对话框错误行(保留旧错误展示语义),成功关闭。
+  // RPC 与状态文案逐字保持旧 acceptConfirm。忙碌守卫由壳层承接(按钮/Escape 禁用)。
+  const handle = homeShellHandle
+  if (!handle) return
+  handle.updateDialog({ busy: true, error: '' })
   try {
     if (target.kind === 'source') {
       const name = target.source?.bookSourceName || target.source?.bookSourceUrl || '书源'
@@ -5821,12 +5789,9 @@ async function acceptConfirm() {
       void loadAllNotes()
       status.value = '已删除笔记'
     }
-    pendingConfirm.value = null
-    restoreConfirmFocus()
+    handle.closeDialog()
   } catch (error) {
-    confirmError.value = errorText(error)
-  } finally {
-    confirmBusy.value = false
+    handle.updateDialog({ busy: false, error: errorText(error) })
   }
 }
 
@@ -6748,22 +6713,8 @@ function syncViewportWidth() {
   viewportWidth.value = window.innerWidth
 }
 
-/**
- * 手机键盘弹出后，面板里的输入框可能被挡住。
- * 只处理 sheet/drawer 内的文本输入，聚焦后等键盘稳定，再把输入框滚到可视区中间。
- */
-function keepPanelFieldVisible(event: FocusEvent) {
-  const target = event.target
-  if (!(target instanceof HTMLElement)) return
-  if (!target.matches('input, textarea, select')) return
-  if (target instanceof HTMLInputElement && ['range', 'checkbox', 'radio', 'file'].includes(target.type)) return
-  if (!target.closest('.mo-sheet, .mo-drawer')) return
-  if (panelFocusTimer) clearTimeout(panelFocusTimer)
-  panelFocusTimer = setTimeout(() => {
-    if (document.activeElement !== target) return
-    target.scrollIntoView({ block: 'center', inline: 'nearest' })
-  }, 260)
-}
+// #t216b:面板内输入框聚焦滚入可视区的逻辑删除——它只服务 sheet/drawer 类面板内
+// 的输入框,确认/关于弹层迁 GPU 壳后两类 DOM 已无使用者(.mo-drawer 模板使用者早已不存在)。
 
 let systemDarkQuery: MediaQueryList | null = null
 function onSystemDarkChange(event: MediaQueryListEvent) {
@@ -8976,7 +8927,6 @@ onMounted(async () => {
   syncHostInset()
   window.addEventListener('resize', syncHostInset)
   window.addEventListener('resize', syncViewportWidth)
-  document.addEventListener('focusin', keepPanelFieldVisible)
   syncViewportWidth()
   document.addEventListener('visibilitychange', onReaderVisibilityChange)
   window.addEventListener('focus', syncReadingTimer)
@@ -9185,61 +9135,10 @@ onMounted(async () => {
       </section>
 
 
-      <div v-if="aboutOpen" class="mo-sheet-mask" @click.self="aboutOpen = false">
-        <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="关于与日志">
-          <div class="mo-sheet-head">
-            <h3>关于与日志</h3>
-            <button class="mo-icon-btn" @click="aboutOpen = false">✕</button>
-          </div>
-          <p v-if="aboutBusy" class="muted">读取中…</p>
-          <template v-else>
-            <p>墨读 v{{ aboutInfo?.version || version }} · Node {{ aboutInfo?.node || '—' }} · {{ aboutInfo?.platform || '—' }}</p>
-            <p v-if="aboutInfo?.builtAt" class="muted">构建时间 {{ aboutInfo.builtAt }}</p>
-            <p class="muted" data-testid="about-password-note">{{ aboutInfo?.note }}</p>
-            <div class="mo-row"><h4>最近错误</h4><button class="mo-btn tiny" @click="clearAppLogs">清空</button></div>
-            <p v-if="!appErrors.length" class="muted" data-testid="about-no-errors">暂无记录</p>
-            <div v-for="entry in appErrors" :key="entry.id" class="mo-row" data-testid="about-error-row">
-              <span class="muted">{{ entry.at }}</span>
-              <span>{{ entry.message }}</span>
-            </div>
-          </template>
-        </div>
-      </div>
-
     </main>
     </div>
-
-    <transition name="mo-fade">
-      <div
-        v-if="pendingConfirm"
-        class="mo-sheet-mask mo-confirm-mask"
-        data-testid="confirm-mask"
-        @click.self="closeConfirm"
-        @keydown.esc.stop.prevent="closeConfirm"
-      >
-        <div
-          ref="confirmPanelRef"
-          class="mo-sheet mo-confirm-sheet"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="mo-confirm-title"
-          aria-describedby="mo-confirm-message"
-        >
-          <div class="mo-sheet-head">
-            <strong id="mo-confirm-title">{{ pendingConfirm.title }}</strong>
-            <button class="mo-icon-btn" aria-label="取消确认" :disabled="confirmBusy" @click="closeConfirm">✕</button>
-          </div>
-          <p id="mo-confirm-message" class="mo-confirm-message" data-testid="confirm-message">{{ pendingConfirm.message }}</p>
-          <p v-if="confirmError" class="mo-confirm-error" role="alert" data-testid="confirm-error">{{ confirmError }}</p>
-          <div class="mo-confirm-actions">
-            <button ref="confirmCancelButton" class="mo-btn" data-testid="confirm-cancel" :disabled="confirmBusy" @click="closeConfirm">取消</button>
-            <button class="mo-btn danger" data-testid="confirm-ok" :disabled="confirmBusy" @click="acceptConfirm">
-              {{ confirmBusy ? '处理中…' : pendingConfirm.confirmText }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </transition>
+    <!-- #t216b:关于/确认弹层 DOM 已迁 GPU 应用壳对话框(openAbout/requestConfirm →
+         homeShellHandle.openDialog);旧模板块删除。 -->
   </div>
 </template>
 
@@ -9258,7 +9157,6 @@ onMounted(async () => {
   --mo-safe-bottom: env(safe-area-inset-bottom, 0px);
   /* 手机触控目标：按钮、目录项、列表项统一按 44 CSS px 作为最小可点尺寸。 */
   --mo-tap: 44px;
-  --mo-sheet-pad-bottom: calc(26px + var(--mo-safe-bottom));
   --mo-drawer-pad-bottom: calc(18px + var(--mo-safe-bottom));
   display: flex;
   flex-direction: column;
@@ -10261,21 +10159,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 /* 轨右端一个圆点，手指拖的时候有落点感。 */
 /* 电脑右侧工具条（#183）：常驻竖排四图标，随主题取色，悬停加深。 */
 /* 底边 2px 只读进度线：宽度就是全书百分比，不接收指针事件，拖不动。 */
-.mo-sheet-mask {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: flex-end;
-  background: rgba(0, 0, 0, 0.35);
-  z-index: 3;
-}
-.mo-sheet {
-  width: 100%;
-  padding: 18px 22px var(--mo-sheet-pad-bottom);
-  border-radius: 14px 14px 0 0;
-  background: var(--mo-paper-2);
-  color: var(--mo-ink);
-}
+/* #t216b:弹层共享 sheet 遮罩/面板类随确认/关于弹层迁 GPU 壳删除(无模板使用者)。 */
 /* 电脑端「更多」不从底下抽出来，改成贴右侧工具条的抽屉（起点网页版就是右侧抽屉）。 */
 @keyframes mo-drawer-in {
   from {
@@ -10287,40 +10171,11 @@ html.mo-reading button[aria-label="Open sidebar"] {
     transform: translateX(0);
   }
 }
-.mo-sheet-scroll {
-  max-height: 78vh;
-  max-height: 78dvh;
-  overflow-y: auto;
-}
 /* 贴着工具条弹出的浮层：高度按遮罩里剩下的空间算，超出就自己滚。 */
 /* 更多面板（#185）：照起点的一排四格图标，居中标题 + 右上角关闭，不要按钮边框。 */
 /* 平板上别把四格拉成一条横带：内容限宽居中，看起来才像一块面板。 */
 
 /* 抽屉里 3×3 正好摆满九个入口，比两列实在。 */
-.mo-confirm-mask {
-  z-index: 6;
-}
-.mo-confirm-sheet {
-  max-width: 520px;
-  margin: 0 auto;
-}
-.mo-confirm-message {
-  margin: 0 0 18px;
-  color: var(--mo-ink-2);
-  font-size: 14px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-}
-.mo-confirm-error {
-  margin: -6px 0 14px;
-  color: #a8402e;
-  font-size: 13px;
-}
-.mo-confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-}
 /* 设置面板：移动端底部、桌面右侧；分区可折叠 */
 .mo-group-bar {
   display: flex;
@@ -10474,16 +10329,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-ink-2);
   font-size: 12px;
 }
-.mo-sheet-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-.mo-sheet-head strong {
-  flex: 1;
-  font: 600 16px/1.3 'Songti SC', 'Noto Serif SC', serif;
-}
 .mo-slider {
   display: flex;
   align-items: center;
@@ -10588,7 +10433,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 @media (prefers-reduced-motion: reduce){
     .mo-fade-enter-active,
   .mo-fade-leave-active,
-  .mo-sheet,
   .mo-drawer,
   .mo-reader-hint,
   .mo-cover {
@@ -10770,9 +10614,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-group-manager summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .mo-group-manage-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .mo-group-manage-row .mo-group-input { flex: 1; min-width: 140px; }
-.mo-sheet .mo-form-row { display: grid; gap: 4px; margin: 10px 0; }
-.mo-sheet .mo-form-row span { font-size: 12px; color: var(--muted); }
-.mo-sheet textarea { width: 100%; resize: vertical; }
 .mo-qr-video { width: 100%; max-height: 320px; background: #111; border-radius: 10px; object-fit: cover; }
 .mo-qr-canvas { display: none; }
 .mo-source-group-manager { margin: 10px 0; border-top: 1px solid var(--line); padding-top: 10px; }
@@ -11968,65 +11809,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 
 /* ---------- 弹层 ---------- */
-.mo .mo-sheet-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(30, 27, 21, 0.42);
-  backdrop-filter: blur(2px);
-}
-.mo .mo-sheet {
-  width: min(560px, 100%);
-  max-height: min(82vh, 760px);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 22px 24px var(--mo-sheet-pad-bottom);
-  border: 1px solid var(--mo-line);
-  border-radius: 18px;
-  background: var(--mo-paper-2);
-  box-shadow: 0 40px 80px -40px rgba(20, 18, 13, 0.7);
-  overflow: auto;
-}
-.mo .mo-sheet-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 2px;
-}
-.mo .mo-sheet-head h3,
-.mo .mo-sheet-head strong {
-  font: 600 19px/1.35 var(--mo-serif);
-}
-.mo .mo-sheet textarea {
-  width: 100%;
-  min-height: 120px;
-  padding: 11px 13px;
-  border: 1px solid var(--mo-line-strong);
-  border-radius: var(--mo-radius-sm);
-  background: var(--mo-paper);
-  color: var(--mo-ink);
-  font: 13px/1.7 var(--mo-mono);
-  resize: vertical;
-}
-.mo .mo-sheet input[type='text'],
-.mo .mo-sheet input[type='password'],
-.mo .mo-sheet input[type='search'],
-.mo .mo-sheet input:not([type]) {
-  min-height: 36px;
-  padding: 6px 11px;
-  border: 1px solid var(--mo-line-strong);
-  border-radius: var(--mo-radius-sm);
-  background: var(--mo-paper-2);
-  color: var(--mo-ink);
-  font: inherit;
-  font-size: 13.5px;
-}
+/* #t216b:弹层共享 sheet 类规则随确认/关于弹层迁 GPU 壳删除(无模板使用者)。 */
 .mo .mo-row {
   display: flex;
   align-items: center;
@@ -12158,15 +11941,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   }
     .mo .mo-source-foot {
     padding: 12px 14px;
-  }
-  .mo .mo-sheet-mask {
-    padding: 0;
-    align-items: flex-end;
-  }
-  .mo .mo-sheet {
-    width: 100%;
-    max-height: 90vh;
-    border-radius: 18px 18px 0 0;
   }
       .mo .mo-explore-grid {
     grid-template-columns: minmax(0, 1fr);

@@ -220,6 +220,28 @@ function closeDialog(): void {
   handle?.closeDialog()
 }
 
+/** #t216b 原更新对话框(busy/error/正文/额外钮等);保留焦点。 */
+function updateDialog(overrides?: Partial<GpuAppDialog>): void {
+  handle?.updateDialog(overrides ?? {})
+}
+
+/** #t216b 关于样式对话框夹具:多行正文 + 额外按钮「清空」+ 隐藏取消
+ *  (对应生产 openAbout 形态)。回调在 bundle 闭包内挂 eventLog——
+ *  E2E 经 evaluate 传函数拿不到闭包变量,故用专用夹具而非 openDialog 覆盖。 */
+function openAboutStyleDialog(): void {
+  handle?.openDialog({
+    id: 'd2',
+    name: '关于与日志',
+    body: '',
+    lines: ['墨读 v0.3.0-e2e · Node test · linux', '最近错误', '暂无记录'],
+    confirmLabel: '关闭',
+    hideCancel: true,
+    extraLabel: '清空',
+    onConfirm: () => eventLog.push({ type: 'dialog-confirm', id: 'd2' }),
+    onExtra: () => eventLog.push({ type: 'dialog-extra', id: 'd2' }),
+  })
+}
+
 function scrollTo(offset: number): void {
   handle?.scrollTo(offset)
 }
@@ -242,6 +264,8 @@ const api = {
   showToast,
   openDialog,
   closeDialog,
+  updateDialog,
+  openAboutStyleDialog,
   scrollTo,
   rendererState,
   flush,

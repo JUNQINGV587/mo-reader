@@ -21,6 +21,10 @@ const {
   homeShortDuration,
   homeUpdateLabel,
   computeGpuAppShellLayout,
+  // #t216b 对话框布局纯函数(多行正文/行省略/面板高度)。
+  ellipsizeGpuAppDialogLine,
+  computeGpuAppDialogBodyLines,
+  computeGpuAppDialogPanelHeight,
 } = await import('../dist/test/gpu-app-shell.js')
 
 // ---------------------------------------------------------------------------
@@ -446,4 +450,69 @@ test('#t212b-fix 重建后钳制兜底仍在(draw clampScroll + rebuildGeometry 
     /this\.scrollOffset = clamp\(this\.scrollOffset, 0, this\.maxScroll\)/,
     'rebuildGeometry 刷新 maxScroll 后应立即按新值钳制 scrollOffset(重建后钳制兜底)',
   )
+})
+
+// ---------------------------------------------------------------------------
+// #t216b 对话框布局纯函数:多行正文/行省略/面板高度
+// 口径:measure 桩=1 字符 10 单位(fontSize 入参透传,桩忽略);断言全为具体数值。
+// drawDialog 用真实字体 measure 调同一组函数;绘制侧另有 drawText maxWidth
+// 单行省略兜底(ui-text.ts),本处纯函数负责策略本身的可测性。
+// ---------------------------------------------------------------------------
+
+const charMeasure = (t) => t.length * 10
+
+test('#t216b ellipsizeGpuAppDialogLine:不超宽原样;超宽截断加省略号且总宽≤maxWidth', () => {
+  assert.equal(ellipsizeGpuAppDialogLine('确定', 100, charMeasure), '确定')
+  assert.equal(ellipsizeGpuAppDialogLine('确定删除书源吗', 100, charMeasure), '确定删除书源吗')
+  // 9 字×10 + 省略号 10 = 100 ≤ 100;第 10 字会到 110 > 100 → 截在 9 字。
+  assert.equal(ellipsizeGpuAppDialogLine('确定删除书源吗？删除后需要重新导入', 100, charMeasure), '确定删除书源吗？删…')
+  assert.equal(ellipsizeGpuAppDialogLine('ABCDEFGHIJK', 100, charMeasure), 'ABCDEFGHI…')
+  // 恰好等于 maxWidth(10 字×10=100):不截。
+  assert.equal(ellipsizeGpuAppDialogLine('ABCDEFGHIJ', 100, charMeasure), 'ABCDEFGHIJ')
+  // 宽度小于省略号自身宽:只剩省略号。
+  assert.equal(ellipsizeGpuAppDialogLine('AB', 5, charMeasure), '…')
+  // 空行原样(不追加省略号)。
+  assert.equal(ellipsizeGpuAppDialogLine('', 100, charMeasure), '')
+  // 恰好等于 maxWidth:不截。
+  assert.equal(ellipsizeGpuAppDialogLine('九个字正好啊', 100, charMeasure), '九个字正好啊')
+})
+
+test('#t216b computeGpuAppDialogBodyLines:lines 模式保行数保序、逐行省略', () => {
+  const lines = computeGpuAppDialogBodyLines(
+    { lines: ['短行', '这是一行非常长的正文内容需要被省略号截断才能放得下啊'] },
+    100,
+    charMeasure,
+  )
+  assert.equal(lines.length, 2, 'lines 模式不得增删行')
+  assert.equal(lines[0], '短行')
+  assert.ok(lines[1].endsWith('…'), `超宽行应以省略号收尾(实际 ${lines[1]})`)
+  assert.ok(charMeasure(lines[1]) <= 100, `截断后宽度应≤maxWidth(实际 ${charMeasure(lines[1])})`)
+})
+
+test('#t216b computeGpuAppDialogBodyLines:body 模式按宽换行、封顶 8 行(旧口径)', () => {
+  // maxWidth=50、1 字=10 → 每行 5 字;40 字恰 8 行。
+  const body40 = Array.from({ length: 40 }, (_, i) => `字${i % 10}`).join('')
+  assert.equal(computeGpuAppDialogBodyLines({ body: body40 }, 50, charMeasure).length, 8)
+  // 100 字 → 20 行 → 截为 8 行(旧 drawDialog slice(0, 8) 口径)。
+  const body100 = '长'.repeat(100)
+  assert.equal(computeGpuAppDialogBodyLines({ body: body100 }, 50, charMeasure).length, 8)
+})
+
+test('#t216b computeGpuAppDialogBodyLines:空 body 与硬换行(wrapText 口径)', () => {
+  assert.deepEqual(computeGpuAppDialogBodyLines({ body: '' }, 100, charMeasure), [''])
+  assert.deepEqual(computeGpuAppDialogBodyLines({ body: 'a\nb' }, 100, charMeasure), ['a', 'b'])
+})
+
+test('#t216b computeGpuAppDialogPanelHeight:无错误行=旧公式(124+20×行数)', () => {
+  assert.equal(computeGpuAppDialogPanelHeight(0, false), 124)
+  assert.equal(computeGpuAppDialogPanelHeight(2, false), 164)
+  assert.equal(computeGpuAppDialogPanelHeight(8, false), 284)
+  // 与旧 drawDialog 公式逐项一致:16+22+10+行数×20+16+44+16。
+  assert.equal(computeGpuAppDialogPanelHeight(2, false), 16 + 22 + 10 + 2 * 20 + 16 + 44 + 16)
+})
+
+test('#t216b computeGpuAppDialogPanelHeight:错误行 +28(4 间距+20 行高)', () => {
+  assert.equal(computeGpuAppDialogPanelHeight(2, true), 192)
+  assert.equal(computeGpuAppDialogPanelHeight(0, true), 152)
+  assert.equal(computeGpuAppDialogPanelHeight(8, true), 312)
 })

@@ -897,10 +897,24 @@ export interface GpuAppShellOptions {
 export interface GpuAppDialog {
   id: string
   name: string
-  body: string
+  /** 单段正文(按宽自动换行,封顶 8 行);给了 lines 时忽略。 */
+  body?: string
   confirmLabel?: string
   cancelLabel?: string
   onConfirm?(): void
+  /** #t216b 多行正文:给了即替代 body 自动换行(逐行超宽省略,不再折行)。 */
+  lines?: string[]
+  /** #t216b 忙碌态(异步确认执行中):确认钮显「处理中…」,确认/取消/额外钮禁用,Escape 不关。 */
+  busy?: boolean
+  /** #t216b 错误行:正文下方红字(语义节点 dialog-error,role alert)。 */
+  error?: string
+  /** #t216b 额外动作按钮(如关于的「清空」):按钮行左侧,语义节点 dialog-extra。 */
+  extraLabel?: string
+  onExtra?(): void
+  /** #t216b false 时点确认不自动关(宿主经 updateDialog/closeDialog 驱动异步流);缺省 true(旧行为:先关再回调)。 */
+  closeOnConfirm?: boolean
+  /** #t216b 隐藏取消钮(信息型对话框如关于只留确认+额外)。 */
+  hideCancel?: boolean
 }
 
 export interface GpuAppShellLayoutRect {
@@ -2104,6 +2118,10 @@ export interface GpuAppShellHandle {
   showToast(text: string): void
   openDialog(spec: GpuAppDialog): void
   closeDialog(): void
+  /** #t216b 原更新对话框(busy/error/正文/额外钮等);保留焦点。无弹窗 no-op。 */
+  updateDialog(spec: Partial<GpuAppDialog>): void
+  /** #t216b 当前对话框 spec(未开 null);宿主判断是否该更新(如清日志只刷关于弹窗)。 */
+  getDialog(): GpuAppDialog | null
   scrollOffset(): number
   /** 设置滚动偏移(clamp 到 [0,maxScroll])。 */
   scrollTo(offset: number): void
@@ -2495,6 +2513,45 @@ function wrapText(text: string, maxWidth: number, fontSize: number, measure: (t:
   return lines.length > 0 ? lines : ['']
 }
 
+/** #t216b 单行省略:measure(line) ≤ maxWidth 原样返回;否则逐字符截断,
+ *  使「前缀+…」总宽 ≤ maxWidth(与 drawText 的 maxWidth 单行省略口径一致,
+ *  ui-text.ts:74-90;但按码点粒度、measure 注入——可单测。绘制侧仍有
+ *  drawText maxWidth 兜底,两处截断点收敛)。 */
+export function ellipsizeGpuAppDialogLine(
+  line: string,
+  maxWidth: number,
+  measure: (t: string, s: number) => number,
+  fontSize = 13,
+): string {
+  if (measure(line, fontSize) <= maxWidth) return line
+  const ellW = measure('…', fontSize)
+  let out = ''
+  for (const ch of Array.from(line)) {
+    if (measure(out + ch, fontSize) + ellW > maxWidth) break
+    out += ch
+  }
+  return out + '…'
+}
+
+/** #t216b 对话框正文行策略:lines 模式保行数保序、逐行超宽省略;
+ *  body 模式按宽换行、封顶 8 行(旧 drawDialog 口径)。 */
+export function computeGpuAppDialogBodyLines(
+  spec: { body?: string; lines?: string[] },
+  maxTextWidth: number,
+  measure: (t: string, s: number) => number,
+  fontSize = 13,
+): string[] {
+  if (spec.lines) return spec.lines.map((l) => ellipsizeGpuAppDialogLine(l, maxTextWidth, measure, fontSize))
+  return wrapText(spec.body ?? '', maxTextWidth, fontSize, measure).slice(0, 8)
+}
+
+/** #t216b 对话框面板高度:16 顶 + 22 标题 + 10 距 + 行数×20 + (错误行 4 距+20 行高)
+ *  + 16 + 44 按钮 + 16 底。无错误行时与旧 drawDialog 公式(124+行数×20)逐项一致,
+ *  既有弹窗零像素漂移。 */
+export function computeGpuAppDialogPanelHeight(bodyLineCount: number, hasError: boolean): number {
+  return 16 + 22 + 10 + bodyLineCount * 20 + (hasError ? 8 + 20 : 0) + 16 + 44 + 16
+}
+
 function arc(env: SceneEnv, cx: number, cy: number, r: number, a0: number, a1: number, width: number, color: UiRgb): void {
   const d = env.draw
   const steps = Math.max(8, Math.ceil((Math.abs(a1 - a0) / (Math.PI * 2)) * 24))
@@ -2815,6 +2872,10 @@ class GpuAppShellScene implements RenderScene {
   private toast: { text: string } | null = null
   private toastTimer: ReturnType<typeof setTimeout> | null = null
   private dialog: GpuAppDialog | null = null
+  /** #t216b 对话框几何(drawDialog 写,buildDesiredNodes 读;弹窗未开 null)。 */
+  private dialogPanelRect: SemanticRect | null = null
+  private dialogBodyRect: SemanticRect | null = null
+  private dialogErrorRect: SemanticRect | null = null
   private prevFocusId: string | null = null
   private destroyed = false
   private semanticSnapshot = new Map<string, DesiredNode>()
@@ -4545,9 +4606,35 @@ class GpuAppShellScene implements RenderScene {
     this.requestFrame()
   }
 
+  /** #t216b 对话框焦点陷阱顺序:confirm → extra(有则) → cancel(显示时)。
+   *  缺省弹窗(无 extra、显示 cancel)即旧口径 ['dialog-confirm', 'dialog-cancel']。 */
+  private dialogFocusOrder(): string[] {
+    const d = this.dialog
+    if (!d) return []
+    const order = ['dialog-confirm']
+    if (d.extraLabel) order.push('dialog-extra')
+    if (!d.hideCancel) order.push('dialog-cancel')
+    return order
+  }
+
+  /** #t216b 原更新对话框(busy/error/正文/额外钮等):保留焦点与 prevFocusId,
+   *  不重走 openDialog 的焦点捕获。patch 移除当前焦点所在控件(如撤掉 extraLabel
+   *  或 hideCancel)时,焦点回 confirm。无弹窗 no-op。 */
+  updateDialog(patch: Partial<GpuAppDialog>): void {
+    if (!this.dialog) return
+    this.dialog = { ...this.dialog, ...patch }
+    const valid = this.dialogFocusOrder()
+    if (this.focusId && !valid.includes(this.focusId)) this.focusId = 'dialog-confirm'
+    this.geomDirty = true // dialog-body/dialog-error 节点随正文/错误变
+    this.requestFrame()
+  }
+
   closeDialog(): void {
     if (!this.dialog) return
     this.dialog = null
+    this.dialogPanelRect = null
+    this.dialogBodyRect = null
+    this.dialogErrorRect = null
     this.focusId = this.prevFocusId
     this.prevFocusId = null
     this.geomDirty = true // dialog 节点消失、焦点回原控件
@@ -4858,8 +4945,8 @@ class GpuAppShellScene implements RenderScene {
       return
     }
     if (this.dialog) {
-      // 焦点陷阱:Tab/Shift+Tab 只在 confirm/cancel 之间循环。
-      const order = ['dialog-confirm', 'dialog-cancel']
+      // 焦点陷阱:Tab/Shift+Tab 只在对话框控件间循环(#t216b:confirm → extra → cancel)。
+      const order = this.dialogFocusOrder()
       if (key === 'Tab') {
         const dir = this.shiftHeld ? -1 : 1
         const idx = this.focusId ? order.indexOf(this.focusId) : -1
@@ -4868,7 +4955,8 @@ class GpuAppShellScene implements RenderScene {
       } else if (key === 'Enter') {
         this.activate('dialog-confirm')
       } else if (key === 'Escape') {
-        this.closeDialog()
+        // #t216b:忙碌时不关(对齐旧确认框 closeConfirm 的 busy 守卫)。
+        if (!this.dialog.busy) this.closeDialog()
       }
       return
     }
@@ -16275,36 +16363,73 @@ class GpuAppShellScene implements RenderScene {
 
   private drawDialog(env: SceneEnv, layout: GpuAppShellLayout): void {
     const spec = this.dialog
-    if (!spec) return
+    if (!spec) {
+      this.dialogPanelRect = null
+      this.dialogBodyRect = null
+      this.dialogErrorRect = null
+      return
+    }
     const d = env.draw
     const text = this.text!
     d.rect(0, 0, layout.width, layout.height, rgba(THEME.ink, 115))
     const w = Math.min(400, Math.max(200, layout.width - 32))
-    const bodyLines = wrapText(spec.body, w - 32, 13, (t, s) => text.measure(t, s)).slice(0, 8)
+    // #t216b 正文行策略走纯函数(lines 保行逐行省略 / body 换行封顶 8);
+    // 面板高度无错误行时与旧公式逐项一致(零像素漂移)。
+    const bodyLines = computeGpuAppDialogBodyLines(spec, w - 32, (t, s) => text.measure(t, s))
     const bodyH = bodyLines.length * 20
-    const h = 16 + 22 + 10 + bodyH + 16 + 44 + 16
+    const h = computeGpuAppDialogPanelHeight(bodyLines.length, !!spec.error)
     const x = (layout.width - w) / 2
     const y = Math.max(16, (layout.height - h) / 2)
+    this.dialogPanelRect = { x, y, width: w, height: h }
     d.rect(x + 2, y + 6, w, h, rgba(THEME.ink, 30))
     d.roundRect(x, y, w, h, 12, rgba(THEME.paper), 1)
     text.drawText(env, spec.name, x + 16, y + 16, 16, C.ink, { maxWidth: w - 32 })
     let by = y + 16 + 22 + 10
+    this.dialogBodyRect = { x: x + 16, y: by, width: w - 32, height: bodyH }
     for (const line of bodyLines) {
       text.drawText(env, line, x + 16, by, 13, C.ink2, { maxWidth: w - 32 })
       by += 20
     }
-    const confirmLabel = spec.confirmLabel ?? '确定'
+    // #t216b 错误行(确认异步失败):正文下方红字。
+    this.dialogErrorRect = null
+    if (spec.error) {
+      const ey = by + 4
+      this.dialogErrorRect = { x: x + 16, y: ey, width: w - 32, height: 20 }
+      text.drawText(env, spec.error, x + 16, ey, 13, C.danger, { maxWidth: w - 32 })
+    }
+    const confirmLabel = spec.busy ? '处理中…' : spec.confirmLabel ?? '确定'
     const cancelLabel = spec.cancelLabel ?? '取消'
     const confirmW = Math.ceil(text.measure(confirmLabel, 13)) + 32
     const cancelW = Math.ceil(text.measure(cancelLabel, 13)) + 32
     const btnY = y + h - 16 - 44
-    const cancelRect: SemanticRect = { x: x + w - 16 - cancelW - 10 - confirmW, y: btnY, width: cancelW, height: 44 }
+    // #t216b hideCancel(信息型弹窗):取消钮不画不注册;confirm 独占右侧。
+    const cancelRect: SemanticRect | null = spec.hideCancel
+      ? null
+      : { x: x + w - 16 - cancelW - 10 - confirmW, y: btnY, width: cancelW, height: 44 }
     const confirmRect: SemanticRect = { x: x + w - 16 - confirmW, y: btnY, width: confirmW, height: 44 }
-    d.roundRect(cancelRect.x, cancelRect.y, cancelRect.width, cancelRect.height, 999, rgba(THEME.paper2), 1)
-    this.strokeRoundRect(env, cancelRect.x, cancelRect.y, cancelRect.width, cancelRect.height, 999, THEME.line, THEME.paper2)
-    text.drawText(env, cancelLabel, cancelRect.x + cancelRect.width / 2, centerY(cancelRect.y, 44, 13), 13, C.ink2, { align: 'center' })
-    d.roundRect(confirmRect.x, confirmRect.y, confirmRect.width, confirmRect.height, 999, rgba(THEME.accent), 1)
-    text.drawText(env, confirmLabel, confirmRect.x + confirmRect.width / 2, centerY(confirmRect.y, 44, 13), 13, C.paper, { align: 'center' })
+    // #t216b 额外动作按钮(关于的「清空」):按钮行左侧,中性样式(旧 .mo-btn.tiny 口径)。
+    const extraRect: SemanticRect | null = spec.extraLabel
+      ? { x: x + 16, y: btnY, width: Math.ceil(text.measure(spec.extraLabel, 13)) + 32, height: 44 }
+      : null
+    if (cancelRect) {
+      d.roundRect(cancelRect.x, cancelRect.y, cancelRect.width, cancelRect.height, 999, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, cancelRect.x, cancelRect.y, cancelRect.width, cancelRect.height, 999, THEME.line, THEME.paper2)
+      text.drawText(env, cancelLabel, cancelRect.x + cancelRect.width / 2, centerY(cancelRect.y, 44, 13), 13, C.ink2, { align: 'center' })
+    }
+    if (extraRect && spec.extraLabel) {
+      d.roundRect(extraRect.x, extraRect.y, extraRect.width, extraRect.height, 999, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, extraRect.x, extraRect.y, extraRect.width, extraRect.height, 999, THEME.line, THEME.paper2)
+      text.drawText(env, spec.extraLabel, extraRect.x + extraRect.width / 2, centerY(extraRect.y, 44, 13), 13, C.ink2, { align: 'center' })
+    }
+    if (spec.busy) {
+      // 忙碌:确认钮转中性样式(与取消钮同),标签「处理中…」(旧 DOM 逐字)。
+      d.roundRect(confirmRect.x, confirmRect.y, confirmRect.width, confirmRect.height, 999, rgba(THEME.paper2), 1)
+      this.strokeRoundRect(env, confirmRect.x, confirmRect.y, confirmRect.width, confirmRect.height, 999, THEME.line, THEME.paper2)
+      text.drawText(env, confirmLabel, confirmRect.x + confirmRect.width / 2, centerY(confirmRect.y, 44, 13), 13, C.ink2, { align: 'center' })
+    } else {
+      d.roundRect(confirmRect.x, confirmRect.y, confirmRect.width, confirmRect.height, 999, rgba(THEME.accent), 1)
+      text.drawText(env, confirmLabel, confirmRect.x + confirmRect.width / 2, centerY(confirmRect.y, 44, 13), 13, C.paper, { align: 'center' })
+    }
     // 弹窗控件(命中/焦点陷阱用)。#t206d:保留书籍信息弹窗控件(book-edit-*),
     // 壳弹窗与模态弹窗可共存(正常宿主不会同时开,防御性处理)。
     this.controls = this.controls.filter((c) => c.region !== 'dialog' || c.id.startsWith('book-edit-'))
@@ -16312,8 +16437,12 @@ class GpuAppShellScene implements RenderScene {
       id: 'dialog-confirm', role: 'button', name: confirmLabel, focusable: true,
       rect: confirmRect, region: 'dialog',
       action: () => {
-        const cb = this.dialog?.onConfirm
-        this.closeDialog()
+        const dlg = this.dialog
+        if (!dlg || dlg.busy) return
+        // #t216b closeOnConfirm=false:宿主驱动异步流(updateDialog busy/error → closeDialog);
+        // 缺省旧行为:先关再回调。
+        if (dlg.closeOnConfirm !== false) this.closeDialog()
+        const cb = dlg.onConfirm
         if (cb) {
           try {
             cb()
@@ -16323,11 +16452,35 @@ class GpuAppShellScene implements RenderScene {
         }
       },
     })
-    this.controls.push({
-      id: 'dialog-cancel', role: 'button', name: cancelLabel, focusable: true,
-      rect: cancelRect, region: 'dialog',
-      action: () => this.closeDialog(),
-    })
+    if (extraRect && spec.extraLabel) {
+      this.controls.push({
+        id: 'dialog-extra', role: 'button', name: spec.extraLabel, focusable: true,
+        rect: extraRect, region: 'dialog',
+        action: () => {
+          const dlg = this.dialog
+          if (!dlg || dlg.busy) return
+          const cb = dlg.onExtra
+          if (cb) {
+            try {
+              cb()
+            } catch {
+              /* 隔离 */
+            }
+          }
+        },
+      })
+    }
+    if (cancelRect) {
+      this.controls.push({
+        id: 'dialog-cancel', role: 'button', name: cancelLabel, focusable: true,
+        rect: cancelRect, region: 'dialog',
+        action: () => {
+          const dlg = this.dialog
+          if (!dlg || dlg.busy) return
+          this.closeDialog()
+        },
+      })
+    }
     this.drawPressedAndRing(env, 'dialog')
   }
 
@@ -16993,16 +17146,30 @@ class GpuAppShellScene implements RenderScene {
     if (this.dialog) {
       const confirm = this.controls.find((c) => c.id === 'dialog-confirm')
       const cancel = this.controls.find((c) => c.id === 'dialog-cancel')
-      if (confirm && cancel) {
-        // dialog 面板近似范围(标题到按钮,语义命中足够)
-        const px = cancel.rect.x - 16
-        const pw = confirm.rect.x + confirm.rect.width + 16 - px
-        add('shell-dialog', 'dialog', this.dialog.name, { x: px, y: confirm.rect.y - 130, width: pw, height: 190 }, {
+      const extra = this.controls.find((c) => c.id === 'dialog-extra')
+      // #t216b:面板范围取 drawDialog 实际几何(旧 -130/190 为近似);正文/错误行
+      // 各自挂节点;hideCancel 时取消节点不存在;忙碌时按钮 aria-disabled。
+      if (confirm && this.dialogPanelRect) {
+        const busy = this.dialog.busy === true
+        add('shell-dialog', 'dialog', this.dialog.name, this.dialogPanelRect, {
           modal: true,
+          busy,
           focused: this.focusId === 'shell-dialog',
         })
-        add('dialog-confirm', 'button', confirm.name, confirm.rect, { focused: this.focusId === 'dialog-confirm' })
-        add('dialog-cancel', 'button', cancel.name, cancel.rect, { focused: this.focusId === 'dialog-cancel' })
+        const bodyText = this.dialog.lines ? this.dialog.lines.join('\n') : this.dialog.body ?? ''
+        if (this.dialogBodyRect && bodyText.length > 0) {
+          add('dialog-body', 'status', bodyText, this.dialogBodyRect, {})
+        }
+        add('dialog-confirm', 'button', confirm.name, confirm.rect, { focused: this.focusId === 'dialog-confirm', disabled: busy })
+        if (extra) {
+          add('dialog-extra', 'button', extra.name, extra.rect, { focused: this.focusId === 'dialog-extra', disabled: busy })
+        }
+        if (cancel) {
+          add('dialog-cancel', 'button', cancel.name, cancel.rect, { focused: this.focusId === 'dialog-cancel', disabled: busy })
+        }
+        if (this.dialog.error && this.dialogErrorRect) {
+          add('dialog-error', 'alert', this.dialog.error, this.dialogErrorRect, { error: true })
+        }
       }
     }
     return nodes
@@ -17295,6 +17462,13 @@ export async function mountGpuAppShell(
     closeDialog(): void {
       if (destroyed) return
       scene?.closeDialog()
+    },
+    updateDialog(spec: Partial<GpuAppDialog>): void {
+      if (destroyed) return
+      scene?.updateDialog(spec)
+    },
+    getDialog(): GpuAppDialog | null {
+      return scene?.getDialog() ?? null
     },
     scrollOffset(): number {
       return scene?.getScrollOffset() ?? 0

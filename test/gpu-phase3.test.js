@@ -305,9 +305,9 @@ test('#t216a 链分隔符与 5 个 GPU 宿主保留', () => {
   }
 })
 
-// ---- 6. 允许的 DOM 例外（当前状态；t216b/t216c 迁移后翻转——届时删除这些断言或改为 doesNotMatch）----
+// ---- 6. 允许的 DOM 例外（t216b 已翻转 about/confirm；其余 t216c 迁移后翻转）----
 
-test('#t216a 例外 DOM 当前保留（t216b/t216c 迁移后翻转）', () => {
+test('#t216a/#t216b 例外 DOM 清单（t216b 已翻转 about/confirm；其余 t216c）', () => {
   // reader-hint / sr-only live region：t216c 迁 hint。
   assert.match(TEMPLATE, /data-testid="reader-hint"/, 'reader-hint 应保留（t216c 迁移）')
   assert.match(TEMPLATE, /data-testid="reader-hint-live"/, 'sr-only live region 应保留')
@@ -316,7 +316,122 @@ test('#t216a 例外 DOM 当前保留（t216b/t216c 迁移后翻转）', () => {
   assert.match(TEMPLATE, /data-testid="reader-contrast-notice"/, 'reader-contrast-notice 应保留')
   // 章节错误卡：StatePanel 活路径。
   assert.match(TEMPLATE, /data-testid="chapter-error"/, 'chapter-error 应保留')
-  // about / pendingConfirm：t216b 迁 GPU。
-  assert.match(TEMPLATE, /v-if="aboutOpen"/, 'aboutOpen 面板应保留（t216b 迁移）')
-  assert.match(TEMPLATE, /v-if="pendingConfirm"/, 'pendingConfirm 弹层应保留（t216b 迁移）')
+  // t216b 翻转（原断言为「应保留」，迁移完成后按本测试自注翻转）：
+  // about / pendingConfirm DOM 已迁 GPU 应用壳对话框，模板不得再出现。
+  assert.doesNotMatch(TEMPLATE, /v-if="aboutOpen"/, 'aboutOpen 面板应已迁 GPU 壳（t216b 翻转）')
+  assert.doesNotMatch(TEMPLATE, /v-if="pendingConfirm"/, 'pendingConfirm 弹层应已迁 GPU 壳（t216b 翻转）')
+})
+
+// ---- 7. #t216b 确认/关于 DOM 零残留 + GPU 壳对话框契约 ----
+
+test('#t216b 确认/关于 testid 与类名全文 0 命中', () => {
+  // 旧确认弹层/关于弹层的 DOM 测试锚点（模板删除后应 0 命中）。
+  for (const id of [
+    'confirm-mask',
+    'confirm-message',
+    'confirm-ok',
+    'confirm-cancel',
+    'confirm-error',
+    'mo-confirm-title',
+    'about-password-note',
+    'about-error-row',
+    'about-no-errors',
+  ]) {
+    assert.equal(
+      APP_VUE_SOURCE.split(id).length - 1,
+      0,
+      `App.vue 全文不应再出现旧 testid ${id}`,
+    )
+  }
+  for (const cls of [
+    'mo-confirm-mask',
+    'mo-confirm-sheet',
+    'mo-confirm-message',
+    'mo-confirm-error',
+    'mo-confirm-actions',
+  ]) {
+    assert.equal(
+      APP_VUE_SOURCE.split(cls).length - 1,
+      0,
+      `App.vue 全文不应再出现旧类名 ${cls}`,
+    )
+  }
+  // 共享 sheet 类随两弹层删除后无模板使用者（查过：grep mo-sheet 模板仅这两块）。
+  for (const cls of ['mo-sheet-mask', 'mo-sheet-scroll', 'mo-sheet-head']) {
+    assert.equal(
+      APP_VUE_SOURCE.split(cls).length - 1,
+      0,
+      `App.vue 全文不应再出现共享 sheet 类 ${cls}（t216b 后无使用者）`,
+    )
+  }
+})
+
+test('#t216b 确认/关于死符号已删（引用分析）', () => {
+  // 状态/函数/模板 ref：只服务已删 DOM 与旧 inert 机制（activeDialogPanel 唯一候选
+  // 'confirm'，keepPanelFieldVisible 的 .mo-sheet/.mo-drawer 目标随迁移消失）。
+  // 大小写说明：PendingConfirm 类型名（大写 P）仍服务 requestConfirm/acceptConfirm
+  // 签名，不在此列（split 大小写敏感，'PendingConfirm' 不含 'pendingConfirm'）。
+  for (const sym of [
+    'pendingConfirm',
+    'confirmBusy',
+    'confirmError',
+    'confirmCancelButton',
+    'confirmReturnFocus',
+    'confirmPanelRef',
+    'closeConfirm',
+    'restoreConfirmFocus',
+    'aboutOpen',
+    'aboutBusy',
+    'syncDialogInert',
+    'clearDialogInert',
+    'activeDialogPanel',
+    'dialogInerted',
+    'keepPanelFieldVisible',
+    'panelFocusTimer',
+  ]) {
+    assert.equal(
+      APP_VUE_SOURCE.split(sym).length - 1,
+      0,
+      `App.vue 不应再出现已迁移死符号 ${sym}`,
+    )
+  }
+})
+
+test('#t216b 数据与 RPC 保留（getAboutInfo/listAppErrors/clearAppErrors）', () => {
+  for (const rpc of ["call('getAboutInfo')", "call('listAppErrors')", "call('clearAppErrors')"]) {
+    assert.ok(APP_VUE_SOURCE.includes(rpc), `App.vue 应保留 RPC ${rpc}`)
+  }
+  for (const sym of ['aboutInfo', 'appErrors']) {
+    assert.ok(APP_VUE_SOURCE.includes(sym), `App.vue 应保留数据符号 ${sym}`)
+  }
+})
+
+test('#t216b App.vue 走 GPU 壳对话框句柄（openDialog/updateDialog/closeDialog）', () => {
+  for (const sym of ['homeShellHandle', 'openDialog(', 'updateDialog(', 'closeDialog(']) {
+    assert.ok(APP_VUE_SOURCE.includes(sym), `App.vue 应包含 ${sym}`)
+  }
+})
+
+test('#t216b GPU 壳对话框符号存在（gpu-app-shell.ts）', () => {
+  const shellSource = readFileSync(
+    fileURLToPath(new URL('../src/web/app/gpu-app-shell.ts', import.meta.url)),
+    'utf8',
+  )
+  for (const sym of [
+    'openDialog',
+    'closeDialog',
+    'updateDialog',
+    'getDialog',
+    'shell-dialog',
+    'dialog-confirm',
+    'dialog-cancel',
+    'dialog-extra',
+    'dialog-error',
+    'dialog-body',
+    'computeGpuAppDialogBodyLines',
+    'computeGpuAppDialogPanelHeight',
+    'ellipsizeGpuAppDialogLine',
+  ]) {
+    assert.ok(shellSource.includes(sym), `gpu-app-shell.ts 应包含对话框符号 ${sym}`)
+  }
 })

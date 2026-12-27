@@ -938,15 +938,28 @@ const CASES = [
         `更新目录未消费:应出现 updateBook 目录字段(id=${idToc})`,
       );
       await waitExitSelect();
-      // 移出书架:确认面板(旧 DOM confirm,仍在 App.vue 根级,书库路由可见)出现 →
-      // 确认 → 宿主发 removeBooks {ids:[选中书]};mock removeBooks 为 no-op(不真删),
-      // 故以 RPC + 面板流程 + 退出选择态断言消费(「书架少一本」需 mock 真删,白名单外不改)。
+      // 移出书架(#t216b:旧 DOM confirm 已迁 GPU 壳对话框):点 dialog-cancel/dialog-confirm
+      // 语义节点 → 宿主发 removeBooks {ids:[选中书]};mock removeBooks 为 no-op(不真删),
+      // 故以 RPC + 对话框流程 + 退出选择态断言消费(「书架少一本」需 mock 真删,白名单外不改)。
+      // 取消路径先行:验证对话框关闭 + 焦点回触发钮 shelf-batch-remove(选择态仍在,钮还在)。
       const idRemove = await selectOneBook();
       await semClick('shelf-batch-remove');
-      await page.waitForSelector('[data-testid="confirm-mask"]', { timeout: 5000 });
-      const confirmMsg = await page.locator('[data-testid="confirm-message"]').first().innerText();
-      assert(confirmMsg.includes('移出书架吗'), `确认面板文案应为移出确认(实际 ${confirmMsg})`);
-      await page.locator('[data-testid="confirm-ok"]').first().click();
+      await page.waitForSelector('[data-semantic-id="shell-dialog"]', { timeout: 5000 });
+      assert((await semLoc('shell-dialog').getAttribute('role')) === 'dialog', '确认对话框应为 role=dialog');
+      assert((await semLoc('shell-dialog').getAttribute('aria-modal')) === 'true', '确认对话框应 modal');
+      const confirmMsg = (await semLoc('dialog-body').getAttribute('aria-label')) ?? '';
+      assert(confirmMsg.includes('移出书架吗'), `确认对话框正文应为移出确认(实际 ${confirmMsg})`);
+      await semClick('dialog-cancel');
+      await page.waitForFunction(() => !document.querySelector('[data-semantic-id="shell-dialog"]'), null, { timeout: 5000 });
+      assert(!(await semExists('shell-dialog')), '取消后确认对话框应关闭');
+      await page.waitForFunction(
+        () => document.querySelector('[data-semantic-id="shelf-batch-remove"]')?.getAttribute('data-focused') === 'true',
+        null, { timeout: 5000 },
+      );
+      // 确认路径:dialog-confirm → removeBooks RPC → 对话框关闭 → 退出选择态。
+      await semClick('shelf-batch-remove');
+      await page.waitForSelector('[data-semantic-id="shell-dialog"]', { timeout: 5000 });
+      await semClick('dialog-confirm');
       assert(
         await hasRpc(([base, bid]) => window.__E2E__.mock.store.calls.slice(base).some((c) => {
           if (c.method !== 'removeBooks') return false;
@@ -956,9 +969,9 @@ const CASES = [
         `移出书架未消费:应出现 removeBooks ids 含 ${idRemove}`,
       );
       await page
-        .waitForFunction(() => !document.querySelector('[data-testid="confirm-mask"]'), null, { timeout: 5000 })
+        .waitForFunction(() => !document.querySelector('[data-semantic-id="shell-dialog"]'), null, { timeout: 5000 })
         .catch(() => {});
-      assert((await page.locator('[data-testid="confirm-mask"]').count()) === 0, '确认后确认面板应关闭');
+      assert((await semLoc('shell-dialog').count()) === 0, '确认后确认对话框应关闭');
       await waitExitSelect();
 
       // 6) 书架工具折:TXT 规则面板 / 分组管理面板打开。
@@ -19274,6 +19287,74 @@ await openBookFromShelf(t.page, '三体');
         assert(evs9.length === 0, `dialog-cancel 不应触发确认(实际 ${JSON.stringify(evs9)})`);
         t.log('#t205a 步骤9:宿主 API OK(status status/alert、toast 出现~2s 消失、dialog 焦点陷阱/背景隔离/Escape 回焦/Enter 确认/取消不确认)');
 
+        // ---- 9b) (#t216b) 对话框扩展:多行正文/额外按钮/隐藏取消/忙碌/错误/updateDialog ----
+        // 关于样式夹具(对应生产 openAbout 形态):lines 多行 + extraLabel「清空」+ hideCancel。
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        await t.page.evaluate(() => window.__APPSHELL__.openAboutStyleDialog());
+        await appWaitNode('shell-dialog');
+        const dlg2 = await appNode('shell-dialog');
+        assert(dlg2.role === 'dialog' && dlg2.name === '关于与日志', `d2 shell-dialog(实际 ${dlg2.role}/${dlg2.name})`);
+        const body2 = await appNode('dialog-body');
+        assert(body2.role === 'status', `dialog-body 应为 status(实际 ${body2.role})`);
+        assert(body2.name.includes('墨读 v0.3.0-e2e') && body2.name.includes('暂无记录'), `dialog-body 正文(实际 ${body2.name})`);
+        assert(body2.name.includes('\n'), `dialog-body 多行应以换行连接(实际 ${JSON.stringify(body2.name)})`);
+        const extra2 = await appNode('dialog-extra');
+        assert(extra2.role === 'button' && extra2.name === '清空', `dialog-extra(实际 ${extra2.role}/${extra2.name})`);
+        assert(!(await appNodes()).some((n) => n.id === 'dialog-cancel'), 'hideCancel 不应挂 dialog-cancel 节点');
+        // 打开即聚焦 confirm;Tab 在 confirm → extra 间循环(无 cancel)。
+        await appFocus('dialog-confirm');
+        await t.page.keyboard.press('Tab');
+        await appFocus('dialog-extra');
+        await t.page.keyboard.press('Tab');
+        await appFocus('dialog-confirm');
+        // 额外按钮点击:触发 onExtra 一次,对话框不关。
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents());
+        await appClickNode('dialog-extra');
+        let evs2 = await appEvents();
+        assert(evs2.length === 1 && evs2[0].type === 'dialog-extra' && evs2[0].id === 'd2',
+          `点清空应触发 onExtra 一次(实际 ${JSON.stringify(evs2)})`);
+        assert((await appNodes()).some((n) => n.id === 'shell-dialog'), '清空后对话框应保持');
+        // 忙碌:updateDialog busy → 确认钮「处理中…」+aria-disabled、shell-dialog aria-busy;
+        // 确认点击与 Escape 均无效(旧确认框 busy 口径)。
+        await t.page.evaluate(() => window.__APPSHELL__.updateDialog({ busy: true }));
+        await t.page.waitForFunction(() => {
+          const sd = window.__APPSHELL__.semanticDom();
+          const nodes = sd && sd.container ? sd.container.nodes : [];
+          const c = nodes.find((n) => n.id === 'dialog-confirm');
+          return !!c && c.name === '处理中…' && c.disabled === 'true';
+        }, null, { timeout: 5000 });
+        const dlgBusy = await appNode('shell-dialog');
+        assert(dlgBusy.busy === 'true', `shell-dialog 应 busy(实际 ${dlgBusy.busy})`);
+        await t.page.evaluate(() => window.__APPSHELL__.clearEvents()); // 清掉 extra 点击的旧事件
+        await appClickNode('dialog-confirm');
+        assert((await appEvents()).length === 0, '忙碌时确认点击不应触发回调');
+        assert((await appNodes()).some((n) => n.id === 'shell-dialog'), '忙碌时对话框不应关闭');
+        await t.page.keyboard.press('Escape');
+        assert((await appNodes()).some((n) => n.id === 'shell-dialog'), '忙碌时 Escape 不应关闭');
+        // 错误行:updateDialog error → dialog-error(role alert);busy 解除。
+        await t.page.evaluate(() => window.__APPSHELL__.updateDialog({ busy: false, error: '删除失败:网络异常' }));
+        await appWaitNode('dialog-error');
+        const err2 = await appNode('dialog-error');
+        assert(err2.role === 'alert' && err2.name === '删除失败:网络异常', `dialog-error(实际 ${err2.role}/${err2.name})`);
+        // updateDialog 正文更新:焦点保留(dialog-extra)、错误清空后节点移除。
+        // (忙碌段点击 confirm 把焦点带到 confirm 上;Tab → extra 后再验 updateDialog 不抢焦点。)
+        await t.page.keyboard.press('Tab');
+        await appFocus('dialog-extra');
+        await t.page.evaluate(() => window.__APPSHELL__.updateDialog({ lines: ['第一行', '第二行'], error: '' }));
+        await t.page.waitForFunction(() => {
+          const sd = window.__APPSHELL__.semanticDom();
+          const nodes = sd && sd.container ? sd.container.nodes : [];
+          const b = nodes.find((n) => n.id === 'dialog-body');
+          return !!b && b.name === '第一行\n第二行';
+        }, null, { timeout: 5000 });
+        await appFocus('dialog-extra'); // updateDialog 不应抢焦点
+        assert(!(await appNodes()).some((n) => n.id === 'dialog-error'), 'updateDialog error:"" 应移除错误节点');
+        // Escape 关闭(非忙碌),焦点回原控件(shell-refresh,9b 开弹窗前的焦点)。
+        await t.page.keyboard.press('Escape');
+        await appWaitNode('shell-dialog', false);
+        await appFocus('shell-refresh');
+        t.log('#t216b 步骤9b:对话框扩展 OK(lines 多行/extra「清空」onExtra/hideCancel 无 cancel 节点/陷阱 confirm↔extra/忙碌「处理中…」+点击与 Escape 无效/error alert 行/updateDialog 正文+焦点保留/Escape 回焦)');
+
         // ---- 10) 静态不重绘 ----
         await t.page.evaluate(() => window.__APPSHELL__.setStatus('', false));
         await t.page.waitForTimeout(300);
@@ -25134,6 +25215,43 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForSelector('[data-semantic-id="storage-heading"]', { timeout: 10000 });
         await clickNode('nav-profile');
         await t.page.waitForSelector('[data-semantic-id="profile-heading"]', { timeout: 10000 });
+        // 6b) (#t216b) 关于对话框:profile-about-button → GPU 壳 shell-dialog「关于与日志」。
+        // 正文行走 dialog-body 语义节点(aria-label=正文);读取中占位 → 数据到位 updateDialog
+        // 刷新(等 mock 版本 e2e-mock 出现);额外按钮「清空」→ clearAppErrors RPC、对话框保持;
+        // 「关闭」(dialog-confirm;hideCancel 无 dialog-cancel)与 Escape 各关闭一次;
+        // 关闭后焦点回 profile-about-button。
+        await clickNode('profile-about-button');
+        await t.page.waitForSelector('[data-semantic-id="shell-dialog"]', { timeout: 10000 });
+        const dlgLabel = await attr('shell-dialog', 'aria-label');
+        assert(dlgLabel === '关于与日志', `shell-dialog 名称应为「关于与日志」(实际 ${dlgLabel})`);
+        assert((await attr('shell-dialog', 'aria-modal')) === 'true', 'shell-dialog 应 modal');
+        await t.page.waitForFunction(
+          () => (document.querySelector('[data-semantic-id="dialog-body"]')?.getAttribute('aria-label') || '').includes('e2e-mock'),
+          null, { timeout: 10000 },
+        );
+        const aboutBody = (await attr('dialog-body', 'aria-label')) ?? '';
+        assert(aboutBody.includes('墨读 v'), `关于正文应含版本行(实际 ${aboutBody})`);
+        assert(aboutBody.includes('构建时间'), `关于正文应含构建时间行(实际 ${aboutBody})`);
+        assert(aboutBody.includes('最近错误'), `关于正文应含错误区(实际 ${aboutBody})`);
+        assert(aboutBody.includes('暂无记录'), `mock 错误列表空应显「暂无记录」(实际 ${aboutBody})`);
+        const baseClear = await t.page.evaluate(() => window.__E2E__.mock.store.calls.length);
+        await clickNode('dialog-extra');
+        await t.page.waitForFunction(
+          (base) => window.__E2E__.mock.store.calls.slice(base).some((c) => c.method === 'clearAppErrors'),
+          baseClear, { timeout: 5000 },
+        );
+        assert((await t.page.locator('[data-semantic-id="shell-dialog"]').count()) > 0, '清空后对话框应保持打开');
+        await clickNode('dialog-confirm');
+        await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="shell-dialog"]'), null, { timeout: 5000 });
+        await t.page.waitForFunction(
+          () => document.querySelector('[data-semantic-id="profile-about-button"]')?.getAttribute('data-focused') === 'true',
+          null, { timeout: 5000 },
+        );
+        // 再开 → Escape 关闭。
+        await clickNode('profile-about-button');
+        await t.page.waitForSelector('[data-semantic-id="shell-dialog"]', { timeout: 10000 });
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="shell-dialog"]'), null, { timeout: 5000 });
         // 7) 收尾:nav-home 回 home、canvas 恰 1 张 WebGL2、全程零错误。
         await clickNode('nav-home');
         await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 10000 });
@@ -25141,7 +25259,7 @@ await openBookFromShelf(t.page, '三体');
         assert(gl.total === 1 && gl.webgl2 === 1, `回 home 后应恰 1 张 WebGL2 canvas(实际 ${JSON.stringify(gl)})`);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
         assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
-        t.log('#t211f1 gpu-profile-production-gpu 全步骤通过(home→壳 profile 落地/标题+副标题口径/旧 DOM 全 0/恰 1 张 WebGL2 canvas/桌面+移动截图/home-today→profile/四快捷入口书源·搜索·订阅·storage(壳)→nav-profile 回/nav-home 收尾零错误)');
+        t.log('#t211f1 gpu-profile-production-gpu 全步骤通过(home→壳 profile 落地/标题+副标题口径/旧 DOM 全 0/恰 1 张 WebGL2 canvas/桌面+移动截图/home-today→profile/四快捷入口书源·搜索·订阅·storage(壳)→nav-profile 回/#t216b 关于对话框(正文版本·错误区/清空 RPC/关闭·Escape/回焦)/nav-home 收尾零错误)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);
