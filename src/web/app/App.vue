@@ -93,6 +93,7 @@ import {
   type ReaderSettings,
   type ShelfSkin,
 } from '../../core/reader/settings'
+import { resolveTtsEngine } from '../../core/reader/tts'
 import { dualColumnAvailability } from '../../core/reader/paginate'
 import { tocDisplayIndex } from '../../core/reader/toc-page'
 import {
@@ -1243,6 +1244,10 @@ const readerHint = ref('')
 /** 读屏用：视觉提示 4 秒后消失，这条保留到下一次提示，避免播报被截断。 */
 const readerHintLive = ref('')
 let readerHintTimer: ReturnType<typeof setTimeout> | undefined
+
+const speechVoices = ref<SpeechSynthesisVoice[]>([])
+const speechVoicesLoaded = ref(false)
+let speechVoiceWaitTimer = 0
 
 let tapZonesRevertedNotified = false
 
@@ -3845,6 +3850,8 @@ onUnmounted(() => {
   if (panelFocusTimer) clearTimeout(panelFocusTimer)
   document.removeEventListener('visibilitychange', onReaderVisibilityChange)
   document.removeEventListener('visibilitychange', onBundleVisibility)
+  window.speechSynthesis?.removeEventListener?.('voiceschanged', loadSpeechVoices)
+  clearSpeechVoiceWait()
   destroyGpuText()
   if (readerHintTimer) clearTimeout(readerHintTimer)
 })
@@ -5576,7 +5583,7 @@ async function addToShelf(): Promise<boolean> {
 async function openChapter(
   chapter: any,
   page?: number,
-  options: { afterMediaRetry?: boolean; keepSpeech?: boolean; retry?: boolean; anchor?: ParagraphAnchor | null } = {},
+  options: { afterMediaRetry?: boolean; retry?: boolean; anchor?: ParagraphAnchor | null } = {},
 ) {
   if (!chapter || chapter.isVolume || !chapter.url) return false
   // 切章前先把上一章最后读到的段落落盘，别被新章的进度覆盖。
@@ -5588,7 +5595,6 @@ async function openChapter(
     readerMediaRetryAvailable.value = false
   }
   readerMediaRetryBusy.value = false
-  // 换章、换书停止朗读；自动滚动续章（keepSpeech）不打断其状态。
   busy.value = true
   // 重试同一章时保留错误面板直到有结果；普通换章立即清掉上次的章节错误。
   if (!options.retry) clearChapterError()
@@ -6213,6 +6219,84 @@ function showReaderHint(text: string) {
   readerHintTimer = setTimeout(() => {
     readerHint.value = ''
   }, 4000)
+}
+
+const speechSupported = computed(
+  () =>
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    typeof SpeechSynthesisUtterance !== 'undefined',
+)
+
+/** 当前生效的朗读引擎；系统默认/系统引擎/HTTP 接口三选一 */
+const speechEnginePlan = computed(() =>
+  resolveTtsEngine(effectiveSettings.value, {
+    supported: speechSupported.value,
+    loaded: speechVoicesLoaded.value,
+    voiceLangs: speechVoices.value.map((voice) => voice.lang),
+  }),
+)
+
+/** 入口禁用原因；HTTP 引擎不依赖系统音色，缺规则/缺密钥时同样给可读原因 */
+const speechBlockedReason = computed(() => {
+  const plan = speechEnginePlan.value
+  return plan.kind === 'blocked' ? plan.message : ''
+})
+
+/** 进入阅读页时用一次提示说明朗读为什么不可用，不常驻挡住正文 */
+let speechBlockedNotified = false
+watch([view, readerKind, speechBlockedReason], ([current, kind, reason]) => {
+  if (current !== 'reader') {
+    speechBlockedNotified = false
+    return
+  }
+  if (kind !== 'text' || !reason || speechBlockedNotified) return
+  speechBlockedNotified = true
+  showReaderHint(reason)
+})
+
+function clearSpeechVoiceWait() {
+  if (speechVoiceWaitTimer) {
+    window.clearTimeout(speechVoiceWaitTimer)
+    speechVoiceWaitTimer = 0
+  }
+}
+
+/**
+ * 读取音色列表：一次拿不到（Chrome 常见）就等 voiceschanged；
+ * 等待窗口结束仍为空即认定为「没有中文音色」，禁用朗读入口并说明原因。
+ */
+function loadSpeechVoices() {
+  if (!speechSupported.value) return
+  let voices: SpeechSynthesisVoice[] = []
+  try {
+    voices = window.speechSynthesis?.getVoices?.() ?? []
+  } catch {
+    voices = []
+  }
+  if (voices.length > 0) {
+    speechVoices.value = voices
+    speechVoicesLoaded.value = true
+    clearSpeechVoiceWait()
+    return
+  }
+  if (speechVoicesLoaded.value || speechVoiceWaitTimer) return
+  speechVoiceWaitTimer = window.setTimeout(() => {
+    speechVoiceWaitTimer = 0
+    speechVoicesLoaded.value = true
+  }, SPEECH_VOICE_WAIT_MS)
+}
+
+function pickSpeechVoice(mode: 'default' | 'voice' = 'voice'): SpeechSynthesisVoice | null {
+  const voices = window.speechSynthesis?.getVoices?.() ?? []
+  if (mode === 'voice') {
+    const wanted = effectiveSettings.value.ttsVoice
+    if (wanted) {
+      const matched = voices.find((voice) => voice.voiceURI === wanted)
+      if (matched) return matched
+    }
+  }
+  return voices.find((voice) => voice.lang?.toLowerCase().startsWith('zh')) ?? null
 }
 
 /** 退出阅读页：先把最后读到的段落落盘，再回详情（否则抖动中的锚点会丢）。 */
@@ -8899,6 +8983,8 @@ onMounted(async () => {
   window.addEventListener('blur', syncReadingTimer)
   window.addEventListener('pagehide', flushReadingTimer)
   window.addEventListener('pagehide', flushReaderProgress)
+  loadSpeechVoices()
+  window.speechSynthesis?.addEventListener?.('voiceschanged', loadSpeechVoices)
   try {
     const raw = localStorage.getItem(SEARCH_HISTORY_KEY)
     if (raw) {
@@ -8990,9 +9076,6 @@ onMounted(async () => {
         class="mo-reader"
         :style="{
           '--reader-accent': readerAccent || undefined,
-          '--mo-rail-bg': readerThemeColors.bg,
-          '--mo-rail-text': readerThemeColors.text,
-          '--mo-rail-line': readerThemeColors.line,
         }"
       >
         <div v-if="readerBgStyle" class="mo-reader-bg" data-testid="reader-bg" :style="readerBgStyle" />

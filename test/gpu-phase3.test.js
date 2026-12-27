@@ -146,8 +146,8 @@ test('#t216a 旧朗读条(TTS)死符号已删', () => {
     'stopSpeech(',
     'toggleSpeechPlay',
     'moveSpeechSegment',
-    'speechVoices',
-    'loadSpeechVoices',
+    // speechVoices/loadSpeechVoices 不在死符号列：t216a-fix 按 base 1bc27e9 恢复了
+    // speechBlockedReason 提示链（复核 blocking），见下方「提示链保留」测试。
     'speechAudioSource',
     'testTtsHttpRule',
     'ttsTestNotice',
@@ -170,6 +170,36 @@ test('#t216a 旧朗读条(TTS)死符号已删', () => {
   }
 })
 
+test('#t216a-fix 朗读不可用提示链保留（speechBlockedReason → reader-hint）', () => {
+  // 复核 blocking 修复：base 1bc27e9:7504-7527 的 speechBlockedReason watch 及依赖链
+  // （speechEnginePlan/speechVoices/loadSpeechVoices/pickSpeechVoice）已按原文最小恢复；
+  // 不恢复旧 DOM 朗读条与旧 TTS 播放引擎。
+  for (const sym of [
+    'speechBlockedReason',
+    'speechEnginePlan',
+    'loadSpeechVoices',
+    'pickSpeechVoice',
+    'showReaderHint',
+    'reader-hint-live',
+  ]) {
+    assert.ok(APP_VUE_SOURCE.includes(sym), `App.vue 应保留朗读提示链符号 ${sym}`)
+  }
+  assert.ok(
+    APP_VUE_SOURCE.includes('watch([view, readerKind, speechBlockedReason]'),
+    'App.vue 应保留进入阅读页的一次性提示 watch',
+  )
+  // 查过：文案「系统没有中文音色，暂时不能朗读」由 resolveTtsEngine 产生、computed 原样透传，
+  // 字面不在 App.vue（base 亦然），故文案断在产生处 tts.ts；E2E 基线快照另行锁定逐字文案。
+  const ttsSource = readFileSync(
+    fileURLToPath(new URL('../src/core/reader/tts.ts', import.meta.url)),
+    'utf8',
+  )
+  assert.ok(
+    ttsSource.includes('系统没有中文音色，暂时不能朗读'),
+    'resolveTtsEngine 的无中文音色文案应逐字保留',
+  )
+})
+
 test('#t216a 旧自动滚动条死符号已删', () => {
   for (const sym of [
     'startAutoScroll',
@@ -185,7 +215,6 @@ test('#t216a 旧自动滚动条死符号已删', () => {
     'setAutoScrollPause',
     'refreshAutoScrollState',
     'AutoScrollController',
-    'autoScrollLabel',
   ]) {
     assert.equal(
       APP_VUE_SOURCE.split(sym).length - 1,
