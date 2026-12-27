@@ -12,6 +12,7 @@ import type { SharedRenderer } from '../render/index'
 import type { ReaderReadingProgress } from '../render/reader-scene'
 import { ReaderShell } from '../render/reader-shell'
 import type { ReaderShellOptions, ReaderShellStateView } from '../render/reader-shell'
+import type { ReaderStatusSpec } from '../render/ui-reader-status'
 import { themeToSceneTheme } from '../render/reader-settings'
 import {
   buildSaveProgressParams,
@@ -81,6 +82,16 @@ export interface GpuTextReaderHandle {
   rendererState(): { webgl2: boolean; status: string } | null
   /** 壳层+场景状态视图(同 ReaderShell.statePublic)。 */
   statePublic(): ReaderShellStateView
+  /** #t216c 状态条:常驻状态(null = 清空;多条同显用 setStatuses)。 */
+  setStatus(status: ReaderStatusSpec | null): void
+  /** #t216c 常驻状态整批替换(章节错误/媒体回退/低对比/空章节可同显)。 */
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void
+  /** #t216c 瞬时提示 toast(showReaderHint;autoDismissMs 到期自动消失)。 */
+  showToast(status: ReaderStatusSpec): void
+  /** #t216c 加载占位槽(挂载期控制器自绘「加载中…」;App 一般不碰)。 */
+  setLoading(status: ReaderStatusSpec | null): void
+  /** #t216c 状态观测(冒烟/E2E 断言用;副本)。 */
+  statusView(): { loading: ReaderStatusSpec | null; persistent: ReaderStatusSpec[]; toast: ReaderStatusSpec | null }
   /** 等壳层绘制 flush,并把待存进度立即落盘一次(发完清防抖定时器)。 */
   flush(): Promise<void>
   /** 幂等销毁:立即发待存进度→清定时器→loader/shell/semantic/renderer 释放→移除 root。 */
@@ -217,12 +228,23 @@ export async function mountGpuTextReader(
   })
   loaderInstance = loader
 
-  // 初始章先行加载(失败允许 null:场景显示空态,不阻塞挂载)。
+  // #t216c 初始章加载不再阻塞壳层构造:canvas + 「加载中…」状态条先上屏,
+  // 加载完成后 openChapter 落地内容/锚点(失败 → 常驻错误状态条)。
+  // 预取与壳层装配并行;shellLoadChapter 对起始章复用预取结果(不二次 RPC)。
   let initialChapter: ScrollChapter | null = null
-  try {
-    initialChapter = await loader.loadChapter(startChapter)
-  } catch {
-    initialChapter = null
+  let initialFetchDone = false
+  const initialPromise = (async (): Promise<ScrollChapter | null> => {
+    try {
+      initialChapter = await loader.loadChapter(startChapter)
+    } catch {
+      initialChapter = null
+    }
+    initialFetchDone = true
+    return initialChapter
+  })()
+  const shellLoadChapter = async (index: number): Promise<ScrollChapter | null> => {
+    if (index === startChapter && initialFetchDone) return initialChapter
+    return loader.loadChapter(index)
   }
 
   // ---- 4) 壳层选项:六桥全用 options.call;回调全部异常隔离 ----
@@ -238,9 +260,9 @@ export async function mountGpuTextReader(
   const shellOptions: ReaderShellOptions = {
     order,
     startChapter,
-    initialChapter,
-    loadChapter: (index) => loader.loadChapter(index),
-    anchor: options.initialAnchor ?? null,
+    initialChapter: null,
+    loadChapter: shellLoadChapter,
+    anchor: null,
     pinyinMap: loader.getPinyinMap(),
     theme: themeToSceneTheme(currentSettings.theme, currentSettings.customThemes),
     onReadingProgress: handleReadingProgress,
@@ -323,6 +345,9 @@ export async function mountGpuTextReader(
   renderer.setScene(shell)
   renderer.mount(root)
 
+  // #t216c 加载占位:canvas 上屏即显示「加载中…」GPU 状态条(旧 DOM「加载中…」的迁移位)。
+  shell.setLoading({ tone: 'info', text: '加载中…', busy: true })
+
   const semantic = new SemanticDomLayer(shell.registry, {
     container: root,
     canvasLabel: 'GPU 文字阅读',
@@ -349,6 +374,20 @@ export async function mountGpuTextReader(
   await nextFrame()
   await shell.flush()
 
+  // #t216c 初始章落地:等预取完成 → openChapter 落内容+锚点;失败 → 常驻错误状态条。
+  // (openChapter 内部经 shellLoadChapter 复用预取结果,不二次 RPC;销毁竞态下空转无害。)
+  await initialPromise
+  if (!destroyed) {
+    if (initialChapter) {
+      await shell.reader.openChapter(startChapter, options.initialAnchor ?? null)
+      shell.setLoading(null)
+    } else {
+      shell.setLoading(null)
+      shell.setStatus({ tone: 'error', text: '本章加载失败，请重试' })
+    }
+    await shell.flush()
+  }
+
   // ---- 句柄 ----
   const handle: GpuTextReaderHandle = {
     shell,
@@ -360,6 +399,11 @@ export async function mountGpuTextReader(
       return { webgl2: state.webgl2, status: state.status }
     },
     statePublic: () => shell.statePublic(),
+    setStatus: (status) => shell.setStatus(status),
+    setStatuses: (specs) => shell.setStatuses(specs),
+    showToast: (status) => shell.showToast(status),
+    setLoading: (status) => shell.setLoading(status),
+    statusView: () => shell.statusView(),
     flush: async () => {
       if (destroyed) return
       await shell.flush()

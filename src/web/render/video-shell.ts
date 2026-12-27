@@ -18,6 +18,23 @@ import type {
   SceneEnv,
 } from './types'
 import type { SemanticNode, SemanticRect, SemanticStates, SemanticRegistry } from './ui-semantic'
+import { FontManager } from './text-fonts'
+import { UiTextRenderer } from './ui-text'
+import {
+  ReaderStatusStack,
+  readerStatusRows,
+  readerStatusHit,
+  readerStatusNodes,
+  readerStatusFocusIds,
+  readerStatusFocusRect,
+  readerStatusActionRowId,
+  readerStatusNodeIds,
+  drawReaderStatusRows,
+  makeReaderStatusMeasure,
+  STATUS_FONT,
+  type ReaderStatusRow,
+  type ReaderStatusSpec,
+} from './ui-reader-status'
 import {
   VideoScene,
   videoLayout,
@@ -215,6 +232,11 @@ export class VideoShell implements RenderScene {
   /** rectSig 只会产出 'null' 或 "x,y,w,h",空串永不相撞:初值/unmount 重置用空串,
    *  否则 external/empty 相位直接挂载时首次 syncVideoRect 被签名去重吞掉。 */
   private lastRectSig = ''
+  // ---- #t216c 状态条/提示(共享组件;绘制用壳层自有文本渲染器,mount 建/unmount 清)----
+  private fonts: FontManager | null = null
+  private uiText: UiTextRenderer | null = null
+  private statusRows: ReaderStatusRow[] = []
+  private readonly statusStack = new ReaderStatusStack({ onChange: () => this.env?.requestFrame() })
 
   constructor(scene: VideoScene, opts: VideoShellOptions = {}) {
     this.scene = scene
@@ -225,6 +247,9 @@ export class VideoShell implements RenderScene {
     this.env = env
     this.scene.mount(env)
     this.layout = videoLayout(env.width, env.height, this.scene.statePublic())
+    this.fonts = new FontManager()
+    this.uiText = new UiTextRenderer(this.fonts, env.cache)
+    this.relayoutStatus()
     this.syncRegistry()
     this.syncVideoRect()
     env.requestFrame()
@@ -237,6 +262,10 @@ export class VideoShell implements RenderScene {
     this.focusId = null
     this.lastNodeSig = ''
     this.lastRectSig = ''
+    this.statusStack.dispose()
+    this.statusRows = []
+    this.uiText = null
+    this.fonts = null
     this.opts.registry?.reset()
   }
 
@@ -268,13 +297,76 @@ export class VideoShell implements RenderScene {
   /** 当前语义节点(控制器交给 SemanticDomLayer/SemanticRegistry)。 */
   nodes(): SemanticNode[] {
     if (!this.layout) return []
-    return videoShellNodes(this.layout, this.scene.statePublic())
+    return [...videoShellNodes(this.layout, this.scene.statePublic()), ...readerStatusNodes(this.statusRows, this.focusId)]
+  }
+
+  // ---- #t216c 状态条 API(控制器/App 接线;句柄 setStatus/showToast 委托到这里)----
+
+  /** 常驻状态(null = 清空;多条同显用 setStatuses)。 */
+  setStatus(status: ReaderStatusSpec | null): void {
+    this.statusStack.setStatus(status)
+    this.relayoutStatus()
+    this.env?.requestFrame()
+  }
+
+  /** 常驻状态整批替换(章节错误/媒体回退/低对比可同显;顺序即布局顺序)。 */
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void {
+    this.statusStack.setStatuses(specs)
+    this.relayoutStatus()
+    this.env?.requestFrame()
+  }
+
+  /** 瞬时提示 toast(autoDismissMs 到期自动消失;新 toast 替换旧 toast)。 */
+  showToast(status: ReaderStatusSpec): void {
+    this.statusStack.showToast(status)
+    this.relayoutStatus()
+    this.env?.requestFrame()
+  }
+
+  /** 状态观测(冒烟/E2E 断言用;副本)。 */
+  statusView(): { loading: ReaderStatusSpec | null; persistent: ReaderStatusSpec[]; toast: ReaderStatusSpec | null } {
+    return this.statusStack.view()
+  }
+
+  /** 状态行布局重算(信息头之下;绘制/命中/语义共用同一布局)。 */
+  private relayoutStatus(): void {
+    if (!this.env || !this.layout) {
+      this.statusRows = []
+      return
+    }
+    const head = this.layout.bookName
+    const topInset = head ? head.y + head.height + 8 : 8
+    const measure = makeReaderStatusMeasure(this.uiText ? (s: string) => this.uiText!.measure(s, STATUS_FONT) : null)
+    this.statusRows = readerStatusRows(
+      this.env.width,
+      this.env.height,
+      { top: topInset, bottom: 0, left: 0, right: 0 },
+      this.statusStack.specs(),
+      measure,
+    )
+  }
+
+  /** 激活动作按钮(行号 → spec.action.onActivate;禁用/忙碌不响应;异常隔离)。 */
+  private activateStatusAction(rowIndex: number): void {
+    const row = this.statusRows[rowIndex]
+    const action = row?.spec.action
+    if (!row?.action || !action || action.disabled === true || action.busy === true) return
+    try {
+      action.onActivate?.()
+    } catch {
+      /* 外部回调异常不影响壳层 */
+    }
   }
 
   draw(env: SceneEnv, dtMs: number): void {
     this.env = env
     this.layout = videoLayout(env.width, env.height, this.scene.statePublic())
     this.scene.draw(env, dtMs)
+    // #t216c 状态条:画在 WebGL2 画布上(原生 video 叠层之下),信息头之下、避开视频画面区域。
+    this.relayoutStatus()
+    if (this.statusRows.length > 0 && this.uiText) {
+      drawReaderStatusRows(env, this.statusRows, this.uiText)
+    }
     this.drawFocusRing(env)
     this.syncRegistry()
     this.syncVideoRect()
@@ -292,6 +384,16 @@ export class VideoShell implements RenderScene {
     }
     if (!this.layout) return
     if (ev.type === 'pointerdown' || ev.type === 'touchstart') {
+      // #t216c 状态条命中优先于场景控件(条在内容之上):动作 → 立即激活并聚焦;条背景 → 吞掉。
+      const stHit = readerStatusHit(this.statusRows, ev.x, ev.y)
+      if (stHit) {
+        if (stHit.part === 'action') {
+          this.setFocus(readerStatusNodeIds(stHit.rowIndex).action)
+          this.activateStatusAction(stHit.rowIndex)
+        }
+        this.env?.requestFrame()
+        return
+      }
       const hit = videoShellHit(this.layout, ev.x, ev.y)
       if (hit) {
         this.setFocus(HIT_TO_FOCUS[hit])
@@ -317,13 +419,21 @@ export class VideoShell implements RenderScene {
 
   private handleKey(key: string, shift: boolean): void {
     if (key === 'Tab') {
-      const order = this.layout ? videoShellFocusOrder(this.layout, this.scene.statePublic()) : []
+      const order = this.layout
+        ? [...videoShellFocusOrder(this.layout, this.scene.statePublic()), ...readerStatusFocusIds(this.statusRows)]
+        : []
       this.setFocus(videoShellNextFocus(this.focusId, shift ? 'Shift+Tab' : 'Tab', order))
       this.env?.requestFrame()
       return
     }
     if (ACTIVATE_KEYS.has(key)) {
       if (this.focusId) {
+        // #t216c 状态条动作按钮:Enter/空格激活。
+        const stRow = readerStatusActionRowId(this.focusId)
+        if (stRow >= 0) {
+          this.activateStatusAction(stRow)
+          return
+        }
         const action = FOCUS_TO_ACTION[this.focusId]
         if (action) this.opts.onAction?.(action)
       }
@@ -368,6 +478,9 @@ export class VideoShell implements RenderScene {
   private getFocusBounds(focusId: string): SemanticRect | null {
     const l = this.layout
     if (!l) return null
+    // #t216c 状态条动作按钮焦点环(与壳层按钮同环色)。
+    const stRect = readerStatusFocusRect(this.statusRows, focusId)
+    if (stRect) return stRect
     const node = videoShellNodes(l, this.scene.statePublic()).find((n) => n.id === focusId)
     return node?.bounds ?? null
   }

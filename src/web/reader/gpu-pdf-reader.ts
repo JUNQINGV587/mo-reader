@@ -10,6 +10,7 @@ import { createRenderer, SemanticDomLayer } from '../render/index'
 import { SemanticRegistry } from '../render/ui-semantic'
 import type { SharedRenderer } from '../render/index'
 import { PdfShell } from '../render/pdf-shell'
+import type { ReaderStatusSpec } from '../render/ui-reader-status'
 import { NativeInputLayer } from '../render/native-input'
 import {
   PdfScene,
@@ -75,6 +76,14 @@ export interface GpuPdfReaderHandle {
   readonly root: HTMLElement
   rendererState(): { webgl2: boolean; status: string } | null
   statePublic(): GpuPdfReaderStateView
+  /** #t216c 状态条:常驻状态(null = 清空;多条同显用 setStatuses)。 */
+  setStatus(status: ReaderStatusSpec | null): void
+  /** #t216c 常驻状态整批替换。 */
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void
+  /** #t216c 瞬时提示 toast(showReaderHint;autoDismissMs 到期自动消失)。 */
+  showToast(status: ReaderStatusSpec): void
+  /** #t216c 状态观测(冒烟/E2E 断言用;副本)。 */
+  statusView(): { loading: ReaderStatusSpec | null; persistent: ReaderStatusSpec[]; toast: ReaderStatusSpec | null }
   /** 立即落盘待存进度(若有)。 */
   flush(): void
   destroy(): void
@@ -501,6 +510,10 @@ export async function mountGpuPdfReader(host: HTMLElement, options: GpuPdfReader
         pageInput: el ? el.value : String(base.page + 1),
       }
     },
+    setStatus: (status) => shell.setStatus(status),
+    setStatuses: (specs) => shell.setStatuses(specs),
+    showToast: (status) => shell.showToast(status),
+    statusView: () => shell.statusView(),
     flush: () => {
       if (destroyed) return
       // 待存进度立即落盘一次(若有);sendPendingSave 内部清防抖定时器。

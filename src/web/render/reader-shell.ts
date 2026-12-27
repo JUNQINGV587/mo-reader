@@ -19,6 +19,21 @@ import type { ReaderAnnotationInput, ReaderAnnotationKind } from './reader-scene
 import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
 import { SemanticRegistry } from './ui-semantic'
 import type { SemanticNode, SemanticRect, SemanticRole } from './ui-semantic'
+import {
+  ReaderStatusStack,
+  readerStatusRows,
+  readerStatusHit,
+  readerStatusNodes,
+  readerStatusFocusIds,
+  readerStatusActionRowId,
+  readerStatusNodeIds,
+  drawReaderStatusRows,
+  makeReaderStatusMeasure,
+  STATUS_FONT,
+  type ReaderStatusInsets,
+  type ReaderStatusRow,
+  type ReaderStatusSpec,
+} from './ui-reader-status'
 
 /** #t204c1 目录语义角色:卡契约要求 textbox/text;SemanticRole 联合未含此二值且
  * ui-semantic.ts 不在本卡白名单。语义注册表按原值存储(E2E 可断言),DOM 镜像对未知
@@ -901,6 +916,10 @@ export class ReaderShell implements RenderScene {
   private layoutSpeechDismissLabelW: number | null = null
   /** more 面板朗读提示行(blocked 且面板打开;绘制/语义同源)。 */
   private layoutSpeechHint: { text: string; rect: SemanticRect } | null = null
+  // ---- #t216c 状态条/提示(共享组件;模态面板打开时隐藏)----
+  private statusRows: ReaderStatusRow[] = []
+  private statusSemSig = ''
+  private readonly statusStack = new ReaderStatusStack({ onChange: () => this.requestFrame() })
 
   // ---------- #t202d 笔记状态 ----------
 
@@ -1314,6 +1333,10 @@ export class ReaderShell implements RenderScene {
     this.layoutSpeechNotice = null
     this.layoutSpeechDismissLabelW = null
     this.layoutSpeechHint = null
+    // #t216c 状态条清理:定时器作废、行与语义签名复位(节点随 registry 全删)。
+    this.statusStack.dispose()
+    this.statusRows = []
+    this.statusSemSig = ''
     this.reader.unmount()
     for (const node of this.registry.all()) this.registry.remove(node.id)
     this.focusId = null
@@ -1518,6 +1541,96 @@ export class ReaderShell implements RenderScene {
     this.requestFrame()
   }
 
+  // ---------- #t216c 状态条/提示 API(控制器/App 接线;句柄 setStatus/showToast 委托到这里) ----------
+
+  /** 常驻状态(null = 清空;多条同显用 setStatuses)。 */
+  setStatus(status: ReaderStatusSpec | null): void {
+    this.statusStack.setStatus(status)
+    this.relayoutStatus()
+    this.requestFrame()
+  }
+
+  /** 常驻状态整批替换(章节错误/媒体回退/低对比/空章节可同显;顺序即布局顺序)。 */
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void {
+    this.statusStack.setStatuses(specs)
+    this.relayoutStatus()
+    this.requestFrame()
+  }
+
+  /** 瞬时提示 toast(autoDismissMs 到期自动消失;新 toast 替换旧 toast;showReaderHint 走这里)。 */
+  showToast(status: ReaderStatusSpec): void {
+    this.statusStack.showToast(status)
+    this.relayoutStatus()
+    this.requestFrame()
+  }
+
+  /** 加载占位槽(gpu-text-reader 挂载期自绘「加载中…」;null = 清)。 */
+  setLoading(status: ReaderStatusSpec | null): void {
+    this.statusStack.setLoading(status)
+    this.relayoutStatus()
+    this.requestFrame()
+  }
+
+  /** 状态观测(冒烟/E2E 断言用;副本)。 */
+  statusView(): { loading: ReaderStatusSpec | null; persistent: ReaderStatusSpec[]; toast: ReaderStatusSpec | null } {
+    return this.statusStack.view()
+  }
+
+  /** 模态面板打开(设置/more/书签/笔记/搜索/词典/目录/编辑器)时状态条隐藏。 */
+  private statusModalOpen(): boolean {
+    return (
+      (this.settingsPanel?.isOpen ?? false) ||
+      this.moreOpen ||
+      this.bookmarksPanelOpen ||
+      this.notesPanelOpen ||
+      this.searchPanelOpen ||
+      this.dictPanelOpen ||
+      this.tocPanelOpen ||
+      this.noteEditorSnapshot !== null
+    )
+  }
+
+  /** 状态条 insets:bars 顶/底条让位,rail 右侧让位;chrome 隐藏时顶底为 0。 */
+  private statusInsets(): ReaderStatusInsets {
+    if (this.currentMode() === 'rail') return { top: 0, bottom: 0, left: 0, right: RAIL_W }
+    const visible = this.chromeVisibleNow()
+    return { top: visible ? BAR_H : 0, bottom: visible ? BAR_H : 0, left: 0, right: 0 }
+  }
+
+  /** 状态行布局重算(绘制/命中/语义共用同一布局;模态打开 = 空行)。 */
+  private relayoutStatus(): void {
+    if (!this.env || this.statusModalOpen()) {
+      this.statusRows = []
+      return
+    }
+    const measure = makeReaderStatusMeasure(this.text ? (s: string) => this.text!.measure(s, STATUS_FONT) : null)
+    this.statusRows = readerStatusRows(this.env.width, this.env.height, this.statusInsets(), this.statusStack.specs(), measure)
+  }
+
+  /** 激活动作按钮(行号 → spec.action.onActivate;禁用/忙碌不响应;异常隔离)。 */
+  private activateStatusAction(rowIndex: number): void {
+    const row = this.statusRows[rowIndex]
+    const action = row?.spec.action
+    if (!row?.action || !action || action.disabled === true || action.busy === true) return
+    try {
+      action.onActivate?.()
+    } catch {
+      /* 外部回调异常不影响壳层 */
+    }
+  }
+
+  /** #t216c 状态条语义节点(独立签名同步;模态/隐藏 = 整组移除)。在 syncSemantics 之后调用。 */
+  private syncStatusSemantics(): void {
+    const nodes = this.statusRows.length > 0 ? readerStatusNodes(this.statusRows, this.focusId) : []
+    const sig = JSON.stringify(nodes)
+    if (sig === this.statusSemSig) return
+    this.statusSemSig = sig
+    this.registry.batch(() => {
+      this.registry.removePrefix('reader-status')
+      for (const n of nodes) this.registry.upsert(n)
+    })
+  }
+
   /** 打开 more 面板(幂等);bars 壳层隐藏时先显示壳层再打开。 */
   openMore(): void {
     if (this.moreOpen || this.bookmarksPanelOpen || this.notesPanelOpen || this.searchPanelOpen || this.dictPanelOpen || this.tocPanelOpen) return
@@ -1664,6 +1777,8 @@ export class ReaderShell implements RenderScene {
       case 'wheel':
         // #t202b 动作条命中优先于 chrome:吞掉(不滚动、不给 ReaderScene)。
         if (this.selectionBarVisible() && this.hitSelectionBar(ev.x, ev.y)) return
+        // #t216c 状态条命中:吞掉(不滚动正文)。
+        if (this.statusRows.length > 0 && readerStatusHit(this.statusRows, ev.x, ev.y)) return
         if (this.moreOpen || (this.chromeVisibleNow() && this.hitChromeBackdrop(ev.x, ev.y))) return
         this.reader.onInput(ev)
         return
@@ -1673,6 +1788,8 @@ export class ReaderShell implements RenderScene {
         // 触摸只做「命中壳层则吞掉」;激活走 pointer 事件,避免双触发。
         // #t202b 动作条命中同样吞掉(动作条优先于 chrome)。
         if (this.selectionBarVisible() && this.hitSelectionBar(ev.x, ev.y)) return
+        // #t216c 状态条命中同样吞掉。
+        if (this.statusRows.length > 0 && readerStatusHit(this.statusRows, ev.x, ev.y)) return
         if (this.moreOpen || (this.chromeVisibleNow() && this.hitChromeBackdrop(ev.x, ev.y))) return
         this.reader.onInput(ev)
         return
@@ -1709,6 +1826,8 @@ export class ReaderShell implements RenderScene {
     if (this.moreOpen) return true
     // #t202b 动作条命中:吞掉 pointer/wheel/touch(避免宿主默认如拖动选中文本干扰)。
     if (this.selectionBarVisible() && this.hitSelectionBar(ev.x, ev.y)) return true
+    // #t216c 状态条命中:吞掉(条上滚动/点按不给正文)。
+    if (this.statusRows.length > 0 && readerStatusHit(this.statusRows, ev.x, ev.y)) return true
     if (this.chromeVisibleNow() && this.hitChromeBackdrop(ev.x, ev.y)) return true
     return this.reader.onInputPrevent?.(ev) ?? false
   }
@@ -1746,6 +1865,15 @@ export class ReaderShell implements RenderScene {
       const spHit = this.hitSpeechBar(x, y)
       if (spHit) {
         this.press = spHit === 'speech-bar' ? null : { id: spHit, x0: x, y0: y, moved: false }
+        return
+      }
+    }
+    // #t216c 状态条命中(内容之上、chrome 判定之前;与 chrome 显隐无关):
+    // 动作按钮 → press 跟踪(同按钮释放才激活);条背景 → 吞掉(不触发九宫格、不清选区)。
+    if (this.statusRows.length > 0) {
+      const stHit = readerStatusHit(this.statusRows, x, y)
+      if (stHit) {
+        this.press = stHit.part === 'action' ? { id: readerStatusNodeIds(stHit.rowIndex).action, x0: x, y0: y, moved: false } : null
         return
       }
     }
@@ -1788,6 +1916,8 @@ export class ReaderShell implements RenderScene {
       if (this.selectionBarVisible() && this.hitSelectionBar(ev.x, ev.y)) return
       // #t203d1 pointerup 落在朗读条(背景或按钮)上:吞掉,不走 tap 清选区/翻页。
       if (this.speechBarVisible() && this.hitSpeechBar(ev.x, ev.y)) return
+      // #t216c pointerup 落在状态条(背景或按钮)上:吞掉,不走 tap 触发九宫格。
+      if (this.statusRows.length > 0 && readerStatusHit(this.statusRows, ev.x, ev.y)) return
       if (this.chromeVisibleNow() && this.hitChromeBackdrop(ev.x, ev.y)) return
       this.reader.onInput(ev)
       return
@@ -1867,6 +1997,12 @@ export class ReaderShell implements RenderScene {
   // ---------- 激活与动作 ----------
 
   private activate(id: string): void {
+    // #t216c 状态条动作按钮(reader-status-action*):激活外部回调(异常隔离在 activateStatusAction)。
+    const stRow = readerStatusActionRowId(id)
+    if (stRow >= 0) {
+      this.activateStatusAction(stRow)
+      return
+    }
     switch (id) {
       case 'shell-back':
         this.options.onBack?.()
@@ -1993,6 +2129,12 @@ export class ReaderShell implements RenderScene {
   // ---------- 命中测试(与绘制共用同一布局) ----------
 
   private hitAt(id: string, x: number, y: number): string | null {
+    // #t216c 状态条动作按钮:与布局同源的矩形判定(释放点不在按钮上 = 不激活)。
+    const stRow = readerStatusActionRowId(id)
+    if (stRow >= 0) {
+      const rect = this.statusRows[stRow]?.action ?? null
+      return rect && this.rectHit(rect, x, y) ? id : null
+    }
     const rect =
       this.layoutButtons.get(id) ??
       this.layoutEntries.get(id) ??
@@ -2093,6 +2235,8 @@ export class ReaderShell implements RenderScene {
       if (this.notesActionEnabled('note')) list.push('selection-note')
       list.push('selection-close')
     }
+    // #t216c 状态条动作按钮:可见且未禁用/未忙碌才进循环(排最后,不打乱既有顺序)。
+    list.push(...readerStatusFocusIds(this.statusRows))
     return list
   }
 
@@ -2187,6 +2331,11 @@ export class ReaderShell implements RenderScene {
     if (this.moreOpen && this.chromeVisibleNow()) {
       this.drawPanel(env)
     }
+    // #t216c 状态条:画在正文/chrome 之上、模态面板之下(面板打开时 relayoutStatus 回空行=隐藏)。
+    this.relayoutStatus()
+    if (this.statusRows.length > 0 && this.text) {
+      drawReaderStatusRows(env, this.statusRows, this.text)
+    }
     // 设置面板(#201b1):模态,盖在壳层/正文之上;面板打开时输入全给面板。
     if (this.settingsPanel && this.settingsPanel.isOpen) {
       this.settingsPanel.draw(env, this.tokens, this.text)
@@ -2223,6 +2372,8 @@ export class ReaderShell implements RenderScene {
     // #t203d1 焦点自愈:朗读条隐藏/按钮消失或禁用时清 focusId,不残留悬空 speech-* 焦点。
     this.syncSpeechFocus()
     this.syncSemantics(mode)
+    // #t216c 状态条语义节点(syncSemantics 之后独立同步;模态/隐藏 = 整组移除)。
+    this.syncStatusSemantics()
   }
 
   private drawChrome(env: SceneEnv, mode: 'bars' | 'rail'): void {

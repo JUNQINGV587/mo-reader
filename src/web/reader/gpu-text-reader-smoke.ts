@@ -328,6 +328,19 @@ function semanticDom(): {
 
 // ---------- window.__GPU_READER__ ----------
 
+// ---- #t216c 状态条控制面:E2E 经 page.evaluate 传不了函数回调,动作激活统一计数 ----
+let statusActionHits = 0
+const wrapStatusSpec = (spec: unknown): unknown => {
+  if (!spec || typeof spec !== 'object') return spec
+  const out = { ...(spec as Record<string, unknown>) }
+  const action = out.action as Record<string, unknown> | undefined
+  if (action && typeof action === 'object') {
+    // 回调替换为计数(E2E 断言激活次数;壳层异常隔离口径不变)。
+    out.action = { ...action, onActivate: () => (statusActionHits += 1) }
+  }
+  return out
+}
+
 const api = {
   ready: false,
   open,
@@ -340,6 +353,21 @@ const api = {
   },
   close,
   loadedChapter: async (index: number) => (handle ? handle.loader.loadChapter(index) : null),
+  // #t216c:状态条(常驻/批量/toast/加载占位)+ 动作激活计数 + 状态观测。
+  setStatus: (spec: unknown): void => {
+    handle?.setStatus(wrapStatusSpec(spec) as never)
+  },
+  setStatuses: (specs: unknown): void => {
+    handle?.setStatuses(Array.isArray(specs) ? (specs.map(wrapStatusSpec) as never[]) : [])
+  },
+  showToast: (spec: unknown): void => {
+    handle?.showToast(wrapStatusSpec(spec) as never)
+  },
+  setLoading: (spec: unknown): void => {
+    handle?.setLoading(wrapStatusSpec(spec) as never)
+  },
+  statusActionHits: (): number => statusActionHits,
+  statusView: (): unknown => (handle ? handle.statusView() : null),
 }
 
 ;(window as unknown as { __GPU_READER__: typeof api }).__GPU_READER__ = api

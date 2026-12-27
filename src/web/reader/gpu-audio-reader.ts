@@ -23,6 +23,7 @@ import {
   type AudioSceneState,
 } from '../render/audio-scene'
 import { AudioShell, type AudioShellAction } from '../render/audio-shell'
+import type { ReaderStatusSpec } from '../render/ui-reader-status'
 import { mediaErrorInfo, hlsErrorInfo, type MediaErrorPayload } from './media-error'
 import {
   AudioStopTimer,
@@ -78,6 +79,14 @@ export interface GpuAudioReaderHandle {
   readonly shell: AudioShell
   rendererState(): { webgl2: boolean; status: string } | null
   statePublic(): GpuAudioReaderStateView
+  /** #t216c 状态条:常驻状态(null = 清空;多条同显用 setStatuses;媒体回退提示+重下按钮走这里)。 */
+  setStatus(status: ReaderStatusSpec | null): void
+  /** #t216c 常驻状态整批替换。 */
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void
+  /** #t216c 瞬时提示 toast(showReaderHint;autoDismissMs 到期自动消失)。 */
+  showToast(status: ReaderStatusSpec): void
+  /** #t216c 状态观测(冒烟/E2E 断言用;副本)。 */
+  statusView(): { loading: ReaderStatusSpec | null; persistent: ReaderStatusSpec[]; toast: ReaderStatusSpec | null }
   /** 本卡不落盘:触发一次 onProgress(转发当前进度)。 */
   flush(): void
   destroy(): void
@@ -572,6 +581,10 @@ export async function mountGpuAudioReader(
       const state = rendererInstance?.state()
       return { ...shell.statePublic(), rendererStatus: state?.status ?? 'destroyed' }
     },
+    setStatus: (status) => shell.setStatus(status),
+    setStatuses: (specs) => shell.setStatuses(specs),
+    showToast: (status) => shell.showToast(status),
+    statusView: () => shell.statusView(),
     flush: () => {
       if (destroyed) return
       // 本卡不落盘:转发一次当前进度。

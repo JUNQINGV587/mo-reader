@@ -2114,6 +2114,101 @@ const CASES = [
     },
   },
   {
+    name: 'reader-status-gpu',
+    async run(t) {
+      // #194 #216 t216c:阅读页 App 级状态 DOM 收口——可见状态 DOM 已迁 GPU 状态条。
+      // 覆盖:旧 testid/类名清零、reader-hint-live 保留、文字阅读器 hint toast(朗读不可用路径)
+      // 出现与过期、媒体回退提示+重下动作(b5 localMissing)、阅读页可见 DOM 审计。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        if (!(await hasWebGL2(t.page))) {
+          await assertNoWebGL2ErrorPage(t, 'reader-status-gpu');
+          return;
+        }
+        const semExists = async (id) => (await t.page.locator(`[data-semantic-id="${id}"]`).count()) > 0;
+        const testIdCount = async (id) => (await t.page.locator(`[data-testid="${id}"]`).count());
+
+        // ---- 1) 文字阅读器(三体):旧状态 DOM 清零 + live 区保留 + hint toast ----
+        await openBookFromShelf(t.page, '三体');
+        await openFirstChapter(t.page);
+        await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
+        for (const id of ['reader-hint', 'media-fallback-notice', 'media-retry-current', 'reader-contrast-notice', 'chapter-error', 'chapter-error-retry', 'reader-bg']) {
+          assert((await testIdCount(id)) === 0, `旧状态 DOM ${id} 应不存在(实际 ${await testIdCount(id)})`);
+        }
+        const legacyClasses = await t.page.evaluate(() =>
+          document.querySelectorAll('.mo-reader-hint, .mo-reader-loading, .mo-media-notice, .mo-media-retry, .mo-reader-contrast, .mo-reader-bg, .mo-reader-chapter-error').length);
+        assert(legacyClasses === 0, `旧状态类名应清零(实际 ${legacyClasses})`);
+        assert(await semExists('reader-hint-live') || (await t.page.locator('[data-testid="reader-hint-live"]').count()) >= 1, 'reader-hint-live sr-only 区应保留');
+        // hint toast:headless 无中文音色 → speechBlockedReason → showReaderHint(挂载完成 flush)。
+        // live 区保留提示文本(不清空);toast 4 秒自动消失——出现与过期都断言。
+        const liveText = await t.page.evaluate(() => {
+          const el = document.querySelector('[data-testid="reader-hint-live"]');
+          return el ? (el.textContent || '').trim() : '';
+        });
+        if (liveText) {
+          // 提示已触发:toast 节点应出现(或已在 4s 窗口内出现过——canvas 出现即起算,此处立即断言在窗口内)。
+          const toastSeen = await t.page
+            .waitForSelector('[data-semantic-id="reader-status"]', { timeout: 6000 })
+            .then(() => true)
+            .catch(() => false);
+          assert(toastSeen, `hint 已触发(live 区「${liveText.slice(0, 20)}…」)但 6s 内未出现 reader-status toast 节点`);
+          const toastLabel = await t.page.getAttribute('[data-semantic-id="reader-status"]', 'aria-label');
+          assert(toastLabel && toastLabel.length > 0, 'toast 节点应有 aria-label 文本');
+          // toast 过期:4s autoDismiss 后节点消失。
+          await t.page.waitForFunction(() => !document.querySelector('[data-semantic-id="reader-status"]'), null, { timeout: 8000 });
+          t.log(`#t216c hint toast:出现(live 区「${liveText.slice(0, 18)}…」)→ 4s 过期消失 OK`);
+        } else {
+          t.log('#t216c hint:live 区空(引擎有色音/提示未触发),toast 路径跳过(单测/冒烟覆盖)');
+        }
+        // ---- 2) 可见文本 DOM 审计:阅读页 body 不含已迁 GPU 的状态文案 ----
+        const bodyText = await t.page.evaluate(() => document.body.innerText || '');
+        for (const gone of ['加载中…', '（空章节）', '本章暂不可读', '重下本章', '本地文件已失效']) {
+          assert(!bodyText.includes(gone), `阅读页可见文本不应再含「${gone}」(已迁 GPU 状态条)`);
+        }
+        // 剩余可见 DOM 清单(卡片要求列清单;按 base 实际)。
+        const inventory = await t.page.evaluate(() => {
+          const ids = [...document.querySelectorAll('[data-testid]')].map((el) => el.getAttribute('data-testid'));
+          const sem = [...document.querySelectorAll('[data-semantic-id]')].length;
+          return { ids: [...new Set(ids)].sort(), semanticNodes: sem, canvases: document.querySelectorAll('canvas').length };
+        });
+        t.log(`#t216c 阅读页可见 DOM 清单:testids=${inventory.ids.join(',')}|语义节点=${inventory.semanticNodes}|canvas=${inventory.canvases}`);
+        await t.shot('reader-status-gpu-text');
+
+        // ---- 3) 媒体回退提示 + 重下动作:b5(PDF·本地)localMissing → notice + 重下本章 ----
+        await gotoShelf(t.page);
+        await openBookFromShelf(t.page, 'PDF·本地');
+        await openFirstChapter(t.page);
+        await t.page.waitForSelector('[data-testid="gpu-reader-host"] canvas', { timeout: 20000 });
+        await t.page.waitForFunction(
+          () => {
+            const el = document.querySelector('[data-semantic-id="reader-status"]');
+            return !!el && (el.getAttribute('aria-label') || '').includes('本地文件已失效');
+          },
+          null, { timeout: 10000 },
+        );
+        assert((await t.page.locator('[data-semantic-id="reader-status-action"]').count()) >= 1, '媒体回退提示应带「重下本章」动作节点');
+        const retryLabel = await t.page.getAttribute('[data-semantic-id="reader-status-action"]', 'aria-label');
+        assert(retryLabel === '重下本章', `动作 label 应逐字「重下本章」(实际 ${retryLabel})`);
+        assert((await testIdCount('media-fallback-notice')) === 0, 'media-fallback-notice 旧 DOM 应不存在');
+        const bodyText2 = await t.page.evaluate(() => document.body.innerText || '');
+        assert(!bodyText2.includes('本地文件已失效'), '媒体回退提示不应以 DOM 文本出现(GPU 绘制)');
+        await t.shot('reader-status-gpu-media');
+
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t216c reader-status-gpu 全步骤通过(旧状态 DOM 清零/live 区保留/hint toast 出现与过期/可见文本审计/b5 媒体回退提示+重下动作/零错误)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
+    },
+  },
+  {
     name: 'gpu-reader-toc-production-gpu',
     async run(t) {
       // #t204c1 生产目录集成用例(真实 App.vue + mountGpuTextReader 的 tocBridge,非冒烟页):
@@ -18636,6 +18731,74 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForTimeout(700);
         assert((await saveCount()) === saveAfter, 'flush 清掉防抖定时器后不应再有额外保存');
         t.log('#t204b2 进度:600ms 防抖 + 只保留最后参数 + 参数逐字(bookId/chapterIndex/chapterTitle/chapterUrl/anchor)+ flush 立即落盘 + 落盘后无重复保存 OK');
+        // ---- 5b) #t216c 状态条:常驻 error+重试动作(真实点击激活)/busy 不激活/toast 过期/加载占位 ----
+        const statusNode = async (id) => {
+          const nodes = await t.page.evaluate(() => {
+            const sd = window.__GPU_READER__.semanticDom();
+            return sd && sd.container ? sd.container.nodes : [];
+          });
+          return nodes.find((n) => n.id === id) ?? null;
+        };
+        await t.page.evaluate(() => window.__GPU_READER__.setStatus({
+          tone: 'error', text: '本章加载失败', action: { label: '重试' },
+        }));
+        await gpuWaitNode('reader-status');
+        await gpuWaitNode('reader-status-action');
+        const stNode = await statusNode('reader-status');
+        assert(stNode.role === 'alert', `error 态状态条应为 alert(实际 ${stNode.role})`);
+        assert(stNode.name === '本章加载失败', `状态条 name 应为文本(实际 ${stNode.name})`);
+        const actNode = await statusNode('reader-status-action');
+        assert(actNode.role === 'button' && actNode.name === '重试', `动作节点应为 button「重试」(实际 ${actNode.role}/${actNode.name})`);
+        // 像素:notice/error 条背景绘制在内容之上(条中心像素 ≠ 纸色基线)。
+        const bannerPx = await t.page.evaluate(([x, y, w, h]) => {
+          const cv = document.querySelector('canvas');
+          const gl = cv.getContext('webgl2');
+          const dpr = cv.clientWidth ? cv.width / cv.clientWidth : 1;
+          const buf = new Uint8Array(4);
+          gl.readPixels(Math.round((x + w / 2) * dpr), Math.round((cv.clientHeight - (y + h / 2)) * dpr), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+          return [buf[0], buf[1], buf[2]];
+        }, [stNode.left, stNode.top, stNode.width, stNode.height]);
+        assert(bannerPx[0] > 60 && bannerPx[0] < 120 && bannerPx[1] < 50, `error 条背景应为暗红系(实际 ${bannerPx})`);
+        // 真实点击动作节点 → 激活计数 +1(壳层 press/释放口径)。
+        await gpuClickNode('reader-status-action');
+        const hits1 = await t.page.evaluate(() => window.__GPU_READER__.statusActionHits());
+        assert(hits1 === 1, `点击重试动作应激活一次(实际 ${hits1})`);
+        // busy 动作:点击不激活。
+        await t.page.evaluate(() => window.__GPU_READER__.setStatus({
+          tone: 'info', text: '重下中', action: { label: '重下中…', busy: true },
+        }));
+        await gpuWait(() => {
+          const sd = window.__GPU_READER__.semanticDom();
+          const n = sd.container.nodes.find((x) => x.id === 'reader-status-action');
+          return n && n.busy === 'true';
+        }, null, 5000);
+        await gpuClickNode('reader-status-action');
+        assert((await t.page.evaluate(() => window.__GPU_READER__.statusActionHits())) === 1, 'busy 动作点击不应激活');
+        // toast:showToast → 节点出现;autoDismissMs 到期 → 节点消失。
+        await t.page.evaluate(() => window.__GPU_READER__.showToast({
+          tone: 'info', text: '部分点击区域的功能未开放，已改为无动作', autoDismissMs: 400,
+        }));
+        await gpuWait(() => {
+          const sd = window.__GPU_READER__.semanticDom();
+          return sd.container.nodes.some((n) => n.name === '部分点击区域的功能未开放，已改为无动作');
+        }, null, 5000);
+        await t.page.waitForTimeout(800);
+        await gpuWait(() => {
+          const sd = window.__GPU_READER__.semanticDom();
+          return !sd.container.nodes.some((n) => n.name === '部分点击区域的功能未开放，已改为无动作');
+        }, null, 5000);
+        // 加载占位:busy 态节点;清空后消失。
+        await t.page.evaluate(() => window.__GPU_READER__.setLoading({ tone: 'info', text: '加载中…', busy: true }));
+        await gpuWait(() => {
+          const sd = window.__GPU_READER__.semanticDom();
+          const n = sd.container.nodes.find((x) => x.id === 'reader-status');
+          return n && n.name === '加载中…' && n.busy === 'true';
+        }, null, 5000);
+        // 清槽顺序:先清常驻(busy 测试遗留),再清加载占位——两槽都空后 reader-status 才消失。
+        await t.page.evaluate(() => window.__GPU_READER__.setStatus(null));
+        await t.page.evaluate(() => window.__GPU_READER__.setLoading(null));
+        await gpuWaitNode('reader-status', false);
+        t.log('#t216c 状态条:error alert+重试动作真实点击激活/busy 不激活/toast 400ms 过期/加载占位 busy/清空消失 OK');
         // ---- 6) close:root/canvas/语义容器清除,之后不再有 RPC ----
         await t.page.evaluate(() => window.__GPU_READER__.close());
         await t.page.waitForTimeout(300);

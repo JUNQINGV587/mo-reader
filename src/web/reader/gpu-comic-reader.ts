@@ -12,6 +12,7 @@ import { ComicScene } from '../render/comic-scene'
 import type { ComicGestureName, ComicQuality, ComicSceneState } from '../render/comic-scene'
 import { ComicShell } from '../render/comic-shell'
 import { SemanticRegistry } from '../render/ui-semantic'
+import type { ReaderStatusSpec } from '../render/ui-reader-status'
 import type { GpuTextCall } from './gpu-text-reader-adapter'
 
 /** 注入的 RPC 通道类型:复用文字阅读同款 call(method, params) 契约。 */
@@ -79,6 +80,13 @@ export interface GpuComicReaderStateView extends ComicSceneState {
   focus: string | null
 }
 
+/** #t216c 状态观测视图(壳层 statusView 副本)。 */
+export type GpuReaderStatusView = {
+  loading: ReaderStatusSpec | null
+  persistent: ReaderStatusSpec[]
+  toast: ReaderStatusSpec | null
+}
+
 /** 挂载句柄:scene/shell/root 只读透出 + 渲染器状态 + flush/destroy。 */
 export interface GpuComicReaderHandle {
   /** 漫画场景(冒烟页 scrollTo/setQuality/retry 与 t213b 壳层用)。 */
@@ -93,6 +101,14 @@ export interface GpuComicReaderHandle {
   setQuality(patch: Partial<ComicQuality>): void
   /** 开/关画质面板(缺省取反)#t213b。 */
   toggleQualityPanel(open?: boolean): void
+  /** #t216c 状态条:常驻状态(null = 清空;多条同显用 setStatuses)。 */
+  setStatus(status: ReaderStatusSpec | null): void
+  /** #t216c 常驻状态整批替换(媒体回退/低对比/hint 常驻可同显)。 */
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void
+  /** #t216c 瞬时提示 toast(showReaderHint;autoDismissMs 到期自动消失)。 */
+  showToast(status: ReaderStatusSpec): void
+  /** #t216c 状态观测(冒烟/E2E 断言用;副本)。 */
+  statusView(): GpuReaderStatusView
   /** 场景状态 + 渲染器状态 + pendingSave。 */
   statePublic(): GpuComicReaderStateView
   /** 把待存进度立即落盘一次(发完清防抖定时器)。 */
@@ -299,6 +315,10 @@ export async function mountGpuComicReader(
     },
     setQuality: (patch) => shell.setQuality(patch),
     toggleQualityPanel: (open) => shell.toggleQualityPanel(open),
+    setStatus: (status) => shell.setStatus(status),
+    setStatuses: (specs) => shell.setStatuses(specs),
+    showToast: (status) => shell.showToast(status),
+    statusView: () => shell.statusView(),
     statePublic: () => {
       const state = rendererInstance?.state()
       return {

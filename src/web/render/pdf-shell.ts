@@ -25,6 +25,21 @@ import type { PdfScene, PdfSceneState } from './pdf-scene'
 import type { RenderInputEvent, RenderScene, SceneEnv } from './types'
 import type { SemanticNode, SemanticRegistry, SemanticRect, SemanticStates } from './ui-semantic'
 import type { NativeFieldSpec } from './native-input'
+import {
+  ReaderStatusStack,
+  readerStatusRows,
+  readerStatusHit,
+  readerStatusNodes,
+  readerStatusFocusIds,
+  readerStatusFocusRect,
+  readerStatusActionRowId,
+  readerStatusNodeIds,
+  drawReaderStatusRows,
+  makeReaderStatusMeasure,
+  STATUS_FONT,
+  type ReaderStatusRow,
+  type ReaderStatusSpec,
+} from './ui-reader-status'
 
 // ---------------------------------------------------------------- 常量(绘制口径,与 comic-shell 同风格)
 
@@ -466,6 +481,9 @@ export class PdfShell implements RenderScene {
   private focusId: string | null = null
   private lastNodeSig = ''
   private lastFieldSig = ''
+  // ---- #t216c 状态条/提示(共享组件;工具栏之下、底部提示条之上)----
+  private statusRows: ReaderStatusRow[] = []
+  private readonly statusStack = new ReaderStatusStack({ onChange: () => this.requestFrame() })
 
   constructor(scene: PdfScene, opts: PdfShellOptions) {
     this.scene = scene
@@ -480,6 +498,7 @@ export class PdfShell implements RenderScene {
     this.fonts = new FontManager()
     this.uiText = new UiTextRenderer(this.fonts, env.cache)
     this.layout = this.computeLayout(env.width, env.height)
+    this.relayoutStatus()
     this.syncRegistry()
     this.syncFields()
     env.requestFrame()
@@ -495,6 +514,8 @@ export class PdfShell implements RenderScene {
     this.focusId = null
     this.lastNodeSig = ''
     this.lastFieldSig = ''
+    this.statusStack.dispose()
+    this.statusRows = []
     try {
       this.scene.unmount?.()
     } catch {
@@ -509,6 +530,11 @@ export class PdfShell implements RenderScene {
     const layout = this.computeLayout(env.width, env.height)
     this.layout = layout
     this.drawOverlay(env, layout)
+    // #t216c 状态条:画在页面/顶条/工具栏之上(工具栏之下区域)。
+    this.relayoutStatus()
+    if (this.statusRows.length > 0 && this.uiText) {
+      drawReaderStatusRows(env, this.statusRows, this.uiText)
+    }
     this.syncRegistry()
     this.syncFields()
   }
@@ -535,14 +561,72 @@ export class PdfShell implements RenderScene {
     if (!this.env) return []
     const state = this.layoutState()
     const layout = pdfShellLayout(this.env.width, this.env.height, state)
-    return pdfShellNodes({ layout, state, focusId: this.focusId })
+    return [...pdfShellNodes({ layout, state, focusId: this.focusId }), ...readerStatusNodes(this.statusRows, this.focusId)]
   }
 
   /** 当前焦点序(可聚焦控件 id 列表;未挂载回 [])。 */
   focusOrder(): string[] {
     if (!this.env) return []
     const state = this.layoutState()
-    return pdfShellFocusOrder(pdfShellLayout(this.env.width, this.env.height, state), state)
+    return [...pdfShellFocusOrder(pdfShellLayout(this.env.width, this.env.height, state), state), ...readerStatusFocusIds(this.statusRows)]
+  }
+
+  // ---- #t216c 状态条 API(控制器/App 接线;句柄 setStatus/showToast 委托到这里)----
+
+  /** 常驻状态(null = 清空;多条同显用 setStatuses)。 */
+  setStatus(status: ReaderStatusSpec | null): void {
+    this.statusStack.setStatus(status)
+    this.relayoutStatus()
+    this.requestFrame()
+  }
+
+  /** 常驻状态整批替换(章节错误/媒体回退/低对比可同显;顺序即布局顺序)。 */
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void {
+    this.statusStack.setStatuses(specs)
+    this.relayoutStatus()
+    this.requestFrame()
+  }
+
+  /** 瞬时提示 toast(autoDismissMs 到期自动消失;新 toast 替换旧 toast)。 */
+  showToast(status: ReaderStatusSpec): void {
+    this.statusStack.showToast(status)
+    this.relayoutStatus()
+    this.requestFrame()
+  }
+
+  /** 状态观测(冒烟/E2E 断言用;副本)。 */
+  statusView(): { loading: ReaderStatusSpec | null; persistent: ReaderStatusSpec[]; toast: ReaderStatusSpec | null } {
+    return this.statusStack.view()
+  }
+
+  /** 状态行布局重算(工具栏之下;底部提示条让位)。 */
+  private relayoutStatus(): void {
+    if (!this.env || !this.layout) {
+      this.statusRows = []
+      return
+    }
+    const topInset = this.layout.toolbar.y + this.layout.toolbar.height + 8
+    const bottomInset = this.layout.hint ? this.layout.hint.height : 0
+    const measure = makeReaderStatusMeasure(this.uiText ? (s: string) => this.uiText!.measure(s, STATUS_FONT) : null)
+    this.statusRows = readerStatusRows(
+      this.env.width,
+      this.env.height,
+      { top: topInset, bottom: bottomInset, left: 0, right: 0 },
+      this.statusStack.specs(),
+      measure,
+    )
+  }
+
+  /** 激活动作按钮(行号 → spec.action.onActivate;禁用/忙碌不响应;异常隔离)。 */
+  private activateStatusAction(rowIndex: number): void {
+    const row = this.statusRows[rowIndex]
+    const action = row?.spec.action
+    if (!row?.action || !action || action.disabled === true || action.busy === true) return
+    try {
+      action.onActivate?.()
+    } catch {
+      /* 外部回调异常不影响壳层 */
+    }
   }
 
   /** 场景状态 + 焦点/缩放标签/行数(壳层观测口径)。 */
@@ -584,6 +668,18 @@ export class PdfShell implements RenderScene {
       this.scene.onInput?.(ev)
       return
     }
+    // #t216c 状态条命中优先于壳层控件(条在内容之上):动作 → 立即激活并聚焦;条背景 → 吞掉。
+    const stHit = readerStatusHit(this.statusRows, ev.x, ev.y)
+    if (stHit) {
+      if (ev.type === 'pointerdown' || ev.type === 'touchstart') {
+        if (stHit.part === 'action') {
+          this.focusId = readerStatusNodeIds(stHit.rowIndex).action
+          this.activateStatusAction(stHit.rowIndex)
+        }
+        this.requestFrame()
+      }
+      return
+    }
     const hit = pdfShellHit(layout, ev.x, ev.y)
     if (hit !== null) {
       if (ev.type === 'pointerdown' || ev.type === 'touchstart') {
@@ -618,7 +714,8 @@ export class PdfShell implements RenderScene {
   }
 
   private buildNodes(layout: PdfShellLayout): SemanticNode[] {
-    return pdfShellNodes({ layout, state: this.layoutState(), focusId: this.focusId })
+    // #t216c registry.reset 全量重建口径:状态节点并入 buildNodes(否则被 reset 清掉)。
+    return [...pdfShellNodes({ layout, state: this.layoutState(), focusId: this.focusId }), ...readerStatusNodes(this.statusRows, this.focusId)]
   }
 
   /** 语义集合仅在节点签名变化时写 registry(batch 合并为一次通知,照 comic-shell)。 */
@@ -672,7 +769,9 @@ export class PdfShell implements RenderScene {
   private handleKey(ev: Extract<RenderInputEvent, { type: 'keydown' }>): void {
     const key = ev.key
     const layout = this.layout
-    const order = layout ? pdfShellFocusOrder(layout) : []
+    const order = layout
+      ? [...pdfShellFocusOrder(layout), ...readerStatusFocusIds(this.statusRows)]
+      : []
     if (key === 'Escape') {
       this.callVoid(this.opts.onBack)
       this.requestFrame()
@@ -709,6 +808,12 @@ export class PdfShell implements RenderScene {
   private activate(id: string): void {
     const layout = this.layout
     if (!layout) return
+    // #t216c 状态条动作按钮(reader-status-action*):激活外部回调。
+    const stRow = readerStatusActionRowId(id)
+    if (stRow >= 0) {
+      this.activateStatusAction(stRow)
+      return
+    }
     switch (id) {
       case 'pdf-back':
         this.callVoid(this.opts.onBack)

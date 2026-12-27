@@ -53,8 +53,8 @@ import type { ProfileAction, ProfileViewInput } from './gpu-profile-bindings'
 // #194 t211f2:存储页由 GPU 壳接管(旧 storage DOM 已删)——homeHost 列表补 storage。
 import { buildStorageView } from './gpu-storage-bindings'
 import type { GpuStorageAction, StorageViewInput } from './gpu-storage-bindings'
-import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
+import type { ReaderStatusSpec } from '../render/ui-reader-status'
 import {
   bookProgressOf,
   createScrollSession,
@@ -639,9 +639,12 @@ const gpuReaderHost = ref<HTMLDivElement | null>(null)
 let gpuTextHandle: GpuTextReaderHandle | null = null
 /** 挂载竞态 token：每次挂载/销毁递增，异步挂载完成时 token 不符则自毁。 */
 let gpuMountToken = 0
-/** GPU 文字阅读是否激活——模板据此隐藏旧 DOM 文字阅读 UI 与旧 chrome；媒体阅读不受影响。 */
+/** GPU 文字阅读是否激活——挂载 watch 据此挂载/销毁 GPU 控制器。
+ *  #t216c:去掉 !!content 门——GPU 文字阅读器自带加载/空态(控制器挂载期自绘「加载中…」
+ *  状态条,加载完成 openChapter 落地);空章节/章节错误由 App 状态条呈现(见 syncReaderStatuses)。
+ *  content 仍由 openChapter 写(其它活路径继续使用)。 */
 const gpuTextActive = computed(
-  () => view.value === 'reader' && readerKind.value === 'text' && !!content.value,
+  () => view.value === 'reader' && readerKind.value === 'text',
 )
 
 /** #194 t204b3-fix2（复核 B1）：GPU 会话是否仍存活 = 激活，或控制器句柄尚未销毁。
@@ -741,6 +744,9 @@ async function mountGpuText(): Promise<void> {
       return
     }
     gpuTextHandle = handle
+    // #t216c:挂载完成 → flush 待发 toast + 同步常驻状态条。
+    flushPendingReaderHint()
+    syncReaderStatuses()
   } catch {
     // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
   }
@@ -830,6 +836,9 @@ async function mountGpuComic(): Promise<void> {
       return
     }
     gpuComicHandle = handle
+    // #t216c:挂载完成 → flush 待发 toast + 同步常驻状态条。
+    flushPendingReaderHint()
+    syncReaderStatuses()
   } catch {
     // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
   }
@@ -904,6 +913,9 @@ async function mountGpuPdf(): Promise<void> {
       return
     }
     gpuPdfHandle = handle
+    // #t216c:挂载完成 → flush 待发 toast + 同步常驻状态条。
+    flushPendingReaderHint()
+    syncReaderStatuses()
   } catch {
     // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
   }
@@ -985,6 +997,9 @@ async function mountGpuAudio(): Promise<void> {
       return
     }
     gpuAudioHandle = handle
+    // #t216c:挂载完成 → flush 待发 toast + 同步常驻状态条。
+    flushPendingReaderHint()
+    syncReaderStatuses()
   } catch {
     // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
   }
@@ -1060,6 +1075,9 @@ async function mountGpuVideo(): Promise<void> {
       return
     }
     gpuVideoHandle = handle
+    // #t216c:挂载完成 → flush 待发 toast + 同步常驻状态条。
+    flushPendingReaderHint()
+    syncReaderStatuses()
   } catch {
     // 挂载失败（首帧超时/无宿主等）：静默放弃，不产生未处理 rejection，不回退旧 DOM。
   }
@@ -1221,10 +1239,10 @@ async function clearAppLogs() {
 
 let pageTimer: ReturnType<typeof setTimeout> | undefined
 
-const readerHint = ref('')
-/** 读屏用：视觉提示 4 秒后消失，这条保留到下一次提示，避免播报被截断。 */
+/** 读屏用：#t216c 可见提示已迁 GPU 状态条 toast(4 秒自动消失),这条 sr-only live 区保留到下一次提示,避免播报被截断。 */
 const readerHintLive = ref('')
-let readerHintTimer: ReturnType<typeof setTimeout> | undefined
+/** #t216c:提示时活跃阅读器未挂载(挂载在飞)的待发 toast——挂载完成后 flush(提示不因挂载时机丢失)。 */
+let pendingReaderHint = ''
 
 const speechVoices = ref<SpeechSynthesisVoice[]>([])
 const speechVoicesLoaded = ref(false)
@@ -1631,15 +1649,6 @@ function flushReadingAnchor(): void {
   saveReadingAnchor(readingAnchor.value, true)
 }
 
-const readerBgStyle = computed(() => {
-  const image = effectiveSettings.value.themeBgImage
-  if (!image) return null
-  return {
-    backgroundImage: `url(${JSON.stringify(image)})`,
-    filter: `blur(${effectiveSettings.value.themeBgBlur}px)`,
-    transform: effectiveSettings.value.themeBgBlur > 0 ? 'scale(1.04)' : 'none',
-  }
-})
 const readerBrightnessStyle = computed(() => ({
   filter: effectiveSettings.value.readerBrightness < 100 ? `brightness(${effectiveSettings.value.readerBrightness}%)` : undefined,
 }))
@@ -3831,7 +3840,6 @@ onUnmounted(() => {
   window.speechSynthesis?.removeEventListener?.('voiceschanged', loadSpeechVoices)
   clearSpeechVoiceWait()
   destroyGpuText()
-  if (readerHintTimer) clearTimeout(readerHintTimer)
 })
 
 const shelfGroups = computed(() => {
@@ -5634,7 +5642,8 @@ async function openChapter(
     return true
   } catch (error) {
     const message = readableNetworkError(errorText(error))
-    // 标题由 StatePanel 统一给出，正文只放具体原因，避免标题重复。
+    // #t216c:章节错误由 GPU 状态条呈现(tone error + 重试动作,见 syncReaderStatuses);
+    // 正文只放具体原因,标题语义由状态条角色承担。
     chapterError.value = message
     chapterRetryTarget.value = { chapter, page }
     setErrorStatus(message)
@@ -6177,13 +6186,102 @@ function flushReaderProgress() {
 
 
 
+// ---- #t216c:阅读页 App 级状态 → 活跃 GPU 阅读器状态条 ----
+/** 当前活跃 GPU 阅读器句柄(view/readerKind 判定;null = 未挂载/不在阅读页)。 */
+function activeReaderHandle(): {
+  setStatus(status: ReaderStatusSpec | null): void
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void
+  showToast(status: ReaderStatusSpec): void
+} | null {
+  if (view.value !== 'reader') return null
+  switch (readerKind.value) {
+    case 'text':
+      return gpuTextHandle
+    case 'images':
+      return gpuComicHandle
+    case 'pdf':
+      return gpuPdfHandle
+    case 'audio':
+      return gpuAudioHandle
+    case 'video':
+      return gpuVideoHandle
+    default:
+      return null
+  }
+}
+
+/** #t216c:挂载完成后 flush 待发 toast(提示时句柄未就绪的补偿路径)。 */
+function flushPendingReaderHint(): void {
+  if (!pendingReaderHint) return
+  const handle = activeReaderHandle()
+  if (!handle) return
+  const text = pendingReaderHint
+  pendingReaderHint = ''
+  handle.showToast({ tone: 'info', text, autoDismissMs: 4000 })
+}
+
+/** #t216c:常驻状态同步到活跃阅读器(顺序即布局顺序,可同显):
+ *  章节错误(重试动作)> 媒体回退(重下动作)> 低对比提示 > 空章节。
+ *  无活跃阅读器(如仍在详情路由)不动作——章节错误走详情壳既有 chapterError 通道。 */
+function syncReaderStatuses(): void {
+  const handle = activeReaderHandle()
+  if (!handle) return
+  const specs: (ReaderStatusSpec | null)[] = []
+  if (chapterError.value) {
+    specs.push({
+      tone: 'error',
+      text: chapterError.value,
+      action: {
+        label: chapterRetrying.value ? '重试中…' : '重试',
+        busy: chapterRetrying.value,
+        onActivate: () => {
+          void retryChapter()
+        },
+      },
+    })
+  }
+  if (readerMediaNotice.value) {
+    specs.push({
+      tone: 'notice',
+      text: readerMediaNotice.value,
+      action: readerMediaRetryAvailable.value
+        ? {
+            label: readerMediaRetryBusy.value ? '重下中…' : '重下本章',
+            busy: readerMediaRetryBusy.value,
+            onActivate: () => {
+              void retryReaderMedia()
+            },
+          }
+        : undefined,
+    })
+  }
+  if (readerContrastNotice.value) {
+    specs.push({ tone: 'notice', text: readerContrastNotice.value })
+  }
+  // 空章节(文字阅读、非加载、无章节错误):保留旧 DOM「（空章节）」提示的可见性。
+  if (readerKind.value === 'text' && !busy.value && !chapterError.value && content.value === '') {
+    specs.push({ tone: 'info', text: '（空章节）' })
+  }
+  handle.setStatuses(specs)
+}
+
+// #t216c:常驻状态源变化 → 活跃阅读器状态条(句柄非响应式,挂载/销毁完成后另行同步)。
+watch(
+  [chapterError, chapterRetrying, readerMediaNotice, readerMediaRetryAvailable, readerMediaRetryBusy, readerContrastNotice, content, busy, view, readerKind],
+  () => syncReaderStatuses(),
+)
+
 function showReaderHint(text: string) {
-  readerHint.value = text
+  // #t216c:sr-only 读屏层保留(保留到下一次提示);可见层迁活跃 GPU 阅读器 toast(4 秒自动消失)。
   readerHintLive.value = text
-  if (readerHintTimer) clearTimeout(readerHintTimer)
-  readerHintTimer = setTimeout(() => {
-    readerHint.value = ''
-  }, 4000)
+  const handle = activeReaderHandle()
+  if (handle) {
+    pendingReaderHint = ''
+    handle.showToast({ tone: 'info', text, autoDismissMs: 4000 })
+  } else {
+    // 活跃阅读器未挂载(挂载在飞/不在阅读页):排队,挂载完成后 flush(提示不丢)。
+    pendingReaderHint = text
+  }
 }
 
 const speechSupported = computed(
@@ -6268,6 +6366,8 @@ function pickSpeechVoice(mode: 'default' | 'voice' = 'voice'): SpeechSynthesisVo
 function leaveReader() {
   flushReadingAnchor()
   view.value = 'detail'
+  // #t216c:退出阅读页清待发 toast(陈旧提示不带入下次进入)。
+  pendingReaderHint = ''
 }
 
 
@@ -8703,7 +8803,7 @@ function runDetailAction(action: GpuDetailAction, payload?: string): void {
     case 'toc-more': tocLoadedPages.value += 1; return
     case 'toc-expand': tocExpanded.value = true; return
     case 'retry-chapters':
-      // 壳只有一张章节错误卡(chapter-error);旧 DOM 分两态:阅读章节失败→retryChapter,
+      // 壳只有一张章节错误卡(详情路由 chapterError 通道;阅读页为 GPU 状态条);两态:阅读章节失败→retryChapter,
       // 目录加载失败→retryToc(只重跑 getToc)。
       if (chapterError.value) void retryChapter()
       else void retryToc()
@@ -9028,25 +9128,6 @@ onMounted(async () => {
           '--reader-accent': readerAccent || undefined,
         }"
       >
-        <div v-if="readerBgStyle" class="mo-reader-bg" data-testid="reader-bg" :style="readerBgStyle" />
-        <p
-          v-if="readerMediaNotice"
-          class="mo-media-notice"
-          data-testid="media-fallback-notice"
-          role="status"
-        >
-          <span>{{ readerMediaNotice }}</span>
-          <button
-            v-if="readerMediaRetryAvailable"
-            class="mo-media-retry"
-            data-testid="media-retry-current"
-            :disabled="readerMediaRetryBusy"
-            @click="retryReaderMedia"
-          >
-            {{ readerMediaRetryBusy ? '重下中…' : '重下本章' }}
-          </button>
-        </p>
-        <p v-if="readerContrastNotice" class="mo-reader-contrast" data-testid="reader-contrast-notice" role="status">{{ readerContrastNotice }}</p>
         <div class="mo-reader-canvas" data-testid="reader-content" :style="readerBrightnessStyle">
           <div
             v-if="gpuTextActive"
@@ -9056,8 +9137,8 @@ onMounted(async () => {
             style="width: 100%; height: 100%; position: relative; overflow: hidden"
           ></div>
           <!-- 链分隔符：v-if 恒 false，不渲染任何节点。保留与上方 GPU 宿主之间的 v-else-if 链分裂，
-               使下方媒体分支与「（空章节）」兜底独立于 gpuTextActive 求值（与 BASE 5008142 渲染一致：
-               基线语义快照含 GPU 阅读时渲染的「（空章节）」，删除分隔符会导致三引擎快照漂移）。t204d1 审计。 -->
+               使下方媒体分支独立于 gpuTextActive 求值（t204d1 审计；#t216c 后「（空章节）」兜底已迁
+               GPU 状态条，本分隔符为 t212a 契约保留，不得删除）。 -->
           <div v-if="false"></div>
           <!-- #t214c：PDF 原版阅读已切 mountGpuPdfReader（GPU 宿主，canvas+语义层）；旧 PdfReader.vue DOM 与
                pdf-error 兜底面板已删。模板分支条件保持 readerKind === 'pdf'（原 PdfReader 分支条件，不动）：
@@ -9104,30 +9185,8 @@ onMounted(async () => {
             data-testid="gpu-video-host"
             style="width:100%;height:100%;position:relative;overflow:hidden"
           ></div>
-          <p v-else-if="busy" class="muted mo-reader-loading">加载中…</p>
-          <p v-else-if="!chapterError" class="muted mo-reader-loading">（空章节）</p>
-          <StatePanel
-            v-if="chapterError"
-            class="mo-reader-chapter-error"
-            kind="error"
-            glyph="!"
-            title="本章暂不可读"
-            :message="chapterError"
-            data-testid="chapter-error"
-          >
-            <button
-              class="mo-btn"
-              type="button"
-              data-testid="chapter-error-retry"
-              :disabled="chapterRetrying"
-              @click="retryChapter"
-            >
-              {{ chapterRetrying ? '重试中…' : '重试' }}
-            </button>
-          </StatePanel>
         </div>
 
-        <div v-if="readerHint" class="mo-reader-hint" data-testid="reader-hint">{{ readerHint }}</div>
         <div class="mo-sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="reader-hint-live">
           {{ readerHintLive }}
         </div>
@@ -10065,54 +10124,6 @@ textarea {
 }
 
 /* 书内搜索 */
-.mo-media-notice {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  z-index: 5;
-  transform: translateX(-50%);
-  max-width: 82%;
-  margin: 0;
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: rgba(20, 21, 24, 0.86);
-  color: #d8d4c8;
-  font-size: 13px;
-  line-height: 1.5;
-  text-align: center;
-}
-.mo-media-retry {
-  margin-left: 8px;
-  padding: 2px 8px;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.mo-media-retry:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-.mo-reader-hint {
-  position: absolute;
-  left: 50%;
-  bottom: calc(84px + var(--mo-safe-bottom));
-  transform: translateX(-50%);
-  max-width: 82%;
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: rgba(20, 21, 24, 0.86);
-  color: #d8d4c8;
-  font-size: 13px;
-  line-height: 1.5;
-  text-align: center;
-  z-index: 5;
-  pointer-events: none;
-}
-
-
 /* 阅读页 */
 .mo-reading-mode {
   background: #141518;
@@ -10142,10 +10153,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-reader-canvas {
   position: absolute;
   inset: 0;
-}
-.mo-reader-loading {
-  padding: 40px;
-  color: #8f897b;
 }
 
 /* 手机/平板底栏（#182）：叠加层浮在正文上，不占排版高度，展开时正文不跳。 */
@@ -10434,7 +10441,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
     .mo-fade-enter-active,
   .mo-fade-leave-active,
   .mo-drawer,
-  .mo-reader-hint,
   .mo-cover {
     transition: none !important;
   }
@@ -10524,20 +10530,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   margin: 0 0 10px;
   font-size: 13px;
 }
-/* 章节正文加载失败：浮在正文上方、避开阅读顶栏，上一次已渲染的内容保持可见。 */
-.mo-reader-chapter-error {
-  position: absolute;
-  top: calc(60px + var(--mo-safe-top));
-  left: 50%;
-  z-index: 6;
-  box-sizing: border-box;
-  width: min(92%, 520px);
-  max-height: calc(100% - 72px - var(--mo-safe-top));
-  margin: 0;
-  overflow-y: auto;
-  transform: translateX(-50%);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
-}
 .mo-download-scope {
   display: flex;
   flex-wrap: wrap;
@@ -10621,8 +10613,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo-source-js { margin-top: 10px; }
 .mo-source-js summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .mo-source-js textarea { width: 100%; margin-top: 6px; }
-.mo-reader-bg { position: absolute; inset: -8px; background-size: cover; background-position: center; opacity: 0.62; pointer-events: none; z-index: 0; transition: opacity 160ms ease; }
-.mo-reader-contrast { position: relative; z-index: 5; margin: 0; padding: 6px 12px; font-size: 12px; color: #8a5a1f; background: rgba(255, 244, 220, 0.94); border-bottom: 1px solid rgba(138, 90, 31, 0.18); }
 .mo-pinyin rt { font-size: 0.52em; color: var(--mo-muted); font-weight: 400; letter-spacing: 0; }
 
 /* ==========================================================================

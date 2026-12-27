@@ -18,6 +18,21 @@ import { UiTextRenderer } from './ui-text'
 import type { ComicPageRect, ComicScene } from './comic-scene'
 import type { RenderInputEvent, RenderScene, SceneEnv } from './types'
 import type { SemanticNode, SemanticRegistry, SemanticRect } from './ui-semantic'
+import {
+  ReaderStatusStack,
+  readerStatusRows,
+  readerStatusHit,
+  readerStatusNodes,
+  readerStatusFocusIds,
+  readerStatusFocusRect,
+  readerStatusActionRowId,
+  readerStatusNodeIds,
+  drawReaderStatusRows,
+  makeReaderStatusMeasure,
+  STATUS_FONT,
+  type ReaderStatusRow,
+  type ReaderStatusSpec,
+} from './ui-reader-status'
 
 // ---------------------------------------------------------------- 常量(绘制口径)
 
@@ -486,6 +501,9 @@ export class ComicShell implements RenderScene {
   private focusId: string | null = null
   private drag: { id: string; pointerId: number } | null = null
   private lastNodeSig = ''
+  // ---- #t216c 状态条/提示(共享组件;画质面板打开时模态隐藏)----
+  private statusRows: ReaderStatusRow[] = []
+  private readonly statusStack = new ReaderStatusStack({ onChange: () => this.env?.requestFrame() })
 
   constructor(scene: ComicScene, opts: ComicShellOptions) {
     this.scene = scene
@@ -500,6 +518,7 @@ export class ComicShell implements RenderScene {
     this.fonts = new FontManager()
     this.uiText = new UiTextRenderer(this.fonts, env.cache)
     this.layout = this.computeLayout(env.width, env.height)
+    this.relayoutStatus()
     this.syncRegistry()
     env.requestFrame()
   }
@@ -511,6 +530,8 @@ export class ComicShell implements RenderScene {
     this.layout = null
     this.drag = null
     this.lastNodeSig = ''
+    this.statusStack.dispose()
+    this.statusRows = []
     try {
       this.scene.unmount?.()
     } catch {
@@ -525,6 +546,11 @@ export class ComicShell implements RenderScene {
     const layout = this.computeLayout(env.width, env.height)
     this.layout = layout
     this.drawOverlay(env, layout)
+    // #t216c 状态条:画在画面/顶条之上(顶条之下区域);画质面板打开(模态)时隐藏。
+    this.relayoutStatus()
+    if (this.statusRows.length > 0 && this.uiText) {
+      drawReaderStatusRows(env, this.statusRows, this.uiText)
+    }
     this.syncRegistry()
   }
 
@@ -538,13 +564,70 @@ export class ComicShell implements RenderScene {
   nodes(): SemanticNode[] {
     if (!this.env) return []
     const layout = this.computeLayout(this.env.width, this.env.height)
-    return this.buildNodes(layout)
+    return [...this.buildNodes(layout), ...readerStatusNodes(this.statusRows, this.focusId)]
   }
 
   /** 当前焦点序(可聚焦控件 id 列表;未挂载回 [])。 */
   focusOrder(): string[] {
     if (!this.env) return []
-    return comicShellFocusOrder(this.computeLayout(this.env.width, this.env.height))
+    return [...comicShellFocusOrder(this.computeLayout(this.env.width, this.env.height)), ...readerStatusFocusIds(this.statusRows)]
+  }
+
+  // ---- #t216c 状态条 API(控制器/App 接线;句柄 setStatus/showToast 委托到这里)----
+
+  /** 常驻状态(null = 清空;多条同显用 setStatuses)。 */
+  setStatus(status: ReaderStatusSpec | null): void {
+    this.statusStack.setStatus(status)
+    this.relayoutStatus()
+    this.env?.requestFrame()
+  }
+
+  /** 常驻状态整批替换(章节错误/媒体回退/低对比可同显;顺序即布局顺序)。 */
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void {
+    this.statusStack.setStatuses(specs)
+    this.relayoutStatus()
+    this.env?.requestFrame()
+  }
+
+  /** 瞬时提示 toast(autoDismissMs 到期自动消失;新 toast 替换旧 toast)。 */
+  showToast(status: ReaderStatusSpec): void {
+    this.statusStack.showToast(status)
+    this.relayoutStatus()
+    this.env?.requestFrame()
+  }
+
+  /** 状态观测(冒烟/E2E 断言用;副本)。 */
+  statusView(): { loading: ReaderStatusSpec | null; persistent: ReaderStatusSpec[]; toast: ReaderStatusSpec | null } {
+    return this.statusStack.view()
+  }
+
+  /** 状态行布局重算(顶条之下;画质面板打开时模态隐藏 = 空行)。 */
+  private relayoutStatus(): void {
+    if (!this.env || !this.layout || this.qualityOpen) {
+      this.statusRows = []
+      return
+    }
+    const topInset = this.layout.topbar.height + 8
+    const measure = makeReaderStatusMeasure(this.uiText ? (s: string) => this.uiText!.measure(s, STATUS_FONT) : null)
+    this.statusRows = readerStatusRows(
+      this.env.width,
+      this.env.height,
+      { top: topInset, bottom: 0, left: 0, right: 0 },
+      this.statusStack.specs(),
+      measure,
+    )
+  }
+
+  /** 激活动作按钮(行号 → spec.action.onActivate;禁用/忙碌不响应;异常隔离)。 */
+  private activateStatusAction(rowIndex: number): void {
+    const row = this.statusRows[rowIndex]
+    const action = row?.spec.action
+    if (!row?.action || !action || action.disabled === true || action.busy === true) return
+    try {
+      action.onActivate?.()
+    } catch {
+      /* 外部回调异常不影响壳层 */
+    }
   }
 
   /** 场景状态 + 面板/焦点(壳层观测口径)。 */
@@ -577,6 +660,8 @@ export class ComicShell implements RenderScene {
   /** 开/关画质面板(缺省取反)。 */
   toggleQualityPanel(open?: boolean): void {
     this.qualityOpen = open ?? !this.qualityOpen
+    // #t216c 画质面板模态:开/关即时重算状态条可见性(节点/命中不等下一帧)。
+    this.relayoutStatus()
     this.requestFrame()
   }
 
@@ -619,6 +704,18 @@ export class ComicShell implements RenderScene {
       }
       return
     }
+    const hit0 = this.qualityOpen ? null : readerStatusHit(this.statusRows, ev.x, ev.y)
+    if (hit0) {
+      // #t216c 状态条命中(画质面板打开时不可达):动作 → 立即激活并聚焦;条背景 → 吞掉。
+      if (ev.type === 'pointerdown' || ev.type === 'touchstart') {
+        if (hit0.part === 'action') {
+          this.focusId = readerStatusNodeIds(hit0.rowIndex).action
+          this.activateStatusAction(hit0.rowIndex)
+        }
+        this.requestFrame()
+      }
+      return
+    }
     const hit = comicShellHit(layout, ev.x, ev.y)
     if (hit !== null) {
       this.handleHit(hit, ev, layout)
@@ -643,7 +740,9 @@ export class ComicShell implements RenderScene {
   private handleKey(ev: Extract<RenderInputEvent, { type: 'keydown' }>): void {
     const key = ev.key
     const layout = this.layout
-    const order = layout ? comicShellFocusOrder(layout) : []
+    const order = layout
+      ? [...comicShellFocusOrder(layout), ...readerStatusFocusIds(this.statusRows)]
+      : []
     if (key === 'Escape') {
       if (comicShellEscape(this.qualityOpen) === 'close-panel') {
         this.qualityOpen = false
@@ -736,6 +835,12 @@ export class ComicShell implements RenderScene {
   }
 
   private activate(id: string): void {
+    // #t216c 状态条动作按钮(reader-status-action*):激活外部回调。
+    const stRow = readerStatusActionRowId(id)
+    if (stRow >= 0) {
+      this.activateStatusAction(stRow)
+      return
+    }
     switch (id) {
       case 'comic-back':
         if (this.opts.onBack) {

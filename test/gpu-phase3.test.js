@@ -104,9 +104,13 @@ test('#t216a 旧阅读器组件文件已删除', () => {
   }
 })
 
-test('#t216a App.vue 只 import StatePanel.vue 一个 .vue', () => {
+test('#t216c App.vue 无任何 .vue import（StatePanel 已删，t216a 断言翻转）', () => {
   const vueImports = [...APP_VUE_SOURCE.matchAll(/import\s+\w+\s+from\s+'([^']+\.vue)'/g)].map((m) => m[1])
-  assert.deepEqual(vueImports, ['./StatePanel.vue'])
+  assert.deepEqual(vueImports, [], 'StatePanel.vue 删除后 App.vue 不应再 import 任何 .vue')
+  assert.ok(
+    !existsSync(fileURLToPath(new URL('../src/web/app/StatePanel.vue', import.meta.url))),
+    'src/web/app/StatePanel.vue 应已删除',
+  )
 })
 
 // ---- 3. 旧路径死符号 0 命中（脚本区；这些符号只服务已删 DOM）----
@@ -307,19 +311,79 @@ test('#t216a 链分隔符与 5 个 GPU 宿主保留', () => {
 
 // ---- 6. 允许的 DOM 例外（t216b 已翻转 about/confirm；其余 t216c 迁移后翻转）----
 
-test('#t216a/#t216b 例外 DOM 清单（t216b 已翻转 about/confirm；其余 t216c）', () => {
-  // reader-hint / sr-only live region：t216c 迁 hint。
-  assert.match(TEMPLATE, /data-testid="reader-hint"/, 'reader-hint 应保留（t216c 迁移）')
+test('#t216c 阅读页状态 DOM 已迁 GPU（t216a 例外清单翻转；reader-hint-live 保留）', () => {
+  // t216c 翻转：可见状态 DOM（hint toast/媒体回退提示/对比度提示/章节错误卡/加载/空章节/reader-bg）
+  // 已迁 GPU 状态条（ui-reader-status），模板与全文不得再出现这些锚点。
+  for (const id of [
+    'reader-hint"',
+    'media-fallback-notice',
+    'media-retry-current',
+    'reader-contrast-notice',
+    'chapter-error',
+    'reader-bg',
+  ]) {
+    assert.equal(
+      APP_VUE_SOURCE.split(id).length - 1,
+      0,
+      `App.vue 全文不应再出现已迁移 testid 锚点 ${id}`,
+    )
+  }
+  for (const cls of ['mo-reader-hint', 'mo-media-notice', 'mo-media-retry', 'mo-reader-contrast', 'mo-reader-loading', 'mo-reader-bg', 'mo-reader-chapter-error']) {
+    assert.equal(APP_VUE_SOURCE.split(cls).length - 1, 0, `App.vue 全文不应再出现死类名 ${cls}`)
+  }
+  // 死状态/死计算：readerHint/readerHintTimer/readerBgStyle 已删；sr-only live 区与提示链保留。
+  for (const sym of ['readerHint ', 'readerHintTimer', 'readerBgStyle', 'themeBgImage']) {
+    assert.equal(APP_VUE_SOURCE.split(sym).length - 1, 0, `App.vue 不应再出现死符号 ${sym.trim()}`)
+  }
+  // reader-hint-live（.mo-sr-only role=status aria-live）保留——读屏语义层例外。
   assert.match(TEMPLATE, /data-testid="reader-hint-live"/, 'sr-only live region 应保留')
-  // 媒体回退提示与对比度提示：阅读区活路径。
-  assert.match(TEMPLATE, /data-testid="media-fallback-notice"/, 'media-fallback-notice 应保留')
-  assert.match(TEMPLATE, /data-testid="reader-contrast-notice"/, 'reader-contrast-notice 应保留')
-  // 章节错误卡：StatePanel 活路径。
-  assert.match(TEMPLATE, /data-testid="chapter-error"/, 'chapter-error 应保留')
+  assert.match(TEMPLATE, /role="status" aria-live="polite"/, 'live region 的 role/aria-live 应保留')
   // t216b 翻转（原断言为「应保留」，迁移完成后按本测试自注翻转）：
   // about / pendingConfirm DOM 已迁 GPU 应用壳对话框，模板不得再出现。
   assert.doesNotMatch(TEMPLATE, /v-if="aboutOpen"/, 'aboutOpen 面板应已迁 GPU 壳（t216b 翻转）')
   assert.doesNotMatch(TEMPLATE, /v-if="pendingConfirm"/, 'pendingConfirm 弹层应已迁 GPU 壳（t216b 翻转）')
+})
+
+test('#t216c GPU 状态组件与 5 阅读器句柄存在', () => {
+  // 共享状态组件文件存在且导出核心契约。
+  const statusSource = readFileSync(
+    fileURLToPath(new URL('../src/web/render/ui-reader-status.ts', import.meta.url)),
+    'utf8',
+  )
+  for (const sym of [
+    'ReaderStatusSpec',
+    'ReaderStatusStack',
+    'readerStatusRows',
+    'readerStatusHit',
+    'readerStatusNodes',
+    'drawReaderStatusRows',
+    'reader-status',
+    'reader-status-action',
+  ]) {
+    assert.ok(statusSource.includes(sym), `ui-reader-status.ts 应包含 ${sym}`)
+  }
+  // 5 个 GPU 阅读器控制器句柄都提供 setStatus。
+  for (const f of ['gpu-text-reader.ts', 'gpu-comic-reader.ts', 'gpu-pdf-reader.ts', 'gpu-audio-reader.ts', 'gpu-video-reader.ts']) {
+    const src = readFileSync(fileURLToPath(new URL(`../src/web/reader/${f}`, import.meta.url)), 'utf8')
+    assert.ok(src.includes('setStatus('), `${f} 句柄应提供 setStatus`)
+    assert.ok(src.includes('showToast('), `${f} 句柄应提供 showToast`)
+  }
+  // 5 个壳层都接入状态组件。
+  for (const f of ['reader-shell.ts', 'comic-shell.ts', 'pdf-shell.ts', 'audio-shell.ts', 'video-shell.ts']) {
+    const src = readFileSync(fileURLToPath(new URL(`../src/web/render/${f}`, import.meta.url)), 'utf8')
+    assert.ok(src.includes('ui-reader-status'), `${f} 应接入 ui-reader-status`)
+    assert.ok(src.includes('setStatus('), `${f} 应提供 setStatus`)
+  }
+  // App.vue 接线：活跃句柄 + 常驻状态同步 + toast。
+  for (const sym of ['activeReaderHandle', 'syncReaderStatuses', 'flushPendingReaderHint', 'showToast(', 'setStatuses(']) {
+    assert.ok(APP_VUE_SOURCE.includes(sym), `App.vue 应包含接线符号 ${sym}`)
+  }
+  // gpuTextActive 已去 !!content 门（加载/空/错误态由 GPU 状态条承载）。
+  assert.match(
+    APP_VUE_SOURCE,
+    /const gpuTextActive = computed\(\s*\(\) => view\.value === 'reader' && readerKind\.value === 'text',\s*\)/,
+    'gpuTextActive 不应再含 !!content 门',
+  )
 })
 
 // ---- 7. #t216b 确认/关于 DOM 零残留 + GPU 壳对话框契约 ----
