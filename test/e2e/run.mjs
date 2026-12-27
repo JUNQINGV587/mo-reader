@@ -28237,6 +28237,8 @@ await openBookFromShelf(t.page, '三体');
       // 语义节点集合/文案 → setMuted+play → seek/夹紧 → 倍速 localStorage → 定时停止三档(1/off/chapter)→
       // 点 audio-next/prev 事件 → 错误态(/audio/missing.wav 必 404)→ 外部播放器态 → 空 src →
       // destroy 幂等+重挂 → 桌面/定时/错误/移动(390×844 无溢出)截图。
+      // #t216c-fix2 步骤⑬:状态条注入(媒体回退形态+重下动作)→ 语义节点/点击+Enter 激活/
+      // 文字像素证据(帧内 readPixels)/状态截图。
       // server.mjs 是固定路由表(本卡白名单外),故本用例自带临时静态服务,只服务冒烟页、bundle 与
       // /audio/tone.wav(makeWav 生成);/audio/missing.wav 必 404(本卡无重试,404 即错误态),按 location 过滤噪声。
       if (!(await hasWebGL2(t.page))) {
@@ -28477,9 +28479,67 @@ await openBookFromShelf(t.page, '三体');
         await t.shot('gpu-audio-reader-smoke-mobile');
         await t.page.setViewportSize({ width: 1280, height: 800 });
         t.log(`#t215a 步骤⑫:移动端 390×844 无横向溢出(scrollW=${ov.sw} clientW=${ov.cw})+ 截图 OK`);
+        // ---- ⑬ #t216c-fix2:状态条注入(媒体回退形态+重下动作)— 语义节点/点击+Enter/文字像素证据/新截图 ----
+        // t216c-fix 复核发现 audio-shell draw() 在 drawReaderStatusRows 后缺 this.uiText.flushQuads(env)
+        // (与当时 video-shell 同根因):状态文字只靠 collect() 新字形的偶然 flush 画出 → 动作按钮标签
+        // 永不可见且批量每帧泄漏。本步注入带动作按钮的状态,断言 reader-status/reader-status-action
+        // 语义节点名/role、点击+Enter 触发 statusAction 回调、状态条矩形内亮色文字像素数(帧内
+        // readPixels;音频渲染器不设 preserveDrawingBuffer)、新截图 gpu-audio-reader-smoke-status。
+        // 既有 4 张截图均在本步之前拍摄,零改。
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(250);
+        await mountAudio({ src: '/audio/tone.wav', title: '测试章节', bookName: '有声·测试', local: false });
+        await waitPhase('ready');
+        await t.page.waitForTimeout(300);
+        const statusText13 = '本地文件已失效，请重新下载后阅读本章内容';
+        await t.page.evaluate((text) => {
+          window.__GPU_AUDIO__.setStatus({ tone: 'notice', text, action: { label: '重下本章' } });
+        }, statusText13);
+        await t.page.waitForSelector('[data-semantic-id="reader-status"]', { timeout: 6000 });
+        await t.page.waitForSelector('[data-semantic-id="reader-status-action"]', { timeout: 6000 });
+        // 语义节点 name/role(aria-label = 节点 name;notice 态 → status,带动作 → button)。
+        const statusAria13 = await t.page.getAttribute('[data-semantic-id="reader-status"]', 'aria-label');
+        const actionAria13 = await t.page.getAttribute('[data-semantic-id="reader-status-action"]', 'aria-label');
+        assert(statusAria13 === statusText13, `reader-status aria-label 应为状态文本(实际 "${statusAria13}")`);
+        assert(actionAria13 === '重下本章', `reader-status-action aria-label 应逐字「重下本章」(实际 "${actionAria13}")`);
+        const nodes13 = await audioNodes();
+        assert(nodes13.find((n) => n.id === 'reader-status')?.role === 'status', `reader-status role 应为 status(实际 ${JSON.stringify(nodes13.find((n) => n.id === 'reader-status'))})`);
+        assert(nodes13.find((n) => n.id === 'reader-status-action')?.role === 'button', `reader-status-action role 应为 button(实际 ${JSON.stringify(nodes13.find((n) => n.id === 'reader-status-action'))})`);
+        // 文字可见性像素证据:状态条矩形(语义节点 reader-status 的 bounds=row.banner)内亮色文字像素。
+        // 无 flushQuads 时矩形内只剩暗色条背景 → inkPixels≈0;修复后文字 quad 帧内提交 → inkPixels 大正数(可证伪)。
+        const rect13 = await t.page.evaluate(() => {
+          const r = document.querySelector('[data-semantic-id="reader-status"]')?.getBoundingClientRect();
+          return r ? { x: r.x, y: r.y, w: r.width, h: r.height } : null;
+        });
+        assert(rect13 && rect13.w > 0 && rect13.h > 0, `状态条矩形应可测(实际 ${JSON.stringify(rect13)})`);
+        await t.page.evaluate((r) => window.__GPU_AUDIO__.captureStatusInk(r), rect13);
+        await t.page.waitForFunction(() => window.__GPU_AUDIO__.inkResult() !== null, null, { timeout: 8000, polling: 100 });
+        const ink13 = await t.page.evaluate(() => window.__GPU_AUDIO__.inkResult());
+        assert(ink13 && ink13.inkPixels > 50, `状态文本区域应有可见文字像素(inkPixels=${ink13 ? ink13.inkPixels : 'null'}/${ink13 ? ink13.totalPixels : 'null'},阈值 >50;无 flushQuads 时此值≈0)`);
+        await t.page.evaluate(() => window.__GPU_AUDIO__.captureStatusInk(null));
+        await t.shot('gpu-audio-reader-smoke-status');
+        // 动作按钮可点击(语义层 pointer-events:none → 点击落画布 → 壳层状态命中)→ statusAction 回调。
+        const beforeAct13 = (await audioEvents()).length;
+        await clickNode('reader-status-action');
+        await t.page.waitForTimeout(300);
+        const evAct13 = (await audioEvents()).slice(beforeAct13);
+        assert(evAct13.some((e) => e.startsWith('statusAction')), `点动作按钮应触发 statusAction 回调(实际 ${JSON.stringify(evAct13)})`);
+        // 键盘 Enter 激活:点击已聚焦动作按钮(focusId=reader-status-action);canvas 取 DOM 焦点后 Enter 再激活。
+        const activeTag13 = await t.page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
+        if (activeTag13 !== 'CANVAS') {
+          await t.page.evaluate(() => document.querySelector('canvas')?.focus());
+        }
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(300);
+        const evEnter13 = (await audioEvents()).slice(beforeAct13 + evAct13.length);
+        assert(evEnter13.some((e) => e.startsWith('statusAction')), `Enter 应再触发 statusAction 回调(实际 ${JSON.stringify(evEnter13)})`);
+        // 清状态恢复常态阅读(本步为场景最后一步;用例结束快照 body 仍为空,不影响基线比较)。
+        await t.page.evaluate(() => window.__GPU_AUDIO__.setStatus(null));
+        await t.page.waitForTimeout(200);
+        t.log(`#t216c-fix2 步骤⑬:状态条注入—reader-status(aria=${String(statusAria13).slice(0, 12)}…)/reader-status-action(重下本章) 节点在/点击+Enter 触发 statusAction/文字像素 inkPixels=${ink13.inkPixels}(共 ${ink13.totalPixels})/新截图 OK`);
         assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-        t.log('#t215a gpu-audio-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/语义节点集合文案/setMuted+play+current 前进/seek 夹紧/倍速 localStorage/定时三档 1·off·chapter/点 next·prev 事件/missing.wav 404 错误态/外部播放器态/空 src/destroy 幂等重挂/移动端无溢出/桌面·定时·错误·移动截图/零 console error)');
+        t.log('#t215a gpu-audio-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/语义节点集合文案/setMuted+play+current 前进/seek 夹紧/倍速 localStorage/定时三档 1·off·chapter/点 next·prev 事件/missing.wav 404 错误态/外部播放器态/空 src/destroy 幂等重挂/移动端无溢出/桌面·定时·错误·移动·状态截图/#t216c-fix2 状态条注入语义节点+点击/Enter+文字像素证据/零 console error)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);

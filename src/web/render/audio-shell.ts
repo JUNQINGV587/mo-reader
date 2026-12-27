@@ -377,6 +377,11 @@ export class AudioShell implements RenderScene {
     this.relayoutStatus()
     if (this.statusRows.length > 0 && this.uiText) {
       drawReaderStatusRows(env, this.statusRows, this.uiText)
+      // #t216c-fix2:提交本帧状态文字批量(与 video-shell 同形;ui-reader-status.ts:338 注明
+      // 文字经 uiText.drawText 批量累积、壳层负责本帧末 flushQuads)。此前缺失 → 状态文字仅靠
+      // collect() 新字形时的偶然 flush 画出首帧横幅,动作按钮标签永不可见且批量每帧泄漏增长。
+      // 无状态行时不进本分支,既有绘制/布局/截图零改。
+      this.uiText.flushQuads(env)
     }
     this.drawFocusRing(env)
     this.syncRegistry()

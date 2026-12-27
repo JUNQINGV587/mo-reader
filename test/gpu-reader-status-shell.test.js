@@ -325,3 +325,20 @@ test('ComicShell 画质面板打开时状态条模态隐藏', async (t) => {
   assert.ok(shell.nodes().some((n) => n.id === 'reader-status'), '面板关后状态节点应恢复')
   shell.unmount()
 })
+
+// #t216c-fix2 结构断言:audio-shell draw() 的状态行分支必须在 drawReaderStatusRows 之后
+// 有 this.uiText.flushQuads(env)(文字经 uiText.drawText 批量累积、壳层负责本帧末 flush,
+// 见 ui-reader-status.ts:338 注释;pdf/comic/reader/video 壳同口径)。缺失 → 状态文字只靠
+// collect() 新字形的偶然 flush 画出:横幅仅首帧可见、动作按钮标签永不可见、批量每帧泄漏。
+// 行为证据以 E2E gpu-audio-reader-smoke-gpu 步骤⑬为准(帧内 readPixels 文字像素计数 +
+// 点击/Enter 激活 + 状态截图);本单测用 fake env 不触像素,只做源码级结构守卫,防回删。
+test('AudioShell draw() 状态行分支 drawReaderStatusRows 后有 flushQuads(源码结构断言,t216c-fix2)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('../src/web/render/audio-shell.ts', import.meta.url), 'utf8')
+  const m = src.match(/drawReaderStatusRows\(env, this\.statusRows, this\.uiText\)([\s\S]*?)this\.drawFocusRing\(env\)/)
+  assert.ok(m, 'audio-shell.ts draw() 应有 drawReaderStatusRows 与 drawFocusRing 的先后段')
+  assert.ok(
+    /this\.uiText\.flushQuads\(env\)/.test(m[1]),
+    'audio-shell.ts draw() 状态行分支应在 drawReaderStatusRows 后有 this.uiText.flushQuads(env)(缺失 → 状态文字不可见/批量泄漏,t216c-fix2)',
+  )
+})
