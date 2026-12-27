@@ -55,7 +55,6 @@ import { buildStorageView } from './gpu-storage-bindings'
 import type { GpuStorageAction, StorageViewInput } from './gpu-storage-bindings'
 import StatePanel from './StatePanel.vue'
 import { simulatedChapterCount, simulatedProgress } from '../../core/reader/simulate'
-import { testReplaceRules } from '../../core/reader/replace-rules'
 import {
   bookProgressOf,
   createScrollSession,
@@ -69,92 +68,33 @@ import {
   type RssArticleFilter,
   type RssArticleSort,
 } from '../../core/rss/library'
-import {
-  buildSpeechPlan,
-  classifySpeechError,
-  segmentIndexForOffset,
-  speechErrorNotice,
-  SpeechCursor,
-  SpeechStopTimer,
-  SPEECH_NO_VOICE_MESSAGE,
-  SPEECH_NOT_ALLOWED_NOTICE,
-  SPEECH_UNSUPPORTED_MESSAGE,
-  type SpeechPlan,
-  type SpeechStopMode,
-} from '../../core/reader/speech'
-import {
-  TTS_CHUNK_CHARS,
-  TTS_ENGINES,
-  TTS_ENGINE_LABELS,
-  TTS_RATE_MAX,
-  TTS_RATE_MIN,
-  TTS_RATE_STEP,
-  TTS_TEXT_MAX,
-  normalizeTtsRate,
-  splitTtsText,
-  resolveTtsEngine,
-  ttsHttpRulePresets,
-  ttsRuleProblem,
-  type TtsHttpRule,
-} from '../../core/reader/tts'
 import { chapterForPdfPage, pdfPageOfChapterTitle } from '../../core/pdf-pages'
 import {
-  DEFAULT_MENU_ITEMS,
-  MENU_ITEMS,
-  TOP_MENU_ITEMS,
-  READER_PRESETS,
   presetPalette,
-  TIP_MODES,
   sanitizeTapZones,
 } from '../../core/reader/reader-config'
 import {
-  chapterStartAnchor,
-  clampBookPercent,
-  formatBookPercent,
-  fullscreenToggleState,
-  isNightTheme,
-  nextNightTheme,
-  readerBarTitle,
-  usesReaderBarChrome,
-  usesReaderRailChrome,
-} from '../../core/reader/reader-bar'
-import {
-  morePanelEntries,
-  type ReaderMoreAction,
-} from '../../core/reader/reader-more'
-import {
   BUILTIN_THEMES,
-  BUILTIN_THEME_NAMES,
-  createCustomTheme,
-  exportFullThemes,
-  exportLegadoThemes,
   isBuiltinThemeName,
-  parseThemeImport,
   resolveThemeColors,
-  toHexColor,
   type CustomTheme,
   type ThemeColors,
 } from '../../core/reader/theme'
 import { exportFullShelf, exportLegadoShelf } from '../../core/reader/shelf-transfer'
-import { shelfLoadErrorMessage, shelfShowsEmpty } from '../../core/reader/shelf-load'
+import { shelfLoadErrorMessage } from '../../core/reader/shelf-load'
 import { readableNetworkError } from '../../core/net-error'
 import { IMPORT_UPLOAD_CHUNK_BYTES } from '../../core/reader/backup-constants'
 import { isBuiltinTxtTocLine } from '../../core/import/txt-detect'
-import { previewTxtTocRules, TXT_TOC_RULE_MAX, type TxtTocRule } from '../../core/import/txt-rules'
+import { previewTxtTocRules, type TxtTocRule } from '../../core/import/txt-rules'
 import {
   defaultReaderSettings,
   diffReaderSettings,
   mergeReaderSettings,
-  presetSettingsPatch,
-  type ReaderFontMode,
-  type ReaderPageAnimation,
   type ReaderSettings,
-  type SettingsGroupKey,
   type ShelfSkin,
 } from '../../core/reader/settings'
 import { dualColumnAvailability } from '../../core/reader/paginate'
-import { TOC_PAGE_SIZE, parseChapterJump, tocDisplayIndex, tocPageForIndex } from '../../core/reader/toc-page'
-import { AutoScrollController, type AutoScrollPauseReason } from '../../core/reader/auto-scroll'
+import { tocDisplayIndex } from '../../core/reader/toc-page'
 import {
   ReadingTimer,
   formatReadingDuration,
@@ -163,7 +103,6 @@ import {
   type ReadingFlushPayload,
   type ReadingStats,
 } from '../../core/reader/stats'
-import { KeepAwake } from '../../core/reader/wake-lock'
 import { enabledDictRules, lookupAll, type DictLookupOutcome } from '../../core/dict/lookup-all'
 import { swapDictOrder } from '../../core/dict/order'
 import { filterSources, hasExplore, needsLogin, sourceHost } from '../../core/source/filter'
@@ -449,21 +388,6 @@ const dictActiveResult = computed(
   () => dictResults.value.find((item) => item.id === dictActiveTab.value) ?? dictResults.value[0] ?? null,
 )
 
-// 阅读页长按选词：独立于「书源 → 字典规则」的试查，互不覆盖。
-const dictPanelOpen = ref(false)
-const dictPanelText = ref('')
-const dictPanelLine = ref('')
-const dictPanelFallback = ref(false)
-const dictPanelBusy = ref(false)
-const dictPanelError = ref('')
-const dictPanelCopied = ref('')
-const dictPanelResults = ref<DictResult[]>([])
-const dictPanelActive = ref('')
-const dictPanelActiveResult = computed(
-  () => dictPanelResults.value.find((item) => item.id === dictPanelActive.value) ?? dictPanelResults.value[0] ?? null,
-)
-let dictPanelToken = 0
-
 const shelfBooks = ref<any[]>(initialHomeSnapshot?.books ?? [])
 const homeShelfCount = computed(() =>
   homeReady.value ? shelfBooks.value.length : Math.max(shelfBooks.value.length, initialHomeSnapshot?.count ?? 0),
@@ -632,12 +556,6 @@ const replacedContent = computed(() => applyReaderReplaceRules(content.value, 'c
 const readerTitle = ref('')
 /** 书名/章节标题替换：只作用于标题，不动正文。 */
 const readerDisplayTitle = computed(() => applyReaderReplaceRules(readerTitle.value, 'title'))
-const chapterEditOpen = ref(false)
-const chapterEditTitle = ref('')
-const chapterEditText = ref('')
-const chapterEditBusy = ref(false)
-const chapterEditError = ref('')
-const chapterEditIsLocal = ref(false)
 const progress = ref<any>(null)
 const localPdfStatus = ref<any>(null)
 // PDF 原版阅读：地址、初始页/缩放与加载错误都由阅读页接管。
@@ -696,7 +614,6 @@ const compactChrome = computed(() => viewportWidth.value > 0 && viewportWidth.va
 const settingsError = ref('')
 /** 最近一次读取/保存后的基准值，用于算出「只提交改过的字段」。 */
 const settingsBaseline = ref<ReaderSettings>(defaultReaderSettings())
-const settingsSheetRef = ref<HTMLElement | null>(null)
 const settingsTrigger = ref<HTMLElement | null>(null)
 const canUseBookScope = computed(() => Boolean(currentBook.value?.id))
 /**
@@ -1163,112 +1080,20 @@ watch(
 /** 音频本章播完后自动进下一章并继续播放；只在该次切换时置 true。 */
 const audioAutoPlay = ref(false)
 const audioPlaying = ref(false)
-const tocFilter = ref('')
-const tocOpen = ref(false)
-/** 触屏底栏与电脑工具条共用的「更多」面板（#185）：书签、笔记、朗读、换源、上下章。 */
-const morePanelOpen = ref(false)
-const morePanelAnchor = ref<{ top: number; right: number; max: number } | null>(null)
-const chrome = ref(true)
 /** 手指指针（手机/平板）；配合视口宽度决定走底栏还是电脑工具条。 */
 const coarsePointer = ref(false)
 let coarsePointerQuery: MediaQueryList | null = null
 function onCoarsePointerChange(event: MediaQueryListEvent) {
   coarsePointer.value = event.matches
 }
-/** 电脑右侧工具条的全屏状态：只认 document.fullscreenElement。 */
-const isReaderFullscreen = ref(false)
-/** 夜间按钮退出时回到上一个白天主题；只留在本次会话里，不新增存储字段。 */
-const nightReturnTheme = ref('light')
-/** 宽屏顶栏随鼠标靠近顶部出现，移开淡出；键盘焦点仍在顶栏时保持。 */
-
-function syncReaderFullscreen() {
-  isReaderFullscreen.value = document.fullscreenElement != null
-}
-
-/** 夜间按钮：复用现有主题与夜间主题设置，写入即持久化，退出阅读后仍生效。 */
-async function toggleNightTheme() {
-  const current = settings.value.theme
-  const active = isNightTheme(readerThemeId.value, settings.value.nightThemeId)
-  if (!active) nightReturnTheme.value = current
-  const target = nextNightTheme(
-    active ? settings.value.nightThemeId || 'dark' : current,
-    settings.value.nightThemeId,
-    nightReturnTheme.value,
-  )
-  await selectTheme(target)
-}
-
-/** 全屏可进可出：状态由 fullscreenchange 同步，按钮只发动作。 */
-async function toggleReaderFullscreen() {
-  const state = fullscreenToggleState(document.fullscreenElement)
-  try {
-    if (state.action === 'exit') {
-      await document.exitFullscreen?.()
-    } else {
-      await document.documentElement.requestFullscreen?.()
-    }
-  } catch {
-    showReaderHint(state.action === 'exit' ? '退出全屏失败' : '这台设备不支持全屏')
-    return
-  }
-  syncReaderFullscreen()
-}
 
 
-/** 浮层触发按钮：关闭（Esc、✕ 或遮罩）后把焦点还回去，键盘用户不用重走一遍 Tab。 */
-const overlayTriggers = new Map<string, HTMLElement | null>()
-
-function rememberOverlayTrigger(name: string, event?: Event) {
-  const target = (event?.currentTarget as HTMLElement | null) ?? (document.activeElement as HTMLElement | null)
-  overlayTriggers.set(name, target)
-}
-
-function releaseOverlayTrigger(name: string) {
-  const trigger = overlayTriggers.get(name) ?? null
-  overlayTriggers.delete(name)
-  // 触发按钮还在（没被切走视图）才回焦；键盘用户关闭后不用重走一遍 Tab。
-  nextTick(() => {
-    clearDialogInert()
-    if (trigger?.isConnected) {
-      trigger.focus()
-      return
-    }
-    // 触发按钮已随视图卸载（例如切换页面）：回到当前主内容区，避免焦点落回 body。
-    document.querySelector<HTMLElement>('.mo-body')?.focus()
-  })
-}
-
-const tocPanelRef = ref<HTMLElement | null>(null)
-const morePanelRef = ref<HTMLElement | null>(null)
-const bookmarksPanelRef = ref<HTMLElement | null>(null)
-const notesPanelRef = ref<HTMLElement | null>(null)
-const readerSearchPanelRef = ref<HTMLElement | null>(null)
-const underlinePanelRef = ref<HTMLElement | null>(null)
 const confirmPanelRef = ref<HTMLElement | null>(null)
 const dialogInerted = new Set<HTMLElement>()
-
-function focusableIn(root: HTMLElement): HTMLElement[] {
-  const nodes = Array.from(
-    root.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'),
-  )
-  return nodes.filter(
-    (node) =>
-      !node.hasAttribute('disabled') &&
-      !node.closest('[inert]') &&
-      !node.closest('details:not([open])') &&
-      node.getClientRects().length > 0,
-  )
-}
 
 function activeDialogPanel(): { name: string; root: HTMLElement } | null {
   const candidates: Array<[string, boolean, HTMLElement | null]> = [
     ['confirm', Boolean(pendingConfirm.value), confirmPanelRef.value],
-    ['more', morePanelOpen.value, morePanelRef.value],
-    ['underline', underlineOpen.value, underlinePanelRef.value],
-    ['search', readerSearchOpen.value, readerSearchPanelRef.value],
-    ['toc', tocOpen.value, tocPanelRef.value],
-    ['bookmarks', bookmarksOpen.value, bookmarksPanelRef.value],
-    ['notes', notesOpen.value, notesPanelRef.value],
   ]
   for (const [name, open, root] of candidates) {
     if (open && root) return { name, root }
@@ -1306,49 +1131,11 @@ function syncDialogInert() {
   }
 }
 
-function focusDialogPanel(name: string) {
-  nextTick(() => {
-    const panel = activeDialogPanel()?.name === name ? activeDialogPanel()?.root : null
-    if (!panel) return
-    syncDialogInert()
-    const preferred =
-      name === 'search'
-        ? panel.querySelector<HTMLElement>('[data-testid="reader-search-input"]')
-        : name === 'notes'
-          ? panel.querySelector<HTMLElement>('textarea')
-          : null
-    const target = preferred ?? focusableIn(panel)[0] ?? panel
-    target.focus()
-  })
-}
+// 确认弹层打开/关闭时同步背景 inert（t216b 迁 GPU 后随 pendingConfirm 一并移除）。
+watch(pendingConfirm, () => {
+  nextTick(syncDialogInert)
+})
 
-function trapDialogFocus(event: KeyboardEvent, name: string) {
-  const active = activeDialogPanel()
-  if (!active || active.name !== name) return
-  const root = active.root
-  const focusable = focusableIn(root)
-  if (focusable.length === 0) {
-    event.preventDefault()
-    root.focus()
-    return
-  }
-  const first = focusable[0]
-  const last = focusable[focusable.length - 1]
-  const current = document.activeElement
-  if (!root.contains(current)) {
-    event.preventDefault()
-    ;(event.shiftKey ? last : first).focus()
-    return
-  }
-  if (event.shiftKey && current === first) {
-    event.preventDefault()
-    last.focus()
-  } else if (!event.shiftKey && current === last) {
-    event.preventDefault()
-    first.focus()
-  }
-}
-const settingsOpen = ref(false)
 const customFonts = ref<Array<{ id: string; name: string; fileName: string; size: number }>>([])
 const activeFontFamily = ref('')
 const activeTitleFontFamily = ref('')
@@ -1364,11 +1151,9 @@ const themeDraft = ref<{
   line: string
 } | null>(null)
 const loadedFonts = new Map<string, FontFace>()
-const bookmarksOpen = ref(false)
 const bookmarks = ref<any[]>([])
-const notesOpen = ref(false)
+// 本书笔记列表：openBook/acceptConfirm 仍刷新（活路径）；旧笔记面板 UI 已删，GPU 足迹壳用 allNotes。
 const notes = ref<any[]>([])
-const noteDraft = ref('')
 const allNotes = ref<any[]>([])
 const homeNotesCount = computed(() =>
   notesReady.value ? allNotes.value.length : Math.max(allNotes.value.length, initialHomeSnapshot?.notes ?? 0),
@@ -1378,71 +1163,6 @@ const allNotesError = ref('')
 const editingNote = ref<any | null>(null)
 const editingNoteText = ref('')
 const editingNoteBusy = ref(false)
-const underlineOpen = ref(false)
-const underlineLines = ref<string[]>([])
-const selectedUnderlines = ref<string[]>([])
-const speechStatus = ref<'idle' | 'speaking' | 'paused'>('idle')
-const speechNotice = ref('')
-const speechLoading = ref(false)
-const speechHighlight = ref<{ start: number; end: number } | null>(null)
-const speechSegmentIndex = ref(0)
-const speechSegmentTotal = ref(0)
-const speechChapterTitle = ref('')
-const speechVoices = ref<SpeechSynthesisVoice[]>([])
-const speechVoicesLoaded = ref(false)
-/** 朗读定时：off / 15 / 30 / 60 分钟 / custom（自定义分钟）/ chapter（本章结束） */
-
-async function openAllBookmarks() {
-  allBookmarksOpen.value = true
-  allBookmarksBusy.value = true
-  allBookmarksError.value = ''
-  try {
-    const result = await call('listAllBookmarks')
-    allBookmarks.value = result?.bookmarks ?? []
-  } catch (error) {
-    allBookmarksError.value = errorText(error)
-  } finally {
-    allBookmarksBusy.value = false
-  }
-}
-
-async function jumpToAllBookmark(mark: any) {
-  const book = shelfBooks.value.find((item: any) => item.id === mark.bookId)
-  if (!book) {
-    allBookmarksError.value = '这本书不在书架上，无法跳转'
-    return
-  }
-  allBookmarksOpen.value = false
-  await openShelfBook(book)
-  const chapter =
-    chapters.value.find((item: any) => item.url === mark.chapterUrl) ??
-    chapters.value[Number(mark.chapterIndex ?? 0)]
-  if (!chapter) {
-    allBookmarksError.value = '章节已变化，未能定位书签'
-    return
-  }
-  await openChapter(chapter, Number(mark.page ?? 0))
-}
-
-async function removeAllBookmark(mark: any) {
-  try {
-    await call('deleteBookmark', { id: mark.id })
-    allBookmarks.value = allBookmarks.value.filter((item) => item.id !== mark.id)
-  } catch (error) {
-    allBookmarksError.value = errorText(error)
-  }
-}
-
-function openReplaceSheet() {
-  replaceSheetOpen.value = true
-  replaceSample.value = content.value ? content.value.slice(0, 2000) : ''
-  replaceResult.value = null
-}
-
-function runReplaceSample() {
-  replaceResult.value = testReplaceRules(settings.value.replaceRules, replaceSample.value)
-}
-
 function moveReplaceRule(rule: { id: string }, delta: number) {
   const list = settings.value.replaceRules
   const index = list.findIndex((item) => item.id === rule.id)
@@ -1517,316 +1237,28 @@ async function clearAppLogs() {
   }
 }
 
-const speechStopChoice = ref<'off' | '15' | '30' | '60' | 'custom' | 'chapter'>('off')
-const speechStopMinutes = ref(30)
-const speechStopMode = computed<SpeechStopMode>(() => {
-  if (speechStopChoice.value === 'chapter') return 'chapter'
-  return speechStopChoice.value === 'off' ? 'off' : 'minutes'
-})
-/** HTTP 朗读最近一次失败原因；空表示没有失败，可重试 */
-const speechHttpFailed = ref(false)
-const speechHttpBusy = ref(false)
-const ttsTestNotice = ref('')
-let speechVoiceWaitTimer = 0
-let speechAudio: HTMLAudioElement | null = null
-/** 暂停时音频是否停在半句上：继续就 play()，否则重新合成当前块 */
-let speechAudioPaused = false
-/** HTTP 朗读当前段的待合成块：超长段按句切开，JSON 规则一次只取一个地址 */
-let speechHttpRule: TtsHttpRule | null = null
-let speechHttpChunks: string[] = []
-let speechHttpChunkIndex = 0
-const speechStopTimer = new SpeechStopTimer(() => stopSpeech('定时停止'))
-/** 搜索高亮：关键词命中的原文绝对范围（与朗读高亮分开，朗读优先） */
-const highlightText = ref<{ start: number; end: number } | null>(null)
-let speechPlan: SpeechPlan | null = null
-let speechCursor: SpeechCursor | null = null
-let speechUtterance: SpeechSynthesisUtterance | null = null
-let speechToken = 0
-let speechResumeTimer: ReturnType<typeof setTimeout> | undefined
-let speechBusyRetried = false
-let speechUserCancel = false
-/** 上次失败是 not-allowed：只有用户手势里的 speak 才可能恢复 */
-let speechNotAllowed = false
 let pageTimer: ReturnType<typeof setTimeout> | undefined
 
-// 阅读页「书内搜索」：跨批自动推进，令牌用于停止后丢弃在途批次。
-const readerSearchOpen = ref(false)
-const readerSearchKey = ref('')
-const readerSearchUsedKey = ref('')
-const readerSearchBusy = ref(false)
-const readerSearchStarted = ref(false)
-const readerSearchDone = ref(true)
-const readerSearchStopped = ref(false)
-const readerSearchScanned = ref(0)
-const readerSearchTotal = ref(0)
-const readerSearchNextIndex = ref(0)
-const readerSearchResults = ref<
-  Array<{ chapterIndex: number; chapterTitle: string; count: number; snippet: string; pageHint: number }>
->([])
-const readerSearchErrors = ref<Array<{ chapterIndex: number; chapterTitle: string; message: string }>>([])
-const readerSearchHint = ref('')
 const readerHint = ref('')
 /** 读屏用：视觉提示 4 秒后消失，这条保留到下一次提示，避免播报被截断。 */
 const readerHintLive = ref('')
-let readerSearchToken = 0
 let readerHintTimer: ReturnType<typeof setTimeout> | undefined
 
-// ---- 自动滚动（#181）：每 N 秒平滑下滚一屏，跨章不停 ----
-/** 阅读方式只留两种：连续滚动 / 段落之间多留白（#184）。 */
-const READING_MODE_OPTIONS: { value: ReaderPageAnimation; label: string }[] = [
-  { value: 'scroll', label: '滚动' },
-  { value: 'paragraph', label: '段落' },
-]
-const autoScroll = new AutoScrollController()
-const autoScrollStatus = ref<'idle' | 'running' | 'paused'>('idle')
-const autoScrollLabel = ref('')
-const autoScrollNotice = ref('')
-const autoScrollPauseLabel = ref('')
-let autoScrollTimer: ReturnType<typeof setInterval> | undefined
-let keepAwake: KeepAwake | null = null
 let tapZonesRevertedNotified = false
 
-function refreshAutoScrollState() {
-  autoScrollStatus.value = autoScroll.status
-  autoScrollLabel.value = autoScroll.label
-  autoScrollNotice.value = autoScroll.notice
-  autoScrollPauseLabel.value = autoScroll.pauseLabel
-}
 
-function setAutoScrollPause(reason: AutoScrollPauseReason, active: boolean) {
-  if (active) autoScroll.addPauseReason(reason)
-  else autoScroll.removePauseReason(reason)
-  refreshAutoScrollState()
-}
 
-/** 自动滚动只服务文字滚动阅读；分页模式与 PDF 不支持。 */
-function autoScrollAvailable(): boolean {
-  return view.value === 'reader' && readerKind.value === 'text' && scrollReading.value
-}
-
-/** 全书末尾：已到最后一章、没有可追加的下一章，且视口就在底部。 */
-function autoScrollAtBookEnd(): boolean {
-  if (!autoScrollAvailable() || scrollCanAppend.value) return false
-  return readerRef.value?.atBottom?.() === true
-}
-
-function ensureKeepAwake(): KeepAwake {
-  if (!keepAwake) {
-    keepAwake = new KeepAwake({
-      request: async () => {
-        const api = (navigator as Navigator & { wakeLock?: { request?: (type: 'screen') => Promise<any> } }).wakeLock
-        if (!api?.request) throw new Error('wakeLock unavailable')
-        return await api.request('screen')
-      },
-      onNotice: (message) => {
-        if (view.value === 'reader') showReaderHint(message)
-      },
-    })
-  }
-  return keepAwake
-}
-
-function releaseKeepAwake() {
-  if (!keepAwake) return
-  void keepAwake.release()
-}
-
-async function startAutoScroll() {
-  if (!autoScrollAvailable()) {
-    showReaderHint('仅滚动阅读支持自动滚动')
-    return
-  }
-  if (settingsOpen.value) closeSettings()
-  chrome.value = false
-  // 自动滚动与朗读互斥：暂停朗读但保留游标，之后再继续。
-  if (speechStatus.value === 'speaking') pauseSpeech()
-  autoScroll.setSeconds(effectiveSettings.value.autoPageSeconds)
-  autoScroll.start()
-  // start 会清空暂停原因；若此刻正在加载/加载失败，把原因补回来，别边加载边滚。
-  setAutoScrollPause('loading', scrollAppendKind.value === 'loading' || scrollPrependKind.value === 'loading')
-  setAutoScrollPause('load-failed', scrollAppendKind.value === 'failed' || scrollPrependKind.value === 'failed')
-  refreshAutoScrollState()
-  void ensureKeepAwake().acquire()
-}
-
-function pauseAutoScroll() {
-  autoScroll.pause()
-  refreshAutoScrollState()
-}
-
-async function resumeAutoScroll() {
-  autoScroll.resume()
-  // 加载失败时「继续」即重试当前方向；重试会先转 loading，成功后再自动恢复。
-  if (autoScroll.pausedReasons.includes('load-failed')) {
-    if (scrollAppendKind.value === 'failed') void retryScrollAppend()
-    else if (scrollPrependKind.value === 'failed') void retryScrollPrepend()
-  }
-  refreshAutoScrollState()
-  void ensureKeepAwake().acquire()
-}
-
-function stopAutoScroll() {
-  autoScroll.stop()
-  refreshAutoScrollState()
-  releaseKeepAwake()
-}
-
-/** 设置面板上的开始/暂停按钮：与状态条保持一致，运行中再点即暂停。 */
-function toggleAutoScroll() {
-  if (autoScrollStatus.value === 'running') pauseAutoScroll()
-  else if (autoScrollStatus.value === 'paused') void resumeAutoScroll()
-  else void startAutoScroll()
-}
-
-/** 到点滚一屏；跨章由滚动窗口自行追加/回补，不重开会话也不换章。 */
-function runAutoScrollTick() {
-  if (gpuTextActive.value) return // GPU 文字阅读期间旧自动滚动不得驱动
-  if (!autoScrollAvailable() || autoScroll.status !== 'running') return
-  if (autoScrollAtBookEnd()) {
-    if (autoScroll.end()) {
-      refreshAutoScrollState()
-      showReaderHint(autoScroll.notice)
-      releaseKeepAwake()
-    }
-    return
-  }
-  if (autoScroll.tick().kind === 'scroll') readerRef.value?.next?.(true)
-}
 
 function onReaderVisibilityChange() {
   const hidden = document.hidden
   syncReadingTimer()
-  setAutoScrollPause('hidden', hidden)
-  if (keepAwake) void keepAwake.visibilityChanged(!hidden)
   if (hidden) {
     // 切后台前把最后读到的段落落盘，回来才能存哪读哪。
     flushReadingAnchor()
     return
   }
-  // 后台朗读可能被系统打断：回前台发现已不在 speaking 就显示「朗读已暂停」，位置保留可继续。
-  if (speechStatus.value === 'speaking' && !window.speechSynthesis?.speaking) {
-    speechStatus.value = 'paused'
-    speechNotice.value = '朗读已暂停'
-    showReaderHint('朗读已暂停')
-  }
-  if (speechHighlight.value) alignSpeechPage(speechHighlight.value.start)
 }
 
-/** Esc：依次收起设置、目录、各类面板、朗读条与菜单。 */
-function closeReaderOverlays(): boolean {
-  if (settingsOpen.value) {
-    closeSettings()
-    return true
-  }
-  // 更多面板从底栏/工具条打开，先收它再收底栏。
-  if (morePanelOpen.value) {
-    closeReaderMore()
-    return true
-  }
-  // 先收最上层：划线是从笔记里打开的二级面板，Esc 不能先关掉下面的笔记。
-  if (underlineOpen.value) {
-    underlineOpen.value = false
-    return true
-  }
-  if (readerSearchOpen.value) {
-    readerSearchOpen.value = false
-    return true
-  }
-  if (notesOpen.value) {
-    notesOpen.value = false
-    return true
-  }
-  if (bookmarksOpen.value) {
-    bookmarksOpen.value = false
-    return true
-  }
-  if (tocOpen.value) {
-    tocOpen.value = false
-    return true
-  }
-  if (dictPanelOpen.value) {
-    dictPanelOpen.value = false
-    return true
-  }
-  if (speechStatus.value !== 'idle') {
-    stopSpeech()
-    return true
-  }
-  if (chrome.value) {
-    chrome.value = false
-    return true
-  }
-  return false
-}
-
-function onReaderEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
-  if (gpuTextActive.value) return // GPU 阅读：Esc/键盘由 GPU 控制器处理，旧全局逻辑不得抢占
-  if (view.value !== 'reader') return
-  if (closeReaderOverlays()) event.preventDefault()
-}
-
-watch(
-  [chrome, bookmarksOpen, notesOpen, readerSearchOpen, dictPanelOpen, underlineOpen, morePanelOpen],
-  ([bar, bookmarks, notes, search, dict, underline, more]) => {
-    if (view.value === 'reader') setAutoScrollPause('chrome', Boolean(bar || bookmarks || notes || search || dict || underline || more))
-  },
-)
-watch(tocOpen, (open) => {
-  if (view.value === 'reader') setAutoScrollPause('toc', open)
-})
-watch(settingsOpen, (open) => {
-  if (view.value === 'reader') setAutoScrollPause('settings', open)
-})
-// 关闭浮层（Esc、✕、点遮罩）时把焦点还给触发按钮。
-watch(tocOpen, (open) => {
-  if (!open) releaseOverlayTrigger('toc')
-})
-watch(bookmarksOpen, (open) => {
-  if (!open) releaseOverlayTrigger('bookmarks')
-})
-watch(notesOpen, (open) => {
-  if (!open) releaseOverlayTrigger('notes')
-})
-watch(readerSearchOpen, (open) => {
-  if (!open) releaseOverlayTrigger('search')
-})
-watch(morePanelOpen, (open) => {
-  if (!open) releaseOverlayTrigger('more')
-})
-watch(underlineOpen, (open) => {
-  if (!open) releaseOverlayTrigger('underline')
-})
-// 面板打开/关闭时同步背景 inert；次级面板（划线）关闭后焦点回到笔记里的触发按钮。
-watch([tocOpen, bookmarksOpen, notesOpen, readerSearchOpen, underlineOpen, pendingConfirm, morePanelOpen], () => {
-  nextTick(syncDialogInert)
-})
-watch(
-  () => effectiveSettings.value.autoPageSeconds,
-  (value) => {
-    autoScroll.setSeconds(value)
-    refreshAutoScrollState()
-  },
-)
-watch(
-  () => [
-    effectiveSettings.value.ttsEngine,
-    effectiveSettings.value.ttsVoice,
-    effectiveSettings.value.ttsHttpRuleId,
-    effectiveSettings.value.ttsRate,
-  ],
-  () => {
-    loadSpeechVoices()
-    if (speechStatus.value === 'idle') return
-    // 立即按新引擎/音色/语速重念当前段；暂停中只作废旧播放，继续时重念
-    cancelSpeechUtterance()
-    if (speechStatus.value === 'speaking') {
-      speechBusyRetried = false
-      speechNotAllowed = false
-      speakCurrentSegment()
-    }
-  },
-)
 // 字体跟随阅读页的生效设置：切换作用域、换书或同步本书覆盖后都会重新应用。
 watch(
   () => effectiveSettings.value.fontId,
@@ -1848,8 +1280,6 @@ watch(
 )
 watch(view, (next, prev) => {
   if (prev === 'reader' && next !== 'reader') {
-    stopSpeech()
-    stopAutoScroll()
     flushReaderProgress()
   }
 })
@@ -1863,9 +1293,6 @@ const debugResult = ref<any>(null)
 const enabledCount = computed(() => sources.value.filter((source) => source.enabled !== false).length)
 const chapterIndex = computed(() =>
   currentChapter.value ? chapters.value.indexOf(currentChapter.value) : -1,
-)
-const chapterNotes = computed(() =>
-  notes.value.filter((item) => Number(item.chapterIndex) === chapterIndex.value),
 )
 const activeThemeColors = computed<ThemeColors>(() =>
   resolveThemeColors(settings.value.theme, settings.value.customThemes),
@@ -2082,12 +1509,6 @@ async function retryScrollPrepend(): Promise<void> {
 /** 滚动阅读（含段落模式）：这时位置只认段落锚点，不再写旧页码。 */
 const scrollReading = computed(() => isScrollReading(effectiveSettings.value.pageAnimation))
 
-// 滚动窗口追加/回补：加载中暂停、失败保持暂停；重试转 loading 时先摘失败，成功后再恢复计时。
-watch([scrollAppendKind, scrollPrependKind], ([next, prev]) => {
-  if (view.value !== 'reader') return
-  setAutoScrollPause('loading', next === 'loading' || prev === 'loading')
-  setAutoScrollPause('load-failed', next === 'failed' || prev === 'failed')
-})
 
 /** 全书可读章在目录里的下标，按阅读顺序。 */
 const scrollReadingOrder = computed(() =>
@@ -2169,39 +1590,6 @@ const bookPercent = computed(() => {
 })
 
 
-/** 手机/平板阅读页：底栏路径（电脑宽屏精确指针走右侧工具条）。 */
-const touchReaderChrome = computed(() =>
-  usesReaderBarChrome({ coarsePointer: coarsePointer.value, viewportWidth: viewportWidth.value }),
-)
-/** 电脑：宽度 ≥1024 且精确指针，走右侧竖排工具条与底边进度线。 */
-const desktopReaderRail = computed(() =>
-  usesReaderRailChrome({ coarsePointer: coarsePointer.value, viewportWidth: viewportWidth.value }),
-)
-/** 只有文字滚动阅读在触屏上换新底栏；漫画/PDF/音视频保持原工具条，免得没有返回入口。 */
-const showTouchReaderBar = computed(() => touchReaderChrome.value && readerKind.value === 'text')
-/** 只有文字阅读在电脑上换右侧工具条；其他阅读器仍用原工具条。 */
-const showDesktopRail = computed(() => desktopReaderRail.value && readerKind.value === 'text')
-/** 电脑底边 2px 只读进度线：宽度就是全书百分比。 */
-const readerRailProgress = computed(() => `${clampBookPercent(bookPercent.value)}%`)
-const readerFullscreenState = computed(() => fullscreenToggleState(isReaderFullscreen.value))
-/** 夜间按钮的按下态跟阅读页真正生效的主题走（含系统夜间）。 */
-const readerNightActive = computed(() => isNightTheme(readerThemeId.value, settings.value.nightThemeId))
-/** 顶栏章名取当前锚点所在章（滚动跨章后跟着变），不是窗口首章。 */
-const readerBarAnchorIndex = computed(() => {
-  const raw = readingAnchor.value ? Number(readingAnchor.value.chapterIndex) : chapterIndex.value
-  return Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : Math.max(0, chapterIndex.value)
-})
-const readerBarChapter = computed(() => chapters.value[readerBarAnchorIndex.value] ?? currentChapter.value)
-const readerBarText = computed(() =>
-  readerBarTitle(
-    currentBook.value?.name ?? '',
-    String(readerBarChapter.value?.title ?? readerDisplayTitle.value ?? ''),
-    readerBarAnchorIndex.value,
-  ),
-)
-/** 底栏中间只读滑杆：显示全书百分比。 */
-const readerBarPercent = computed(() => formatBookPercent(bookPercent.value))
-const readerBarPercentValue = computed(() => Number.parseInt(readerBarPercent.value, 10) || 0)
 
 /** 防抖保存锚点；退出/切后台/切章时用 immediate 立刻落盘。 */
 function saveReadingAnchor(anchor: ParagraphAnchor | null | undefined, immediate = false): void {
@@ -2326,7 +1714,6 @@ watch(
   },
 )
 watch(view, (value) => {
-  if (value !== 'reader') closeReaderDict()
 })
 const enabledSources = computed(() => sources.value.filter((source) => source.enabled !== false))
 const scopedSourceUrls = computed<string[] | null>(() => {
@@ -2347,28 +1734,8 @@ function readTocReversed(): boolean {
   }
 }
 const tocReversed = ref(readTocReversed())
-const tocPage = ref(1)
 const tocLoadedPages = ref(1)
-const tocJumpValue = ref('')
-const tocJumpNotice = ref('')
-const tocEditIndex = ref(-1)
-const tocEditTitle = ref('')
 const localBookOpen = computed(() => currentBook.value?.origin === 'local')
-const tocFiltered = computed(() => {
-  const key = tocFilter.value.trim()
-  return key ? chapters.value.filter((chapter) => chapter.title.includes(key)) : chapters.value
-})
-/** 当前显示窗口从第几章开始（0 起）。跳到当前章/章节号时只渲染目标页，不把前面的页全塞进 DOM。 */
-const tocWindowStart = computed(() => (tocPage.value - 1) * TOC_PAGE_SIZE)
-const tocOrdered = computed(() =>
-  tocReversed.value ? [...tocFiltered.value].reverse() : tocFiltered.value,
-)
-const filteredChapters = computed(() =>
-  tocOrdered.value.slice(tocWindowStart.value, tocWindowStart.value + tocLoadedPages.value * TOC_PAGE_SIZE),
-)
-const tocLoadedEnd = computed(() => tocWindowStart.value + filteredChapters.value.length)
-const tocHasMore = computed(() => tocLoadedEnd.value < tocOrdered.value.length)
-const tocTotal = computed(() => tocFiltered.value.length)
 /** 详情页的当前章：优先用已打开的 chapter，其次用阅读进度里的 chapterIndex。 */
 const tocCurrentIndex = computed(() => {
   if (!chapters.value.length) return -1
@@ -2387,50 +1754,6 @@ const tocCurrentIndex = computed(() => {
   return -1
 })
 const tocExpanded = ref(false)
-/** A 结构：首屏只给当前章附近 9 行；点「查看全部」才展开整窗 */
-const tocRows = computed(() => {
-  const list = filteredChapters.value
-  const limit = compactChrome.value ? 9 : 18
-  if (tocExpanded.value || tocFilter.value.trim() || list.length <= limit) {
-    return { list, start: tocWindowStart.value }
-  }
-  const cur = tocCurrentIndex.value >= 0 ? tocCurrentIndex.value - tocWindowStart.value : 0
-  const start = Math.max(0, Math.min(cur - Math.floor(limit / 2), list.length - limit))
-  return { list: list.slice(start, start + limit), start: tocWindowStart.value + start }
-})
-const tocJumpBlockedReason = computed(() => {
-  if (!chapters.value.length) return '目录未加载'
-  if (!tocTotal.value) return '没有匹配章节'
-  return ''
-})
-watch(tocFilter, () => {
-  tocPage.value = 1
-  tocLoadedPages.value = 1
-  tocJumpNotice.value = ''
-})
-function alignTocToCurrent() {
-  if (!chapters.value.length || tocCurrentIndex.value < 0) return
-  const index = tocCurrentIndex.value
-  tocPage.value = tocPageForIndex(index, TOC_PAGE_SIZE)
-  tocLoadedPages.value = 1
-  nextTick(() => {
-    requestAnimationFrame(() => {
-      const list = document.querySelector('.mo-detail-pane .mo-toc') as HTMLElement | null
-      const node = list?.querySelector(`[data-toc-index="${index}"]`) as HTMLElement | null
-      if (!list || !node) return
-      const top = node.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop
-      list.scrollTop = Math.max(0, top - list.clientHeight / 2 + node.clientHeight / 2)
-    })
-  })
-}
-watch(
-  [view, chapters, currentChapter, tocCurrentIndex],
-  () => {
-    if (view.value !== 'detail') return
-    alignTocToCurrent()
-  },
-  { immediate: true },
-)
 
 async function call<T = any>(method: string, args?: any): Promise<T> {
   const fn = props.remote?.[method]
@@ -2605,13 +1928,6 @@ const exportFailedDownload = ref<{ url: string; fileName: string } | null>(null)
 const exportFontId = ref('')
 const exportMessage = ref('')
 const exportWebdavMessage = ref('')
-const allBookmarksOpen = ref(false)
-const allBookmarks = ref<any[]>([])
-const allBookmarksBusy = ref(false)
-const allBookmarksError = ref('')
-const replaceSheetOpen = ref(false)
-const replaceSample = ref('')
-const replaceResult = ref<{ output: string; elapsedMs: number; timedOut: boolean; error: string } | null>(null)
 const autoTask = ref({ enabled: false, intervalMinutes: 60, target: 'shelf', lastAt: '', lastMessage: '' })
 const autoTaskBusy = ref(false)
 const autoTaskNotice = ref('')
@@ -4486,10 +3802,6 @@ async function deleteMediaDownloaded() {
 
 watch(view, (next) => {
   if (next !== 'reader') flushReadingAnchor()
-  if (next !== 'reader' && isReaderFullscreen.value) {
-    // 离开阅读页时收回全屏，别把剩下的界面锁在无浏览器边框里。
-    void document.exitFullscreen?.().catch(() => {})
-  }
   if (next === 'search') {
     if (searchJobId.value) void refreshSearchJob()
   } else {
@@ -4511,7 +3823,6 @@ onUnmounted(() => {
   window.removeEventListener('resize', syncHostInset)
   if (systemDarkQuery) systemDarkQuery.removeEventListener('change', onSystemDarkChange)
   if (coarsePointerQuery) coarsePointerQuery.removeEventListener('change', onCoarsePointerChange)
-  document.removeEventListener('fullscreenchange', syncReaderFullscreen)
   window.removeEventListener('focus', syncReadingTimer)
   window.removeEventListener('blur', syncReadingTimer)
   window.removeEventListener('pagehide', flushReadingTimer)
@@ -4524,75 +3835,19 @@ onUnmounted(() => {
   stopWebdavTransferTimer()
   stopSearchTimer()
   if (settingsPersistTimer) clearTimeout(settingsPersistTimer)
-  if (autoScrollTimer) {
-    clearInterval(autoScrollTimer)
-    autoScrollTimer = undefined
-  }
   if (autoTaskTimer) {
     clearInterval(autoTaskTimer)
     autoTaskTimer = undefined
   }
-  window.removeEventListener('keydown', onReaderEscape)
   window.removeEventListener('resize', syncViewportWidth)
   document.removeEventListener('focusin', keepPanelFieldVisible)
   clearDialogInert()
   if (panelFocusTimer) clearTimeout(panelFocusTimer)
   document.removeEventListener('visibilitychange', onReaderVisibilityChange)
   document.removeEventListener('visibilitychange', onBundleVisibility)
-  window.speechSynthesis?.removeEventListener?.('voiceschanged', loadSpeechVoices)
-  clearSpeechVoiceWait()
-  stopSpeech()
   destroyGpuText()
   if (readerHintTimer) clearTimeout(readerHintTimer)
-  releaseKeepAwake()
 })
-
-const reviewOpen = ref(false)
-const reviewBusy = ref(false)
-const reviewRows = ref<Array<{ index: number; count: number; data: string }>>([])
-const reviewMessage = ref('')
-
-async function openReview() {
-  const book = currentBook.value as any
-  if (!book) return
-  if (String(book.origin ?? '').startsWith('local')) {
-    status.value = '本地书没有段评'
-    return
-  }
-  const chapter = chapters.value[chapterIndex.value]
-  if (!chapter) return
-  reviewOpen.value = true
-  reviewBusy.value = true
-  reviewRows.value = []
-  reviewMessage.value = ''
-  try {
-    const result = await call('getReviewSummary', {
-      sourceUrl: book.origin,
-      bookUrl: book.bookUrl,
-      bookName: book.name,
-      bookAuthor: book.author,
-      chapterUrl: chapter.url,
-      chapterTitle: chapter.title,
-      chapterIndex: chapter.index ?? chapterIndex.value,
-    })
-    if (!result?.supported) {
-      reviewMessage.value = result?.reason || '该源未配置段评'
-    } else {
-      const counts = (result.counts ?? {}) as Record<string, number>
-      const keys = (result.keys ?? {}) as Record<string, string>
-      reviewRows.value = Object.keys(counts)
-        .map((key) => Number(key))
-        .filter((index) => Number(counts[index]) > 0)
-        .sort((a, b) => a - b)
-        .map((index) => ({ index, count: Number(counts[index]), data: String(keys[index] ?? '') }))
-      if (reviewRows.value.length === 0) reviewMessage.value = '本章没有段评'
-    }
-  } catch (error) {
-    reviewMessage.value = errorText(error)
-  } finally {
-    reviewBusy.value = false
-  }
-}
 
 const shelfGroups = computed(() => {
   const groups = new Set<string>()
@@ -4869,58 +4124,6 @@ async function copyDictResult(result: DictResult) {
 
 function openDictResult(result: DictResult) {
   if (result?.url) window.open(result.url, '_blank', 'noopener')
-}
-
-async function runReaderLookup() {
-  const key = dictPanelText.value.trim()
-  dictPanelCopied.value = ''
-  dictPanelError.value = ''
-  if (!key) {
-    dictPanelError.value = '请输入要查的词'
-    return
-  }
-  const enabled = enabledDictRules(dictRules.value)
-  if (enabled.length === 0) {
-    dictPanelResults.value = []
-    dictPanelActive.value = ''
-    return
-  }
-  const token = ++dictPanelToken
-  dictPanelBusy.value = true
-  try {
-    const results = await lookupAll(enabled, key, lookupOne)
-    if (token !== dictPanelToken) return
-    dictPanelResults.value = results
-    dictPanelActive.value = results[0]?.id ?? ''
-  } catch (error) {
-    if (token === dictPanelToken) dictPanelError.value = errorText(error)
-  } finally {
-    if (token === dictPanelToken) dictPanelBusy.value = false
-  }
-}
-
-function closeReaderDict() {
-  dictPanelOpen.value = false
-  dictPanelToken += 1
-  dictPanelBusy.value = false
-}
-
-async function copyReaderDict(result: DictResult) {
-  if (!result?.text) return
-  try {
-    await writeClipboard(result.text)
-    dictPanelCopied.value = `已复制「${result.name}」`
-  } catch (error) {
-    dictPanelError.value = `复制失败：${errorText(error)}`
-  }
-}
-
-/** 没有可用字典时，把读者带到「书源 → 字典规则」。 */
-function openDictManage() {
-  closeReaderDict()
-  // #t209d:书源页由壳渲染,dictCardRef 已随旧 DOM 删除;切分区由 sourcesShellView 推送。
-  view.value = 'sources'
-  sourceTab.value = 'dict'
 }
 
 async function toggleSource(source: any) {
@@ -5736,14 +4939,9 @@ async function openBook(book: any) {
     await loadBookmarks()
     await loadNotes()
     progress.value = null
-    tocFilter.value = ''
-    tocPage.value = 1
     tocLoadedPages.value = 1
-    tocJumpValue.value = ''
-    tocJumpNotice.value = ''
     if (seq !== openSeq) return
     view.value = 'detail'
-    nextTick(alignTocToCurrent)
     if (tocError.value) setErrorStatus(tocError.value)
     else status.value = `${currentBook.value.name} · ${chapters.value.length} 章`
   } catch (error) {
@@ -5789,14 +4987,9 @@ async function openShelfBook(book: any) {
     const result = await call('getProgress', { bookId: book.id })
     progress.value = result?.progress ?? null
     await loadLocalPdfStatus(book)
-    tocFilter.value = ''
-    tocPage.value = 1
     tocLoadedPages.value = 1
-    tocJumpValue.value = ''
-    tocJumpNotice.value = ''
     if (seq !== openSeq) return
     view.value = 'detail'
-    nextTick(alignTocToCurrent)
     if (tocError.value) setErrorStatus(tocError.value)
     else status.value = `${book.name} · ${chapters.value.length} 章`
   } catch (error) {
@@ -5902,82 +5095,6 @@ async function applyCoverFont(id: string) {
   }
 }
 
-function setReaderFontMode(mode: ReaderFontMode) {
-  settings.value.fontMode = mode
-  if (settings.value.fontId) {
-    settings.value.fontId = ''
-    activeFontFamily.value = ''
-  }
-  void persistSettings()
-}
-
-async function selectFont(event: Event) {
-  const id = (event.target as HTMLSelectElement).value
-  settings.value.fontId = id
-  await persistSettings()
-}
-
-async function uploadFontFile(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file) return
-  if (file.size > 20 * 1024 * 1024) {
-    fontMessage.value = '字体文件不能超过 20MB'
-    return
-  }
-  busy.value = true
-  try {
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    const result = await call('uploadFont', { fileName: file.name, dataBase64: toBase64(bytes) })
-    const list = await call('listFonts')
-    customFonts.value = list?.fonts ?? []
-    exportFontId.value = result.font.id
-    settings.value.fontId = result.font.id
-    await persistSettings()
-    fontMessage.value = result.created ? `已上传并应用「${result.font.name}」` : `字体已存在，直接应用「${result.font.name}」`
-  } catch (error) {
-    fontMessage.value = `字体上传失败：${errorText(error)}`
-  } finally {
-    busy.value = false
-  }
-}
-
-async function deleteFont(font: { id: string; name: string }) {
-  busy.value = true
-  try {
-    await call('deleteFont', { id: font.id })
-    const loaded = loadedFonts.get(font.id)
-    if (loaded) document.fonts.delete(loaded)
-    loadedFonts.delete(font.id)
-    let changed = false
-    if (settings.value.fontId === font.id) {
-      settings.value.fontId = ''
-      activeFontFamily.value = ''
-      changed = true
-    }
-    if (settings.value.titleFontId === font.id) {
-      settings.value.titleFontId = ''
-      activeTitleFontFamily.value = ''
-      changed = true
-    }
-    if (settings.value.coverFontId === font.id) {
-      settings.value.coverFontId = ''
-      activeCoverFontFamily.value = ''
-      changed = true
-    }
-    if (changed) await persistSettings()
-    const list = await call('listFonts')
-    customFonts.value = list?.fonts ?? []
-    syncExportFont()
-    fontMessage.value = `已删除「${font.name}」`
-  } catch (error) {
-    fontMessage.value = `字体删除失败：${errorText(error)}`
-  } finally {
-    busy.value = false
-  }
-}
-
 async function commitThemeState(themeId: string, themes: CustomTheme[], message: string) {
   try {
     // 主题列表只存全局；选中的主题按当前作用域写入（本书可单独换主题）。
@@ -6004,122 +5121,6 @@ async function selectTheme(themeId: string) {
   await commitThemeState(themeId, settings.value.customThemes, `已应用「${name}」`)
 }
 
-async function onThemeBgFile(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file) return
-  if (!file.type.startsWith('image/')) {
-    themeMessage.value = '请选择图片文件'
-    return
-  }
-  if (file.size > 1_500_000) {
-    themeMessage.value = '背景图不能超过 1.5MB，先压缩再上传'
-    return
-  }
-  try {
-    settings.value.themeBgImage = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result ?? ''))
-      reader.onerror = () => reject(reader.error ?? new Error('读取图片失败'))
-      reader.readAsDataURL(file)
-    })
-    await persistSettings()
-    themeMessage.value = '背景图已应用'
-  } catch (error) {
-    themeMessage.value = errorText(error)
-  }
-}
-
-async function clearThemeBg() {
-  settings.value.themeBgImage = ''
-  settings.value.themeBgBlur = 0
-  await persistSettings()
-  themeMessage.value = '已移除背景图'
-}
-
-function startThemeCreate() {
-  const colors = activeThemeColors.value
-  themeDraft.value = {
-    id: '',
-    name: '我的主题',
-    bg: toHexColor(colors.bg, BUILTIN_THEMES.light.bg),
-    text: toHexColor(colors.text, BUILTIN_THEMES.light.text),
-    muted: toHexColor(colors.muted, BUILTIN_THEMES.light.muted),
-    line: toHexColor(colors.line, BUILTIN_THEMES.light.line),
-  }
-  themeMessage.value = ''
-}
-
-function startThemeEdit() {
-  if (!activeCustomTheme.value) return
-  const theme = activeCustomTheme.value
-  themeDraft.value = {
-    id: theme.id,
-    name: theme.name,
-    bg: toHexColor(theme.bg, BUILTIN_THEMES.light.bg),
-    text: toHexColor(theme.text, BUILTIN_THEMES.light.text),
-    muted: toHexColor(theme.muted, BUILTIN_THEMES.light.muted),
-    line: toHexColor(theme.line, BUILTIN_THEMES.light.line),
-  }
-  themeMessage.value = ''
-}
-
-async function saveThemeDraft() {
-  if (!themeDraft.value) return
-  try {
-    const existing = settings.value.customThemes.find((item) => item.id === themeDraft.value?.id)
-    const theme = createCustomTheme(
-      {
-        name: themeDraft.value.name,
-        bg: themeDraft.value.bg,
-        text: themeDraft.value.text,
-        muted: themeDraft.value.muted,
-        line: themeDraft.value.line,
-      },
-      existing ? { id: existing.id, createdAt: existing.createdAt } : {},
-    )
-    const themes = existing
-      ? settings.value.customThemes.map((item) => (item.id === theme.id ? theme : item))
-      : [theme, ...settings.value.customThemes]
-    if (await commitThemeState(theme.id, themes, `已保存并应用「${theme.name}」`)) themeDraft.value = null
-  } catch (error) {
-    themeMessage.value = `主题保存失败：${errorText(error)}`
-  }
-}
-
-async function deleteActiveTheme() {
-  if (!activeCustomTheme.value) return
-  const theme = activeCustomTheme.value
-  const themes = settings.value.customThemes.filter((item) => item.id !== theme.id)
-  const nextTheme = settings.value.theme === theme.id ? 'light' : settings.value.theme
-  if (await commitThemeState(nextTheme, themes, `已删除「${theme.name}」`)) themeDraft.value = null
-}
-
-async function importThemeFile(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file) return
-  if (file.size > 1024 * 1024) {
-    themeMessage.value = '主题文件不能超过 1MB'
-    return
-  }
-  try {
-    const result = parseThemeImport(await file.text())
-    const existingIds = new Set(settings.value.customThemes.map((item) => item.id))
-    const imported = result.themes.map((theme) =>
-      existingIds.has(theme.id) ? createCustomTheme(theme) : theme,
-    )
-    const themes = [...imported, ...settings.value.customThemes]
-    if (await commitThemeState(imported[0].id, themes, `已导入并应用「${imported[0].name}」，共 ${imported.length} 个主题`)) {
-      themeDraft.value = null
-    }
-  } catch (error) {
-    themeMessage.value = errorText(error)
-  }
-}
-
 function downloadJson(fileName: string, data: unknown) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' })
   const url = URL.createObjectURL(blob)
@@ -6128,22 +5129,6 @@ function downloadJson(fileName: string, data: unknown) {
   link.download = fileName
   link.click()
   URL.revokeObjectURL(url)
-}
-
-function exportThemes(kind: 'legado' | 'full') {
-  const themes = settings.value.customThemes
-  if (!themes.length) {
-    themeMessage.value = '还没有自定义主题，先新建或导入'
-    return
-  }
-  const suffix = new Date().toISOString().slice(0, 10)
-  if (kind === 'legado') {
-    downloadJson(`mo-reader-themes-legado-${suffix}.json`, exportLegadoThemes(themes))
-    themeMessage.value = `已导出 Legado 兼容版（${themes.length} 个主题）`
-  } else {
-    downloadJson(`mo-reader-themes-${suffix}.json`, exportFullThemes(themes))
-    themeMessage.value = `已导出墨读全量版（${themes.length} 个主题）`
-  }
 }
 
 async function importLocalFile(event: Event) {
@@ -6239,39 +5224,10 @@ async function addBookByUrl() {
   }
 }
 
-function onTxtRulesToggle(event: Event) {
-  if ((event.target as HTMLDetailsElement).open) syncTxtRuleDraft()
-}
-
 function syncTxtRuleDraft() {
   txtRuleDraft.value = (settings.value.txtTocRules ?? []).map((rule: TxtTocRule) => ({ ...rule }))
   txtRulePreview.value = null
   txtRuleNotice.value = ''
-}
-
-function addTxtRule() {
-  if (txtRuleDraft.value.length >= TXT_TOC_RULE_MAX) {
-    txtRuleNotice.value = `最多 ${TXT_TOC_RULE_MAX} 条规则`
-    return
-  }
-  txtRuleDraft.value.push({
-    id: `rule-${Date.now().toString(36)}`,
-    name: `规则 ${txtRuleDraft.value.length + 1}`,
-    pattern: '',
-    flags: '',
-    enabled: true,
-  })
-}
-
-function removeTxtRule(index: number) {
-  txtRuleDraft.value.splice(index, 1)
-}
-
-function moveTxtRule(index: number, delta: number) {
-  const target = index + delta
-  if (target < 0 || target >= txtRuleDraft.value.length) return
-  const [rule] = txtRuleDraft.value.splice(index, 1)
-  if (rule) txtRuleDraft.value.splice(target, 0, rule)
 }
 
 function testTxtRules() {
@@ -6345,26 +5301,6 @@ function exitShelfSelect() {
   selectedBookIds.value = new Set()
 }
 
-function onShelfBookClick(book: any) {
-  if (longPressFired) {
-    longPressFired = false
-    return
-  }
-  if (shelfSelecting.value) {
-    toggleShelfSelect(book)
-    return
-  }
-  if (book?.localMissing) {
-    status.value = '本地文件缺失，仅保留书目信息'
-    return
-  }
-  if (book?.metadataOnly) {
-    status.value = '仅导入了书目信息，不能直接阅读'
-    return
-  }
-  void openShelfBook(book)
-}
-
 function removeSelectedBooks() {
   const ids = [...selectedBookIds.value]
   if (!ids.length) return
@@ -6382,21 +5318,6 @@ function removeSelectedBooks() {
     confirmText: '移出书架',
     bookIds: ids,
   })
-}
-
-function onShelfPointerDown(book: any) {
-  longPressFired = false
-  if (longPressTimer) clearTimeout(longPressTimer)
-  longPressTimer = setTimeout(() => {
-    longPressFired = true
-    if (!shelfSelecting.value) startShelfSelect()
-    toggleShelfSelect(book)
-  }, 520)
-}
-
-function onShelfPointerUp() {
-  if (longPressTimer) clearTimeout(longPressTimer)
-  longPressTimer = undefined
 }
 
 async function updateSelected(patch: (book: any) => Record<string, unknown>, message: string) {
@@ -6667,13 +5588,8 @@ async function openChapter(
     readerMediaRetryAvailable.value = false
   }
   readerMediaRetryBusy.value = false
-  tocOpen.value = false
-  bookmarksOpen.value = false
-  closeReaderDict()
   // 换章、换书停止朗读；自动滚动续章（keepSpeech）不打断其状态。
-  if (!options.keepSpeech) stopSpeech('')
   busy.value = true
-  chrome.value = false
   // 重试同一章时保留错误面板直到有结果；普通换章立即清掉上次的章节错误。
   if (!options.retry) clearChapterError()
   pdfError.value = ''
@@ -6741,65 +5657,6 @@ async function openChapter(
     return false
   } finally {
     busy.value = false
-  }
-}
-
-/** 正文编辑：本地书写回书档；在线书只写本地缓存，并在面板上明确标注不改源站。 */
-function openChapterEdit() {
-  if (readerKind.value !== 'text' || !currentChapter.value) return
-  chrome.value = false
-  chapterEditIsLocal.value = localBookOpen.value
-  chapterEditTitle.value = readerTitle.value
-  chapterEditText.value = content.value
-  chapterEditError.value = ''
-  chapterEditOpen.value = true
-}
-
-function closeChapterEdit() {
-  chapterEditOpen.value = false
-  chapterEditError.value = ''
-}
-
-async function saveChapterEdit() {
-  const book = currentBook.value
-  const chapter = currentChapter.value
-  if (!book || !chapter || chapterEditBusy.value) return
-  const text = chapterEditText.value
-  if (!text.trim()) {
-    chapterEditError.value = '正文不能为空'
-    return
-  }
-  const title = chapterEditTitle.value.trim()
-  if (chapterEditIsLocal.value && !title) {
-    chapterEditError.value = '章节标题不能为空'
-    return
-  }
-  // 重新排版后按当前可见段落恢复位置，不再依赖页码（#184）
-  const anchor = (readerRef.value?.currentAnchor?.() as ParagraphAnchor | null | undefined) ?? readingAnchor.value
-  chapterEditBusy.value = true
-  chapterEditError.value = ''
-  try {
-    if (chapterEditIsLocal.value) {
-      const index = chapters.value.indexOf(chapter)
-      if (index < 0) throw new Error('当前章节不在目录里，请重新打开本章')
-      await call('updateLocalChapter', { bookUrl: book.bookUrl, index, title, content: text })
-      if (chapters.value[index]) chapters.value[index].title = title
-      chapter.title = title
-    } else {
-      await call('updateCachedChapter', {
-        sourceUrl: book.origin,
-        chapterUrl: chapter.url,
-        content: text,
-      })
-    }
-    chapterEditOpen.value = false
-    // 重新取本章：本地书从书档读回，在线书命中刚写的缓存，再按当前段落恢复位置。
-    await openChapter(chapter, undefined, { anchor })
-    showReaderHint(chapterEditIsLocal.value ? '已保存到本地书档' : '已保存到本地缓存，源站未改动')
-  } catch (error) {
-    chapterEditError.value = errorText(error)
-  } finally {
-    chapterEditBusy.value = false
   }
 }
 
@@ -6878,61 +5735,6 @@ async function loadNotes() {
   }
 }
 
-/** 当前阅读位置的书签：有锚点时按「同章同段」算，旧书签仍按页码算。 */
-function isBookmarkAtCurrentPosition(item: any): boolean {
-  if ((item.type ?? 'bookmark') !== 'bookmark') return false
-  const anchor = readingAnchor.value
-  if (Number(item.chapterIndex) !== (anchor ? Number(anchor.chapterIndex) : chapterIndex.value)) return false
-  if (anchor && item.anchor) return Number(item.anchor.paragraphIndex) === anchor.paragraphIndex
-  return Number(item.page) === initialPage.value
-}
-
-const bookmarkedHere = computed(() => bookmarks.value.some((item: any) => isBookmarkAtCurrentPosition(item)))
-
-async function toggleBookmark() {
-  if (!currentBook.value?.id || !currentChapter.value) return
-  try {
-    const existing = bookmarks.value.find((item: any) => isBookmarkAtCurrentPosition(item))
-    if (existing) {
-      askDeleteBookmark(existing)
-    } else {
-      const anchor = readingAnchor.value
-      const bookmarkChapter = anchor ? chapters.value[Number(anchor.chapterIndex)] : currentChapter.value
-      await call('saveBookmark', {
-        bookId: currentBook.value.id,
-        chapterIndex: anchor ? Number(anchor.chapterIndex) : chapterIndex.value,
-        chapterTitle: bookmarkChapter?.title ?? currentChapter.value.title,
-        chapterUrl: bookmarkChapter?.url ?? currentChapter.value.url,
-        page: initialPage.value,
-        ...(anchor ? { anchor } : {}),
-      })
-      status.value = '已加书签'
-    }
-    await loadBookmarks()
-    await loadNotes()
-  } catch (error) {
-    setErrorStatus(errorText(error))
-  }
-}
-
-function askDeleteBookmark(bookmark: any) {
-  const chapter = bookmark?.chapterTitle || `第 ${Number(bookmark?.chapterIndex ?? 0) + 1} 章`
-  const page = bookmark?.anchor
-    ? `第 ${Number(bookmark.anchor.paragraphIndex ?? 0) + 1} 段`
-    : `第 ${Number(bookmark?.page ?? 0) + 1} 页`
-  requestConfirm({
-    kind: 'bookmark',
-    title: '删除书签',
-    message: `确定删除「${chapter} · ${page}」这个书签吗？`,
-    confirmText: '删除书签',
-    bookmark,
-  })
-}
-
-function removeBookmark(bookmark: any) {
-  askDeleteBookmark(bookmark)
-}
-
 function askDeleteNote(note: any) {
   const label = note?.type === 'underline' ? '划线' : '笔记'
   const preview = String(
@@ -6946,28 +5748,6 @@ function askDeleteNote(note: any) {
     confirmText: `删除${label}`,
     note,
   })
-}
-
-async function addNote() {
-  const text = noteDraft.value.trim()
-  if (!text || !currentBook.value?.id) return
-  try {
-    await call('saveNote', {
-      bookId: currentBook.value.id,
-      chapterIndex: chapterIndex.value,
-      chapterTitle: currentChapter.value?.title ?? '',
-      chapterUrl: currentChapter.value?.url ?? '',
-      page: initialPage.value,
-      type: 'note',
-      quote: (readerRef.value?.currentPageLines?.() ?? [])[0] ?? '',
-      content: text,
-    })
-    noteDraft.value = ''
-    await loadNotes()
-    status.value = '笔记已保存'
-  } catch (error) {
-    setErrorStatus(errorText(error))
-  }
 }
 
 function removeNote(note: any) {
@@ -6994,7 +5774,7 @@ function restoreConfirmFocus() {
     }
     // 被删的那一行连同触发按钮一起卸载了：回到仍在打开的面板，或主内容区。
     const panel = activeDialogPanel()?.root
-    const fallback = panel ? (focusableIn(panel)[0] ?? panel) : document.querySelector<HTMLElement>('.mo-body')
+    const fallback = panel ?? document.querySelector<HTMLElement>('.mo-body')
     fallback?.focus()
   })
 }
@@ -7042,14 +5822,6 @@ async function acceptConfirm() {
   } finally {
     confirmBusy.value = false
   }
-}
-
-async function jumpNote(note: any) {
-  const chapter = chapters.value[Number(note.chapterIndex)]
-  if (!chapter) return
-  notesOpen.value = false
-  underlineOpen.value = false
-  await openChapter(chapter, Number(note.page ?? 0))
 }
 
 async function loadAllNotes() {
@@ -7139,49 +5911,6 @@ async function saveNoteEdit() {
   }
 }
 
-function openUnderlines(event?: Event) {
-  rememberOverlayTrigger('underline', event)
-  underlineLines.value = (readerRef.value?.currentPageLines?.() ?? []).slice(0, 40)
-  selectedUnderlines.value = []
-  underlineOpen.value = true
-  focusDialogPanel('underline')
-}
-
-async function saveUnderlines() {
-  if (!currentBook.value?.id || selectedUnderlines.value.length === 0) return
-  try {
-    for (const line of selectedUnderlines.value) {
-      await call('saveNote', {
-        bookId: currentBook.value.id,
-        chapterIndex: chapterIndex.value,
-        chapterTitle: currentChapter.value?.title ?? '',
-        chapterUrl: currentChapter.value?.url ?? '',
-        page: initialPage.value,
-        type: 'underline',
-        quote: line,
-        content: '',
-      })
-    }
-    selectedUnderlines.value = []
-    await loadNotes()
-    underlineOpen.value = false
-    status.value = '已加划线'
-  } catch (error) {
-    setErrorStatus(errorText(error))
-  }
-}
-
-async function jumpBookmark(bookmark: any) {
-  const chapter = chapters.value[Number(bookmark.chapterIndex)]
-  if (!chapter) return
-  bookmarksOpen.value = false
-  if (bookmark.anchor) {
-    await openChapter(chapter, undefined, { anchor: bookmark.anchor })
-    return
-  }
-  await openChapter(chapter, Number(bookmark.page ?? 0))
-}
-
 /** 详情页主按钮：PDF 有原文件时默认进原版，其余走文本模式。 */
 function continueReading() {
   if (isPdfReadable.value) {
@@ -7218,21 +5947,6 @@ async function openTocChapter(chapter: any) {
   await openChapter(chapter)
 }
 
-/** 阅读页目录选章：滚动阅读用锚点落在该章第一段，openChapter 顺手收起底栏。 */
-async function openChapterInReader(chapter: any) {
-  if (!scrollReading.value) {
-    await openChapter(chapter)
-    return
-  }
-  const raw = typeof chapter?.index === 'number' ? chapter.index : chapters.value.indexOf(chapter)
-  // 认不出章号就按原来的方式打开，别把书首章当成落点。
-  if (!(raw >= 0)) {
-    await openChapter(chapter)
-    return
-  }
-  await openChapter(chapter, undefined, { anchor: chapterStartAnchor(raw) })
-}
-
 /** 打开 PDF 原版视图：指定页优先，否则从阅读进度里恢复页码与缩放。 */
 async function openPdfReader(page?: number) {
   const book = currentBook.value as any
@@ -7241,10 +5955,6 @@ async function openPdfReader(page?: number) {
     return
   }
   if (!localPdfStatus.value) await loadLocalPdfStatus(book)
-  stopSpeech()
-  closeReaderDict()
-  tocOpen.value = false
-  bookmarksOpen.value = false
   clearChapterError()
   pdfError.value = ''
   const info = localPdfStatus.value
@@ -7263,7 +5973,6 @@ async function openPdfReader(page?: number) {
   pdfInitialZoom.value = Math.min(300, Math.max(50, Number(progress.value?.pdfZoom ?? 100) || 100))
   pdfInitialFitWidth.value = Boolean(progress.value?.pdfFitWidth)
   view.value = 'reader'
-  chrome.value = false
   status.value = `${book.name} · 原版 PDF`
 }
 
@@ -7281,7 +5990,6 @@ function onPdfPage(payload: { page: number; total: number; zoom: number; fitWidt
 
 function closePdfReader() {
   view.value = 'detail'
-  chrome.value = true
 }
 
 /** 从原版切到文本：先落到当前页所在章节（空文字页落回上一页），再退回上次的文本进度。 */
@@ -7309,20 +6017,6 @@ async function switchToTextFromPdf() {
   await openChapter(readable[index])
 }
 
-/** 阅读页的原版 / 文本切换入口。 */
-async function togglePdfMode() {
-  if (readerKind.value === 'pdf') {
-    await switchToTextFromPdf()
-    return
-  }
-  if (!isPdfReadable.value) {
-    showReaderHint('没有可用的 PDF 原文件')
-    return
-  }
-  // 从文本进原版：先落到当前章的页，来回切换才不会互相丢位置。
-  await openPdfReader(pdfPageOfChapterTitle(currentChapter.value?.title) ?? undefined)
-}
-
 const switchOpen = ref(false)
 const switchLoading = ref(false)
 const switchBusy = ref(false)
@@ -7332,10 +6026,6 @@ const switchErrors = ref<Array<{ sourceUrl: string; message: string }>>([])
 const switchPreview = ref<any>(null)
 const switchPreviewKey = ref('')
 const switchError = ref('')
-
-const switchErrorText = computed(() =>
-  switchErrors.value.map((item) => `${item.sourceUrl}：${item.message}`).join('；'),
-)
 
 function switchCandidateKey(candidate: any) {
   return `${candidate?.sourceUrl ?? ''}|${candidate?.bookUrl ?? ''}`
@@ -7379,10 +6069,6 @@ async function openSwitchPanel() {
   } finally {
     switchLoading.value = false
   }
-}
-
-function closeSwitchPanel() {
-  switchOpen.value = false
 }
 
 async function previewCandidate(candidate: any) {
@@ -7489,692 +6175,10 @@ function onComicQuality(payload: {
   }, 400)
 }
 
-const speechSupported = computed(
-  () =>
-    typeof window !== 'undefined' &&
-    'speechSynthesis' in window &&
-    typeof SpeechSynthesisUtterance !== 'undefined',
-)
-
-const chineseSpeechVoices = computed(() =>
-  speechVoices.value.filter((voice) => voice.lang?.toLowerCase().startsWith('zh')),
-)
-
-/** 当前生效的朗读引擎；系统默认/系统引擎/HTTP 接口三选一 */
-const speechEnginePlan = computed(() =>
-  resolveTtsEngine(effectiveSettings.value, {
-    supported: speechSupported.value,
-    loaded: speechVoicesLoaded.value,
-    voiceLangs: speechVoices.value.map((voice) => voice.lang),
-  }),
-)
-
-/** 入口禁用原因；HTTP 引擎不依赖系统音色，缺规则/缺密钥时同样给可读原因 */
-const speechBlockedReason = computed(() => {
-  const plan = speechEnginePlan.value
-  return plan.kind === 'blocked' ? plan.message : ''
-})
-
-/** 进入阅读页时用一次提示说明朗读为什么不可用，不常驻挡住正文 */
-let speechBlockedNotified = false
-watch([view, readerKind, speechBlockedReason], ([current, kind, reason]) => {
-  if (current !== 'reader') {
-    speechBlockedNotified = false
-    return
-  }
-  if (kind !== 'text' || !reason || speechBlockedNotified) return
-  speechBlockedNotified = true
-  showReaderHint(reason)
-})
 
 
-/** 更多面板的入口：底栏/工具条只放「更多」，具体能力由纯模块列清单（#185）。 */
-const readerMoreEntries = computed(() =>
-  morePanelEntries({
-    readerKind: readerKind.value,
-    canSwitchSource: Boolean(currentBook.value) && String(currentBook.value?.origin ?? '') !== 'local',
-    chapterIndex: chapterIndex.value,
-    chapterCount: chapters.value.length,
-    bookmarked: bookmarkedHere.value,
-    speechStatus: speechStatus.value,
-    speechBlocked: speechBlockedReason.value !== '',
-  }),
-)
 
-/**
- * 更多面板的图标（照起点的一排四格）：线性图标 + 12px 文字，
- * 只画描边不填充，随主题取色。键与 ReaderMoreAction 对齐。
- */
-const MORE_ENTRY_ICONS: Record<string, string[]> = {
-  bookmark: ['M12 4.3l2.35 4.76 5.25.77-3.8 3.7.9 5.23L12 16.25 6.3 18.76l.9-5.23-3.8-3.7 5.25-.77z'],
-  bookmarks: ['M7 4.5h10a1 1 0 0 1 1 1V20l-6-3.7L6 20V5.5a1 1 0 0 1 1-1z'],
-  notes: ['M4.5 19.5h4L19 9l-4-4L4.5 15.5v4z', 'M13.8 6.2l4 4'],
-  review: ['M5 5.5h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H9.5L5 19V6.5a1 1 0 0 1 1-1z'],
-  edit: ['M4.5 5.5h9M4.5 12h6M4.5 18.5h6', 'M14.5 19.5l5-5-2-2-5 5v2h2z'],
-  speech: ['M4.5 10v4h3l4 3.2V6.8L7.5 10h-3z', 'M15 9.5a4 4 0 0 1 0 5', 'M17.6 7.4a7.5 7.5 0 0 1 0 9.2'],
-  'speech-stop': ['M4.5 10v4h3l4 3.2V6.8L7.5 10h-3z', 'M15 9.5v5M18 9.5v5'],
-  'switch-source': ['M4 8.5h11l-3-3', 'M20 15.5H9l3 3'],
-  'prev-chapter': ['M6.5 14.5L12 9l5.5 5.5'],
-  'next-chapter': ['M6.5 9.5L12 15l5.5-5.5'],
-}
 
-function moreEntryIcon(action: string): string[] {
-  return MORE_ENTRY_ICONS[action] ?? MORE_ENTRY_ICONS.notes!
-}
-
-function clearSpeechVoiceWait() {
-  if (speechVoiceWaitTimer) {
-    window.clearTimeout(speechVoiceWaitTimer)
-    speechVoiceWaitTimer = 0
-  }
-}
-
-/**
- * 读取音色列表：一次拿不到（Chrome 常见）就等 voiceschanged；
- * 等待窗口结束仍为空即认定为「没有中文音色」，禁用朗读入口并说明原因。
- */
-function loadSpeechVoices() {
-  if (!speechSupported.value) return
-  let voices: SpeechSynthesisVoice[] = []
-  try {
-    voices = window.speechSynthesis?.getVoices?.() ?? []
-  } catch {
-    voices = []
-  }
-  if (voices.length > 0) {
-    speechVoices.value = voices
-    speechVoicesLoaded.value = true
-    clearSpeechVoiceWait()
-    return
-  }
-  if (speechVoicesLoaded.value || speechVoiceWaitTimer) return
-  speechVoiceWaitTimer = window.setTimeout(() => {
-    speechVoiceWaitTimer = 0
-    speechVoicesLoaded.value = true
-  }, SPEECH_VOICE_WAIT_MS)
-}
-
-function pickSpeechVoice(mode: 'default' | 'voice' = 'voice'): SpeechSynthesisVoice | null {
-  const voices = window.speechSynthesis?.getVoices?.() ?? []
-  if (mode === 'voice') {
-    const wanted = effectiveSettings.value.ttsVoice
-    if (wanted) {
-      const matched = voices.find((voice) => voice.voiceURI === wanted)
-      if (matched) return matched
-    }
-  }
-  return voices.find((voice) => voice.lang?.toLowerCase().startsWith('zh')) ?? null
-}
-
-function syncSpeechSegment() {
-  speechSegmentIndex.value = speechCursor?.index ?? 0
-  speechSegmentTotal.value = speechCursor?.total ?? 0
-}
-
-function currentSpeechRate(): number {
-  return normalizeTtsRate(effectiveSettings.value.ttsRate)
-}
-
-/** 高亮越屏时静默切页（goto 直接复位视口），不做子串匹配 */
-function alignSpeechPage(offset: number) {
-  if (readerKind.value !== 'text' || document.hidden) return
-  const reader = readerRef.value
-  const target = reader?.pageForOffset?.(offset)
-  if (typeof target !== 'number' || target < 0) return
-  if (target === Number(reader?.page)) return
-  reader?.goto?.(target)
-}
-
-function cancelSpeechUtterance() {
-  speechToken += 1
-  try {
-    window.speechSynthesis?.cancel()
-  } catch {
-    // 取消失败不影响后续重建
-  }
-  speechUtterance = null
-  if (speechResumeTimer) {
-    clearTimeout(speechResumeTimer)
-    speechResumeTimer = undefined
-  }
-  speechAudioPaused = false
-  resetHttpSpeechQueue()
-  if (speechAudio) {
-    try {
-      speechAudio.pause()
-      speechAudio.removeAttribute('src')
-      speechAudio.load()
-    } catch {
-      // 忽略：下一次播放会重新赋值
-    }
-  }
-}
-
-function speechAudioElement(): HTMLAudioElement {
-  if (!speechAudio) {
-    speechAudio = new Audio()
-    speechAudio.preload = 'auto'
-  }
-  return speechAudio
-}
-
-/** 服务端返回 { kind:'audio', mime, base64 } 或 { kind:'url', url } */
-function speechAudioSource(result: any, mimeFallback: string): string {
-  if (result?.kind === 'audio' && result.base64) {
-    return `data:${result.mime || mimeFallback || 'audio/mpeg'};base64,${result.base64}`
-  }
-  if (result?.kind === 'url' && result.url) return String(result.url)
-  throw new Error('语音接口没有返回音频')
-}
-
-/** 按当前引擎分派：系统朗读走 speechSynthesis，HTTP 走服务端代理 */
-function speakCurrentSegment() {
-  const plan = speechEnginePlan.value
-  if (plan.kind === 'blocked') {
-    speechStatus.value = 'paused'
-    speechNotice.value = plan.message
-    return
-  }
-  if (plan.kind === 'http') {
-    void speakHttpSegment(plan.rule)
-    return
-  }
-  speakSystemSegment(plan.mode)
-}
-
-/** 系统朗读：boundary 用绝对偏移，不做子串匹配；字符级高亮只在这里出现 */
-function speakSystemSegment(mode: 'default' | 'voice') {
-  const cursor = speechCursor
-  if (!cursor) return
-  const synth = window.speechSynthesis
-  if (!synth || !speechSupported.value) {
-    stopSpeech(SPEECH_UNSUPPORTED_MESSAGE)
-    return
-  }
-  const text = cursor.remainingText()
-  if (!text.trim()) {
-    advanceSpeechSegment()
-    return
-  }
-  const token = ++speechToken
-  speechUserCancel = false
-  const utterance = new SpeechSynthesisUtterance(text)
-  speechUtterance = utterance
-  const voice = pickSpeechVoice(mode)
-  utterance.lang = voice?.lang || 'zh-CN'
-  utterance.rate = currentSpeechRate()
-  if (voice) utterance.voice = voice
-  const baseOffset = cursor.charOffset
-  utterance.onstart = () => {
-    if (token !== speechToken) return
-    const range = cursor.highlightRange()
-    speechHighlight.value = range
-    if (range) alignSpeechPage(range.start)
-  }
-  utterance.onboundary = (event: SpeechSynthesisEvent) => {
-    if (token !== speechToken || speechStatus.value === 'idle') return
-    if (typeof event.charIndex !== 'number') return
-    cursor.setBoundary(baseOffset + event.charIndex)
-    const range = cursor.highlightRange()
-    speechHighlight.value = range
-    if (range) alignSpeechPage(range.start)
-  }
-  utterance.onend = () => {
-    if (token !== speechToken || speechStatus.value === 'idle') return
-    speechHighlight.value = null
-    advanceSpeechSegment()
-  }
-  utterance.onerror = (event: SpeechSynthesisErrorEvent) => {
-    if (token !== speechToken || speechStatus.value === 'idle') return
-    const action = classifySpeechError(event?.error, speechUserCancel)
-    if (action === 'ignore') return
-    if (action === 'retry' && !speechBusyRetried) {
-      speechBusyRetried = true
-      cancelSpeechUtterance()
-      speakCurrentSegment()
-      return
-    }
-    if (action === 'not-allowed') {
-      speechNotAllowed = true
-      speechStatus.value = 'paused'
-      speechNotice.value = SPEECH_NOT_ALLOWED_NOTICE
-      showReaderHint(SPEECH_NOT_ALLOWED_NOTICE)
-      return
-    }
-    stopSpeech(speechErrorNotice(event?.error))
-  }
-  synth.speak(utterance)
-}
-
-function failHttpSpeech(message: string) {
-  speechHttpBusy.value = false
-  speechHttpFailed.value = true
-  speechStatus.value = 'paused'
-  speechNotice.value = message || 'HTTP 朗读失败'
-  showReaderHint(message || 'HTTP 朗读失败')
-}
-
-function resetHttpSpeechQueue() {
-  speechHttpRule = null
-  speechHttpChunks = []
-  speechHttpChunkIndex = 0
-}
-
-/**
- * HTTP 朗读：段级高亮（没有词级时间戳就不伪造字符级）。
- * 超长段先按句切成多次请求；音频规则的块上限是 3000 字，JSON 地址规则 280 字。
- */
-function speakHttpSegment(rule: TtsHttpRule) {
-  const cursor = speechCursor
-  if (!cursor) return
-  const text = cursor.remainingText()
-  if (!text.trim()) {
-    advanceSpeechSegment()
-    return
-  }
-  const limit = rule.responseType === 'json' ? TTS_CHUNK_CHARS : TTS_TEXT_MAX
-  const chunks = splitTtsText(text, limit)
-  speechHttpRule = rule
-  speechHttpChunks = chunks.length > 0 ? chunks : [text]
-  speechHttpChunkIndex = 0
-  speechUserCancel = false
-  speechHttpFailed.value = false
-  const range = cursor.highlightRange()
-  speechHighlight.value = range
-  if (range) alignSpeechPage(range.start)
-  void speakHttpChunk()
-}
-
-/** 合成并播放当前块；一块放完才请求下一块，暂停时保留块位置 */
-async function speakHttpChunk() {
-  const rule = speechHttpRule
-  const text = speechHttpChunks[speechHttpChunkIndex]
-  if (!rule || !text) {
-    speechHighlight.value = null
-    advanceSpeechSegment()
-    return
-  }
-  const token = ++speechToken
-  speechHttpBusy.value = true
-  if (speechHttpChunkIndex === 0) speechNotice.value = '正在合成语音…'
-  try {
-    const result: any = await call('ttsSynthesize', {
-      ruleId: rule.id,
-      text,
-      rate: currentSpeechRate(),
-    })
-    if (token !== speechToken || !speechCursor || speechStatus.value === 'idle') return
-    speechHttpBusy.value = false
-    playHttpResult(result, rule, token, () => {
-      if (token !== speechToken || speechStatus.value === 'idle') return
-      speechHttpChunkIndex += 1
-      if (speechHttpChunkIndex < speechHttpChunks.length) {
-        void speakHttpChunk()
-        return
-      }
-      speechHighlight.value = null
-      advanceSpeechSegment()
-    })
-    speechNotice.value = ''
-    speechStatus.value = 'speaking'
-  } catch (error) {
-    if (token !== speechToken) return
-    speechHttpBusy.value = false
-    if ((error as any)?.name === 'NotAllowedError') {
-      failHttpSpeech('浏览器拦住了自动播放，点「继续」重试')
-      return
-    }
-    failHttpSpeech(errorText(error))
-  }
-}
-
-/** 把服务端结果塞进复用的 audio 元素；播放失败统一落到 failHttpSpeech */
-function playHttpResult(result: any, rule: TtsHttpRule, token: number, onDone: () => void) {
-  const audio = speechAudioElement()
-  speechAudioPaused = false
-  audio.onended = () => {
-    if (token !== speechToken || speechStatus.value === 'idle') return
-    speechAudioPaused = false
-    onDone()
-  }
-  audio.onerror = () => {
-    if (token !== speechToken || speechStatus.value === 'idle') return
-    failHttpSpeech('音频播放失败，检查网络或接口返回格式')
-  }
-  audio.src = speechAudioSource(result, rule.mime)
-  const playing = audio.play()
-  if (playing && typeof playing.catch === 'function') {
-    playing.catch((error: any) => {
-      if (token !== speechToken) return
-      failHttpSpeech(
-        error?.name === 'NotAllowedError'
-          ? '浏览器拦住了自动播放，点「继续」重试'
-          : '音频播放失败，检查网络或接口返回格式',
-      )
-    })
-  }
-}
-
-/** HTTP 失败后的「重试」：从当前段重新合成 */
-function retryHttpSpeech() {
-  if (speechStatus.value === 'idle') return
-  speechHttpFailed.value = false
-  speechBusyRetried = false
-  speechNotAllowed = false
-  speechStatus.value = 'speaking'
-  speechNotice.value = ''
-  if (speechEnginePlan.value.kind === 'http' && speechHttpRule && speechHttpChunks.length > 0) {
-    void speakHttpChunk()
-    return
-  }
-  speakCurrentSegment()
-}
-
-/**
- * HTTP 失败后的「改用系统」：直接写本书覆盖，再继续当前段。
- * 不能只改 settings.ttsEngine——全局作用域下书级 http 覆盖仍会生效。
- */
-async function fallbackToSystemSpeech() {
-  speechHttpFailed.value = false
-  speechStatus.value = 'paused'
-  speechNotice.value = '正在切换…'
-  const bookId = currentBook.value?.id
-  try {
-    if (bookId) {
-      await call('saveSettings', { bookId, settings: { ttsEngine: 'system' } })
-      await loadSettings()
-    } else {
-      settings.value.ttsEngine = 'system'
-      await persistSettings()
-    }
-  } catch (error) {
-    failHttpSpeech(errorText(error))
-    return
-  }
-  speechHttpFailed.value = false
-  loadSpeechVoices()
-  if (!pickSpeechVoice('voice')) {
-    speechStatus.value = 'paused'
-    speechNotice.value = SPEECH_NO_VOICE_MESSAGE
-    showReaderHint(SPEECH_NO_VOICE_MESSAGE)
-    return
-  }
-  speechStatus.value = 'speaking'
-  speechNotice.value = ''
-  showReaderHint('本书改用系统朗读')
-  speakCurrentSegment()
-}
-
-/** 当前段念完：有下一段继续，否则走章末续章/停止 */
-function advanceSpeechSegment() {
-  const cursor = speechCursor
-  if (!cursor) return
-  if (cursor.advance() === 'next') {
-    speechBusyRetried = false
-    syncSpeechSegment()
-    speakCurrentSegment()
-    return
-  }
-  void finishSpeechChapter()
-}
-
-/** 章末：连续朗读开则加载下一章并从标题后第一段继续，否则停在章末 */
-async function finishSpeechChapter() {
-  // 「本章结束」：到章末就停，不自动进下一章（优先级高于连续朗读）
-  if (speechStopMode.value === 'chapter') {
-    stopSpeech('已到本章结束')
-    return
-  }
-  const hasNext = chapterIndex.value >= 0 && chapterIndex.value < chapters.value.length - 1
-  if (!effectiveSettings.value.ttsContinuous) {
-    stopSpeech()
-    showReaderHint('已读完本章')
-    return
-  }
-  if (!hasNext) {
-    stopSpeech('已到全书末尾')
-    return
-  }
-  const target = chapters.value[chapterIndex.value + 1]
-  if (!target) {
-    stopSpeech('已到全书末尾')
-    return
-  }
-  speechLoading.value = true
-  speechNotice.value = '正在加载下一章…'
-  const ok = await openChapter(target, 0, { keepSpeech: true })
-  speechLoading.value = false
-  if (speechStatus.value === 'idle') return
-  if (!ok) {
-    stopSpeech('下一章加载失败，朗读已停止')
-    return
-  }
-  await nextTick()
-  speechPlan = buildSpeechPlan(readerTitle.value, renderContent.value)
-  speechCursor = new SpeechCursor(speechPlan)
-  speechChapterTitle.value = readerTitle.value
-  if (speechCursor.segment?.kind === 'title') speechCursor.setIndex(1)
-  syncSpeechSegment()
-  if (!speechCursor.segment || speechCursor.segment.kind === 'title') {
-    stopSpeech('下一章没有可朗读的正文')
-    return
-  }
-  speechNotice.value = ''
-  speechNotAllowed = false
-  speechBusyRetried = false
-  if (speechStatus.value === 'paused') {
-    speechHighlight.value = speechCursor.highlightRange()
-    return
-  }
-  speechStatus.value = 'speaking'
-  speakCurrentSegment()
-}
-
-function startSpeech() {
-  if (view.value !== 'reader' || readerKind.value !== 'text') return
-  loadSpeechVoices()
-  const engine = speechEnginePlan.value
-  if (engine.kind === 'blocked') {
-    speechVoicesLoaded.value = true
-    showReaderHint(engine.message)
-    return
-  }
-  // 系统朗读需要有中文音色；HTTP 引擎不依赖系统音色。
-  // 音色列表还没回来时也先提示，避免拿默认（可能是英文）音色念中文。
-  if (engine.kind === 'system' && !pickSpeechVoice(engine.mode)) {
-    speechVoicesLoaded.value = true
-    showReaderHint(SPEECH_NO_VOICE_MESSAGE)
-    return
-  }
-  if (!renderContent.value.trim()) {
-    showReaderHint('本章没有可朗读的内容')
-    return
-  }
-  cancelSpeechUtterance()
-  speechBusyRetried = false
-  speechUserCancel = false
-  speechNotAllowed = false
-  speechHttpFailed.value = false
-  speechHttpBusy.value = false
-  speechPlan = buildSpeechPlan(readerTitle.value, renderContent.value)
-  speechCursor = new SpeechCursor(speechPlan)
-  speechChapterTitle.value = readerTitle.value
-  if (speechPlan.segments.length === 0) {
-    stopSpeech('本章没有可朗读的内容')
-    return
-  }
-  if (autoScrollStatus.value !== 'idle') {
-    autoScroll.addPauseReason('tts')
-    refreshAutoScrollState()
-  }
-  void ensureKeepAwake().acquire()
-  const reader = readerRef.value
-  const range = reader?.currentPageRange?.() ?? null
-  const pageStart = range && range.start >= 0 ? range.start : 0
-  if (pageStart <= 0) {
-    speechCursor.setIndex(0)
-  } else {
-    const index = segmentIndexForOffset(speechPlan, pageStart)
-    if (index >= 0) {
-      speechCursor.setIndex(index)
-      const segment = speechCursor.segment
-      if (segment && segment.kind === 'paragraph' && pageStart > segment.start) {
-        speechCursor.setBoundary(pageStart - segment.start)
-      }
-    }
-  }
-  syncSpeechSegment()
-  speechNotice.value = ''
-  speechStatus.value = 'speaking'
-  speakCurrentSegment()
-}
-
-function pauseSpeech() {
-  if (speechStatus.value !== 'speaking') return
-  speechUserCancel = true
-  speechStatus.value = 'paused'
-  speechNotice.value = '已暂停'
-  if (speechResumeTimer) {
-    clearTimeout(speechResumeTimer)
-    speechResumeTimer = undefined
-  }
-  if (speechEnginePlan.value.kind === 'http') {
-    // 在途请求作废，避免暂停后音频突然出声；恢复时重新合成当前段
-    if (speechHttpBusy.value) {
-      speechHttpBusy.value = false
-      speechToken += 1
-    }
-    speechAudioPaused = Boolean(speechAudio && !speechAudio.paused)
-    speechAudio?.pause()
-    return
-  }
-  const synth = window.speechSynthesis
-  if (!synth) return
-  try {
-    synth.pause()
-  } catch {
-    // 忽略：恢复时统一兜底
-  }
-}
-
-/** 继续：系统朗读 400ms 内没恢复 speaking 就重念该段；HTTP 朗读接着放或重新合成 */
-function resumeSpeech() {
-  if (speechStatus.value !== 'paused') return
-  speechUserCancel = false
-  speechNotice.value = ''
-  if (autoScrollStatus.value === 'running') {
-    autoScroll.addPauseReason('tts')
-    refreshAutoScrollState()
-  }
-  if (speechEnginePlan.value.kind === 'http') {
-    speechStatus.value = 'speaking'
-    if (speechAudioPaused && speechAudio?.src && !speechHttpFailed.value) {
-      speechAudioPaused = false
-      const audio = speechAudio
-      void audio.play().catch(() => {
-        if (speechStatus.value === 'speaking') retryHttpSpeech()
-      })
-      return
-    }
-    speechAudioPaused = false
-    speechHttpFailed.value = false
-    if (speechHttpRule && speechHttpChunks.length > 0) {
-      void speakHttpChunk()
-      return
-    }
-    speakCurrentSegment()
-    return
-  }
-  const synth = window.speechSynthesis
-  if (!synth) return
-  if (!speechUtterance || speechNotAllowed) {
-    speechNotAllowed = false
-    speechBusyRetried = false
-    cancelSpeechUtterance()
-    speechStatus.value = 'speaking'
-    speakCurrentSegment()
-    return
-  }
-  speechStatus.value = 'speaking'
-  try {
-    synth.resume()
-  } catch {
-    // 恢复失败走下面的兜底
-  }
-  if (speechResumeTimer) clearTimeout(speechResumeTimer)
-  speechResumeTimer = setTimeout(() => {
-    speechResumeTimer = undefined
-    if (speechStatus.value !== 'speaking') return
-    if (synth.speaking) return
-    cancelSpeechUtterance()
-    speakCurrentSegment()
-  }, 400)
-}
-
-function toggleSpeechPlay() {
-  if (speechStatus.value === 'idle') startSpeech()
-  else if (speechStatus.value === 'speaking') pauseSpeech()
-  else resumeSpeech()
-}
-
-/** 上一段/下一段：暂停中只移动位置，播放中立即从新段开头念 */
-function moveSpeechSegment(direction: -1 | 1) {
-  if (speechStatus.value === 'idle') {
-    showReaderHint('先点「朗读」开始')
-    return
-  }
-  const cursor = speechCursor
-  if (!cursor) return
-  if (direction > 0 && cursor.isLast) {
-    cancelSpeechUtterance()
-    void finishSpeechChapter()
-    return
-  }
-  const wasPaused = speechStatus.value === 'paused'
-  speechNotAllowed = false
-  speechBusyRetried = false
-  cancelSpeechUtterance()
-  const moved = direction > 0 ? cursor.next() : cursor.prev()
-  if (!moved) cursor.setBoundary(0)
-  syncSpeechSegment()
-  speechHighlight.value = cursor.highlightRange()
-  if (wasPaused) {
-    speechStatus.value = 'paused'
-    return
-  }
-  speechStatus.value = 'speaking'
-  speakCurrentSegment()
-}
-
-function stopSpeech(notice = '') {
-  const wasActive = speechStatus.value !== 'idle' || speechLoading.value || speechCursor !== null
-  speechUserCancel = true
-  cancelSpeechUtterance()
-  speechStatus.value = 'idle'
-  speechNotAllowed = false
-  speechLoading.value = false
-  speechHighlight.value = null
-  speechNotice.value = ''
-  speechHttpBusy.value = false
-  speechHttpFailed.value = false
-  speechStopTimer.cancel()
-  speechStopChoice.value = 'off'
-  speechCursor = null
-  speechPlan = null
-  speechSegmentIndex.value = 0
-  speechSegmentTotal.value = 0
-  speechChapterTitle.value = ''
-  if (!wasActive) return
-  // 朗读结束只摘掉 tts 原因：自动滚动应从暂停处继续，用户自己的暂停不受影响。
-  if (autoScroll.pausedReasons.includes('tts')) {
-    autoScroll.removePauseReason('tts')
-    refreshAutoScrollState()
-  }
-  if (autoScroll.status !== 'running') releaseKeepAwake()
-  // 停止朗读立即落一次阅读进度，不等 600ms 防抖
-  flushReaderProgress()
-  if (notice) showReaderHint(notice)
-}
 
 /** 离开阅读页立即落一次进度，避免 600ms 防抖丢掉最后一次滚动 */
 function flushReaderProgress() {
@@ -8199,93 +6203,8 @@ function flushReaderProgress() {
   }).catch(() => undefined)
 }
 
-/** 定时停止：分钟档交给 SpeechStopTimer，「本章结束」由 finishSpeechChapter 判断 */
-function applySpeechStopChoice() {
-  speechStopTimer.cancel()
-  const choice = speechStopChoice.value
-  if (choice === 'chapter') {
-    showReaderHint('本章读完后停止')
-    return
-  }
-  if (choice === 'off') {
-    showReaderHint('定时停止已关闭')
-    return
-  }
-  const minutes = choice === 'custom'
-    ? Math.min(180, Math.max(1, Math.round(Number(speechStopMinutes.value) || 30)))
-    : Number(choice)
-  speechStopMinutes.value = minutes
-  speechStopTimer.start(minutes)
-  showReaderHint(`${minutes} 分钟后停止朗读`)
-}
 
-/** 加一条内置 HTTP 规则（百度/阿里云），用户只需再填密钥 */
-function addTtsPreset(presetId: 'baidu' | 'aliyun') {
-  const preset = ttsHttpRulePresets().find((item) => item.id === presetId)
-  if (!preset) return
-  const used = new Set(settings.value.ttsHttpRules.map((item) => item.id))
-  let id = preset.id
-  let index = 2
-  while (used.has(id)) {
-    id = `${preset.id}-${index}`
-    index += 1
-  }
-  settings.value.ttsHttpRules = [
-    ...settings.value.ttsHttpRules,
-    { ...preset, id, name: index > 2 ? `${preset.name} ${index - 1}` : preset.name },
-  ]
-  settings.value.ttsHttpRuleId = id
-  settings.value.ttsEngine = 'http'
-  void persistSettings()
-}
 
-function removeTtsRule(id: string) {
-  settings.value.ttsHttpRules = settings.value.ttsHttpRules.filter((item) => item.id !== id)
-  if (settings.value.ttsHttpRuleId === id) {
-    settings.value.ttsHttpRuleId = settings.value.ttsHttpRules[0]?.id ?? ''
-  }
-  void persistSettings()
-}
-
-/** 请求头按「一行一个 Name: value」编辑，比手写 JSON 少出错 */
-function updateTtsRuleHeaders(rule: TtsHttpRule, event: Event) {
-  const text = (event.target as HTMLTextAreaElement).value
-  rule.headers = text
-    .split('\n')
-    .map((line) => {
-      const index = line.indexOf(':')
-      if (index <= 0) return null
-      return { name: line.slice(0, index).trim(), value: line.slice(index + 1).trim() }
-    })
-    .filter((item): item is { name: string; value: string } => Boolean(item?.name))
-  void persistSettings()
-}
-
-/** 测试按钮：先落库（服务端读已存规则），再合成一句并试播 */
-async function testTtsHttpRule(rule: TtsHttpRule) {
-  if (speechStatus.value !== 'idle') {
-    ttsTestNotice.value = '先停止朗读再测试'
-    return
-  }
-  ttsTestNotice.value = '正在测试…'
-  try {
-    await persistSettings()
-    const result: any = await call('ttsSynthesize', { ruleId: rule.id, text: '这是一段朗读测试。', rate: 1 })
-    // 测试用独立 audio，避免和正文朗读共用元素互相覆盖
-    const audio = new Audio()
-    audio.onended = () => {
-      ttsTestNotice.value = '测试成功：已听到声音'
-    }
-    audio.onerror = () => {
-      ttsTestNotice.value = '接口返回的音频无法播放'
-    }
-    audio.src = speechAudioSource(result, rule.mime)
-    await audio.play()
-    ttsTestNotice.value = '测试成功'
-  } catch (error) {
-    ttsTestNotice.value = errorText(error)
-  }
-}
 
 function showReaderHint(text: string) {
   readerHint.value = text
@@ -8296,244 +6215,12 @@ function showReaderHint(text: string) {
   }, 4000)
 }
 
-function openToc(event?: Event) {
-  rememberOverlayTrigger('toc', event)
-  tocOpen.value = true
-  focusDialogPanel('toc')
-}
-
-function openBookmarks(event?: Event) {
-  rememberOverlayTrigger('bookmarks', event)
-  bookmarksOpen.value = true
-  focusDialogPanel('bookmarks')
-}
-
-function openNotes(event?: Event) {
-  rememberOverlayTrigger('notes', event)
-  notesOpen.value = true
-  focusDialogPanel('notes')
-}
-
-function openReaderSearch(event?: Event) {
-  if (readerKind.value !== 'text') return
-  if (!currentBook.value?.id) {
-    showReaderHint('加入书架后可搜索')
-    return
-  }
-  rememberOverlayTrigger('search', event)
-  readerSearchOpen.value = true
-  readerSearchHint.value = ''
-  focusDialogPanel('search')
-}
-
-function closeReaderSearch() {
-  readerSearchOpen.value = false
-}
-
 /** 退出阅读页：先把最后读到的段落落盘，再回详情（否则抖动中的锚点会丢）。 */
 function leaveReader() {
   flushReadingAnchor()
-  closeReaderMore()
   view.value = 'detail'
 }
 
-function openReaderMore(event?: Event) {
-  rememberOverlayTrigger('more', event)
-  morePanelAnchor.value = readerMoreAnchor(event)
-  morePanelOpen.value = true
-  focusDialogPanel('more')
-}
-
-/**
- * 电脑上「更多」贴着触发按钮弹出：顶边与按钮顶边齐平，右边距工具条 12px，
- * 高度随内容；窗口不够高时由 CSS 的 max-height 兜住再滚。
- */
-function readerMoreAnchor(event?: Event): { top: number; right: number; max: number } | null {
-  if (!showDesktopRail.value) return null
-  const trigger = (event?.currentTarget ?? null) as HTMLElement | null
-  const reader = (document.querySelector('.mo-reader') as HTMLElement | null) ?? null
-  if (!trigger || !reader) return null
-  const rect = trigger.getBoundingClientRect()
-  const area = reader.getBoundingClientRect()
-  const top = Math.max(12, Math.round(rect.top - area.top))
-  return {
-    top,
-    right: Math.max(12, Math.round(area.right - rect.left + 12)),
-    // 顶边钉在按钮上，剩下的空间就是它能占的高度，超出让它自己滚。
-    max: Math.max(160, Math.round(area.height - top - 16)),
-  }
-}
-
-function closeReaderMore() {
-  morePanelOpen.value = false
-}
-
-/** 更多面板只做入口分发，具体逻辑全部复用既有按钮的处理函数。 */
-function runReaderMore(action: ReaderMoreAction) {
-  morePanelOpen.value = false
-  switch (action) {
-    case 'bookmark':
-      void toggleBookmark()
-      break
-    case 'bookmarks':
-      openBookmarks()
-      break
-    case 'notes':
-      openNotes()
-      break
-    case 'review':
-      void openReview()
-      break
-    case 'edit':
-      openChapterEdit()
-      break
-    case 'speech':
-      toggleSpeechPlay()
-      break
-    case 'speech-stop':
-      stopSpeech()
-      break
-    case 'switch-source':
-      void openSwitchPanel()
-      break
-    case 'prev-chapter':
-      openAdjacent(-1)
-      break
-    case 'next-chapter':
-      openAdjacent(1)
-      break
-  }
-}
-
-async function runReaderSearch(fromIndex: number, reset: boolean) {
-  const key = readerSearchKey.value.trim()
-  if (!key) {
-    readerSearchHint.value = '请输入关键词'
-    return
-  }
-  const bookId = currentBook.value?.id
-  if (!bookId) {
-    readerSearchHint.value = '加入书架后可搜索'
-    return
-  }
-  const token = ++readerSearchToken
-  readerSearchStarted.value = true
-  readerSearchBusy.value = true
-  readerSearchStopped.value = false
-  readerSearchHint.value = ''
-  if (reset) {
-    readerSearchUsedKey.value = key
-    readerSearchResults.value = []
-    readerSearchErrors.value = []
-    readerSearchScanned.value = 0
-    readerSearchDone.value = false
-    readerSearchTotal.value = chapters.value.length
-  }
-  try {
-    const result = await call('searchInBook', {
-      bookId,
-      key: readerSearchUsedKey.value,
-      fromIndex,
-      maxChapters: 200,
-    })
-    if (token !== readerSearchToken) return
-    readerSearchResults.value.push(...(result?.results ?? []))
-    readerSearchErrors.value.push(...(result?.errors ?? []))
-    const next = Number(result?.nextIndex ?? fromIndex)
-    readerSearchNextIndex.value = next
-    readerSearchScanned.value = next
-    readerSearchTotal.value = Math.max(readerSearchTotal.value, next)
-    readerSearchDone.value = Boolean(result?.done)
-    if (readerSearchDone.value) {
-      if (readerSearchResults.value.length) {
-        readerSearchHint.value = `已搜完，共 ${readerSearchResults.value.length} 章命中`
-      }
-    } else if (!readerSearchResults.value.length && !readerSearchErrors.value.length) {
-      readerSearchHint.value = '本批没有找到，可继续'
-    }
-  } catch (error) {
-    if (token === readerSearchToken) readerSearchHint.value = errorText(error)
-  } finally {
-    if (token === readerSearchToken) readerSearchBusy.value = false
-  }
-}
-
-function startReaderSearch() {
-  if (readerSearchBusy.value) return
-  void runReaderSearch(0, true)
-}
-
-function continueReaderSearch() {
-  void runReaderSearch(readerSearchNextIndex.value, false)
-}
-
-function stopReaderSearch() {
-  if (!readerSearchBusy.value) return
-  readerSearchToken += 1
-  readerSearchBusy.value = false
-  readerSearchStopped.value = true
-  readerSearchHint.value = '已停止，可继续搜索'
-}
-
-const readerSearchCanContinue = computed(
-  () =>
-    readerSearchStarted.value &&
-    !readerSearchBusy.value &&
-    !readerSearchDone.value &&
-    readerSearchKey.value.trim() === readerSearchUsedKey.value,
-)
-
-const readerSearchEmpty = computed(
-  () =>
-    readerSearchStarted.value &&
-    !readerSearchBusy.value &&
-    (readerSearchDone.value || readerSearchStopped.value) &&
-    readerSearchResults.value.length === 0 &&
-    readerSearchErrors.value.length === 0,
-)
-
-async function jumpToSearchResult(item: { chapterIndex: number }) {
-  const chapter = chapters.value[item.chapterIndex]
-  const key = readerSearchUsedKey.value
-  if (!chapter || chapter.isVolume || !chapter.url) {
-    readerSearchHint.value = '章节已变化，请重搜'
-    return
-  }
-  readerSearchOpen.value = false
-  readerSearchHint.value = ''
-  highlightText.value = null
-  await openChapter(chapter, 0)
-  if (currentChapter.value !== chapter) {
-    showReaderHint('章节打开失败')
-    return
-  }
-  await nextTick()
-  const range = readerRef.value?.findRangeFor?.(key)
-  if (range) {
-    const target = readerRef.value?.pageForOffset?.(range.start)
-    readerRef.value?.goto?.(typeof target === 'number' ? target : 0)
-    highlightText.value = { start: range.start, end: range.end }
-  } else {
-    readerRef.value?.goto?.(0)
-    showReaderHint('未定位到关键词')
-  }
-}
-
-function addReplaceRule() {
-  settings.value.replaceRules.push({
-    id: `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    pattern: '',
-    replacement: '',
-    regex: false,
-    enabled: true,
-  })
-  persistSettings()
-}
-
-function removeReplaceRule(rule: { id: string }) {
-  settings.value.replaceRules = settings.value.replaceRules.filter((item) => item.id !== rule.id)
-  persistSettings()
-}
 
 function onMediaProgress(seconds: number) {
   initialPage.value = seconds
@@ -8551,167 +6238,8 @@ function onMediaProgress(seconds: number) {
   }, 1200)
 }
 
-function applyPreset(preset: (typeof READER_PRESETS)[number]) {
-  Object.assign(settings.value, presetSettingsPatch(preset))
-  persistSettings()
-}
 
-/** 跳到当前章：按过滤后的下标算页码，只渲染目标页，不逐页加载。 */
-function scrollToCurrentChapter() {
-  if (!chapters.value.length) {
-    tocJumpNotice.value = '目录还没有加载完成'
-    return
-  }
-  if (!currentChapter.value) {
-    tocJumpNotice.value = '还没有打开章节'
-    return
-  }
-  const index = tocFiltered.value.indexOf(currentChapter.value)
-  if (index < 0) {
-    tocJumpNotice.value = '当前章不在搜索结果中'
-    return
-  }
-  tocJumpNotice.value = ''
-  tocPage.value = tocPageForIndex(tocDisplayIndex(index, tocFiltered.value.length, tocReversed.value), TOC_PAGE_SIZE)
-  tocLoadedPages.value = 1
-  nextTick(() => {
-    const node = document.querySelector('.mo-drawer-list li.on')
-    node?.scrollIntoView({ block: 'center' })
-  })
-}
 
-/** 详情目录：一个输入框同时吃标题和章节号；标题走过滤，章节号回车跳页。 */
-function jumpSmart() {
-  const raw = tocFilter.value.trim()
-  if (!raw) return
-  const match = raw.match(/(\d+)/)
-  if (!match) return
-  const number = Number(match[1])
-  if (!Number.isFinite(number) || number < 1 || number > chapters.value.length) {
-    tocJumpNotice.value = '章节号超出范围'
-    return
-  }
-  tocFilter.value = ''
-  tocJumpValue.value = String(number)
-  nextTick(() => jumpToChapterNumber())
-}
-
-/** 章节号跳页：按输入序号算页码并滚到该章；过滤时按过滤结果计算。 */
-function jumpToChapterNumber() {
-  const result = parseChapterJump(tocJumpValue.value, tocTotal.value, TOC_PAGE_SIZE)
-  if (!result.ok) {
-    tocJumpNotice.value = result.message
-    return
-  }
-  tocJumpNotice.value = ''
-  const displayIndex = tocDisplayIndex(result.index, tocTotal.value, tocReversed.value)
-  tocPage.value = tocPageForIndex(displayIndex, TOC_PAGE_SIZE)
-  tocLoadedPages.value = 1
-  nextTick(() => {
-    const node = document.querySelector(`[data-toc-index="${displayIndex}"]`)
-    node?.scrollIntoView({ block: 'center' })
-  })
-}
-
-/** 目录倒序只影响展示；章节号仍按书的自然顺序，跳转时换回显示位置。 */
-function toggleTocReversed() {
-  tocReversed.value = !tocReversed.value
-  try {
-    localStorage.setItem(TOC_REVERSED_KEY, tocReversed.value ? '1' : '0')
-  } catch {
-    // 隐私模式下 localStorage 不可用
-  }
-  tocPage.value = 1
-  tocLoadedPages.value = 1
-}
-
-function beginTocEdit(chapter: any) {
-  const index = typeof chapter?.index === 'number' ? chapter.index : chapters.value.indexOf(chapter)
-  if (!localBookOpen.value || index < 0) return
-  tocEditIndex.value = index
-  tocEditTitle.value = chapter.title
-}
-
-function cancelTocEdit() {
-  tocEditIndex.value = -1
-  tocEditTitle.value = ''
-}
-
-async function saveTocTitle(chapter: any) {
-  const book = currentBook.value
-  const index = typeof chapter?.index === 'number' ? chapter.index : chapters.value.indexOf(chapter)
-  const title = tocEditTitle.value.trim()
-  if (!book || index < 0 || !title) {
-    status.value = '章节标题不能为空'
-    return
-  }
-  try {
-    await call('updateLocalChapter', { bookUrl: book.bookUrl, index, title })
-    const target = chapters.value[index]
-    if (target) target.title = title
-    if (currentChapter.value === target || currentChapter.value === chapter) {
-      currentChapter.value = target ?? chapter
-      currentChapter.value.title = title
-      readerTitle.value = title
-    }
-    cancelTocEdit()
-    status.value = '章节标题已保存'
-  } catch (error) {
-    status.value = errorText(error)
-  }
-}
-
-function toggleMenuItem(key: string) {
-  if (!key) return
-  const list = settings.value.menuItems
-  if (list.includes(key) && list.length <= 1) {
-    status.value = '底栏至少保留一项'
-    return
-  }
-  settings.value.menuItems = list.includes(key) ? list.filter((item) => item !== key) : [...list, key]
-  persistSettings()
-}
-
-function toggleTopMenuItem(key: string) {
-  if (!key) return
-  const list = settings.value.topMenuItems
-  settings.value.topMenuItems = list.includes(key) ? list.filter((item) => item !== key) : [...list, key]
-  persistSettings()
-}
-
-/** 菜单顺序：上移/下移写回数组，模板与顶/底栏都按数组顺序渲染。 */
-function moveMenuItem(key: string, direction: -1 | 1, top = false) {
-  const list = top ? settings.value.topMenuItems : settings.value.menuItems
-  const index = list.indexOf(key)
-  const target = index + direction
-  if (index < 0 || target < 0 || target >= list.length) return
-  const next = [...list]
-  next[index] = next[target]!
-  next[target] = key
-  if (top) settings.value.topMenuItems = next
-  else settings.value.menuItems = next
-  persistSettings()
-}
-
-const orderedBottomMenus = computed(() =>
-  settings.value.menuItems
-    .map((key) => MENU_ITEMS.find((item) => item.key === key))
-    .filter((item): item is (typeof MENU_ITEMS)[number] => Boolean(item)),
-)
-const orderedTopMenus = computed(() =>
-  settings.value.topMenuItems
-    .map((key) => TOP_MENU_ITEMS.find((item) => item.key === key))
-    .filter((item): item is (typeof TOP_MENU_ITEMS)[number] => Boolean(item)),
-)
-
-/** 滑杆连续拖动时合并保存，避免每移动一格就写一次。 */
-function schedulePersistSettings() {
-  if (settingsPersistTimer) clearTimeout(settingsPersistTimer)
-  settingsPersistTimer = setTimeout(() => {
-    settingsPersistTimer = null
-    void persistSettings()
-  }, 120)
-}
 
 const deepEqualValue = (left: unknown, right: unknown): boolean => JSON.stringify(left) === JSON.stringify(right)
 
@@ -8837,23 +6365,6 @@ async function runSetShelfSkin(skin: ShelfSkin) {
   }
 }
 
-function openSettings(event?: Event) {
-  settingsTrigger.value = (event?.currentTarget as HTMLElement | null) ?? (document.activeElement as HTMLElement | null)
-  settingsOpen.value = true
-  settingsError.value = ''
-  void loadSettings()
-  nextTick(() => {
-    settingsSheetRef.value?.querySelector<HTMLElement>('button, select, input, summary')?.focus()
-  })
-}
-
-function closeSettings() {
-  settingsOpen.value = false
-  const trigger = settingsTrigger.value
-  settingsTrigger.value = null
-  nextTick(() => trigger?.focus())
-}
-
 async function switchSettingsScope(scope: SettingsScope) {
   if (scope === 'book' && !canUseBookScope.value) return
   if (scope === settingsScope.value) return
@@ -8874,38 +6385,6 @@ async function restoreGlobalSettings() {
     status.value = '已恢复全局设置'
   } catch (error) {
     settingsError.value = `恢复失败：${errorText(error)}`
-  }
-}
-
-/** 恢复本节默认：全局层回默认值，本书层删掉该分区覆盖、改为跟随全局。 */
-async function resetSettingsSection(group: SettingsGroupKey) {
-  const bookId = settingsScope.value === 'book' ? currentBook.value?.id ?? '' : ''
-  await settingsSaveChain
-  try {
-    const args: Record<string, unknown> = { group }
-    if (bookId) args.bookId = bookId
-    await call('resetSettingsGroup', args)
-    await loadSettings()
-    status.value = bookId ? '已恢复本节，改为跟随全局' : '已恢复本节默认'
-  } catch (error) {
-    settingsError.value = `恢复失败：${errorText(error)}`
-  }
-}
-
-/** 面板内 Tab 循环，焦点不跑到后面的阅读页。 */
-function trapSettingsFocus(event: KeyboardEvent) {
-  const root = settingsSheetRef.value
-  if (!root) return
-  const focusable = focusableIn(root)
-  if (focusable.length === 0) return
-  const first = focusable[0]
-  const last = focusable[focusable.length - 1]
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault()
-    last.focus()
-  } else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault()
-    first.focus()
   }
 }
 
@@ -8939,12 +6418,6 @@ function onAudioAutoplayHandled() {
 
 function onAudioPlayState(playing: boolean) {
   audioPlaying.value = playing
-}
-
-function backFromDetail() {
-  openSeq += 1
-  view.value = navHome.value === 'detail' || navHome.value === 'reader' ? 'shelf' : navHome.value
-  refresh()
 }
 
 async function loadRssSources() {
@@ -11418,9 +8891,6 @@ onMounted(async () => {
   }
   syncHostInset()
   window.addEventListener('resize', syncHostInset)
-  document.addEventListener('fullscreenchange', syncReaderFullscreen)
-  syncReaderFullscreen()
-  window.addEventListener('keydown', onReaderEscape)
   window.addEventListener('resize', syncViewportWidth)
   document.addEventListener('focusin', keepPanelFieldVisible)
   syncViewportWidth()
@@ -11429,10 +8899,6 @@ onMounted(async () => {
   window.addEventListener('blur', syncReadingTimer)
   window.addEventListener('pagehide', flushReadingTimer)
   window.addEventListener('pagehide', flushReaderProgress)
-  loadSpeechVoices()
-  window.speechSynthesis?.addEventListener?.('voiceschanged', loadSpeechVoices)
-  autoScroll.setSeconds(effectiveSettings.value.autoPageSeconds)
-  if (!autoScrollTimer) autoScrollTimer = setInterval(runAutoScrollTick, 250)
   try {
     const raw = localStorage.getItem(SEARCH_HISTORY_KEY)
     if (raw) {
@@ -11465,36 +8931,6 @@ onMounted(async () => {
     :class="{ 'mo-reading-mode': view === 'reader', 'mo-selecting': shelfSelecting }"
     :style="view === 'reader' ? { background: readerThemeColors.bg } : undefined"
   >
-    <svg class="mo-sprite" aria-hidden="true" focusable="false">
-      <symbol id="mo-i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.3" /><path d="M20 4v7h-7" /></symbol>
-      <symbol id="mo-i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></symbol>
-      <symbol id="mo-i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></symbol>
-      <symbol id="mo-i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
-      <symbol id="mo-i-down" viewBox="0 0 24 24"><path d="M5 9l7 7 7-7" /></symbol>
-      <symbol id="mo-i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.6-3.6" /></symbol>
-      <symbol id="mo-i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
-      <symbol id="mo-i-star" viewBox="0 0 24 24"><path d="M12 4.5l2.3 4.9 5.2.7-3.8 3.7.9 5.3-4.6-2.5-4.6 2.5.9-5.3L4.5 10l5.2-.7z" /></symbol>
-      <symbol id="mo-i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></symbol>
-      <symbol id="mo-i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" /></symbol>
-      <symbol id="mo-i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z" /><path d="M4 17.5h16" /></symbol>
-      <symbol id="mo-i-home" viewBox="0 0 24 24"><path d="M3.5 10.5L12 3.5l8.5 7" /><path d="M5.5 9.5V20h13V9.5" /></symbol>
-      <symbol id="mo-i-rss" viewBox="0 0 24 24"><path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8" /><circle cx="6" cy="18" r="1.6" /></symbol>
-      <symbol id="mo-i-download" viewBox="0 0 24 24"><path d="M12 4v10M8 11l4 4 4-4M5 19h14" /></symbol>
-      <symbol id="mo-i-upload" viewBox="0 0 24 24"><path d="M12 20V10M8 13l4-4 4 4M5 5h14" /></symbol>
-      <symbol id="mo-i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" /><path d="M12 3v2.4M12 18.6V21M3 12h2.4M18.6 12H21M5.6 5.6l1.7 1.7M16.7 16.7l1.7 1.7M18.4 5.6l-1.7 1.7M7.3 16.7l-1.7 1.7" /></symbol>
-      <symbol id="mo-i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></symbol>
-      <symbol id="mo-i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" /></symbol>
-      <symbol id="mo-i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
-      <symbol id="mo-i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="19" cy="12" r="1.4" /></symbol>
-      <symbol id="mo-i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></symbol>
-      <symbol id="mo-i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2" /></symbol>
-      <symbol id="mo-i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" /></symbol>
-      <symbol id="mo-i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1" /><rect x="13.5" y="3.5" width="7" height="7" rx="1" /><rect x="3.5" y="13.5" width="7" height="7" rx="1" /><rect x="13.5" y="13.5" width="7" height="7" rx="1" /></symbol>
-      <symbol id="mo-i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></symbol>
-      <symbol id="mo-i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6" /><path d="M5 20c0-3.6 3.1-6.2 7-6.2s7 2.6 7 6.2" /></symbol>
-      <symbol id="mo-i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" /><path d="M14.6 9.4l-1.5 3.5-3.7 1.5 1.5-3.6z" /></symbol>
-      <symbol id="mo-i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /></symbol>
-    </svg>
     <!-- #194 t210b:订阅路由同样由 GPU 壳接管(旧订阅 DOM 已删)——homeHost 列表补 rss;#194 t211f1 足迹路由补 profile;#194 t211f2 存储路由补 storage。 -->
     <div
       v-if="view === 'home' || view === 'shelf' || view === 'detail' || view === 'search' || view === 'explore' || view === 'sources' || view === 'rss' || view === 'profile' || view === 'storage'"
@@ -11552,7 +8988,6 @@ onMounted(async () => {
       <section
         v-if="view === 'reader'"
         class="mo-reader"
-        :class="{ 'is-desktop-rail': showDesktopRail }"
         :style="{
           '--reader-accent': readerAccent || undefined,
           '--mo-rail-bg': readerThemeColors.bg,
@@ -11659,1252 +9094,13 @@ onMounted(async () => {
           </StatePanel>
         </div>
 
-        <transition name="mo-fade">
-          <div v-if="chapterEditOpen" class="mo-sheet-mask" data-testid="chapter-edit-mask" @click.self="closeChapterEdit">
-            <div class="mo-sheet mo-sheet-scroll mo-chapter-edit" data-testid="chapter-edit-panel" role="dialog" aria-modal="true">
-              <div class="mo-sheet-head">
-                <strong>编辑本章</strong>
-                <span class="muted">{{ chapterEditIsLocal ? '保存后改写本地书档' : '只改本地缓存，不改源站' }}</span>
-                <button class="mo-icon-btn" title="关闭" @click="closeChapterEdit">✕</button>
-              </div>
-              <label v-if="chapterEditIsLocal" class="mo-chapter-edit-title">
-                <span>章节标题</span>
-                <input v-model="chapterEditTitle" class="mo-filter" maxlength="120" data-testid="chapter-edit-title" />
-              </label>
-              <textarea
-                v-model="chapterEditText"
-                class="mo-chapter-edit-text"
-                data-testid="chapter-edit-text"
-                spellcheck="false"
-                aria-label="章节正文"
-              ></textarea>
-              <p v-if="!chapterEditIsLocal" class="muted" data-testid="chapter-edit-online-note">
-                这本书来自书源。保存只影响本机缓存，源站内容不会被修改。
-              </p>
-              <p v-if="chapterEditError" class="muted" data-testid="chapter-edit-error" role="alert">{{ chapterEditError }}</p>
-              <div class="mo-row">
-                <button class="mo-btn primary" :disabled="chapterEditBusy" data-testid="chapter-edit-save" @click="saveChapterEdit">
-                  {{ chapterEditBusy ? '保存中…' : '保存' }}
-                </button>
-                <button class="mo-btn" :disabled="chapterEditBusy" @click="closeChapterEdit">取消</button>
-              </div>
-            </div>
-          </div>
-        </transition>
-
-        <div
-          v-if="speechStatus !== 'idle'"
-          class="mo-auto-page"
-          data-testid="speech-bar"
-          :style="autoScrollStatus !== 'idle' ? 'bottom: 64px' : ''"
-        >
-          <span class="mo-auto-page-label">朗读 · 第 {{ speechSegmentIndex + 1 }}/{{ speechSegmentTotal }} 段</span>
-          <span class="mo-auto-page-notice">{{ speechNotice || speechChapterTitle }}</span>
-          <select
-            v-model="speechStopChoice"
-            class="mo-select mo-speech-stop"
-            data-testid="speech-stop-choice"
-            aria-label="定时停止"
-            @change="applySpeechStopChoice"
-          >
-            <option value="off">不定时</option>
-            <option value="15">15 分钟</option>
-            <option value="30">30 分钟</option>
-            <option value="60">60 分钟</option>
-            <option value="custom">自定义</option>
-            <option value="chapter">本章结束</option>
-          </select>
-          <input
-            v-if="speechStopChoice === 'custom'"
-            v-model.number="speechStopMinutes"
-            class="mo-input mo-speech-stop-minutes"
-            data-testid="speech-stop-minutes"
-            type="number"
-            min="1"
-            max="180"
-            aria-label="定时分钟数"
-            @change="applySpeechStopChoice"
-          />
-          <button class="mo-btn tiny" data-testid="speech-prev" @click="moveSpeechSegment(-1)">上一段</button>
-          <button class="mo-btn tiny" data-testid="speech-play" @click="toggleSpeechPlay">{{ speechStatus === 'speaking' ? '暂停' : '继续' }}</button>
-          <button class="mo-btn tiny" data-testid="speech-next" @click="moveSpeechSegment(1)">下一段</button>
-          <button
-            v-if="speechHttpFailed"
-            class="mo-btn tiny"
-            data-testid="speech-retry"
-            @click="retryHttpSpeech"
-          >重试</button>
-          <button
-            v-if="speechHttpFailed && speechSupported"
-            class="mo-btn tiny"
-            data-testid="speech-use-system"
-            @click="fallbackToSystemSpeech"
-          >改用系统</button>
-          <button class="mo-btn tiny" data-testid="speech-stop" @click="stopSpeech()">关闭</button>
-        </div>
-
-        <div v-if="autoScrollStatus !== 'idle'" class="mo-auto-page" data-testid="auto-page-bar">
-          <span class="mo-auto-page-label">{{ autoScrollLabel }}</span>
-          <span v-if="autoScrollStatus === 'paused' && autoScrollPauseLabel" class="mo-auto-page-notice">{{ autoScrollPauseLabel }}</span>
-          <span v-else-if="autoScrollNotice" class="mo-auto-page-notice">{{ autoScrollNotice }}</span>
-          <button v-if="autoScrollStatus === 'running'" class="mo-btn tiny" data-testid="auto-page-pause" @click="pauseAutoScroll">暂停</button>
-          <button v-else class="mo-btn tiny" data-testid="auto-page-resume" @click="resumeAutoScroll">继续</button>
-          <button class="mo-btn tiny" data-testid="auto-page-stop" @click="stopAutoScroll">停止</button>
-        </div>
-
-        <transition name="mo-fade">
-          <div
-            v-if="chrome && !showTouchReaderBar && !showDesktopRail && !gpuTextActive"
-            class="mo-chrome"
-          >
-            <div class="mo-chrome-top">
-              <button class="mo-icon-btn" data-testid="reader-back" @click="view = 'detail'">‹</button>
-              <div class="mo-chrome-title">
-                <strong>{{ currentBook?.name }}</strong>
-                <span>{{ readerDisplayTitle }}</span>
-              </div>
-              <button
-                v-if="settings.topMenuItems.includes('bookmark')"
-                class="mo-icon-btn"
-                :style="{ order: settings.topMenuItems.indexOf('bookmark') }"
-                :title="bookmarkedHere ? '删除书签' : '加书签'"
-                data-testid="reader-bookmark"
-                @click="toggleBookmark"
-              >{{ bookmarkedHere ? '★' : '☆' }}</button>
-              <button
-                v-if="settings.topMenuItems.includes('bookmarks')"
-                class="mo-icon-btn"
-                :style="{ order: settings.topMenuItems.indexOf('bookmarks') }"
-                title="书签列表"
-                data-testid="reader-bookmarks"
-                @click="openBookmarks($event)"
-              >🔖</button>
-              <button
-                v-if="readerKind === 'text' && settings.topMenuItems.includes('notes')"
-                class="mo-icon-btn"
-                :style="{ order: settings.topMenuItems.indexOf('notes') }"
-                title="笔记与划线"
-                data-testid="reader-notes"
-                @click="openNotes($event)"
-              >✎</button>
-              <button
-                v-if="readerKind === 'text' && settings.topMenuItems.includes('review')"
-                class="mo-icon-btn"
-                :style="{ order: settings.topMenuItems.indexOf('review') }"
-                title="段评"
-                data-testid="reader-review"
-                @click="openReview"
-              >💬</button>
-              <button
-                v-if="readerKind === 'text' && settings.topMenuItems.includes('search')"
-                class="mo-icon-btn"
-                :style="{ order: settings.topMenuItems.indexOf('search') }"
-                title="书内搜索"
-                aria-label="书内搜索"
-                data-testid="reader-search"
-                @click="openReaderSearch($event)"
-              >🔍</button>
-              <button
-                v-if="readerKind === 'text' && settings.topMenuItems.includes('edit')"
-                class="mo-chrome-btn"
-                :style="{ order: settings.topMenuItems.indexOf('edit') }"
-                data-testid="reader-edit"
-                @click="openChapterEdit"
-              >编辑</button>
-              <button
-                v-if="settings.topMenuItems.includes('toc')"
-                class="mo-icon-btn"
-                :style="{ order: settings.topMenuItems.indexOf('toc') }"
-                title="目录"
-                data-testid="reader-toc"
-                @click="openToc($event)"
-              >☰</button>
-              <button
-                v-if="isPdfBook && isPdfReadable && settings.topMenuItems.includes('pdf')"
-                class="mo-chrome-btn"
-                :style="{ order: settings.topMenuItems.indexOf('pdf') }"
-                data-testid="reader-pdf-toggle"
-                @click="togglePdfMode"
-              >
-                {{ readerKind === 'pdf' ? '文本' : '原版' }}
-              </button>
-            </div>
-            <div v-if="!showDesktopRail" class="mo-chrome-bottom">
-              <span class="mo-chrome-today" :aria-label="`今日阅读 ${formatReadingDuration(todayReadingMs)}`">今日 {{ formatReadingDuration(todayReadingMs) }}</span>
-              <button v-if="settings.menuItems.includes('prev')" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('prev') }" :disabled="chapterIndex <= 0" @click="openAdjacent(-1)">上一章</button>
-              <button v-if="settings.menuItems.includes('settings') && readerKind === 'text'" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('settings') }" data-testid="reader-settings" @click="openSettings($event)">Aa</button>
-              <button
-                v-if="readerKind === 'text'"
-                class="mo-chrome-btn"
-                data-testid="reader-speak"
-                :disabled="speechStatus === 'idle' && speechBlockedReason !== ''"
-                :title="speechBlockedReason || '朗读'"
-                @click="toggleSpeechPlay"
-              >{{ speechStatus === 'idle' ? '朗读' : speechStatus === 'speaking' ? '暂停' : '继续' }}</button>
-              <button v-if="settings.menuItems.includes('toc')" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('toc') }" @click="openToc($event)">目录</button>
-              <button
-                v-if="currentBook && currentBook.origin !== 'local'"
-                class="mo-chrome-btn"
-                data-testid="reader-switch"
-                @click="openSwitchPanel"
-              >
-                换源
-              </button>
-              <button v-if="settings.menuItems.includes('next')" class="mo-chrome-btn" :style="{ order: settings.menuItems.indexOf('next') }" :disabled="chapterIndex >= chapters.length - 1" @click="openAdjacent(1)">下一章</button>
-            </div>
-          </div>
-        </transition>
-
-        <!-- 手机/平板底栏（#182）：浮在正文上，默认隐藏；点正文中间开合，开始滚动自动收起。 -->
-        <transition name="mo-fade">
-          <div v-if="chrome && showTouchReaderBar && !gpuTextActive" class="mo-reader-bars" data-testid="reader-bars">
-            <header class="mo-reader-bar-top">
-              <button class="mo-bar-icon" data-testid="reader-bar-back" aria-label="返回详情" @click="leaveReader()">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
-              </button>
-              <span class="mo-bar-title" data-testid="reader-bar-title" :title="readerBarText">{{ readerBarText }}</span>
-              <button class="mo-bar-icon" data-testid="reader-bar-search" aria-label="书内搜索" @click="openReaderSearch($event)">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="m15.8 15.8 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
-              </button>
-              <button class="mo-bar-icon" data-testid="reader-bar-more" aria-label="更多" title="更多" @click="openReaderMore($event)">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor" /><circle cx="12" cy="12" r="1.8" fill="currentColor" /><circle cx="19" cy="12" r="1.8" fill="currentColor" /></svg>
-              </button>
-            </header>
-            <footer class="mo-reader-bar-bottom">
-              <button class="mo-bar-item" data-testid="reader-bar-toc" aria-label="目录" @click="openToc($event)">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
-                <span>目录</span>
-              </button>
-              <div
-                class="mo-bar-progress"
-                role="progressbar"
-                aria-label="全书进度"
-                aria-valuemin="0"
-                aria-valuemax="100"
-                :aria-valuenow="readerBarPercentValue"
-                :aria-valuetext="readerBarPercent"
-                data-testid="reader-bar-progress"
-              >
-                <i class="mo-bar-track" :style="{ '--mo-bar-fill': readerBarPercent }"><b /></i>
-                <span class="mo-bar-pct" data-testid="reader-bar-percent">{{ readerBarPercent }}</span>
-              </div>
-              <button class="mo-bar-item" data-testid="reader-bar-settings" aria-label="设置" @click="openSettings($event)">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="M12 3.6v2.2M12 18.2v2.2M4.6 12h2.2M17.2 12h2.2M6.7 6.7l1.6 1.6M15.7 15.7l1.6 1.6M17.3 6.7l-1.6 1.6M8.3 15.7l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
-                <span>设置</span>
-              </button>
-            </footer>
-          </div>
-        </transition>
-
-        <!-- 电脑右侧工具条（#183）：常驻竖排四图标；底边 2px 只读进度线；窄屏或触屏自动消失回底栏。 -->
-        <nav v-if="showDesktopRail && !gpuTextActive" class="mo-reader-rail" aria-label="阅读工具" data-testid="reader-rail">
-          <button type="button" aria-label="返回详情" title="返回详情" data-testid="reader-rail-back" @click="leaveReader()">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
-          </button>
-          <button type="button" aria-label="目录" title="目录" data-testid="reader-rail-toc" @click="openToc($event)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
-          </button>
-          <button v-if="readerKind === 'text'" type="button" aria-label="书内搜索" title="书内搜索" data-testid="reader-rail-search" @click="openReaderSearch($event)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.7" /><path d="m15.8 15.8 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /></svg>
-          </button>
-          <button type="button" aria-label="设置" title="设置" data-testid="reader-rail-settings" @click="openSettings($event)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 16h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><circle cx="9" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.7" /><circle cx="15" cy="16" r="2" fill="none" stroke="currentColor" stroke-width="1.7" /></svg>
-          </button>
-          <button
-            type="button"
-            aria-label="夜间"
-            :title="readerNightActive ? '切回白天' : '夜间'"
-            :aria-pressed="readerNightActive"
-            data-testid="reader-rail-night"
-            @click="toggleNightTheme"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" /></svg>
-          </button>
-          <button
-            type="button"
-            :aria-label="readerFullscreenState.label"
-            :title="readerFullscreenState.label"
-            :aria-pressed="readerFullscreenState.active"
-            data-testid="reader-rail-fullscreen"
-            @click="toggleReaderFullscreen"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
-          </button>
-          <button type="button" aria-label="更多" title="更多" data-testid="reader-rail-more" @click="openReaderMore($event)">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor" /><circle cx="12" cy="12" r="1.8" fill="currentColor" /><circle cx="19" cy="12" r="1.8" fill="currentColor" /></svg>
-          </button>
-        </nav>
-        <i
-          v-if="showDesktopRail && !gpuTextActive"
-          class="mo-reader-rail-progress"
-          role="progressbar"
-          aria-label="全书进度"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          :aria-valuenow="readerBarPercentValue"
-          :aria-valuetext="readerBarPercent"
-          data-testid="reader-rail-progress"
-          :style="{ width: readerRailProgress }"
-        />
-
         <div v-if="readerHint" class="mo-reader-hint" data-testid="reader-hint">{{ readerHint }}</div>
         <div class="mo-sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="reader-hint-live">
           {{ readerHintLive }}
         </div>
 
-        <transition name="mo-fade">
-          <div v-if="dictPanelOpen" class="mo-sheet-mask" data-testid="reader-dict-mask" @click.self="closeReaderDict">
-            <div class="mo-sheet mo-sheet-scroll mo-reader-dict" data-testid="reader-dict-panel" @pointerdown.stop @click.stop>
-              <div class="mo-sheet-head">
-                <strong>查字典</strong>
-                <span v-if="dictPanelFallback" class="muted">未定位到词，已取整行</span>
-                <button class="mo-icon-btn" data-testid="reader-dict-close" title="关闭" @click="closeReaderDict">✕</button>
-              </div>
-              <p v-if="dictPanelLine" class="muted mo-dict-line">「{{ dictPanelLine }}」</p>
-              <div class="mo-row">
-                <input
-                  v-model="dictPanelText"
-                  placeholder="要查的词"
-                  data-testid="reader-dict-query"
-                  @keyup.enter="runReaderLookup"
-                />
-                <button
-                  class="mo-btn primary"
-                  :disabled="dictPanelBusy || !dictPanelText.trim()"
-                  data-testid="reader-dict-lookup"
-                  @click="runReaderLookup"
-                >
-                  {{ dictPanelBusy ? '查询中…' : '查询' }}
-                </button>
-              </div>
-              <p v-if="dictPanelError" class="muted" data-testid="reader-dict-error">{{ dictPanelError }}</p>
-              <div v-if="dictEnabledCount === 0" class="mo-empty small" data-testid="reader-dict-empty">
-                <p>还没有启用的字典</p>
-                <p class="muted">添加并启用字典后，长按选词会同时查询所有字典。</p>
-                <button class="mo-btn tiny primary" data-testid="reader-dict-manage" @click="openDictManage">去添加字典</button>
-              </div>
-              <template v-else-if="dictPanelResults.length">
-                <div class="mo-dict-tabs" role="tablist">
-                  <button
-                    v-for="item in dictPanelResults"
-                    :key="item.id"
-                    :class="{ on: item.id === dictPanelActiveResult?.id }"
-                    role="tab"
-                    data-testid="reader-dict-tab"
-                    @click="dictPanelActive = item.id"
-                  >
-                    {{ item.name }}<span v-if="!item.ok" class="mo-dict-fail">失败</span>
-                  </button>
-                </div>
-                <div v-if="dictPanelActiveResult" class="mo-dict-result" data-testid="reader-dict-result">
-                  <template v-if="dictPanelActiveResult.ok">
-                    <pre class="mo-dict-text" data-testid="reader-dict-result-text">{{ dictPanelActiveResult.text || '（没有提取到释义）' }}</pre>
-                    <div class="mo-row">
-                      <button class="mo-btn tiny" data-testid="reader-dict-copy" @click="copyReaderDict(dictPanelActiveResult)">复制</button>
-                      <button class="mo-btn tiny" :disabled="!dictPanelActiveResult.url" data-testid="reader-dict-open" @click="openDictResult(dictPanelActiveResult)">打开原页</button>
-                      <span class="mo-url">{{ dictPanelActiveResult.url }}</span>
-                    </div>
-                  </template>
-                  <p v-else class="muted">查询失败：{{ dictPanelActiveResult.error }}</p>
-                </div>
-              </template>
-              <p v-else-if="!dictPanelBusy && !dictPanelError" class="muted">输入词后查询。</p>
-              <p v-if="dictPanelCopied" class="muted" data-testid="reader-dict-copied">{{ dictPanelCopied }}</p>
-            </div>
-          </div>
-        </transition>
-
-        <transition name="mo-fade">
-          <div v-if="readerSearchOpen" class="mo-sheet-mask" data-testid="reader-search-mask" @click.self="closeReaderSearch">
-            <div
-              ref="readerSearchPanelRef"
-              class="mo-sheet mo-sheet-scroll mo-reader-search"
-              data-testid="reader-search-panel"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="mo-reader-search-title"
-              tabindex="-1"
-              @pointerdown.stop
-              @click.stop
-              @keydown.tab="trapDialogFocus($event, 'search')"
-            >
-              <div class="mo-sheet-head">
-                <strong id="mo-reader-search-title">书内搜索</strong>
-                <span class="muted">逐章查找正文</span>
-                <button class="mo-icon-btn" data-testid="reader-search-close" title="关闭" @click="closeReaderSearch">✕</button>
-              </div>
-              <div class="mo-row">
-                <input
-                  v-model="readerSearchKey"
-                  placeholder="输入关键词"
-                  data-testid="reader-search-input"
-                  @keyup.enter="startReaderSearch"
-                />
-                <button
-                  class="mo-btn primary"
-                  :disabled="readerSearchBusy || !readerSearchKey.trim()"
-                  data-testid="reader-search-run"
-                  @click="startReaderSearch"
-                >
-                  搜索
-                </button>
-                <button v-if="readerSearchBusy" class="mo-btn tiny" data-testid="reader-search-stop" @click="stopReaderSearch">停止</button>
-                <button
-                  v-else-if="readerSearchCanContinue"
-                  class="mo-btn tiny"
-                  data-testid="reader-search-continue"
-                  @click="continueReaderSearch"
-                >
-                  继续搜索
-                </button>
-              </div>
-              <p v-if="readerSearchStarted" class="muted mo-search-hint" data-testid="reader-search-progress">
-                已搜 {{ readerSearchScanned }}/{{ readerSearchTotal }} · 命中 {{ readerSearchResults.length }}
-              </p>
-              <p v-if="readerSearchHint" class="muted mo-search-hint" data-testid="reader-search-hint">{{ readerSearchHint }}</p>
-              <ul v-if="readerSearchResults.length" class="mo-search-list" data-testid="reader-search-results">
-                <li v-for="item in readerSearchResults" :key="item.chapterIndex">
-                  <button class="mo-search-item" data-testid="reader-search-result" @click="jumpToSearchResult(item)">
-                    <span class="mo-search-title">{{ item.chapterTitle }}</span>
-                    <span class="mo-search-count">{{ item.count }} 处</span>
-                    <span class="mo-search-snippet">{{ item.snippet }}</span>
-                  </button>
-                </li>
-              </ul>
-              <details v-if="readerSearchErrors.length" class="mo-search-errors" data-testid="reader-search-errors">
-                <summary>失败 {{ readerSearchErrors.length }} 章</summary>
-                <p v-for="error in readerSearchErrors" :key="error.chapterIndex" class="muted">
-                  {{ error.chapterTitle || `第 ${error.chapterIndex + 1} 章` }}：{{ error.message }}
-                </p>
-              </details>
-              <div v-if="readerSearchEmpty" class="mo-empty small" data-testid="reader-search-empty">
-                <p>{{ readerSearchDone ? '没有找到相关章节' : '暂未找到相关章节' }}</p>
-                <p class="muted">{{ readerSearchDone ? '换个关键词试试。' : '可继续搜索后面的章节。' }}</p>
-              </div>
-              <p v-else-if="!readerSearchStarted" class="muted">输入关键词，逐章查找正文。</p>
-            </div>
-          </div>
-        </transition>
-
-        <!-- 更多面板（#185）：触屏底栏与电脑工具条共用，底栏形态不变。 -->
-        <transition name="mo-fade">
-          <div
-            v-if="morePanelOpen"
-            class="mo-sheet-mask"
-            :class="{ 'is-drawer': showDesktopRail }"
-            :style="
-              showDesktopRail && morePanelAnchor
-                ? {
-                    '--mo-more-top': morePanelAnchor.top + 'px',
-                    '--mo-more-right': morePanelAnchor.right + 'px',
-                    '--mo-more-max': morePanelAnchor.max + 'px',
-                  }
-                : undefined
-            "
-            data-testid="reader-more-mask"
-            @click.self="closeReaderMore"
-          >
-            <div
-              ref="morePanelRef"
-              class="mo-sheet mo-sheet-scroll mo-reader-more"
-              :class="{ 'is-drawer': showDesktopRail }"
-              data-testid="reader-more-panel"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="mo-reader-more-title"
-              tabindex="-1"
-              @pointerdown.stop
-              @click.stop
-              @keydown.tab="trapDialogFocus($event, 'more')"
-            >
-              <div class="mo-more-head">
-                <strong id="mo-reader-more-title">更多</strong>
-                <button class="mo-more-close" data-testid="reader-more-close" title="关闭" aria-label="关闭" @click="closeReaderMore">✕</button>
-              </div>
-              <div class="mo-more-grid">
-                <button
-                  v-for="entry in readerMoreEntries"
-                  :key="entry.action"
-                  class="mo-more-item"
-                  :class="{ on: entry.active }"
-                  :disabled="entry.disabled"
-                  :aria-pressed="entry.active ? 'true' : undefined"
-                  :data-testid="`reader-more-${entry.action}`"
-                  @click="runReaderMore(entry.action)"
-                >
-                  <svg class="mo-more-icon" viewBox="0 0 24 24" aria-hidden="true">
-                    <path v-for="(d, i) in moreEntryIcon(entry.action)" :key="i" :d="d" />
-                  </svg>
-                  <span class="mo-more-label">{{ entry.label }}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </transition>
-
-                <transition name="mo-fade">
-          <div
-            v-if="settingsOpen && !gpuTextActive"
-            class="mo-sheet-mask mo-settings-mask"
-            data-testid="settings-mask"
-            @click.self="closeSettings"
-          >
-            <div
-              ref="settingsSheetRef"
-              class="mo-sheet mo-sheet-scroll mo-settings-sheet"
-              data-testid="settings-panel"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="mo-settings-title"
-              tabindex="-1"
-              @pointerdown.stop
-              @click.stop
-              @keydown.tab="trapSettingsFocus"
-            >
-              <div class="mo-sheet-head">
-                <strong id="mo-settings-title">阅读设置 <small class="mo-build-stamp" data-testid="settings-build" title="构建时间">构建 {{ BUILD_STAMP }}</small></strong>
-                <button class="mo-icon-btn" data-testid="settings-close" title="关闭" @click="closeSettings">✕</button>
-              </div>
-              <p class="muted mo-settings-today" data-testid="settings-today">今日阅读 {{ formatReadingDuration(todayReadingMs) }}</p>
-              
-              <div class="mo-scope-row">
-                <div class="mo-scope-tabs" role="tablist" aria-label="设置作用范围">
-                  <button
-                    class="mo-scope-tab"
-                    :class="{ on: settingsScope === 'global' }"
-                    role="tab"
-                    :aria-selected="settingsScope === 'global'"
-                    data-testid="settings-scope-global"
-                    @click="switchSettingsScope('global')"
-                  >全局</button>
-                  <button
-                    class="mo-scope-tab"
-                    :class="{ on: settingsScope === 'book' }"
-                    role="tab"
-                    :aria-selected="settingsScope === 'book'"
-                    :disabled="!canUseBookScope"
-                    data-testid="settings-scope-book"
-                    @click="switchSettingsScope('book')"
-                  >本书</button>
-                </div>
-                <span v-if="settingsScope === 'book' && bookOverridden" class="mo-scope-badge" data-testid="settings-book-overridden">本书已自定义</span>
-                <button
-                  v-if="settingsScope === 'book' && bookOverridden"
-                  class="mo-btn tiny"
-                  data-testid="settings-restore-global"
-                  @click="restoreGlobalSettings"
-                >恢复全局</button>
-              </div>
-              <p v-if="settingsScope === 'book' && !bookOverridden" class="mo-settings-tip">本书跟随全局设置</p>
-              <p v-else-if="!canUseBookScope" class="mo-settings-tip">打开一本书后可单独设置本书</p>
-              
-              <div v-if="settingsError" class="mo-settings-error" role="status" data-testid="settings-error">
-                <span>{{ settingsError }}</span>
-                <button class="mo-btn tiny" data-testid="settings-retry" @click="persistSettings">重试</button>
-                <button class="mo-btn tiny" data-testid="settings-reload" @click="loadSettings">还原</button>
-              </div>
-              
-              <div class="mo-theme-row mo-preset-row">
-                <span>预设</span>
-                <button v-for="preset in READER_PRESETS" :key="preset.key" @click="applyPreset(preset)">{{ preset.name }}</button>
-              </div>
-              
-              <details class="mo-settings-group" open>
-                <summary>排版</summary>
-                <div class="mo-group-bar">
-                  <span class="muted">字号、行距与文字样式</span>
-                  <button class="mo-btn tiny" data-testid="settings-reset-layout" @click="resetSettingsSection('layout')">恢复本节默认</button>
-                </div>
-                <label class="mo-slider">
-                  <span>字号</span>
-                  <input v-model.number="settings.fontSize" type="range" min="12" max="48" step="1" @input="schedulePersistSettings" />
-                  <b>{{ settings.fontSize }}</b>
-                </label>
-                <div class="mo-theme-row">
-                  <span>字型</span>
-                  <button
-                    :class="{ on: settings.fontMode === 'sans' }"
-                    data-testid="font-mode-sans"
-                    @click="setReaderFontMode('sans')"
-                  >黑体</button>
-                  <button
-                    :class="{ on: settings.fontMode === 'serif' }"
-                    data-testid="font-mode-serif"
-                    @click="setReaderFontMode('serif')"
-                  >宋体</button>
-                  <span class="muted" style="margin-left: auto">默认黑体</span>
-                </div>
-                <div class="mo-theme-row">
-                  <span>自定义</span>
-                  <select class="mo-select" data-testid="font-select" :value="settings.fontId" @change="selectFont">
-                    <option value="">不使用</option>
-                    <option v-for="font in customFonts" :key="font.id" :value="font.id">{{ font.name }}</option>
-                  </select>
-                  <label class="mo-font-upload" data-testid="font-upload">
-                    上传
-                    <input type="file" accept=".ttf,.otf,.woff,.woff2" @change="uploadFontFile" />
-                  </label>
-                </div>
-                <div class="mo-theme-row">
-                  <span>标题</span>
-                  <select v-model="settings.titleFontId" class="mo-select" data-testid="title-font-select" @change="persistSettings">
-                    <option value="">跟随正文</option>
-                    <option v-for="font in customFonts" :key="font.id" :value="font.id">{{ font.name }}</option>
-                  </select>
-                  <span>封面</span>
-                  <select v-model="settings.coverFontId" class="mo-select" data-testid="cover-font-select" @change="persistSettings">
-                    <option value="">默认封面字</option>
-                    <option v-for="font in customFonts" :key="font.id" :value="font.id">{{ font.name }}</option>
-                  </select>
-                </div>
-                <div v-if="customFonts.length" class="mo-font-list" data-testid="font-list">
-                  <div v-for="font in customFonts" :key="font.id" class="mo-font-item">
-                    <span>{{ font.name }}</span>
-                    <small>{{ (font.size / 1024 / 1024).toFixed(1) }} MB</small>
-                    <button class="mo-icon-btn" data-testid="font-delete" title="删除字体" @click="deleteFont(font)">✕</button>
-                  </div>
-                </div>
-                <p v-if="fontMessage" class="mo-font-status" data-testid="font-status">{{ fontMessage }}</p>
-                <label class="mo-slider">
-                  <span>行距</span>
-                  <input v-model.number="settings.lineSpacing" type="range" min="1.2" max="2.6" step="0.1" @input="schedulePersistSettings" />
-                  <b>{{ settings.lineSpacing.toFixed(1) }}</b>
-                </label>
-                <label class="mo-slider">
-                  <span>段距</span>
-                  <input v-model.number="settings.paragraphSpacing" type="range" min="0" max="24" step="1" @input="schedulePersistSettings" />
-                  <b>{{ settings.paragraphSpacing }}</b>
-                </label>
-                <label class="mo-slider">
-                  <span>字距</span>
-                  <input v-model.number="settings.letterSpacing" type="range" min="0" max="4" step="0.5" @input="schedulePersistSettings" />
-                  <b>{{ settings.letterSpacing.toFixed(1) }}</b>
-                </label>
-                <div class="mo-theme-row">
-                  <span>缩进</span>
-                  <button :class="{ on: settings.indent === 2 }" @click="settings.indent = 2; persistSettings()">两字</button>
-                  <button :class="{ on: settings.indent === 0 }" @click="settings.indent = 0; persistSettings()">无</button>
-                </div>
-                <label class="mo-switch"><input v-model="settings.bold" type="checkbox" @change="persistSettings" />加粗正文</label>
-                <div class="mo-theme-row">
-                  <span>标题位置</span>
-                  <button
-                    v-for="mode in [{ value: 0, label: '靠左' }, { value: 1, label: '居中' }, { value: 2, label: '隐藏' }, { value: 3, label: '靠右' }]"
-                    :key="mode.value"
-                    :class="{ on: settings.titleMode === mode.value }"
-                    @click="settings.titleMode = mode.value; persistSettings()"
-                  >{{ mode.label }}</button>
-                </div>
-                <label class="mo-slider">
-                  <span>标题字号</span>
-                  <input v-model.number="settings.titleSize" type="range" min="0" max="8" step="1" @input="schedulePersistSettings" />
-                  <b>+{{ settings.titleSize }}px</b>
-                </label>
-                <div class="mo-theme-row">
-                  <span>对齐</span>
-                  <button :class="{ on: settings.align === 'left' }" @click="settings.align = 'left'; persistSettings()">左齐</button>
-                  <button :class="{ on: settings.align === 'justify' }" @click="settings.align = 'justify'; persistSettings()">两端</button>
-                </div>
-                <label class="mo-switch"><input v-model="settings.compressPunctuation" type="checkbox" @change="persistSettings" />标点压缩</label>
-                <label class="mo-switch"><input v-model="settings.kinsoku" type="checkbox" @change="persistSettings" />避头尾</label>
-              </details>
-              
-              <details class="mo-settings-group">
-                <summary>页面</summary>
-                <div class="mo-group-bar">
-                  <span class="muted">主题、边距与页眉页脚</span>
-                  <button class="mo-btn tiny" data-testid="settings-reset-page" @click="resetSettingsSection('page')">恢复本节默认</button>
-                </div>
-                <div class="mo-theme-row">
-                  <span>主题</span>
-                  <button v-for="item in [{ value: 'light', label: '纸白' }, { value: 'sepia', label: '米黄' }, { value: 'dark', label: '夜读' }]" :key="item.value" :class="{ on: settings.theme === item.value }" @click="selectTheme(item.value)">{{ item.label }}</button>
-                </div>
-                <div v-if="settings.customThemes.length" class="mo-theme-row mo-theme-wrap">
-                  <span>自定义</span>
-                  <button v-for="item in settings.customThemes" :key="item.id" data-testid="theme-custom" :class="{ on: settings.theme === item.id }" @click="selectTheme(item.id)">{{ item.name }}</button>
-                </div>
-                <div class="mo-theme-row">
-                  <span>管理</span>
-                  <button data-testid="theme-new" @click="startThemeCreate">新建</button>
-                  <button v-if="activeCustomTheme" data-testid="theme-edit" @click="startThemeEdit">编辑</button>
-                  <button v-if="activeCustomTheme" data-testid="theme-delete" @click="deleteActiveTheme">删除</button>
-                </div>
-                <div class="mo-theme-row">
-                  <span>迁移</span>
-                  <label class="mo-font-upload" data-testid="theme-import">
-                    导入
-                    <input type="file" accept=".json,application/json" @change="importThemeFile" />
-                  </label>
-                  <button data-testid="theme-export-legado" @click="exportThemes('legado')">兼容版</button>
-                  <button data-testid="theme-export-full" @click="exportThemes('full')">全量版</button>
-                </div>
-                <p v-if="themeMessage" class="mo-font-status" data-testid="theme-status">{{ themeMessage }}</p>
-                <div v-if="themeDraft" class="mo-theme-editor" data-testid="theme-editor">
-                  <div class="mo-theme-editor-head">
-                    <strong>{{ themeDraft.id ? '编辑主题' : '新建主题' }}</strong>
-                    <button class="mo-icon-btn" data-testid="theme-cancel" title="取消" @click="themeDraft = null">✕</button>
-                  </div>
-                  <label class="mo-theme-field">
-                    <span>名称</span>
-                    <input v-model="themeDraft.name" class="mo-input" data-testid="theme-name" maxlength="32" placeholder="主题名称" />
-                  </label>
-                  <div class="mo-color-grid">
-                    <label class="mo-color-field"><span>背景</span><input v-model="themeDraft.bg" type="color" data-testid="theme-bg" /></label>
-                    <label class="mo-color-field"><span>正文</span><input v-model="themeDraft.text" type="color" data-testid="theme-text" /></label>
-                    <label class="mo-color-field"><span>辅助</span><input v-model="themeDraft.muted" type="color" data-testid="theme-muted" /></label>
-                    <label class="mo-color-field"><span>分隔</span><input v-model="themeDraft.line" type="color" data-testid="theme-line" /></label>
-                  </div>
-                  <div class="mo-theme-editor-actions">
-                    <button class="mo-btn primary" data-testid="theme-save" @click="saveThemeDraft">保存</button>
-                    <button class="mo-btn" @click="themeDraft = null">取消</button>
-                  </div>
-                </div>
-                <label class="mo-slider">
-                  <span>左距</span>
-                  <input v-model.number="settings.padding.left" type="range" min="8" max="48" step="1" @input="schedulePersistSettings" />
-                  <b>{{ settings.padding.left }}</b>
-                </label>
-                <label class="mo-slider">
-                  <span>右距</span>
-                  <input v-model.number="settings.padding.right" type="range" min="8" max="48" step="1" @input="schedulePersistSettings" />
-                  <b>{{ settings.padding.right }}</b>
-                </label>
-                <label class="mo-slider">
-                  <span>上距</span>
-                  <input v-model.number="settings.padding.top" type="range" min="0" max="32" step="1" @input="schedulePersistSettings" />
-                  <b>{{ settings.padding.top }}</b>
-                </label>
-                <label class="mo-slider">
-                  <span>下距</span>
-                  <input v-model.number="settings.padding.bottom" type="range" min="0" max="32" step="1" @input="schedulePersistSettings" />
-                  <b>{{ settings.padding.bottom }}</b>
-                </label>
-                <div class="mo-theme-row">
-                  <span>阅读</span>
-                  <button v-for="item in READING_MODE_OPTIONS" :key="item.value" :class="{ on: settings.pageAnimation === item.value }" data-testid="reading-mode" @click="settings.pageAnimation = item.value; persistSettings()">{{ item.label }}</button>
-                </div>
-                <div class="mo-theme-row mo-tip-row">
-                  <span>页眉</span>
-                  <select
-                    v-for="(slot, index) in settings.headerSlots"
-                    :key="`header-${index}`"
-                    v-model.number="settings.headerSlots[index]"
-                    class="mo-select"
-                    :data-testid="`header-slot-${index}`"
-                    @change="settings.headerMode = settings.headerSlots[0] ?? 0; persistSettings()"
-                  >
-                    <option v-for="mode in TIP_MODES" :key="mode.code" :value="mode.code">{{ mode.label }}</option>
-                  </select>
-                </div>
-                <div class="mo-theme-row mo-tip-row">
-                  <span>页脚</span>
-                  <select
-                    v-for="(slot, index) in settings.footerSlots"
-                    :key="`footer-${index}`"
-                    v-model.number="settings.footerSlots[index]"
-                    class="mo-select"
-                    :data-testid="`footer-slot-${index}`"
-                    @change="settings.footerMode = settings.footerSlots[0] ?? 0; persistSettings()"
-                  >
-                    <option v-for="mode in TIP_MODES" :key="mode.code" :value="mode.code">{{ mode.label }}</option>
-                  </select>
-                </div>
-                <div class="mo-theme-row">
-                  <span>分隔线</span>
-                  <label class="mo-switch"><input v-model="settings.showHeaderLine" type="checkbox" @change="persistSettings" />页眉</label>
-                  <label class="mo-switch"><input v-model="settings.showFooterLine" type="checkbox" @change="persistSettings" />页脚</label>
-                </div>
-                <div class="mo-theme-row">
-                  <label class="mo-switch"><input v-model="settings.dualColumn" type="checkbox" :disabled="!dualColumnAvailable" @change="persistSettings" />双栏</label>
-                  <span v-if="!dualColumnAvailable" class="muted" data-testid="dual-column-hint">屏幕太窄</span>
-                  <label class="mo-switch"><input v-model="settings.inkMode" type="checkbox" @change="persistSettings" />墨水屏</label>
-                </div>
-                <p class="muted" style="font-size: 12px; line-height: 1.6; margin: 4px 0 0">
-                  双栏在屏幕可用宽度不足 480px 时不可开启（会改单栏），滚动阅读只支持单栏。墨水屏下自动关闭平滑滚动，退出后恢复原来的选择。
-                </p>
-              </details>
-              
-              <details class="mo-settings-group" data-testid="reader-details">
-                <summary>阅读细节</summary>
-                <div class="mo-group-bar">
-                  <span class="muted">背景、划线、亮度与中文排版</span>
-                </div>
-                <div class="mo-theme-row">
-                  <span>背景图</span>
-                  <label class="mo-font-upload">
-                    选择图片
-                    <input type="file" accept="image/*" data-testid="theme-bg-file" @change="onThemeBgFile" />
-                  </label>
-                  <button v-if="settings.themeBgImage" class="mo-btn tiny" data-testid="theme-bg-clear" @click="clearThemeBg">移除</button>
-                </div>
-                <label class="mo-slider">
-                  <span>背景模糊</span>
-                  <input v-model.number="settings.themeBgBlur" type="range" min="0" max="30" step="1" data-testid="theme-bg-blur" @input="schedulePersistSettings" />
-                  <b>{{ settings.themeBgBlur }}px</b>
-                </label>
-                <label class="mo-theme-row">
-                  <span>强调色</span>
-                  <input v-model="settings.themeAccent" type="color" data-testid="theme-accent" @change="persistSettings" />
-                  <button class="mo-btn tiny" @click="settings.themeAccent = ''; persistSettings()">跟随正文</button>
-                </label>
-                <label class="mo-theme-row">
-                  <span>夜间主题</span>
-                  <select v-model="settings.nightThemeId" class="mo-select" data-testid="night-theme" @change="persistSettings">
-                    <option v-for="item in [{ value: 'light', label: '纸白' }, { value: 'sepia', label: '米黄' }, { value: 'dark', label: '夜读' }]" :key="item.value" :value="item.value">{{ item.label }}</option>
-                    <option v-for="item in settings.customThemes" :key="item.id" :value="item.id">{{ item.name }}</option>
-                  </select>
-                </label>
-                <label class="mo-switch"><input v-model="settings.autoNightTheme" type="checkbox" data-testid="auto-night" @change="persistSettings" />跟随系统夜间</label>
-                <p v-if="readerContrastNotice" class="mo-settings-tip" data-testid="settings-contrast-notice">{{ readerContrastNotice }}</p>
-                <label class="mo-theme-row">
-                  <span>划线</span>
-                  <select v-model="settings.underlineStyle" class="mo-select" data-testid="underline-style" @change="persistSettings">
-                    <option v-for="item in UNDERLINE_STYLES" :key="item.id" :value="item.id">{{ item.label }}</option>
-                  </select>
-                </label>
-                <label class="mo-slider">
-                  <span>划线粗细</span>
-                  <input v-model.number="settings.underlineWidth" type="range" min="0" max="10" step="1" data-testid="underline-width" @input="schedulePersistSettings" />
-                  <b>{{ settings.underlineWidth }}</b>
-                </label>
-                <label class="mo-slider">
-                  <span>划线距离</span>
-                  <input v-model.number="settings.underlineOffset" type="range" min="0" max="30" step="1" data-testid="underline-offset" @input="schedulePersistSettings" />
-                  <b>{{ settings.underlineOffset }}px</b>
-                </label>
-                <label class="mo-theme-row">
-                  <span>进度条</span>
-                  <select v-model="settings.progressMode" class="mo-select" data-testid="progress-mode" @change="persistSettings">
-                    <option v-for="item in PROGRESS_MODES" :key="item.id" :value="item.id">{{ item.label }}</option>
-                  </select>
-                </label>
-                <label class="mo-slider">
-                  <span>阅读亮度</span>
-                  <input v-model.number="settings.readerBrightness" type="range" min="20" max="100" step="1" data-testid="reader-brightness" @input="schedulePersistSettings" />
-                  <b>{{ settings.readerBrightness }}%</b>
-                </label>
-                <label class="mo-theme-row">
-                  <span>中文</span>
-                  <select v-model="settings.chineseMode" class="mo-select" data-testid="chinese-mode" @change="persistSettings">
-                    <option v-for="item in CHINESE_MODES" :key="item.id" :value="item.id">{{ item.label }}</option>
-                  </select>
-                </label>
-                <label class="mo-switch"><input v-model="settings.showPinyin" type="checkbox" data-testid="show-pinyin" @change="persistSettings" />拼音注音</label>
-                <label class="mo-switch"><input v-model="settings.textShadow" type="checkbox" data-testid="text-shadow" @change="persistSettings" />文字阴影</label>
-                <p class="muted">亮度是阅读区遮罩，不改系统亮度；拼音在滚动阅读中显示，字体太小可能拥挤。</p>
-              </details>
-
-              <details class="mo-settings-group">
-                <summary>操作</summary>
-                <div class="mo-group-bar">
-                  <span class="muted">点击区域与底栏</span>
-                  <button class="mo-btn tiny" data-testid="settings-reset-operate" @click="resetSettingsSection('operate')">恢复本节默认</button>
-                </div>
-                <p class="muted" data-testid="tap-zone-note">点正文中间呼出或收起菜单；上下滑动始终滚动正文。</p>
-                <div class="mo-theme-row mo-menu-row">
-                  <span>底栏</span>
-                  <div v-for="item in orderedBottomMenus" :key="item.key" class="mo-menu-order">
-                    <label class="mo-switch">
-                      <input type="checkbox" checked @change="toggleMenuItem(item.key)" />{{ item.label }}
-                    </label>
-                    <button class="mo-icon-btn" aria-label="上移" @click="moveMenuItem(item.key, -1)">↑</button>
-                    <button class="mo-icon-btn" aria-label="下移" @click="moveMenuItem(item.key, 1)">↓</button>
-                  </div>
-                  <select class="mo-select" @change="toggleMenuItem(($event.target as HTMLSelectElement).value)">
-                    <option value="">加一项…</option>
-                    <option v-for="item in MENU_ITEMS.filter((entry) => !settings.menuItems.includes(entry.key))" :key="item.key" :value="item.key">{{ item.label }}</option>
-                  </select>
-                </div>
-                <div class="mo-theme-row mo-menu-row">
-                  <span>顶栏</span>
-                  <div v-for="item in orderedTopMenus" :key="item.key" class="mo-menu-order">
-                    <label class="mo-switch">
-                      <input type="checkbox" checked @change="toggleTopMenuItem(item.key)" />{{ item.label }}
-                    </label>
-                    <button class="mo-icon-btn" aria-label="上移" @click="moveMenuItem(item.key, -1, true)">↑</button>
-                    <button class="mo-icon-btn" aria-label="下移" @click="moveMenuItem(item.key, 1, true)">↓</button>
-                  </div>
-                  <select class="mo-select" @change="toggleTopMenuItem(($event.target as HTMLSelectElement).value)">
-                    <option value="">加一项…</option>
-                    <option v-for="item in TOP_MENU_ITEMS.filter((entry) => !settings.topMenuItems.includes(entry.key))" :key="item.key" :value="item.key">{{ item.label }}</option>
-                  </select>
-                </div>
-                <div class="mo-theme-row">
-                  <button class="mo-btn tiny" data-testid="menu-reset" @click="settings.menuItems = [...MENU_ITEMS.map((item) => item.key)]; settings.topMenuItems = TOP_MENU_ITEMS.map((item) => item.key); persistSettings()">恢复默认菜单</button>
-                </div>
-                <label class="mo-slider">
-                  <span>自动滚动</span>
-                  <input v-model.number="settings.autoPageSeconds" type="range" min="1" max="60" step="1" @input="schedulePersistSettings" />
-                  <b>{{ settings.autoPageSeconds }} 秒</b>
-                </label>
-                <div class="mo-theme-row">
-                  <span>自动滚动</span>
-                  <button class="mo-btn tiny" data-testid="auto-page-start" :disabled="!autoScrollAvailable()" @click="toggleAutoScroll">
-                    {{ autoScrollStatus === 'idle' ? '开始' : autoScrollStatus === 'running' ? '暂停' : '继续' }}
-                  </button>
-                </div>
-              </details>
-              
-              <details class="mo-settings-group">
-                <summary>朗读</summary>
-                <div class="mo-group-bar">
-                  <span class="muted">音色与语速</span>
-                  <button class="mo-btn tiny" data-testid="settings-reset-speak" @click="resetSettingsSection('speak')">恢复本节默认</button>
-                </div>
-                <label class="mo-theme-row">
-                  <span>引擎</span>
-                  <select v-model="settings.ttsEngine" class="mo-select" data-testid="tts-engine" @change="persistSettings">
-                    <option v-for="engine in TTS_ENGINES" :key="engine" :value="engine">{{ TTS_ENGINE_LABELS[engine] }}</option>
-                  </select>
-                </label>
-                <label v-if="settings.ttsEngine === 'system'" class="mo-theme-row">
-                  <span>音色</span>
-                  <select v-model="settings.ttsVoice" class="mo-select" @change="persistSettings">
-                    <option value="">自动选中文音色</option>
-                    <option
-                      v-for="voice in (chineseSpeechVoices.length ? chineseSpeechVoices : speechVoices)"
-                      :key="voice.voiceURI"
-                      :value="voice.voiceURI"
-                    >{{ voice.name }}（{{ voice.lang }}）</option>
-                  </select>
-                </label>
-                <p v-if="settings.ttsEngine !== 'http' && speechVoices.length === 0" class="muted">音色列表加载中…</p>
-                <p v-else-if="settings.ttsEngine !== 'http' && speechBlockedReason" class="muted">{{ speechBlockedReason }}</p>
-
-                <template v-if="settings.ttsEngine === 'http'">
-                  <label class="mo-theme-row">
-                    <span>规则</span>
-                    <select v-model="settings.ttsHttpRuleId" class="mo-select" data-testid="tts-rule-select" @change="persistSettings">
-                      <option value="">请选择</option>
-                      <option v-for="rule in settings.ttsHttpRules" :key="rule.id" :value="rule.id">{{ rule.name || rule.id }}</option>
-                    </select>
-                  </label>
-                  <div v-if="settingsScope !== 'book'" class="mo-theme-row">
-                    <button class="mo-btn" data-testid="tts-add-baidu" @click="addTtsPreset('baidu')">加百度</button>
-                    <button class="mo-btn" data-testid="tts-add-aliyun" @click="addTtsPreset('aliyun')">加阿里云</button>
-                  </div>
-                  <p v-if="settingsScope === 'book'" class="mo-settings-tip">
-                    引擎按书覆盖，HTTP 规则与密钥是全局资产。
-                    <button class="mo-btn tiny" @click="persistSettings().then(() => switchSettingsScope('global'))">编辑规则</button>
-                  </p>
-                  <p v-if="speechBlockedReason" class="muted">{{ speechBlockedReason }}</p>
-                  <template v-if="settingsScope !== 'book'">
-                    <div v-for="rule in settings.ttsHttpRules" :key="rule.id" class="mo-tts-rule" :data-testid="`tts-rule-${rule.id}`">
-                      <div class="mo-theme-row">
-                        <input v-model="rule.name" class="mo-input" placeholder="规则名称" maxlength="40" @change="persistSettings" />
-                        <label class="mo-switch"><input v-model="rule.enabled" type="checkbox" @change="persistSettings" />启用</label>
-                        <button class="mo-icon-btn" aria-label="删除规则" @click="removeTtsRule(rule.id)">✕</button>
-                      </div>
-                      <input v-model="rule.url" class="mo-input" placeholder="请求地址 https://…" maxlength="500" @change="persistSettings" />
-                      <div class="mo-theme-row">
-                        <select v-model="rule.method" class="mo-select" @change="persistSettings">
-                          <option value="POST">POST</option>
-                          <option value="GET">GET</option>
-                        </select>
-                        <select v-model="rule.bodyType" class="mo-select" @change="persistSettings">
-                          <option value="form">表单</option>
-                          <option value="json">JSON</option>
-                        </select>
-                        <select v-model="rule.responseType" class="mo-select" @change="persistSettings">
-                          <option value="audio">直接音频</option>
-                          <option value="json">JSON</option>
-                        </select>
-                      </div>
-                      <input v-model="rule.token" class="mo-input" type="password" placeholder="密钥 / token（只存本机）" @change="persistSettings" />
-                      <textarea
-                        :value="rule.headers.map((header) => `${header.name}: ${header.value}`).join('\n')"
-                        class="mo-input"
-                        rows="2"
-                        placeholder="请求头，一行一个 Name: value"
-                        @change="updateTtsRuleHeaders(rule, $event)"
-                      ></textarea>
-                      <textarea
-                        v-model="rule.body"
-                        class="mo-input"
-                        rows="3"
-                        placeholder="请求体模板，可用 text、token、spd、speechRate"
-                        @change="persistSettings"
-                      ></textarea>
-                      <div v-if="rule.responseType === 'json'" class="mo-theme-row">
-                        <input v-model="rule.audioPath" class="mo-input" placeholder="取值路径 data.audio" @change="persistSettings" />
-                        <select v-model="rule.audioValue" class="mo-select" @change="persistSettings">
-                          <option value="base64">base64</option>
-                          <option value="url">音频地址</option>
-                        </select>
-                      </div>
-                      <div class="mo-theme-row">
-                        <input v-model="rule.mime" class="mo-input" placeholder="audio/mpeg" @change="persistSettings" />
-                        <button class="mo-btn tiny" :disabled="speechStatus !== 'idle'" @click="testTtsHttpRule(rule)">测试</button>
-                      </div>
-                      <p v-if="ttsRuleProblem(rule)" class="muted">{{ ttsRuleProblem(rule) }}</p>
-                    </div>
-                  </template>
-                  <p v-if="ttsTestNotice" class="muted" data-testid="tts-test-notice">{{ ttsTestNotice }}</p>
-                </template>
-
-                <label class="mo-slider">
-                  <span>语速</span>
-                  <input v-model.number="settings.ttsRate" type="range" :min="TTS_RATE_MIN" :max="TTS_RATE_MAX" :step="TTS_RATE_STEP" @input="schedulePersistSettings" />
-                  <b>{{ settings.ttsRate.toFixed(1) }}×</b>
-                </label>
-                <label class="mo-switch"><input v-model="settings.ttsContinuous" type="checkbox" @change="persistSettings" />连续朗读</label>
-              </details>
-              
-              <details class="mo-settings-group">
-                <summary>替换</summary>
-                <label class="mo-switch"><input v-model="settings.replaceEnabled" type="checkbox" @change="persistSettings" />启用替换</label>
-                <div class="mo-group-bar">
-                  <span class="muted">按顺序作用于正文</span>
-                  <button class="mo-btn tiny" data-testid="settings-reset-replace" @click="resetSettingsSection('replace')">恢复本节默认</button>
-                </div>
-                <div class="mo-theme-row">
-                  <button class="mo-btn" data-testid="replace-add" @click="addReplaceRule">加规则</button>
-                  <button class="mo-btn" data-testid="replace-open" @click="openReplaceSheet">打开独立页</button>
-                </div>
-                <div v-for="rule in settings.replaceRules" :key="rule.id" class="mo-replace-rule">
-                  <input v-model="rule.pattern" class="mo-input" placeholder="查找内容" @change="persistSettings" />
-                  <input v-model="rule.replacement" class="mo-input" placeholder="替换为" @change="persistSettings" />
-                  <label class="mo-switch"><input v-model="rule.regex" type="checkbox" @change="persistSettings" />正则</label>
-                  <label class="mo-switch"><input v-model="rule.enabled" type="checkbox" @change="persistSettings" />启用</label>
-                  <button class="mo-icon-btn" @click="removeReplaceRule(rule)">✕</button>
-                </div>
-              </details>
-            </div>
-          </div>
-        </transition>
-
-        <transition name="mo-fade">
-          <div v-if="bookmarksOpen" class="mo-sheet-mask" @click.self="bookmarksOpen = false">
-            <div
-              ref="bookmarksPanelRef"
-              class="mo-sheet mo-sheet-scroll"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="mo-bookmarks-title"
-              tabindex="-1"
-              @keydown.tab="trapDialogFocus($event, 'bookmarks')"
-            >
-              <div class="mo-sheet-head">
-                <strong id="mo-bookmarks-title">书签</strong>
-                <span class="muted">{{ bookmarks.length }} 个</span>
-                <button class="mo-icon-btn" @click="bookmarksOpen = false">✕</button>
-              </div>
-              <p v-if="bookmarks.length === 0" class="muted">还没有书签。阅读时点右上角 ☆，或把九宫格某个区域设为「加书签」。</p>
-              <ul v-else class="mo-bookmarks">
-                <li v-for="item in bookmarks" :key="item.id">
-                  <button class="mo-bookmark-jump" @click="jumpBookmark(item)">
-                    {{ item.chapterTitle || `第 ${Number(item.chapterIndex) + 1} 章` }}
-                    <span class="muted">· {{ item.anchor ? `第 ${Number(item.anchor.paragraphIndex) + 1} 段` : `第 ${Number(item.page) + 1} 页` }}</span>
-                  </button>
-                  <button class="mo-icon-btn" title="删除" data-testid="bookmark-delete" @click="removeBookmark(item)">✕</button>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </transition>
-
-        <transition name="mo-fade">
-          <div v-if="notesOpen" class="mo-sheet-mask" @click.self="notesOpen = false">
-            <div
-              ref="notesPanelRef"
-              class="mo-sheet mo-sheet-scroll"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="mo-notes-title"
-              tabindex="-1"
-              @keydown.tab="trapDialogFocus($event, 'notes')"
-            >
-              <div class="mo-sheet-head">
-                <strong id="mo-notes-title">笔记</strong>
-                <span class="muted">{{ chapterNotes.length }} 条</span>
-                <button class="mo-icon-btn" @click="notesOpen = false">✕</button>
-              </div>
-              <div class="mo-note-form">
-                <textarea v-model="noteDraft" placeholder="写点什么…"></textarea>
-                <div class="mo-note-actions">
-                  <button class="mo-btn" data-testid="note-save" :disabled="!noteDraft.trim()" @click="addNote">保存笔记</button>
-                  <button class="mo-btn" data-testid="note-underline" @click="openUnderlines($event)">划线本页</button>
-                </div>
-              </div>
-              <p v-if="chapterNotes.length === 0" class="muted">本章还没有笔记或划线。</p>
-              <ul v-else class="mo-bookmarks">
-                <li v-for="item in chapterNotes" :key="item.id">
-                  <button class="mo-bookmark-jump" @click="jumpNote(item)">
-                    <template v-if="item.type === 'underline'">划线：{{ item.quote }}</template>
-                    <template v-else>{{ item.quote || '笔记' }}<span class="muted"> · {{ item.content }}</span></template>
-                    <span class="muted"> · {{ item.anchor ? `第 ${Number(item.anchor.paragraphIndex) + 1} 段` : `第 ${Number(item.page) + 1} 页` }}</span>
-                  </button>
-                  <button class="mo-icon-btn" title="删除" data-testid="note-delete" @click="removeNote(item)">✕</button>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </transition>
-
-        <transition name="mo-fade">
-          <div v-if="underlineOpen" class="mo-sheet-mask" @click.self="underlineOpen = false">
-            <div
-              ref="underlinePanelRef"
-              class="mo-sheet mo-sheet-scroll"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="mo-underline-title"
-              tabindex="-1"
-              @keydown.tab="trapDialogFocus($event, 'underline')"
-            >
-              <div class="mo-sheet-head">
-                <strong id="mo-underline-title">划线本页</strong>
-                <span class="muted">已选 {{ selectedUnderlines.length }} 行</span>
-                <button class="mo-icon-btn" @click="underlineOpen = false">✕</button>
-              </div>
-              <p v-if="underlineLines.length === 0" class="muted">当前页没有可划线的文字。</p>
-              <ul v-else class="mo-underline-lines">
-                <li v-for="(line, index) in underlineLines" :key="index">
-                  <label class="mo-switch"><input v-model="selectedUnderlines" type="checkbox" :value="line" />{{ line }}</label>
-                </li>
-              </ul>
-              <button class="mo-btn" :disabled="selectedUnderlines.length === 0" @click="saveUnderlines">保存划线</button>
-            </div>
-          </div>
-        </transition>
-
-        <transition name="mo-fade">
-          <div v-if="reviewOpen" class="mo-sheet-mask" @click.self="reviewOpen = false">
-            <div class="mo-sheet mo-sheet-scroll">
-              <div class="mo-sheet-head">
-                <strong>段评</strong>
-                <span class="muted">{{ reviewRows.length }} 段</span>
-                <button class="mo-icon-btn" @click="reviewOpen = false">✕</button>
-              </div>
-              <p v-if="reviewBusy" class="muted">加载中…</p>
-              <p v-else-if="reviewMessage" class="muted">{{ reviewMessage }}</p>
-              <ul v-else class="mo-bookmarks">
-                <li v-for="row in reviewRows" :key="row.index">
-                  <span class="mo-tag soft">第 {{ row.index }} 段 · {{ row.count }} 条</span>
-                  <span class="muted"> {{ row.data }}</span>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </transition>
-
-        <transition name="mo-fade">
-          <aside
-            v-if="tocOpen"
-            ref="tocPanelRef"
-            class="mo-drawer"
-            data-testid="reader-toc-drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="mo-toc-title"
-            tabindex="-1"
-            @keydown.tab="trapDialogFocus($event, 'toc')"
-          >
-            <div class="mo-sheet-head">
-              <strong id="mo-toc-title">目录</strong>
-              <span class="muted">{{ chapters.length }} 章</span>
-              <button class="mo-btn" data-testid="toc-reverse" @click="toggleTocReversed">
-                {{ tocReversed ? '正序' : '倒序' }}
-              </button>
-              <button class="mo-btn" data-testid="toc-current" @click="scrollToCurrentChapter">当前章</button>
-              <button class="mo-icon-btn" @click="tocOpen = false">✕</button>
-            </div>
-            <input v-model="tocFilter" class="mo-filter" placeholder="搜索章节" />
-            <form class="mo-toc-jump" novalidate @submit.prevent="jumpToChapterNumber">
-              <input
-                v-model="tocJumpValue"
-                class="mo-filter mo-toc-jump-input"
-                data-testid="toc-jump-input"
-                type="text"
-                inputmode="numeric"
-                autocomplete="off"
-                :placeholder="tocJumpBlockedReason || '章节号'"
-                :title="tocJumpBlockedReason || `输入 1 到 ${tocTotal} 之间的章节号`"
-                :disabled="!tocTotal"
-                aria-label="跳到章节号"
-              />
-              <button class="mo-btn tiny" type="submit" :disabled="!tocTotal">跳转</button>
-              <span v-if="tocJumpNotice" class="mo-toc-jump-note" role="status">{{ tocJumpNotice }}</span>
-            </form>
-            <ol class="mo-drawer-list">
-              <li v-for="(chapter, tocIndex) in filteredChapters" :key="chapter.url || chapter.title" :data-toc-index="tocWindowStart + tocIndex" :class="{ volume: chapter.isVolume, on: chapter === currentChapter }">
-                <template v-if="tocEditIndex === (typeof chapter.index === 'number' ? chapter.index : chapters.indexOf(chapter))">
-                  <input v-model="tocEditTitle" class="mo-filter mo-toc-edit-input" maxlength="120" @keyup.enter="saveTocTitle(chapter)" @keyup.esc="cancelTocEdit" />
-                  <button class="mo-btn tiny" @click="saveTocTitle(chapter)">保存</button>
-                  <button class="mo-btn tiny" @click="cancelTocEdit">取消</button>
-                </template>
-                <template v-else>
-                  <button v-if="!chapter.isVolume" @click="openChapterInReader(chapter)">{{ chapter.title }}</button>
-                  <span v-else>{{ chapter.title }}</span>
-                  <button
-                    v-if="localBookOpen"
-                    class="mo-btn tiny mo-toc-edit-btn"
-                    :title="`改标题：${chapter.title}`"
-                    @click.stop="beginTocEdit(chapter)"
-                  >改</button>
-                </template>
-              </li>
-            </ol>
-            <button v-if="tocHasMore" class="mo-btn" @click="tocLoadedPages += 1">加载更多（{{ tocLoadedEnd }}/{{ tocTotal }}）</button>
-          </aside>
-        </transition>
       </section>
 
-
-      <div v-if="allBookmarksOpen" class="mo-sheet-mask" @click.self="allBookmarksOpen = false">
-        <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="全部书签">
-          <div class="mo-sheet-head">
-            <h3>全部书签</h3>
-            <button class="mo-icon-btn" @click="allBookmarksOpen = false">✕</button>
-          </div>
-          <p v-if="allBookmarksBusy" class="muted">加载中…</p>
-          <p v-if="allBookmarksError" class="muted" role="alert">{{ allBookmarksError }}</p>
-          <p v-if="!allBookmarksBusy && !allBookmarks.length" class="muted" data-testid="all-bookmarks-empty">还没有书签</p>
-          <div v-for="mark in allBookmarks" :key="mark.id" class="mo-row" data-testid="all-bookmark-row">
-            <button class="mo-link-btn" @click="jumpToAllBookmark(mark)">
-              <b>{{ mark.bookName }}</b>
-              <span class="muted"> · {{ mark.chapterTitle || `第 ${Number(mark.chapterIndex) + 1} 章` }} · 第 {{ Number(mark.page) + 1 }} 页</span>
-            </button>
-            <span v-if="mark.note" class="muted">{{ mark.note }}</span>
-            <button class="mo-btn tiny" @click="removeAllBookmark(mark)">删除</button>
-          </div>
-        </div>
-      </div>
-
-      <div v-if="replaceSheetOpen" class="mo-sheet-mask" @click.self="replaceSheetOpen = false">
-        <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="替换规则">
-          <div class="mo-sheet-head">
-            <h3>替换规则</h3>
-            <button class="mo-icon-btn" @click="replaceSheetOpen = false">✕</button>
-          </div>
-          <p class="muted">按顺序应用；正则写法错误会跳过，不影响阅读。试替换超过 3 秒会中止。</p>
-          <div class="mo-row">
-            <button class="mo-btn" data-testid="replace-sheet-add" @click="addReplaceRule">加规则</button>
-            <button class="mo-btn" @click="resetSettingsSection('replace')">恢复默认</button>
-          </div>
-          <div v-for="(rule, index) in settings.replaceRules" :key="rule.id" class="mo-replace-rule" data-testid="replace-sheet-rule">
-            <input v-model="rule.pattern" class="mo-input" placeholder="查找内容" @change="persistSettings" />
-            <input v-model="rule.replacement" class="mo-input" placeholder="替换为" @change="persistSettings" />
-            <select v-model="rule.scope" class="mo-select" aria-label="作用域" @change="persistSettings">
-              <option value="content">正文</option>
-              <option value="title">标题</option>
-              <option value="both">正文与标题</option>
-            </select>
-            <label class="mo-switch"><input v-model="rule.regex" type="checkbox" @change="persistSettings" />正则</label>
-            <label class="mo-switch"><input v-model="rule.enabled" type="checkbox" @change="persistSettings" />启用</label>
-            <button class="mo-btn tiny" :disabled="index === 0" @click="moveReplaceRule(rule, -1)">↑</button>
-            <button class="mo-btn tiny" :disabled="index === settings.replaceRules.length - 1" @click="moveReplaceRule(rule, 1)">↓</button>
-            <button class="mo-btn tiny" @click="removeReplaceRule(rule)">删</button>
-          </div>
-          <label class="mo-field"><span>试替换样本</span><textarea v-model="replaceSample" class="mo-input" rows="4" data-testid="replace-sample"></textarea></label>
-          <div class="mo-row">
-            <button class="mo-btn" data-testid="replace-test" @click="runReplaceSample">试替换</button>
-            <span v-if="replaceResult" class="muted">{{ replaceResult.timedOut ? '已超时' : `耗时 ${replaceResult.elapsedMs}ms` }}</span>
-          </div>
-          <p v-if="replaceResult?.error" class="muted" role="alert">{{ replaceResult.error }}</p>
-          <pre v-else-if="replaceResult" class="mo-replace-output" data-testid="replace-output">{{ replaceResult.output }}</pre>
-        </div>
-      </div>
 
       <div v-if="aboutOpen" class="mo-sheet-mask" @click.self="aboutOpen = false">
         <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="关于与日志">
@@ -13020,9 +9216,8 @@ onMounted(async () => {
 .mo-icon-btn.danger {
   color: #a8402e;
 }
-.mo-btn:focus-visible,
-.mo-icon-btn:focus-visible,
-.mo-chrome-btn:focus-visible {
+  .mo-btn:focus-visible,
+  .mo-icon-btn:focus-visible {
   outline: 2px solid var(--mo-accent);
   outline-offset: 2px;
 }
@@ -13353,29 +9548,6 @@ onMounted(async () => {
     min-height: 40px;
   }
 }
-.mo-searchbar {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 18px;
-}
-.mo-searchbar input {
-  flex: 1;
-  padding: 11px 14px;
-  border: 1px solid var(--mo-line);
-  border-radius: 8px;
-  background: var(--mo-paper-2);
-  color: inherit;
-  font: inherit;
-}
-.mo-search-scope {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  margin: -6px 0 12px;
-  color: var(--mo-ink-2);
-  font-size: 12px;
-}
 .mo-history {
   display: flex;
   flex-wrap: wrap;
@@ -13651,71 +9823,7 @@ onMounted(async () => {
   white-space: pre-wrap;
   line-height: 1.8;
 }
-.mo-toc-block {
-  border-top: 1px solid var(--mo-line);
-  padding-top: 16px;
-}
-.mo-toc-filter,
-.mo-filter {
-  width: 180px;
-  padding: 6px 10px;
-  border: 1px solid var(--mo-line);
-  border-radius: 6px;
-  background: var(--mo-paper-2);
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-}
-.mo-toc-jump {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin: 8px 0;
-}
-.mo-toc-jump .mo-toc-jump-input {
-  width: 110px;
-}
-.mo-toc-jump-note {
-  color: #a8402e;
-  font-size: 12px;
-}
-@media (max-width: 720px){
-  .mo-toc-jump .mo-toc-jump-input {
-    min-height: var(--mo-tap);
-    font-size: 16px;
-  }
-}
-.mo-toc {
-  margin: 4px 0 0;
-  padding: 0;
-  list-style: none;
-  columns: 2 260px;
-  column-gap: 32px;
-}
-.mo-toc li {
-  break-inside: avoid;
-  padding: 2px 0;
-  font-size: 13px;
-  color: var(--mo-ink-2);
-}
-.mo-toc li.volume {
-  margin-top: 10px;
-  color: var(--mo-ink);
-  font-weight: 600;
-}
-.mo-toc button {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.mo-toc button:hover {
-  color: var(--mo-accent);
-}
+
 .mo-card {
   margin-bottom: 22px;
   padding: 16px 18px;
@@ -13736,9 +9844,6 @@ onMounted(async () => {
 .mo-card-head .mo-card-title {
   margin: 0;
 }
-.mo-card-head .mo-filter {
-  margin-left: auto;
-}
 .mo-stat-big {
   display: flex;
   flex-direction: column;
@@ -13747,15 +9852,6 @@ onMounted(async () => {
 .mo-stat-big strong {
   font: 700 24px/1.25 'Songti SC', 'Noto Serif SC', serif;
   overflow-wrap: anywhere;
-}
-.mo-bars .mo-bar-track {
-  display: flex;
-  align-items: flex-end;
-  width: 100%;
-  max-width: 34px;
-  height: 90px;
-  border-radius: 4px;
-  background: var(--mo-line);
 }
 .mo-bar {
   width: 100%;
@@ -13768,14 +9864,6 @@ onMounted(async () => {
   align-items: center;
   gap: 8px;
   margin: 8px 0;
-}
-.mo-source-tools .mo-filter {
-  flex: 1 1 220px;
-  width: auto;
-}
-.mo-select {
-  width: auto;
-  font-size: 12px;
 }
 .mo-source-bulk {
   display: flex;
@@ -13919,15 +10007,6 @@ textarea {
   text-overflow: ellipsis;
   max-width: 220px;
 }
-.mo-url {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--mo-ink-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .mo-json {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
@@ -14003,132 +10082,8 @@ textarea {
   padding: 3px 9px;
   font-size: 12px;
 }
-.mo-dict-actions {
-  display: flex;
-  gap: 8px;
-  margin-left: auto;
-}
-.mo-dict-list {
-  margin: 4px 0 10px;
-}
-.mo-dict-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 2px;
-  border-bottom: 1px solid var(--mo-line);
-}
-.mo-dict-row:last-child {
-  border-bottom: 0;
-}
-.mo-dict-row .mo-url {
-  flex: 1 1 180px;
-}
-.mo-dict-trial {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--mo-line);
-}
-.mo-dict-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 6px 0 8px;
-}
-.mo-dict-tabs button {
-  padding: 4px 12px;
-  border: 1px solid var(--mo-line);
-  border-radius: 999px;
-  background: var(--mo-paper);
-  color: var(--mo-ink-2);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.mo-dict-tabs button.on {
-  border-color: var(--mo-accent);
-  background: var(--mo-accent-soft);
-  color: var(--mo-accent);
-}
-.mo-dict-fail {
-  margin-left: 5px;
-  color: #a8402e;
-  font-size: 11px;
-}
-.mo-dict-result {
-  padding: 10px 12px;
-  border: 1px solid var(--mo-line);
-  border-radius: 8px;
-  background: var(--mo-paper);
-}
-.mo-dict-text {
-  margin: 0 0 8px;
-  max-height: 280px;
-  overflow: auto;
-  font: 13px/1.8 -apple-system, 'Noto Sans SC', 'PingFang SC', sans-serif;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.mo-reader-dict .mo-dict-line {
-  margin: 4px 0 10px;
-  overflow-wrap: anywhere;
-}
-.mo-reader-dict .mo-dict-text {
-  max-height: 180px;
-}
 
 /* 书内搜索 */
-.mo-search-list {
-  list-style: none;
-  margin: 10px 0 0;
-  padding: 0;
-}
-.mo-search-list li + li {
-  border-top: 1px solid var(--mo-line);
-}
-.mo-search-item {
-  display: block;
-  width: 100%;
-  padding: 10px 2px;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.mo-search-title {
-  font-size: 14px;
-}
-.mo-search-count {
-  margin-left: 8px;
-  color: var(--mo-accent);
-  font-size: 12px;
-}
-.mo-search-snippet {
-  display: block;
-  margin-top: 4px;
-  color: var(--mo-ink-2);
-  font-size: 12px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-.mo-search-hint {
-  margin: 8px 0 0;
-  font-size: 12px;
-}
-.mo-search-errors {
-  margin-top: 10px;
-  color: var(--mo-ink-2);
-  font-size: 12px;
-}
-.mo-search-errors summary {
-  cursor: pointer;
-}
-.mo-search-errors p {
-  margin: 4px 0 0;
-}
 .mo-media-notice {
   position: absolute;
   top: 12px;
@@ -14175,81 +10130,7 @@ textarea {
   z-index: 5;
   pointer-events: none;
 }
-.mo-chapter-edit {
-  width: min(96vw, 760px);
-  max-height: 88vh;
-}
-.mo-chapter-edit-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.mo-chapter-edit-title .mo-filter {
-  flex: 1;
-}
-.mo-chapter-edit-text {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 46vh;
-  padding: 12px;
-  resize: vertical;
-  font-family: inherit;
-  font-size: 14px;
-  line-height: 1.7;
-}
-.mo-toc-edit-input {
-  flex: 1;
-  min-width: 0;
-}
-.mo-toc-edit-btn {
-  margin-left: auto;
-}
-.mo-drawer-list li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.mo-auto-page {
-  position: absolute;
-  left: 50%;
-  bottom: calc(12px + var(--mo-safe-bottom));
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  max-width: min(94vw, 760px);
-  padding: 6px 10px;
-  border-radius: 999px;
-  background: rgba(20, 21, 24, 0.86);
-  color: #d8d4c8;
-  font-size: 12px;
-  z-index: 6;
-}
-.mo-auto-page-notice {
-  max-width: 42vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #e6a23c;
-}
-.mo-auto-page .mo-btn.tiny {
-  padding: 2px 8px;
-  font-size: 12px;
-}
-.mo-auto-page .mo-speech-stop {
-  font-size: 12px;
-  padding: 2px 4px;
-  min-height: 0;
-}
 
-.mo-auto-page .mo-speech-stop-minutes {
-  width: 64px;
-  font-size: 12px;
-  padding: 2px 4px;
-  min-height: 0;
-}
 
 /* 阅读页 */
 .mo-reading-mode {
@@ -14285,120 +10166,8 @@ html.mo-reading button[aria-label="Open sidebar"] {
   padding: 40px;
   color: #8f897b;
 }
-.mo-chrome {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  pointer-events: none;
-}
-.mo-chrome-top,
-.mo-chrome-bottom {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  background: rgba(20, 21, 24, 0.72);
-  color: #d8d4c8;
-  pointer-events: auto;
-  backdrop-filter: blur(6px);
-}
-.mo-chrome-top {
-  padding-top: calc(10px + var(--mo-safe-top));
-}
-.mo-chrome-top button,
-.mo-chrome-bottom button {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-@media (max-width: 430px){
-  .mo-chrome-top,
-  .mo-chrome-bottom {
-    gap: 4px;
-    padding-left: 10px;
-    padding-right: 10px;
-  }
-}
-.mo-chrome-title {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  text-align: center;
-}
-.mo-chrome-title strong {
-  font-size: 13px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.mo-chrome-title span {
-  font-size: 11px;
-  color: rgba(216, 212, 200, 0.65);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.mo-chrome-bottom {
-  flex-wrap: wrap;
-  justify-content: space-around;
-  padding: 12px 14px calc(12px + var(--mo-safe-bottom));
-}
-.mo-chrome-today {
-  font-size: 12px;
-  color: rgba(216, 212, 200, 0.75);
-  white-space: nowrap;
-}
-.mo-chrome-btn {
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
-  padding: 6px 12px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.mo-chrome-btn:disabled {
-  opacity: 0.35;
-}
-.mo-chrome .mo-icon-btn {
-  color: #d8d4c8;
-}
+
 /* 手机/平板底栏（#182）：叠加层浮在正文上，不占排版高度，展开时正文不跳。 */
-.mo-reader-bars {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  pointer-events: none;
-}
-.mo-reader-bar-top,
-.mo-reader-bar-bottom {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  /* #193：栏跟纸色同族，不再是一块深色玻璃。 */
-  color: var(--mo-rail-text, #2a2620);
-  background: color-mix(in srgb, var(--mo-rail-bg, #fbf5e9) 96%, transparent);
-  border-bottom: 1px solid var(--mo-rail-line, rgba(42, 38, 32, 0.12));
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--mo-rail-text, #2a2620) 6%, transparent);
-  backdrop-filter: blur(8px);
-  pointer-events: auto;
-}
-.mo-reader-bar-top {
-  min-height: calc(40px + var(--mo-safe-top));
-  padding: calc(3px + var(--mo-safe-top)) 10px 3px;
-}
-.mo-reader-bar-bottom {
-  gap: 10px;
-  padding: 4px 12px calc(4px + var(--mo-safe-bottom));
-  border-bottom: 0;
-  border-top: 1px solid var(--mo-rail-line, rgba(42, 38, 32, 0.12));
-}
 .mo-build-stamp {
   margin-left: 6px;
   font-size: 10px;
@@ -14406,179 +10175,9 @@ html.mo-reading button[aria-label="Open sidebar"] {
   letter-spacing: 0;
   opacity: 0.55;
 }
-.mo-bar-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 0;
-  border-radius: 10px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  font-size: 22px;
-  line-height: 1;
-  cursor: pointer;
-}
-.mo-bar-icon svg {
-  width: 22px;
-  height: 22px;
-}
-.mo-bar-title {
-  flex: 1;
-  min-width: 0;
-  text-align: center;
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.mo-bar-item {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: 10px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  font-size: 11px;
-  line-height: 1;
-  cursor: pointer;
-}
-.mo-bar-item svg {
-  width: 22px;
-  height: 22px;
-}
-.mo-bar-icon:focus-visible,
-.mo-bar-item:focus-visible {
-  outline: 2px solid #ece7da;
-  outline-offset: 2px;
-}
-.mo-bar-icon:active,
-.mo-bar-item:active {
-  background: color-mix(in srgb, var(--mo-rail-text, #2a2620) 10%, transparent);
-}
-.mo-bar-progress {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.mo-bar-track {
-  position: relative;
-  flex: 1;
-  height: 3px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--mo-rail-text, #2a2620) 16%, transparent);
-}
-.mo-bar-track b {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: var(--mo-bar-fill, 0%);
-  border-radius: 3px;
-  background: var(--mo-accent, var(--reader-accent, #8c5a3b));
-}
 /* 轨右端一个圆点，手指拖的时候有落点感。 */
-.mo-bar-track b::after {
-  content: "";
-  position: absolute;
-  right: -5px;
-  top: 50%;
-  width: 10px;
-  height: 10px;
-  margin-top: -5px;
-  border-radius: 50%;
-  background: var(--mo-accent, var(--reader-accent, #8c5a3b));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mo-rail-bg, #fbf5e9) 70%, transparent);
-}
-.mo-bar-pct {
-  min-width: 38px;
-  text-align: right;
-  font-size: 12px;
-  color: var(--mo-muted, #6f6657);
-  font-variant-numeric: tabular-nums;
-}
 /* 电脑右侧工具条（#183）：常驻竖排四图标，随主题取色，悬停加深。 */
-.mo-reader.is-desktop-rail {
-  /* 工具条悬浮在右侧，正文留出安全边距，末行不被压住。 */
-  --mo-rail-safe: 88px;
-}
-.mo-reader-rail {
-  position: absolute;
-  top: 50%;
-  right: 18px;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 6px;
-  /* 矮窗口（比如 405px 高）里七个按钮放不下时自己滚，别顶出屏幕。 */
-  max-height: calc(100% - 28px);
-  overflow-y: auto;
-  scrollbar-width: none;
-  border: 1px solid var(--mo-rail-line, rgba(255, 255, 255, 0.14));
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--mo-rail-bg, #1b1d22) 92%, transparent);
-  color: var(--mo-rail-text, #d8d4c8);
-  backdrop-filter: blur(10px);
-  transform: translateY(-50%);
-}
-.mo-reader-rail button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 0;
-  border-radius: 10px;
-  background: none;
-  color: inherit;
-  opacity: 0.72;
-  cursor: pointer;
-}
-.mo-reader-rail button:hover,
-.mo-reader-rail button[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--mo-rail-text, #d8d4c8) 10%, transparent);
-  opacity: 1;
-}
-.mo-reader-rail button:active {
-  background: color-mix(in srgb, var(--mo-rail-text, #d8d4c8) 18%, transparent);
-}
-.mo-reader-rail button:focus-visible {
-  outline: 2px solid var(--mo-rail-text, #d8d4c8);
-  outline-offset: 2px;
-  opacity: 1;
-}
-.mo-reader-rail svg {
-  width: 20px;
-  height: 20px;
-}
 /* 底边 2px 只读进度线：宽度就是全书百分比，不接收指针事件，拖不动。 */
-.mo-reader-rail-progress {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  z-index: 2;
-  display: block;
-  height: 2px;
-  background: var(--mo-rail-text, #d8d4c8);
-  opacity: 0.5;
-  pointer-events: none;
-  transition: width 160ms ease;
-}
 .mo-sheet-mask {
   position: absolute;
   inset: 0;
@@ -14595,30 +10194,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-ink);
 }
 /* 电脑端「更多」不从底下抽出来，改成贴右侧工具条的抽屉（起点网页版就是右侧抽屉）。 */
-.mo-sheet-mask.is-drawer {
-  align-items: flex-start;
-  justify-content: flex-end;
-  /* 起点的浮层只轻压一层，别把正文涂黑。 */
-  background: rgba(0, 0, 0, 0.16);
-  /* 顶边与触发按钮齐平，右边留出工具条的位置，由 openReaderMore 写进变量。 */
-  padding: var(--mo-more-top, 72px) var(--mo-more-right, 84px) 16px 0;
-}
-.mo-sheet.is-drawer {
-  width: 360px;
-  max-width: 86vw;
-  height: auto;
-  max-height: 100%;
-  box-sizing: border-box;
-  margin: 0;
-  border-radius: 16px;
-  border: 1px solid color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 10%, transparent);
-  padding: 14px 14px 10px;
-  /* 颜色跟阅读主题走，不套面板的白底。 */
-  background: var(--mo-rail-bg, var(--mo-paper));
-  color: var(--mo-rail-text, var(--mo-ink));
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.16);
-  animation: mo-drawer-in 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
-}
 @keyframes mo-drawer-in {
   from {
     opacity: 0;
@@ -14629,119 +10204,16 @@ html.mo-reading button[aria-label="Open sidebar"] {
     transform: translateX(0);
   }
 }
-.mo-sheet.is-drawer .mo-more-head {
-  border-bottom: 1px solid color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 12%, transparent);
-  padding-bottom: 8px;
-}
-.mo-sheet.is-drawer .mo-more-item {
-  color: color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 62%, transparent);
-}
-.mo-sheet.is-drawer .mo-more-item:hover,
-.mo-sheet.is-drawer .mo-more-item:focus-visible {
-  background: color-mix(in srgb, var(--mo-rail-text, var(--mo-ink)) 8%, transparent);
-  color: var(--mo-rail-text, var(--mo-ink));
-}
 .mo-sheet-scroll {
   max-height: 78vh;
   max-height: 78dvh;
   overflow-y: auto;
 }
 /* 贴着工具条弹出的浮层：高度按遮罩里剩下的空间算，超出就自己滚。 */
-.mo-sheet.is-drawer {
-  max-height: var(--mo-more-max, 100%);
-}
 /* 更多面板（#185）：照起点的一排四格图标，居中标题 + 右上角关闭，不要按钮边框。 */
-.mo-more-head {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 6px 0 12px;
-}
-.mo-more-head strong {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--mo-ink);
-}
-.mo-more-close {
-  position: absolute;
-  top: -6px;
-  right: -8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  color: var(--mo-muted);
-  font-size: 17px;
-  cursor: pointer;
-}
-.mo-more-close:hover {
-  background: color-mix(in srgb, var(--mo-ink) 6%, transparent);
-  color: var(--mo-ink);
-}
-.mo-more-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 0 0 8px;
-}
 /* 平板上别把四格拉成一条横带：内容限宽居中，看起来才像一块面板。 */
-@media (min-width: 600px){
-  .mo-sheet.mo-reader-more:not(.is-drawer) {
-    width: min(100%, 640px);
-    margin-inline: auto;
-  }
-}
+
 /* 抽屉里 3×3 正好摆满九个入口，比两列实在。 */
-.mo-sheet.is-drawer .mo-more-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px 0;
-  align-content: start;
-}
-.mo-sheet.is-drawer .mo-more-item {
-  /* 贴着 ⋯ 打开时可用高度紧，条目收一点，九项刚好放得下不用滚。 */
-  padding: 10px 2px;
-}
-.mo-more-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-  padding: 12px 2px;
-  border: 0;
-  border-radius: 12px;
-  background: none;
-  color: var(--mo-ink-2);
-  cursor: pointer;
-}
-.mo-more-item:active,
-.mo-more-item.on {
-  background: color-mix(in srgb, var(--mo-ink) 6%, transparent);
-}
-.mo-more-item.on {
-  color: var(--mo-accent);
-}
-.mo-more-item:disabled {
-  opacity: 0.38;
-  cursor: default;
-}
-.mo-more-icon {
-  width: 24px;
-  height: 24px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.mo-more-label {
-  font-size: 12px;
-  line-height: 1.2;
-  white-space: nowrap;
-}
 .mo-confirm-mask {
   z-index: 6;
 }
@@ -14767,47 +10239,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   gap: 10px;
 }
 /* 设置面板：移动端底部、桌面右侧；分区可折叠 */
-.mo-settings-mask {
-  z-index: 5;
-}
-.mo-settings-sheet {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.mo-settings-sheet:focus-visible {
-  outline: 2px solid var(--mo-accent);
-  outline-offset: -2px;
-}
-.mo-settings-today {
-  margin: -4px 0 8px;
-}
-.mo-settings-group {
-  border-top: 1px solid var(--mo-line);
-  padding: 4px 0;
-}
-.mo-settings-group > summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 6px 0;
-  font-size: 14px;
-  font-weight: 600;
-  list-style: none;
-  cursor: pointer;
-}
-.mo-settings-group > summary::-webkit-details-marker {
-  display: none;
-}
-.mo-settings-group > summary::before {
-  content: '▸';
-  color: var(--mo-muted);
-  font-size: 12px;
-}
-.mo-settings-group[open] > summary::before {
-  content: '▾';
-}
 .mo-group-bar {
   display: flex;
   align-items: center;
@@ -14815,12 +10246,8 @@ html.mo-reading button[aria-label="Open sidebar"] {
   gap: 8px;
   margin-bottom: 4px;
 }
-.mo-group-bar .muted,
-.mo-settings-tip {
+  .mo-group-bar .muted {
   font-size: 12px;
-}
-.mo-settings-tip {
-  margin: 0 0 6px;
 }
 .mo-scope-row {
   display: flex;
@@ -14860,51 +10287,9 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-accent);
   font-size: 12px;
 }
-.mo-settings-error {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 8px;
-  padding: 8px 10px;
-  border: 1px solid #d9534f;
-  border-radius: 8px;
-  font-size: 13px;
-}
-.mo-settings-sheet .mo-slider,
-.mo-settings-sheet .mo-theme-row,
-.mo-settings-sheet .mo-switch {
-  min-height: 44px;
-}
-@media (min-width: 721px){
-  .mo-settings-mask {
-    justify-content: flex-end;
-    align-items: stretch;
-  }
-  .mo-settings-sheet {
-    width: 420px;
-    max-width: 92vw;
-    height: 100%;
-    max-height: none;
-    border-radius: 14px 0 0 14px;
-    padding-bottom: 26px;
-  }
-}
+
 @media (max-width: 720px){
-  .mo-settings-sheet {
-    max-height: 82vh;
-    max-height: 82dvh;
-  }
-  .mo-settings-sheet .mo-slider input,
-  .mo-settings-sheet .mo-theme-row button,
-  .mo-settings-sheet .mo-theme-row select,
-  .mo-settings-sheet .mo-input {
-    min-height: 44px;
-  }
-  .mo-settings-sheet .mo-input {
-    font-size: 16px;
-  }
-  .mo-icon-btn {
+        .mo-icon-btn {
     width: 44px;
     height: 44px;
     flex-shrink: 0;
@@ -14914,38 +10299,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   .mo-chip {
     min-height: var(--mo-tap);
   }
-  .mo-chrome-btn {
-    min-width: var(--mo-tap);
-    min-height: var(--mo-tap);
-    padding: 10px 12px;
-  }
-  .mo-toc button {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-height: var(--mo-tap);
-  }
-  .mo-bookmark-jump {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px;
-    min-height: var(--mo-tap);
-    padding: 6px 4px;
-  }
-  .mo-drawer-list li {
-    padding: 0;
-  }
-  .mo-drawer-list li.volume {
-    padding: 10px 0 4px;
-  }
-  .mo-drawer-list button {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-height: var(--mo-tap);
-  }
-  .mo-chip {
+              .mo-chip {
     display: inline-flex;
     align-items: center;
   }
@@ -14966,13 +10320,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   .mo-section-head {
     flex-wrap: wrap;
   }
-  .mo-bars .mo-bar-track {
-    height: 70px;
-  }
-  .mo-chrome-today {
-    width: 100%;
-    text-align: center;
-  }
+    
 }
 .mo-switch-body {
   display: grid;
@@ -15071,20 +10419,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-ink);
   font-weight: 500;
 }
-.mo-theme-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 14px 0 0;
-  font-size: 13px;
-  color: var(--mo-ink-2);
-}
-.mo-theme-row > span {
-  flex: 0 0 auto;
-  width: auto;
-  min-width: 34px;
-  white-space: nowrap;
-}
 .mo-preset-row {
   flex-wrap: nowrap;
   gap: 6px;
@@ -15100,33 +10434,8 @@ html.mo-reading button[aria-label="Open sidebar"] {
   font-size: 12px;
   white-space: nowrap;
 }
-.mo-theme-row button {
-  padding: 6px 16px;
-  border: 1px solid var(--mo-line);
-  border-radius: 999px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.mo-theme-row button.on {
-  border-color: var(--mo-accent);
-  background: var(--mo-accent);
-  color: #f6f2e6;
-}
-.mo-theme-row .mo-select {
-  min-width: 130px;
-}
-.mo-theme-wrap {
-  flex-wrap: wrap;
-}
 .mo-tip-row {
   flex-wrap: wrap;
-}
-.mo-tip-row .mo-select {
-  min-width: 96px;
-  max-width: 132px;
 }
 .mo-menu-row {
   flex-wrap: wrap;
@@ -15143,34 +10452,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 .mo-menu-order .mo-switch {
   white-space: nowrap;
-}
-.mo-theme-editor {
-  margin: 12px 0 0 44px;
-  padding: 12px;
-  border: 1px solid var(--mo-line);
-  border-radius: 12px;
-  background: var(--mo-paper-2);
-}
-.mo-theme-editor-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-  font-size: 14px;
-}
-.mo-theme-field {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 10px 0;
-  font-size: 13px;
-  color: var(--mo-ink-2);
-}
-.mo-theme-field > span {
-  width: 34px;
-}
-.mo-theme-field .mo-input {
-  flex: 1;
 }
 .mo-color-grid {
   display: grid;
@@ -15197,99 +10478,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   background: transparent;
   cursor: pointer;
 }
-.mo-theme-editor-actions {
-  display: flex;
-  gap: 10px;
-  margin-top: 10px;
-}
-.mo-font-upload {
-  padding: 6px 14px;
-  border: 1px solid var(--mo-line);
-  border-radius: 999px;
-  cursor: pointer;
-  font-size: 13px;
-}
-.mo-font-upload input {
-  display: none;
-}
-.mo-font-list {
-  margin: 8px 0 0 44px;
-  border-top: 1px solid var(--mo-line);
-}
-.mo-font-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--mo-line);
-  font-size: 13px;
-}
-.mo-font-item span {
-  flex: 1;
-  color: var(--mo-ink);
-}
-.mo-font-item small {
-  color: var(--mo-ink-2);
-}
-.mo-font-status {
-  margin: 8px 0 0 44px;
-  font-size: 12px;
-  color: var(--mo-ink-2);
-}
-.mo-replace-rule {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 4px 0;
-}
-.mo-replace-output {
-  max-height: 220px;
-  overflow: auto;
-  white-space: pre-wrap;
-  font-size: 13px;
-  padding: 8px;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.05);
-}
-.mo-replace-rule .mo-input {
-  flex: 1;
-  min-width: 120px;
-}
-.mo-tts-rule {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 0;
-  border-top: 1px dashed rgba(148, 152, 160, 0.28);
-}
-.mo-tts-rule .mo-input {
-  min-width: 0;
-}
 
-.mo-bookmarks {
-  list-style: none;
-  margin: 12px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.mo-bookmarks li {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border-bottom: 1px dashed var(--mo-line);
-}
-.mo-bookmark-jump {
-  flex: 1;
-  text-align: left;
-  border: 0;
-  background: transparent;
-  color: var(--mo-ink);
-  padding: 10px 4px;
-  cursor: pointer;
-}
 
 .mo-drawer {
   position: absolute;
@@ -15305,36 +10494,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   display: flex;
   flex-direction: column;
 }
-.mo-drawer-list {
-  flex: 1;
-  overflow: auto;
-  margin: 12px 0 0;
-  padding: 0;
-  list-style: none;
-}
-.mo-drawer-list li {
-  padding: 3px 0;
-  font-size: 13px;
-  color: var(--mo-ink-2);
-}
-.mo-drawer-list li.volume {
-  margin-top: 10px;
-  color: var(--mo-ink);
-  font-weight: 600;
-}
-.mo-drawer-list li.on button {
-  color: var(--mo-accent);
-  font-weight: 600;
-}
-.mo-drawer-list button {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
 .mo-fade-enter-active,
 .mo-fade-leave-active {
   transition: opacity 0.16s ease;
@@ -15344,54 +10503,14 @@ html.mo-reading button[aria-label="Open sidebar"] {
   opacity: 0;
 }
 @media (prefers-reduced-motion: reduce){
-  .mo-fade-enter-active,
+    .mo-fade-enter-active,
   .mo-fade-leave-active,
   .mo-sheet,
   .mo-drawer,
   .mo-reader-hint,
-  .mo-auto-page,
   .mo-cover {
     transition: none !important;
   }
-}
-.mo-note-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.mo-note-form textarea {
-  width: 100%;
-  min-height: 72px;
-  resize: vertical;
-  border: 1px solid rgba(0, 0, 0, 0.14);
-  border-radius: 8px;
-  padding: 8px 10px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  line-height: 1.7;
-}
-.mo-note-actions {
-  display: flex;
-  gap: 8px;
-}
-.mo-underline-lines {
-  list-style: none;
-  margin: 0 0 12px;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 46vh;
-  overflow: auto;
-}
-.mo-underline-lines label {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  line-height: 1.7;
-  font-size: 14px;
 }
 .mo-articles {
   list-style: none;
@@ -15665,12 +10784,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   stroke-linejoin: round;
   vertical-align: -3px;
 }
-.mo .mo-sprite {
-  position: absolute;
-  width: 0;
-  height: 0;
-  overflow: hidden;
-}
 .mo .mo-btn .mo-i,
 .mo .mo-tab .mo-i {
   margin-right: 5px;
@@ -15906,34 +11019,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   flex: 1 1 220px;
   max-width: 320px;
 }
-.mo .mo-select,
-.mo .mo-input {
-  min-height: 36px;
-  padding: 6px 30px 6px 11px;
-  border: 1px solid var(--mo-line-strong);
-  border-radius: var(--mo-radius-sm);
-  background-color: var(--mo-paper-2);
-  color: var(--mo-ink);
-  font: inherit;
-  font-size: 13px;
-  appearance: none;
-  background-image: linear-gradient(45deg, transparent 50%, var(--mo-ink-3) 50%),
-    linear-gradient(135deg, var(--mo-ink-3) 50%, transparent 50%);
-  background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
-  background-size: 5px 5px, 5px 5px;
-  background-repeat: no-repeat;
-}
-.mo .mo-input {
-  padding-right: 11px;
-  background-image: none;
-}
-.mo .mo-select.small {
-  min-height: 32px;
-  font-size: 12.5px;
-}
-.mo .mo-select:focus-visible,
-.mo .mo-input:focus-visible,
-.mo .mo-field input:focus-visible {
+  .mo .mo-field input:focus-visible {
   outline: 2px solid var(--mo-accent);
   outline-offset: 1px;
 }
@@ -16098,51 +11184,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   font-size: 13.5px;
   line-height: 1.85;
 }
-.mo .mo-more-actions {
-  position: relative;
-}
-.mo .mo-more-actions > summary {
-  list-style: none;
-  cursor: pointer;
-}
-.mo .mo-more-actions > summary::-webkit-details-marker {
-  display: none;
-}
-.mo .mo-more-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 20;
-  min-width: 176px;
-  padding: 6px;
-  border: 1px solid var(--mo-line);
-  border-radius: 12px;
-  background: var(--mo-paper-2);
-  box-shadow: 0 18px 40px -24px rgba(35, 33, 28, 0.5), 0 2px 8px -4px rgba(35, 33, 28, 0.2);
-}
-.mo .mo-more-menu button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--mo-ink);
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-.mo .mo-more-menu button:hover:not(:disabled) {
-  background: rgba(53, 99, 76, 0.08);
-}
-.mo .mo-more-menu button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
 
 /* ---------- 书架 ---------- */
 .mo .mo-continue {
@@ -16287,80 +11328,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 
 /* ---------- 搜索 ---------- */
-.mo .mo-search-hero {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding: 10px 10px 10px 16px;
-  margin: 0 0 14px;
-  border: 1px solid var(--mo-line-strong);
-  border-radius: 16px;
-  background: var(--mo-paper-2);
-  box-shadow: var(--mo-shadow);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
-}
-.mo .mo-search-hero:focus-within {
-  border-color: var(--mo-accent);
-  box-shadow: 0 0 0 3px rgba(53, 99, 76, 0.12), var(--mo-shadow);
-}
-.mo .mo-search-big {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.mo .mo-search-big .mo-i {
-  width: 18px;
-  height: 18px;
-  color: var(--mo-ink-3);
-}
-.mo .mo-search-big input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  font: 400 17px/1.5 var(--mo-sans);
-  color: var(--mo-ink);
-  padding: 8px 0;
-}
-.mo .mo-search-big input::placeholder {
-  color: var(--mo-ink-3);
-}
-.mo .mo-search-options {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin: 0 0 16px;
-}
-.mo .mo-search-landing {
-  display: grid;
-  gap: 12px;
-  padding: 28px 24px;
-  border: 1px dashed var(--mo-line-strong);
-  border-radius: var(--mo-radius);
-  background: rgba(255, 253, 246, 0.6);
-  text-align: center;
-  justify-items: center;
-}
-.mo .mo-search-landing h3 {
-  margin: 0;
-  font: 600 17px/1.4 var(--mo-serif);
-}
-.mo .mo-search-landing p {
-  margin: 0;
-  max-width: 420px;
-  font-size: 13px;
-  color: var(--mo-ink-2);
-}
-.mo .mo-search-landing .mo-row {
-  justify-content: center;
-}
-.mo .mo-search-history {
-  margin: 4px 0 18px;
-}
 .mo .mo-results-block {
   margin-top: 6px;
 }
@@ -16390,10 +11357,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 .mo .mo-results-block .mo-btn.primary {
   margin-top: 12px;
-}
-.mo .mo-search-pp {
-  font-size: 12px;
-  color: var(--mo-ink-3);
 }
 
 /* ---------- 发现 ---------- */
@@ -16596,29 +11559,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo .mo-download-progress {
   padding: 0 18px 14px;
 }
-.mo .mo-toc-block {
-  margin-top: 18px;
-  padding: 18px 20px;
-  border: 1px solid var(--mo-line);
-  border-radius: var(--mo-radius);
-  background: var(--mo-paper-2);
-}
-.mo .mo-toc {
-  max-height: min(56vh, 520px);
-  overflow: auto;
-}
-.mo .mo-toc-item {
-  padding: 8px 10px;
-  border-radius: 7px;
-}
-.mo .mo-toc-item:hover {
-  background: rgba(53, 99, 76, 0.06);
-}
-.mo .mo-toc-item.on {
-  background: var(--mo-accent-soft);
-  color: var(--mo-accent-ink);
-  font-weight: 600;
-}
 
 /* ---------- 书源 ---------- */
 .mo .mo-source-list-card {
@@ -16678,16 +11618,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 .mo .mo-sources li:hover {
   background: rgba(53, 99, 76, 0.035);
-}
-.mo .mo-sources li .mo-url {
-  flex: 1;
-  min-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11.5px;
-  color: var(--mo-ink-3);
-  font-family: var(--mo-mono);
 }
 .mo .mo-source-avatar {
   display: grid;
@@ -16781,16 +11711,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   gap: 12px;
   padding: 14px;
   border-top: 1px solid var(--mo-line);
-}
-.mo .mo-dict-list {
-  border-top: 1px solid var(--mo-line);
-}
-.mo .mo-dict-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--mo-line);
 }
 
 /* ---------- 订阅 ---------- */
@@ -16889,15 +11809,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 .mo .mo-bars {
   gap: 6px;
   padding: 6px 0 0;
-}
-.mo .mo-bars .mo-bar-track {
-  flex: 0 0 96px;
-  width: 100%;
-  max-width: 34px;
-  height: 96px;
-  border-radius: 5px;
-  background: var(--mo-paper-3);
-  overflow: hidden;
 }
 .mo .mo-bar {
   background: linear-gradient(180deg, #3f7159, #2f5a45);
@@ -17084,10 +11995,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
   .mo .mo-profile-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .mo .mo-bars .mo-bar-track {
-    flex-basis: 72px;
-    height: 72px;
-  }
+  
 }
 @media (max-width: 720px){
   /* 窄屏顶栏当标题栏用：品牌居中，右边刷新，左上角那块留给宿主的侧栏按钮。 */
@@ -17165,11 +12073,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     padding: 10px 14px;
     flex-wrap: wrap;
   }
-  .mo .mo-sources li .mo-url {
-    flex: 1 1 100%;
-    order: 5;
-  }
-  .mo .mo-source-foot {
+    .mo .mo-source-foot {
     padding: 12px 14px;
   }
   .mo .mo-sheet-mask {
@@ -17181,13 +12085,7 @@ html.mo-reading button[aria-label="Open sidebar"] {
     max-height: 90vh;
     border-radius: 18px 18px 0 0;
   }
-  .mo .mo-search-hero {
-    padding: 6px 6px 6px 12px;
-  }
-  .mo .mo-search-big input {
-    font-size: 16px;
-  }
-  .mo .mo-explore-grid {
+      .mo .mo-explore-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -17232,12 +12130,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   content: "·";
   margin-right: 14px;
   color: var(--mo-line-strong);
-}
-.mo-note-actions {
-  display: flex;
-  flex: none;
-  align-items: flex-start;
-  gap: 4px;
 }
 
 /* ==========================================================================
@@ -17328,18 +12220,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 
 /* 设置：白纸面板，分组用细线和字重分层。 */
-.mo .mo-settings-sheet {
-  background: var(--mo-paper-2);
-  border-left: 1px solid var(--mo-line);
-}
-.mo .mo-settings-group {
-  border-bottom-color: var(--mo-line);
-}
-.mo .mo-settings-group > summary {
-  font-family: var(--mo-sans);
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
 
 /* 订阅：选中态用墨色，不用彩色胶囊。 */
 
@@ -17447,9 +12327,8 @@ html.mo-reading button[aria-label="Open sidebar"] {
 
 /* ---------- 详情页：统一模块间距与层级 ---------- */
 .mo .mo-detail-pane > .mo-hero { margin: 0 0 16px; }
-.mo .mo-detail-pane > details.mo-download.mo-fold,
-.mo .mo-detail-pane > .mo-intro-box,
-.mo .mo-detail-pane > .mo-toc-block { margin: 0 0 16px; }
+  .mo .mo-detail-pane > details.mo-download.mo-fold,
+  .mo .mo-detail-pane > .mo-intro-box { margin: 0 0 16px; }
 .mo .mo-detail-pane > :last-child { margin-bottom: 0; }
 .mo .mo-detail-pane .mo-fold > summary {
   box-sizing: border-box;
@@ -17466,209 +12345,8 @@ html.mo-reading button[aria-label="Open sidebar"] {
   letter-spacing: 0;
 }
 .mo .mo-detail-pane .mo-intro-box .mo-intro { margin: 0 18px 16px; }
-.mo .mo-detail-pane .mo-toc-block {
-  padding: 16px 18px;
-  margin-top: 0;
-}
-.mo .mo-detail-pane .mo-toc-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 0 0 12px;
-}
-.mo .mo-detail-pane .mo-toc-head h3 {
-  margin: 0;
-  font: 600 15px/1.4 var(--mo-sans);
-  letter-spacing: 0;
-}
-.mo .mo-detail-pane .mo-toc-meta {
-  color: var(--mo-ink-3);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.mo .mo-detail-pane .mo-toc-tools {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 0 12px;
-}
-.mo .mo-detail-pane .mo-toc-search-wrap {
-  position: relative;
-  display: block;
-  flex: 1 1 auto;
-  min-width: 200px;
-  max-width: none;
-  margin: 0;
-}
-.mo .mo-detail-pane .mo-toc-search-wrap .mo-i {
-  position: absolute;
-  left: 11px;
-  top: 50%;
-  width: 15px;
-  height: 15px;
-  transform: translateY(-50%);
-  color: var(--mo-ink-3);
-  pointer-events: none;
-}
-.mo .mo-detail-pane .mo-toc-smart {
-  position: relative;
-  display: flex;
-  align-items: center;
-  height: 40px;
-  margin: 0 0 12px;
-  padding-left: 34px;
-  border: 1px solid var(--mo-line);
-  border-radius: 8px;
-  background: var(--mo-paper-2);
-}
-.mo .mo-detail-pane .mo-toc-smart .mo-i {
-  position: absolute;
-  left: 11px;
-  top: 50%;
-  width: 15px;
-  height: 15px;
-  transform: translateY(-50%);
-  color: var(--mo-ink-3);
-  pointer-events: none;
-}
-.mo .mo-detail-pane .mo-toc-smart-input {
-  flex: 1;
-  min-width: 0;
-  height: 38px;
-  border: 0;
-  background: none;
-  font-size: 13px;
-  outline: none;
-}
-.mo .mo-detail-pane .mo-toc-smart-btn {
-  flex: none;
-  height: 30px;
-  margin-right: 5px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--mo-paper-3);
-  color: var(--mo-ink-2);
-  font-size: 12px;
-  cursor: pointer;
-}
-.mo .mo-detail-pane .mo-toc-smart-btn:disabled { opacity: .45; cursor: default; }
-.mo .mo-detail-pane .mo-toc-search {
-  width: 100%;
-  height: 40px;
-  padding: 0 12px 0 34px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-.mo .mo-detail-pane .mo-toc-jump {
-  gap: 8px;
-  margin: 0;
-}
-.mo .mo-detail-pane .mo-toc-jump-label {
-  color: var(--mo-ink-3);
-  font-size: 12px;
-}
-.mo .mo-detail-pane .mo-toc-jump .mo-toc-jump-input {
-  width: 92px;
-  height: 38px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-.mo .mo-detail-pane .mo-toc-jump-btn {
-  height: 38px;
-  padding: 0 14px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-.mo .mo-detail-pane .mo-toc {
-  margin: 12px 0 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  column-gap: 24px;
-}
-@media (min-width: 600px){
-  .mo .mo-detail-pane .mo-toc { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .mo .mo-detail-pane .mo-toc li.volume { grid-column: 1 / -1; }
-}
-.mo .mo-detail-pane .mo-toc li {
-  padding: 0;
-  font-size: 13.5px;
-}
-.mo .mo-detail-pane .mo-toc li button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 44px;
-  padding: 10px 9px;
-  border-radius: 6px;
-  font-size: 13.5px;
-  line-height: 1.45;
-  text-align: left;
-}
-.mo .mo-detail-pane .mo-toc li.on button {
-  background: var(--mo-accent-soft);
-  color: var(--mo-accent-ink);
-  font-weight: 600;
-}
-.mo .mo-detail-pane .mo-toc-current {
-  margin-left: auto;
-  flex: none;
-  border: 1px solid #e7c4ba;
-  border-radius: 999px;
-  padding: 1px 6px;
-  color: var(--mo-accent-ink);
-  font-size: 10px;
-  font-style: normal;
-  font-weight: 500;
-  line-height: 1.6;
-}
-.mo .mo-detail-pane .mo-toc li button:hover {
-  background: var(--mo-paper-3);
-}
-.mo .mo-detail-pane .mo-toc li.volume {
-  margin-top: 10px;
-  padding: 6px 8px 2px;
-}
-.mo .mo-detail-pane .mo-toc-more-wrap {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--mo-line);
-}
-.mo .mo-detail-pane .mo-toc-more {
-  width: 100%;
-  height: 42px;
-  border: 1px solid var(--mo-line);
-  border-radius: 8px;
-  background: var(--mo-paper-3);
-  color: var(--mo-ink);
-  font-size: 13px;
-  cursor: pointer;
-}
-.mo .mo-detail-pane .mo-toc-more:hover { border-color: var(--mo-ink-3); }
-.mo .mo-detail-pane .mo-toc-more span {
-  margin-left: 6px;
-  color: var(--mo-ink-3);
-  font-size: 12px;
-}
-@media (max-width: 720px){
-  .mo .mo-detail-pane .mo-toc-tools { flex-direction: column; align-items: stretch; }
-  .mo .mo-detail-pane .mo-toc-search-wrap { width: 100%; }
-  .mo .mo-detail-pane .mo-toc-jump {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-  }
-  .mo .mo-detail-pane .mo-toc-jump .mo-toc-jump-input { width: 100%; }
-  .mo .mo-detail-pane .mo-toc li button {
-    min-height: 44px;
-    padding: 10px 8px;
-    font-size: 14px;
-  }
-}
+
+
 
 /* 2026.12 · detail A: one vertical read, files in ⋯, primary in thumb zone */
 .mo .mo-detail-progress {
@@ -17699,25 +12377,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
   max-width: 48%;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.mo .mo-detail-pane .mo-toc-all {
-  width: 100%;
-  min-height: 40px;
-  margin-top: 8px;
-  border: 0;
-  border-top: 1px solid var(--mo-line);
-  background: transparent;
-  color: var(--mo-accent-ink);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-.mo .mo-detail-pane .mo-toc-all:hover { color: var(--mo-accent); }
-.mo .mo-detail-pane .mo-toc-loading {
-  margin: 18px 0 8px;
-  color: var(--mo-ink-3);
-  font-size: 13px;
 }
 .mo .mo-detail-dock { display: none; }
 .mo .mo-files-mask {

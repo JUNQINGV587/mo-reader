@@ -265,37 +265,6 @@ async function openFirstChapter(page) {
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.waitForTimeout(800);
 }
-async function openSettingsSheet(page) {
-  // 桌面宽屏(≥1024+精确指针)文字阅读走右侧工具条 reader-rail-settings;窄屏走底栏 reader-settings
-  const btn = page.locator('[data-testid="reader-settings"]');
-  const rail = page.locator('[data-testid="reader-rail-settings"]');
-  if (await btn.count()) await btn.first().click();
-  else {
-    assert(await rail.count(), '阅读页找不到 Aa 设置按钮(reader-settings / reader-rail-settings)');
-    await rail.first().click();
-  }
-  await page.waitForSelector('[data-testid="settings-panel"]', { timeout: 5000 });
-  // 设置面板分组是 <details>,默认收起;主题/拼音等控件在收起组里不可点,先全部展开
-  await page.evaluate(() => {
-    document.querySelectorAll('[data-testid="settings-panel"] details').forEach((d) => { d.open = true; });
-  });
-  await page.waitForTimeout(150);
-}
-async function closeSettingsSheet(page) {
-  const btn = page.locator('[data-testid="settings-close"]');
-  if (await btn.count()) await btn.click();
-  // 等面板真正离开 DOM(v-if=settingsOpen,正常几 ms;主线程忙时会晚)。
-  // 固定 sleep 会赶在移除前截语义快照,基线对比就出现「面板时有时无」的漂移。
-  await page
-    .waitForFunction(() => !document.querySelector('[data-testid="settings-close"]'), null, { timeout: 3000 })
-    .catch(() => {});
-  await page.waitForTimeout(120);
-}
-async function backToDetail(page) {
-  const btn = page.locator('[data-testid="reader-back"]');
-  if (await btn.count()) { await btn.click(); await page.waitForTimeout(400); }
-}
-
 // ---------- #196 共享 WebGL2 渲染器验收场景 ----------
 // 冒烟场景页由 test/e2e/host/render-smoke.html 提供,window.__SMOKE__ 是其测试 API
 // (实现见 src/web/render/smoke.ts,独立 esbuild 入口,不进产品包)。
