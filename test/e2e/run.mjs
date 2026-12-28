@@ -25979,6 +25979,451 @@ await openBookFromShelf(t.page, '三体');
     },
   },
   {
+    name: 'gpu-phase3-acceptance-gpu',
+    async run(t) {
+      // #194 #216 t216d（#216 第四张卡）第三期阶段验收场景（真 App.vue，非冒烟页），作为 #216 的验收缝，
+      // 验证规格 #194 第三期验收目标：
+      // ① 5 阅读器（文字《三体》/漫画《漫画·测试》/音频《有声·测试》/视频《视频·测试》/PDF《PDF·本地》）
+      //    全走 GPU 宿主：每阅读器恰 1 张 WebGL2 canvas（不丢上下文、宿主会话内同元素 expando 身份），
+      //    宿主 [data-testid^="gpu-"][data-testid$="-host"] 正确；
+      // ② DOM 例外运行时清点：遍历 document.querySelectorAll('*') 按允许清单归类，断言清单外元素 0、
+      //    语义/输入层（及 sr-only live 区/测试宿主侧栏）外无可见直接文本。允许清单以 t216b/t216c 落地后
+      //    的真实 DOM 为准（t216d 实测枚举，日志 /root/reader-proofs/t216d-dom-audit{,2}.log）：
+      //    文档骨架（html/head/body/meta/title/style/link/script）、测试宿主 chrome（#app-shell/#sidebar-root/
+      //    #main-root/pre#fatal/侧栏面板钮）、DSH 槽位包装（.mo-reader-host，src/web/shell.ts）、根 .mo、
+      //    壳宿主（gpu-home-host/gpu-detail-host）、阅读壳容器（.mo-shell/.mo-body/.mo-reader/.mo-reader-canvas/
+      //    .mo-gpu-reader-host）、5 个 GPU 阅读宿主与挂载控制器根包装（gpu-*-reader.ts 的 root div，
+      //    承载 canvas/语义层/媒体元素）、单 canvas、语义层容器 #mo-semantic-dom 与其
+      //    [data-semantic-id] 节点、原生输入层 [data-native-input-layer] 与其 input/textarea/select、
+      //    视频 <video data-role="gpu-video-overlay">（仅视频阅读器恰 1 且 elementFromPoint 命中其中心）、
+      //    音频隐藏 <audio data-role="gpu-audio-engine">（仅音频阅读器恰 1、无 controls、不可见）、
+      //    隐藏 file inputs（书库/我的导入路由，display:none 包装）、reader-hint-live（sr-only aria-live）、
+      //    错误页（no-WebGL2 路径）。confirm/about 已迁 GPU 壳对话框（t216b）：运行时清点无 DOM 弹层
+      //    （对话框语义与开合已由 gpu-shelf-gpu 的 shell-dialog 断言覆盖，本场景只清点 DOM 零残留）。
+      // ③ 旧 DOM 类/testid 零残留（.mo-chrome/.mo-reader-bars/.mo-reader-rail/.mo-audio/.mo-video/
+      //    .mo-controls/.mo-confirm-*/confirm-mask/about-* 等——t216a/b/c 删除后清单；静态归 test/gpu-phase3.test.js）。
+      // ④ 语义节点存在（各阅读器代表性节点带 role/aria-label）+ 键盘 Tab 焦点仍可用（恰一个
+      //    [data-focused=true] + canvas aria-activedescendant 指向它；仅 DOM 层断言，真机读屏
+      //    （TalkBack/VoiceOver/桌面读屏）覆盖不含——如实声明）。
+      // ⑤ 无回退开关/无 Canvas2D 可见绘制：全页 canvas 只有 1 张 WebGL2 主画布（离屏 2d canvas 不入 DOM；
+      //    静态断言归 test/gpu-phase3.test.js）。
+      // ⑥ 全程零 pageerror / console error。
+      // 桌面+移动截图；双浏览器基线 chromium+webkit；headless firefox 无 WebGL2（环境事实）走
+      // hasWebGL2/assertNoWebGL2ErrorPage 守卫如实断言错误页计 pass。
+      // 巡览路线：home → shelf → 书1 详情→文字阅读→返回→详情→书库 → 书2 …（5 阅读器依次）→ home 收尾。
+      // 音频/视频壳无应用内返回节点（AudioShell/VideoShell 无 back、Escape 无动作，查过），
+      // 退出经整页重载回 home（gotoShelf 既有兜底口径），特此注明。
+      const pageErrors = [];
+      const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
+      const caseConsoleErrors = [];
+      const onConsole = (m) => { if (m.type() === 'error') caseConsoleErrors.push(String(m.text()).slice(0, 300)); };
+      t.page.on('pageerror', onPageError);
+      t.page.on('console', onConsole);
+      try {
+        // 本地 helper：语义节点可命中区域点击（同 gpu-phase2-acceptance-gpu clickNode 口径；
+        // t216d 参数化：top=可视带上界（壳路由顶栏 55；阅读页无壳顶栏、画布全视口 → 0），
+        // margin=带内边距（壳路由 8 同 focusScrollTarget 口径；阅读壳无 focus-scroll 吞点击，
+        // rail 返回钮 y=8/漫画 PDF 壳顶条返回钮 y=2 须 margin=0 才入带——t216d 实测）。
+        const FOCUS_MARGIN = 8;
+        const clickNode = async (id, top = 55, margin = FOCUS_MARGIN) => {
+          const sel = `[data-semantic-id="${id}"]`;
+          const el = t.page.locator(sel);
+          const vh = t.page.viewportSize().height;
+          const bandTop = top + margin;
+          const bandBottom = vh - margin;
+          for (let i = 0; i < 10; i++) {
+            const box = await el.boundingBox();
+            assert(box, `语义节点 ${id} 应有矩形`);
+            if (box.y >= bandTop && box.y + box.height <= bandBottom) {
+              await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+              break;
+            }
+            const delta = box.y + box.height > bandBottom
+              ? box.y - (bandTop + bandBottom - box.height) / 2
+              : -(bandTop - box.y);
+            await t.page.mouse.move(640, vh / 2);
+            await t.page.mouse.wheel(0, delta);
+            await t.page.waitForTimeout(120);
+            if (i === 9) throw new Error(`clickNode(${id}): 10 次滚动后仍未进入可视带`);
+          }
+          await t.page.waitForTimeout(250);
+        };
+        // 顶栏控件直点（同 gpu-phase2-acceptance-gpu shell-search 口径：topbar 区不受 main 裁剪、
+        // 不触发 focus-scroll，单击恒可靠）。
+        const clickTopbar = async (id) => {
+          const box = await t.page.locator(`[data-semantic-id="${id}"]`).boundingBox();
+          assert(box, `顶栏语义节点 ${id} 应有矩形`);
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(300);
+        };
+        const attr = async (id, name) => t.page.getAttribute(`[data-semantic-id="${id}"]`, name);
+        // canvas 计数 + WebGL2 探针 + 会话身份（__p3 expando 种在宿主会话首帧的 canvas 上，
+        // 阅读会话内换元素则 same:false）。
+        const glState = () => t.page.evaluate(() => {
+          const all = [...document.querySelectorAll('canvas')];
+          let webgl2 = 0;
+          for (const c of all) { try { if (c.getContext('webgl2')) webgl2++; } catch {} }
+          let lost = true;
+          try { const gl = all[0] && all[0].getContext('webgl2'); lost = !gl ? true : gl.isContextLost(); } catch { lost = true; }
+          return { total: all.length, webgl2, lost, same: all.length === 1 && all[0].__p3 === true };
+        });
+        const markCanvas = () => t.page.evaluate(() => {
+          const c = document.querySelector('canvas');
+          if (!c) throw new Error('缺少 canvas');
+          c.__p3 = true;
+        });
+        // ---- DOM 例外运行时清点（卡②；允许清单 = t216d 实测枚举，t216d-dom-audit{,2}.log）----
+        // 返回 violations（清单外元素）/ strayText（允许承载可见文本的类别之外有可见直接文本的元素）/
+        // counts（canvas/语义容器/原生层/媒体/file input/img 计数）。
+        const domAudit = (what) => t.page.evaluate(({ what: where }) => {
+          const DOC_TAGS = new Set(['HTML', 'HEAD', 'BODY', 'META', 'TITLE', 'STYLE', 'LINK', 'SCRIPT', 'NOSCRIPT', 'TEMPLATE']);
+          const tag = (el) => el.tagName;
+          const tid = (el) => el.getAttribute('data-testid') || '';
+          const cls = (el) => el.classList;
+          // 允许清单（顺序即优先级；第一条命中即归类）。类别注释 = t216d 实测来源。
+          const RULES = [
+            ['doc', (el) => DOC_TAGS.has(tag(el))], // 文档骨架（title/style 的「文本」非渲染内容）
+            ['host-sidebar', (el) => !!el.closest('#sidebar-root')], // 测试宿主侧栏（宿主 chrome，phase2 同排除）
+            ['host', (el) => el.id === 'app-shell' || el.id === 'main-root' || el.id === 'fatal'], // 测试宿主容器
+            ['slot-wrapper', (el) => cls(el).contains('mo-reader-host')], // DSH 槽位包装（src/web/shell.ts:29）
+            ['app-root', (el) => cls(el).contains('mo')], // 根 .mo（含 .mo-reading-mode）
+            ['shell-host', (el) => tid(el) === 'gpu-home-host' || tid(el) === 'gpu-detail-host'], // 壳宿主
+            ['reader-host', (el) => /^gpu-(reader|pdf|comic|audio|video)-host$/.test(tid(el))], // 5 GPU 阅读宿主
+            ['reader-root', (el) => tag(el) === 'DIV' && el.parentElement && /^gpu-(reader|pdf|comic|audio|video)-host$/.test(el.parentElement.getAttribute('data-testid') || '')], // 挂载控制器根包装（gpu-*-reader.ts 的 root div，承载 canvas/语义层/媒体元素）
+            ['reader-shell', (el) => ['mo-shell', 'mo-shell-reader', 'mo-body', 'mo-body-reader', 'mo-reader', 'mo-reader-canvas', 'mo-gpu-reader-host'].some((c) => cls(el).contains(c))], // 阅读壳容器链
+            ['canvas', (el) => tag(el) === 'CANVAS'], // 单 canvas（WebGL2 主画布）
+            ['semantic', (el) => !!el.closest('#mo-semantic-dom')], // 语义层容器与其 [data-semantic-id] 节点
+            ['native-input', (el) => !!el.closest('[data-native-input-layer]')], // 原生输入层与字段
+            ['video-overlay', (el) => tag(el) === 'VIDEO' && el.getAttribute('data-role') === 'gpu-video-overlay'], // 视频原生叠层
+            ['audio-engine', (el) => tag(el) === 'AUDIO' && el.getAttribute('data-role') === 'gpu-audio-engine'], // 音频隐藏引擎
+            ['hidden-file-input', (el) => (tag(el) === 'INPUT' && el.type === 'file') || ((tag(el) === 'DIV' || tag(el) === 'SECTION') && [...el.children].length > 0 && [...el.children].every((c) => tag(c) === 'INPUT' && c.type === 'file'))], // 隐藏 file inputs 与其 display:none 包装
+            ['hint-live', (el) => tid(el) === 'reader-hint-live'], // sr-only aria-live 提示区
+            ['error-page', (el) => tid(el) === 'render-error-page' || cls(el).contains('mo-home-error-shelf')], // no-WebGL2 错误页路径
+          ];
+          const classify = (el) => {
+            for (const [name, match] of RULES) if (match(el)) return name;
+            return null;
+          };
+          // 允许承载可见直接文本的类别：语义层/原生输入层（卡③口径）、sr-only live 区（读屏语义，
+          // 视觉不可见）、测试宿主侧栏（宿主 chrome 非应用 DOM）、文档骨架（head 内非渲染）。
+          const TEXT_ALLOWED = new Set(['semantic', 'native-input', 'hint-live', 'host-sidebar', 'doc']);
+          const hidden = (el) => {
+            if (el.hidden) return true;
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return true;
+            if (el.offsetParent === null && cs.position !== 'fixed') return true;
+            return false;
+          };
+          const violations = [];
+          const strayText = [];
+          const all = [...document.querySelectorAll('*')];
+          for (const el of all) {
+            const cat = classify(el);
+            if (!cat) {
+              violations.push(`${tag(el).toLowerCase()}${el.id ? '#' + el.id : ''}${cls(el).length ? '.' + [...cls(el)].join('.') : ''}${tid(el) ? '[data-testid=' + tid(el) + ']' : ''}`);
+              continue;
+            }
+            if (TEXT_ALLOWED.has(cat)) continue;
+            if (hidden(el)) continue;
+            for (const n of el.childNodes) {
+              if (n.nodeType === Node.TEXT_NODE && n.textContent.trim().length > 0) {
+                strayText.push(`${cat}:${tag(el).toLowerCase()}${el.id ? '#' + el.id : ''}: ${n.textContent.trim().slice(0, 30)}`);
+                break;
+              }
+            }
+          }
+          const canvases = [...document.querySelectorAll('canvas')];
+          let webgl2 = 0;
+          for (const c of canvases) { try { if (c.getContext('webgl2')) webgl2++; } catch {} }
+          return {
+            where,
+            violations: violations.slice(0, 10),
+            violationCount: violations.length,
+            strayText: strayText.slice(0, 10),
+            strayTextCount: strayText.length,
+            counts: {
+              total: all.length,
+              canvas: canvases.length,
+              webgl2,
+              semanticContainer: document.querySelectorAll('#mo-semantic-dom').length,
+              semanticNodes: document.querySelectorAll('[data-semantic-id]').length,
+              nativeInputLayer: document.querySelectorAll('[data-native-input-layer]').length,
+              video: document.querySelectorAll('video').length,
+              audio: document.querySelectorAll('audio').length,
+              fileInputs: document.querySelectorAll('input[type="file"]').length,
+              img: document.querySelectorAll('img').length,
+            },
+          };
+        }, { what });
+        const assertDomAudit = async (what, expect) => {
+          const r = await domAudit(what);
+          assert(r.violationCount === 0, `${what}: DOM 例外清点应有清单外元素 0(实际 ${r.violationCount}: ${JSON.stringify(r.violations)})`);
+          assert(r.strayTextCount === 0, `${what}: 语义/输入层外应无可见文本(实际 ${r.strayTextCount}: ${JSON.stringify(r.strayText)})`);
+          assert(r.counts.canvas === 1 && r.counts.webgl2 === 1, `${what}: 全页应恰 1 张 WebGL2 主 canvas(实际 ${JSON.stringify(r.counts)})`);
+          assert(r.counts.semanticContainer === 1, `${what}: 语义容器应恰 1(实际 ${r.counts.semanticContainer})`);
+          assert(r.counts.semanticNodes > 0, `${what}: 语义节点数应 > 0(实际 ${r.counts.semanticNodes})`);
+          assert(r.counts.nativeInputLayer <= 1, `${what}: 原生输入层应 ≤ 1(实际 ${r.counts.nativeInputLayer})`);
+          assert(r.counts.img === 0, `${what}: 不应有 DOM <img>(实际 ${r.counts.img})`);
+          const wantVideo = expect && expect.video === true ? 1 : 0;
+          const wantAudio = expect && expect.audio === true ? 1 : 0;
+          assert(r.counts.video === wantVideo, `${what}: <video> 应恰 ${wantVideo}(实际 ${r.counts.video})`);
+          assert(r.counts.audio === wantAudio, `${what}: <audio> 应恰 ${wantAudio}(实际 ${r.counts.audio})`);
+          return r;
+        };
+        // 旧 DOM 类/testid 残留计数（t216a/b/c 删除后清单；运行时页面级清点，静态归 test/gpu-phase3.test.js）。
+        const oldDomCount = () => t.page.evaluate(() => {
+          const classes = ['mo-chrome', 'mo-reader-bars', 'mo-bar-title', 'mo-reader-rail', 'mo-reader-rail-progress', 'mo-speech-bar', 'mo-auto-page', 'mo-settings-sheet', 'mo-chapter-edit', 'mo-replace-rule', 'mo-sprite', 'mo-reader-toc', 'mo-audio', 'mo-video', 'mo-controls', 'mo-scroll-host', 'mo-scroll-content', 'mo-confirm-mask', 'mo-confirm-sheet', 'mo-sheet-mask', 'mo-pdf', 'mo-reader-hint', 'mo-media-notice', 'mo-media-retry', 'mo-reader-contrast', 'mo-reader-loading', 'mo-reader-bg', 'mo-reader-chapter-error', 'mo-home', 'mo-pane', 'mo-nav', 'mo-detail-pane', 'mo-shelf', 'mo-head'];
+          const testids = ['confirm-mask', 'confirm-message', 'confirm-ok', 'confirm-cancel', 'confirm-error', 'about-password-note', 'about-error-row', 'about-no-errors', 'pdf-error', 'pdf-error-text', 'pdf-error-back', 'reader-bars', 'reader-rail', 'speech-bar', 'auto-page-bar', 'settings-mask', 'settings-panel', 'chapter-edit-mask', 'reader-toc-drawer', 'home-pane', 'storage-pane', 'media-source-label', 'reader-bookmark', 'bookmarks-open', 'notes-open', 'underline-open', 'review-open', 'toc-jump-input', 'all-bookmark-row'];
+          const out = {};
+          for (const c of classes) { const n = document.querySelectorAll('.' + c).length; if (n) out['.' + c] = n; }
+          for (const id of testids) { const n = document.querySelectorAll(`[data-testid="${id}"]`).length; if (n) out['[data-testid=' + id + ']'] = n; }
+          // mo-dict- 前缀类（t216a 清单）
+          const dict = [...document.querySelectorAll('[class*="mo-dict-"]')].length;
+          if (dict) out['.mo-dict-*'] = dict;
+          return out;
+        });
+        const assertNoOldDom = async (what) => {
+          const old = await oldDomCount();
+          assert(Object.keys(old).length === 0, `${what}: 旧 DOM 应零残留(实际 ${JSON.stringify(old)})`);
+        };
+        // 代表性语义节点 role/aria-label 非空（同 gpu-phase2-acceptance-gpu assertCoreNodes 口径）。
+        const assertCoreNodes = async (what, ids) => {
+          for (const id of ids) {
+            await t.page.waitForSelector(`[data-semantic-id="${id}"]`, { timeout: 10000 });
+            const role = await attr(id, 'role');
+            const name = await attr(id, 'aria-label');
+            assert(role && role.length > 0, `${what}: 语义节点 ${id} 应有 role(实际 ${JSON.stringify(role)})`);
+            assert(name && name.length > 0, `${what}: 语义节点 ${id} 应有 aria-label/名称(实际 ${JSON.stringify(name)})`);
+          }
+        };
+        // 键盘 Tab 焦点（同 gpu-phase2-acceptance-gpu 阶段 D 口径）：恰一个 [data-focused=true] +
+        // canvas aria-activedescendant 指向它。仅 DOM 层断言，真机读屏覆盖不含——如实声明。
+        // strict=false（音频/视频）：t216d 实测现状——AudioShell/VideoShell 的 chrome 按钮焦点环
+        // 只画在 canvas（focusId 内部态），语义层不镜像（Tab 后 [data-focused=true] 为 0、
+        // aria-activedescendant 为 null；状态条动作节点除外，干净挂载无此类行）。此为产品侧现状，
+        // 如实断言并记入验收报告 gap（写手不写产品代码）；产品补齐镜像后本断言失败 → 触发复核。
+        const assertTabFocus = async (what, strict) => {
+          await t.page.evaluate(() => {
+            const c = document.querySelector('canvas');
+            if (!c) throw new Error('缺少 canvas');
+            c.focus();
+          });
+          await t.page.keyboard.press('Tab');
+          await t.page.waitForTimeout(250);
+          const kb = await t.page.evaluate(() => {
+            const focused = [...document.querySelectorAll('[data-focused="true"]')];
+            const canvas = document.querySelector('canvas');
+            return {
+              focusedCount: focused.length,
+              focusedId: focused.length ? focused[0].getAttribute('data-semantic-id') : null,
+              activedescendant: canvas ? canvas.getAttribute('aria-activedescendant') : null,
+              activeIsCanvas: document.activeElement === canvas,
+            };
+          });
+          assert(kb.activeIsCanvas, `${what}: Tab 后 DOM 焦点应仍在 canvas(焦点模型在画布内,实际 ${JSON.stringify(kb)})`);
+          if (strict) {
+            assert(kb.focusedCount === 1, `${what}: Tab 后应恰一个聚焦语义节点(实际 ${JSON.stringify(kb)})`);
+            assert(kb.focusedId && kb.activedescendant === kb.focusedId, `${what}: canvas aria-activedescendant 应指向聚焦节点(实际 ${JSON.stringify(kb)})`);
+          } else {
+            assert(kb.focusedCount === 0, `${what}: 音频/视频壳 chrome 焦点不镜像语义层(产品侧现状,实测 0;实际 ${JSON.stringify(kb)})`);
+            assert(kb.activedescendant === null, `${what}: 语义层无聚焦节点时 aria-activedescendant 应缺省(实际 ${JSON.stringify(kb)})`);
+            t.log(`${what}: Tab 焦点现状——语义层不镜像 chrome 焦点(焦点环仅 canvas 绘制),记入验收报告 gap`);
+          }
+        };
+        // 书库 → 书卡 → 详情（同 openBookFromShelf 口径，但不含 gotoShelf：调用方已保证在书库路由）。
+        const openBookFromShelfHere = async (bookName) => {
+          await t.page.waitForFunction(
+            (n) => [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')]
+              .some((el) => (el.getAttribute('aria-label') || '').includes(n)),
+            bookName, { timeout: 15000 },
+          );
+          const cardId = await t.page.evaluate((n) => {
+            const hit = [...document.querySelectorAll('[data-semantic-id^="shelf-book-"]')]
+              .find((el) => (el.getAttribute('aria-label') || '').includes(n));
+            return hit ? hit.getAttribute('data-semantic-id') : null;
+          }, bookName);
+          assert(cardId, `书架上找不到「${bookName}」`);
+          await clickNode(cardId);
+          await t.page.waitForSelector('[data-semantic-id="detail-title"]', { timeout: 15000 });
+          await t.page.waitForTimeout(500); // 详情数据加载
+        };
+        // 详情 → 首章（同 openFirstChapter 口径：章节行窗口化，先滚入视口再点）。
+        const openFirstChapterHere = async () => {
+          await t.page.waitForSelector('[data-semantic-id^="detail-chapter-"]', { timeout: 15000 });
+          const vp = t.page.viewportSize() || { width: 1280, height: 800 };
+          await t.page.mouse.move(vp.width / 2, Math.min(120, Math.max(60, Math.floor(vp.height / 2))));
+          for (let i = 0; i < 12; i++) {
+            const box = await t.page.locator('[data-semantic-id^="detail-chapter-"]').first().boundingBox();
+            if (box && box.y >= 0 && box.y + box.height <= vp.height) break;
+            await t.page.mouse.wheel(0, Math.max(60, Math.floor(vp.height / 3)));
+            await t.page.waitForTimeout(150);
+          }
+          const box = await t.page.locator('[data-semantic-id^="detail-chapter-"]').first().boundingBox();
+          assert(box, '详情页找不到章节入口');
+          await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+          await t.page.waitForTimeout(800);
+        };
+        // 阅读会话通用断言：宿主可见 + 恰 1 WebGL2 canvas + 会话身份 + DOM 清点 + 旧 DOM 0 + Tab 焦点。
+        const assertReaderSession = async (spec) => {
+          const host = t.page.locator(`[data-testid="${spec.host}"]`);
+          await host.waitFor({ state: 'visible', timeout: 20000 });
+          await t.page.waitForTimeout(spec.kind === 'video' ? 2000 : 1000); // 等首帧渲染（视频叠层定位）
+          await markCanvas(); // 会话身份标记：宿主会话首帧后种在 canvas 上，换元素则 same:false
+          const gl = await glState();
+          assert(gl.total === 1 && gl.webgl2 === 1, `${spec.what}: 应恰 1 张 WebGL2 canvas(实际 ${JSON.stringify(gl)})`);
+          assert(!gl.lost, `${spec.what}: canvas 上下文不应丢失(实际 ${JSON.stringify(gl)})`);
+          assert(gl.same, `${spec.what}: 阅读会话内 canvas 应为同一元素(实际 ${JSON.stringify(gl)})`);
+          await assertDomAudit(spec.what, { video: spec.kind === 'video', audio: spec.kind === 'audio' });
+          await assertNoOldDom(spec.what);
+          await assertCoreNodes(spec.what, spec.nodes);
+          await assertTabFocus(spec.what, spec.kind !== 'audio' && spec.kind !== 'video');
+        };
+
+        // ---- 无 WebGL2 引擎：错误页、场景未挂载——如实断言，不出截图（同 phase2 口径）。----
+        if (!(await hasWebGL2(t.page))) {
+          await assertNoWebGL2ErrorPage(t, 'gpu-phase3-acceptance-gpu');
+          assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+          return;
+        }
+
+        // ---- 起始：home 就绪（默认 1280x800）。----
+        await t.page.goto(t.server.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+        await t.page.waitForSelector('[data-semantic-id="nav-shelf"]', { timeout: 20000 });
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 20000 });
+        // home DOM 清点（壳路由）。
+        await assertDomAudit('巡览@home', {});
+        await assertNoOldDom('巡览@home');
+
+        // ---- 书库路由（隐藏 file inputs 在此路由；DOM 清点覆盖）。----
+        await clickNode('nav-shelf');
+        await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 15000 });
+        await t.page.waitForTimeout(400);
+        await assertDomAudit('巡览@shelf', {});
+        await assertNoOldDom('巡览@shelf');
+
+        // ---- WebKit 媒体 Range 兼容（同 gpu-audio-production-gpu 口径）：mock /media/ 恒回 200
+        // 不支持 Range，WebKit 媒体加载器对 range 请求收 200 拒载；为 tone.wav 补 Range/206
+        // （测试侧 page.route，不动 app 代码；Chromium 行为不变）。----
+        await t.page.route('**/media/tone.wav', async (route) => {
+          try {
+            const rangeHeader = route.request().headers()['range'] || '';
+            const upstream = await fetch(route.request().url());
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            const total = buf.length;
+            const headers = { 'content-type': 'audio/wav', 'cache-control': 'no-store', 'accept-ranges': 'bytes' };
+            const m = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+            if (m) {
+              const start = m[1] ? parseInt(m[1], 10) : 0;
+              const end = m[2] ? Math.min(parseInt(m[2], 10), total - 1) : total - 1;
+              await route.fulfill({ status: 206, headers: { ...headers, 'content-range': `bytes ${start}-${end}/${total}`, 'content-length': String(end - start + 1) }, body: buf.subarray(start, end + 1) });
+            } else {
+              await route.fulfill({ status: 200, headers, body: buf });
+            }
+          } catch {
+            await route.continue().catch(() => {});
+          }
+        });
+
+        // ---- 5 阅读器巡览。----
+        const READERS = [
+          { book: '三体', kind: 'text', host: 'gpu-reader-host', enter: 'chapter', exit: 'back-node', exitNode: 'shell-back', nodes: ['shell-back', 'shell-toc', 'shell-search', 'shell-settings', 'shell-more'] },
+          { book: '漫画·测试', kind: 'comic', host: 'gpu-comic-host', enter: 'chapter', exit: 'back-node', exitNode: 'comic-back', nodes: ['comic-back', 'comic-quality-toggle'] },
+          { book: '有声·测试', kind: 'audio', host: 'gpu-audio-host', enter: 'chapter', exit: 'reload', nodes: ['audio-book', 'audio-title', 'audio-source-label'] },
+          { book: '视频·测试', kind: 'video', host: 'gpu-video-host', enter: 'chapter', exit: 'reload', nodes: ['video-book', 'video-title', 'video-source-label'] },
+          { book: 'PDF·本地', kind: 'pdf', host: 'gpu-pdf-host', enter: 'read-start', exit: 'back-node', exitNode: 'pdf-back', nodes: ['pdf-back', 'pdf-title', 'pdf-page-status', 'pdf-prev', 'pdf-next', 'pdf-zoom-out', 'pdf-zoom-in', 'pdf-fit-width', 'pdf-zoom-label'] },
+        ];
+        let firstDetailAudited = false;
+        for (const r of READERS) {
+          const what = `阅读器·${r.book}(${r.kind})`;
+          // 书库 → 书卡 → 详情。
+          await openBookFromShelfHere(r.book);
+          if (!firstDetailAudited) {
+            // 详情壳路由 DOM 清点（5 书详情同壳，清点一次）。
+            await assertDomAudit('巡览@detail', {});
+            await assertNoOldDom('巡览@detail');
+            firstDetailAudited = true;
+          }
+          // 详情 → 阅读页。
+          if (r.enter === 'read-start') {
+            await t.page.waitForSelector('[data-semantic-id="read-start"]', { timeout: 15000 });
+            await clickNode('read-start', 56, 0);
+          } else {
+            await openFirstChapterHere();
+          }
+          r.what = what;
+          await assertReaderSession(r);
+          // 媒体例外专项断言（卡②）。
+          if (r.kind === 'video') {
+            assert(t.hasVideo, 'mock 环境没有生成 clip.webm(recordVideo 录制失败,如实失败)');
+            const overlay = await t.page.evaluate(() => {
+              const vs = [...document.querySelectorAll('video')];
+              const v = vs[0];
+              if (!v || vs.length !== 1) return { ok: false, why: `video 数 ${vs.length}` };
+              if (v.getAttribute('data-role') !== 'gpu-video-overlay') return { ok: false, why: 'data-role 非 gpu-video-overlay' };
+              const rect = v.getBoundingClientRect();
+              const hitEl = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+              return { ok: hitEl === v, why: hitEl ? hitEl.tagName.toLowerCase() : 'null' };
+            });
+            assert(overlay.ok, `${what}: 视频中心 elementFromPoint 应命中 <video> 叠层(实际 ${JSON.stringify(overlay)})`);
+          }
+          if (r.kind === 'audio') {
+            const audioInfo = await t.page.evaluate(() => {
+              const as = [...document.querySelectorAll('audio')];
+              const a = as[0];
+              if (!a || as.length !== 1) return { ok: false, why: `audio 数 ${as.length}` };
+              if (a.getAttribute('data-role') !== 'gpu-audio-engine') return { ok: false, why: 'data-role 非 gpu-audio-engine' };
+              if (a.hasAttribute('controls')) return { ok: false, why: 'audio 不应有 controls' };
+              const cs = getComputedStyle(a);
+              const invisible = cs.opacity === '0' || cs.display === 'none' || a.getBoundingClientRect().left < 0;
+              return { ok: invisible, why: `opacity=${cs.opacity} left=${a.getBoundingClientRect().left}` };
+            });
+            assert(audioInfo.ok, `${what}: 音频引擎应为隐藏 <audio>(无 controls/不可见,实际 ${JSON.stringify(audioInfo)})`);
+          }
+          // 桌面截图（每阅读器一张，命名 gpu-phase3-acceptance-gpu-<kind>）。
+          await t.shot(`gpu-phase3-acceptance-gpu-${r.kind}`);
+          // 退出阅读页。
+          if (r.exit === 'back-node') {
+            await clickNode(r.exitNode, 0, 0);
+            await t.page.waitForSelector('[data-semantic-id^="detail-chapter-"], [data-semantic-id="detail-title"]', { timeout: 15000 });
+            // 详情 → 书库（顶栏 detail-back「返回书库」直点）。
+            await clickTopbar('detail-back');
+            await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 15000 });
+          } else {
+            // 音频/视频壳无应用内返回节点（AudioShell/VideoShell 无 back、Escape 无动作，查过）：
+            // 整页重载回 home（gotoShelf 既有兜底口径），再进书库。
+            await t.page.reload({ waitUntil: 'domcontentloaded' });
+            await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
+            await t.page.waitForSelector('[data-semantic-id="nav-shelf"]', { timeout: 20000 });
+            await clickNode('nav-shelf');
+            await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 15000 });
+          }
+          await t.page.waitForTimeout(300);
+        }
+
+        // ---- 收尾：回 home，桌面 + 移动截图，零错误。----
+        await clickNode('nav-home');
+        await t.page.waitForSelector('[data-semantic-id="home-search"]', { timeout: 15000 });
+        await assertDomAudit('巡览@home(收尾)', {});
+        await assertNoOldDom('巡览@home(收尾)');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(300);
+        await t.shot('gpu-phase3-acceptance-gpu');
+        await t.page.setViewportSize({ width: 375, height: 667 });
+        await t.page.waitForTimeout(400); // resize 后回流
+        await t.shot('gpu-phase3-acceptance-gpu-mobile');
+        await t.page.setViewportSize({ width: 1280, height: 800 });
+        await t.page.waitForTimeout(300);
+        assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
+        assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
+        t.log('#t216d gpu-phase3-acceptance-gpu 全步骤通过(5 阅读器 GPU 宿主各恰 1 WebGL2 canvas 会话同身份 / DOM 例外运行时清点:home·shelf·detail·5 阅读器清单外元素 0+层外可见文本 0 / 视频叠层 elementFromPoint 命中+音频隐藏引擎无 controls 不可见 / 旧 DOM 类与 testid 零残留(含 confirm-mask/about-*) / 代表性语义节点 role+aria-label / Tab 焦点入语义层(真机读屏未覆盖) / 全页单 canvas 无 Canvas2D 可见绘制 / 桌面 5+1 与移动截图 / 零 pageerror/console error)');
+      } finally {
+        t.page.off('console', onConsole);
+        t.page.off('pageerror', onPageError);
+      }
+    },
+  },
+  {
     name: 'gpu-profile-gpu',
     async run(t) {
       const { createServer } = await import('node:http');

@@ -499,3 +499,57 @@ test('#t216b GPU 壳对话框符号存在（gpu-app-shell.ts）', () => {
     assert.ok(shellSource.includes(sym), `gpu-app-shell.ts 应包含对话框符号 ${sym}`)
   }
 })
+
+// ---- 8. #t216d E2E 用例数与基线一致性（纯文本读文件；动态计数，不写死数字）----
+
+test('#t216d run.mjs CASES 数与 browser-e2e.md 文档数一致', () => {
+  const runSrc = readFileSync(
+    fileURLToPath(new URL('../test/e2e/run.mjs', import.meta.url)),
+    'utf8',
+  )
+  // CASES 顶层 name 计数（单/双引号都算——reader-203-acceptance-gpu 用双引号定义，§4.2 验收命令要求）。
+  const cases = [...runSrc.matchAll(/^    name: ['"]([^'"]+)['"],/gm)].map((m) => m[1])
+  assert.ok(cases.length > 0, 'run.mjs 应有 CASES')
+  assert.equal(new Set(cases).size, cases.length, 'CASES 名不应重复')
+  assert.ok(
+    cases.includes('gpu-phase3-acceptance-gpu'),
+    '第三期阶段验收场景 gpu-phase3-acceptance-gpu 应存在',
+  )
+  // browser-e2e.md 的计数句必须与 run.mjs 实际 CASES 数一致（防文档漂移；来源句见该文件「用例与断言面」节）。
+  const docSrc = readFileSync(
+    fileURLToPath(new URL('../docs/agents/browser-e2e.md', import.meta.url)),
+    'utf8',
+  )
+  const m = docSrc.match(/共 \*\*(\d+) 个 CASES\*\*/)
+  assert.ok(m, 'browser-e2e.md 应有「共 **N 个 CASES**」计数句')
+  assert.equal(
+    Number(m[1]),
+    cases.length,
+    `browser-e2e.md 记载 CASES 数(${m[1]})应与 run.mjs 实际(${cases.length})一致`,
+  )
+})
+
+test('#t216d chromium/webkit 基线条目数 >= CASES 数', () => {
+  const runSrc = readFileSync(
+    fileURLToPath(new URL('../test/e2e/run.mjs', import.meta.url)),
+    'utf8',
+  )
+  const cases = [...runSrc.matchAll(/^    name: ['"]([^'"]+)['"],/gm)].map((m) => m[1])
+  // 来源：t216d 首录（--update 增量追加口径，browser-e2e.md「基线语义」节）。chromium/webkit 与
+  // CASES 同步录制（t216d 时点均 94=94）；后续新增用例必须同步 --update 录制，否则此断言失败提醒录制。
+  // firefox 基线不入本断言：本机无 firefox 引擎（PLAYWRIGHT_BROWSERS_PATH 缓存无 firefox，卡片禁止
+  // 联网安装），t216d 时点仍 84 条（落后 CASES 9 条：5 生产阅读 + reader-status-gpu + 4 smoke），
+  // 待有 firefox 引擎的机器补录（见验收报告 §6.3/§6.6 与 proof gap）。
+  for (const b of ['chromium', 'webkit']) {
+    const r = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL(`../test/e2e/baseline/${b}/results.json`, import.meta.url)),
+        'utf8',
+      ),
+    )
+    assert.ok(
+      r.cases.length >= cases.length,
+      `${b} 基线条目数(${r.cases.length})应 >= CASES 数(${cases.length})`,
+    )
+  }
+})

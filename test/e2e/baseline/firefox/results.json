@@ -2,38 +2,6 @@
   "browser": "firefox",
   "cases": [
     {
-      "name": "reader-pdf-original",
-      "kind": "known-fail",
-      "status": "known-fail",
-      "detail": "当前构建无本地 PDF 文件可加载:mock 的 getLocalPdfStatus 返回 available=false,PDF 原版渲染路径(pdfjs canvas/textLayer)不会启用,如实记录缺口。 | 实测: PDF 原版渲染未启用(如实缺口:getLocalPdfStatus available=false,回落文本模式)",
-      "ms": 1092,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 详情 PDF·本地 · 1 章 ve2e-mock 书库 发现 订阅 我的 P PDF·本地 E2E · PDF local://pdf5 · 1 章 已在书架 开始阅读 换源 更多 作品简介 收起 PDF 阅读器验收用：mock 环境没有本地 PDF 文件，原版渲染如实记缺口。 目录 共 1 章 跳 全文",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "nav-profile",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 2282,
-        "frameCount": 131,
-        "avgFrameMs": 17.3,
-        "p50FrameMs": 17.059999999999945,
-        "p95FrameMs": 17.199999999999932,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
       "name": "renderer-single-canvas",
       "kind": "normal",
       "status": "pass",
@@ -2473,6 +2441,343 @@
         "avgFrameMs": 17.71,
         "p50FrameMs": 17.119999999999997,
         "p95FrameMs": 33.360000000000014,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-comic-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 470,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 441,
+        "frameCount": 25,
+        "avgFrameMs": 17.11,
+        "p50FrameMs": 17.080000000000013,
+        "p95FrameMs": 17.200000000000017,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-audio-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 519,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 492,
+        "frameCount": 26,
+        "avgFrameMs": 18.64,
+        "p50FrameMs": 17.099999999999994,
+        "p95FrameMs": 34.160000000000025,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-video-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 503,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 472,
+        "frameCount": 24,
+        "avgFrameMs": 19.31,
+        "p50FrameMs": 17.099999999999994,
+        "p95FrameMs": 33.27999999999997,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-pdf-production-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 525,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 497,
+        "frameCount": 24,
+        "avgFrameMs": 20.57,
+        "p50FrameMs": 17.120000000000005,
+        "p95FrameMs": 33.420000000000016,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-status-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 548,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 511,
+        "frameCount": 28,
+        "avgFrameMs": 18.13,
+        "p50FrameMs": 17.120000000000005,
+        "p95FrameMs": 33.31999999999999,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-phase3-acceptance-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 486,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 463,
+        "frameCount": 22,
+        "avgFrameMs": 20.68,
+        "p50FrameMs": 17.120000000000005,
+        "p95FrameMs": 34.200000000000045,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-comic-reader-smoke-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 178,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 123,
+        "frameCount": 7,
+        "avgFrameMs": 17.4,
+        "p50FrameMs": 17.06,
+        "p95FrameMs": 33.239999999999995,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-audio-reader-smoke-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 615,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 580,
+        "frameCount": 31,
+        "avgFrameMs": 18.3,
+        "p50FrameMs": 17.119999999999976,
+        "p95FrameMs": 33.260000000000105,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-video-reader-smoke-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 527,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 496,
+        "frameCount": 28,
+        "avgFrameMs": 17.14,
+        "p50FrameMs": 17.060000000000002,
+        "p95FrameMs": 17.159999999999997,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "gpu-pdf-reader-smoke-gpu",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 212,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": []
+      },
+      "perf": {
+        "elapsedMs": 182,
+        "frameCount": 10,
+        "avgFrameMs": 17.84,
+        "p50FrameMs": 17.11999999999999,
+        "p95FrameMs": 33.24000000000001,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-pdf-original",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 585,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 554,
+        "frameCount": 30,
+        "avgFrameMs": 18.06,
+        "p50FrameMs": 17.099999999999966,
+        "p95FrameMs": 33.25999999999999,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
