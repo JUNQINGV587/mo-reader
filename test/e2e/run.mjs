@@ -13723,7 +13723,7 @@ await openBookFromShelf(t.page, '三体');
         assert(geo.ph === label, `${fid} placeholder 应为「${label}」(实际 ${JSON.stringify(geo.ph)})`);
       }
       // 行角色:可见可导航行 role=button;滚到卷行(69)验证卷分隔行非 button(滚出不产语义)。
-      // 卡 §3.3 允许「role='text' 或非 button」:语义层 ROLE_MAP 无 text 角色,回退 generic(非 button),满足契约。
+      // 卡 §3.3 允许「role='text' 或非 button」:R2 后语义层经 SEMANTIC_ROLE_MAP 将 text 显式映射 generic(非 button),满足契约。
       const row0 = await nodeById('toc-row-0');
       assert(row0 && row0.role === 'button', `可导航行应 role=button(实际 ${row0 && row0.role})`);
       await t.page.mouse.move(640, 400);
@@ -13731,7 +13731,7 @@ await openBookFromShelf(t.page, '三体');
       await settleSem();
       const row69 = await nodeById('toc-row-69');
       assert(row69 && row69.role !== 'button', `卷分隔行应非 button(实际 ${row69 && row69.role})`);
-      assert(row69 && row69.role === 'generic', `卷分隔行应为 text 经 ROLE_MAP 回退的 generic(实际 ${row69 && row69.role})`);
+      assert(row69 && row69.role === 'generic', `卷分隔行应为 text 显式映射为 generic（SEMANTIC_ROLE_MAP）(实际 ${row69 && row69.role})`);
       await t.page.mouse.wheel(0, -2972);
       await settleSem();
       t.log('1) 结构与计数:无桥回归/桥注入 214 行·211 可导航/dialog+modal/计数「共 211 章」/初始焦点关闭/按钮与原生字段 ≥44/卷行非 button 可导航行 button');

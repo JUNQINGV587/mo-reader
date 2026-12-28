@@ -87,7 +87,7 @@ t216d(#216 第四张卡)基线现状:**三引擎基线各 94 条**——chromium
 | gpu-video-production-gpu | 生产页真实 `App.vue` 的 GPU 视频阅读(t215c,#215):`gpu-video-host` 出现、恰 1 张 WebGL2 canvas、唯一 `<video>` 叠层(`data-role="gpu-video-overlay"`)src=clip.webm 且 `elementFromPoint` 视频中心===叠层、全局无旧 `.mo-audio`/`.mo-video`/`.mo-controls`;壳语义节点 `video-back`(返回,t216e)/`video-book`/`video-title`/`video-source-label`/`video-toggle`/`video-next`/`video-progress`/`video-time`;真实点击下一章→第2章、真实点击播放→saveProgress {bookId:b4, chapterIndex:1, position>0};移动视口截图 `gpu-video-production-gpu-mobile`;真实点击 `video-back`→详情路由 `gpu-detail-host` 可见(t216e 返回真链路);全程零 pageerror/console error;无 WebGL2 走错误页断言 |
 | gpu-text-reader-smoke-gpu | `mountGpuTextReader` 控制器冒烟(独立主机 gpu-text-reader-smoke.html):getContent/convertChinese(简→繁)/getPinyinMap 桥、原生搜索输入框、close 后语义容器清除且 root 销毁;无 WebGL2 走错误页 |
 
-### 共享 WebGL2 共享渲染层(#196)
+### 共享 WebGL2 渲染层(#196)
 
 | 用例 | 断言 |
 | --- | --- |
