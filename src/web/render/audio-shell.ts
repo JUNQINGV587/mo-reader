@@ -20,7 +20,7 @@ import type { NativeFieldSpec } from './native-input'
 import { FontManager } from './text-fonts'
 import { UiTextRenderer } from './ui-text'
 import {
-  ReaderStatusStack,
+  ReaderStatusHost,
   readerStatusRows,
   readerStatusHit,
   readerStatusNodes,
@@ -267,7 +267,11 @@ export class AudioShell implements RenderScene {
   private fonts: FontManager | null = null
   private uiText: UiTextRenderer | null = null
   private statusRows: ReaderStatusRow[] = []
-  private readonly statusStack = new ReaderStatusStack({ onChange: () => this.env?.requestFrame() })
+  // #t217 R3:共享组合类(三壳逐字节相同的四方法接线去重;relayoutStatus/绘制/命中/语义仍壳层自有)。
+  private readonly statusHost = new ReaderStatusHost({
+    onLayout: () => this.relayoutStatus(),
+    requestFrame: () => this.env?.requestFrame(),
+  })
 
   constructor(scene: AudioScene, opts: AudioShellOptions = {}) {
     this.scene = scene
@@ -293,7 +297,7 @@ export class AudioShell implements RenderScene {
     this.focusId = null
     this.lastFieldSig = ''
     this.lastNodeSig = ''
-    this.statusStack.dispose()
+    this.statusHost.dispose()
     this.statusRows = []
     this.uiText = null
     this.fonts = null
@@ -330,28 +334,22 @@ export class AudioShell implements RenderScene {
 
   /** 常驻状态(null = 清空;多条同显用 setStatuses)。 */
   setStatus(status: ReaderStatusSpec | null): void {
-    this.statusStack.setStatus(status)
-    this.relayoutStatus()
-    this.env?.requestFrame()
+    this.statusHost.setStatus(status)
   }
 
   /** 常驻状态整批替换(章节错误/媒体回退/低对比可同显;顺序即布局顺序)。 */
   setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void {
-    this.statusStack.setStatuses(specs)
-    this.relayoutStatus()
-    this.env?.requestFrame()
+    this.statusHost.setStatuses(specs)
   }
 
   /** 瞬时提示 toast(autoDismissMs 到期自动消失;新 toast 替换旧 toast)。 */
   showToast(status: ReaderStatusSpec): void {
-    this.statusStack.showToast(status)
-    this.relayoutStatus()
-    this.env?.requestFrame()
+    this.statusHost.showToast(status)
   }
 
   /** 状态观测(冒烟/E2E 断言用;副本)。 */
   statusView(): { loading: ReaderStatusSpec | null; persistent: ReaderStatusSpec[]; toast: ReaderStatusSpec | null } {
-    return this.statusStack.view()
+    return this.statusHost.view()
   }
 
   /** 状态行布局重算(信息头之下;绘制/命中/语义共用同一布局)。 */
@@ -367,7 +365,7 @@ export class AudioShell implements RenderScene {
       this.env.width,
       this.env.height,
       { top: topInset, bottom: 0, left: 0, right: 0 },
-      this.statusStack.specs(),
+      this.statusHost.specs(),
       measure,
     )
   }

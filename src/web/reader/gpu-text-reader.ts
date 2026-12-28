@@ -258,6 +258,8 @@ export async function mountGpuTextReader(
   }
 
   const shellOptions: ReaderShellOptions = {
+    // #t217 M5:宿主根(渲染器 canvas 为其直接子元素);focusCanvas 兜底聚焦本地查询用。
+    canvasHost: root,
     order,
     startChapter,
     initialChapter: null,
@@ -355,11 +357,15 @@ export async function mountGpuTextReader(
   semanticInstance = semantic
 
   // 等首帧或无 WebGL2 状态(≤15s;超时清理 + reject 中文错误)。
+  // #t217 M2:首帧超时 timer 句柄——race settle(成功/失败)后 finally 清 pending 超时
+  // (与同文件 saveTimer 清理口径一致);回调 firing 后自 null,clearTimeout 幂等。
+  let firstFrameTimer: ReturnType<typeof setTimeout> | null = null
   try {
     await Promise.race([
       firstFrame,
       new Promise<never>((_resolve, reject) => {
-        setTimeout(() => {
+        firstFrameTimer = setTimeout(() => {
+          firstFrameTimer = null
           reject(new Error(`首帧超时:${FIRST_FRAME_TIMEOUT_MS / 1000}s 内渲染器未出帧也未报告无 WebGL2 状态`))
         }, FIRST_FRAME_TIMEOUT_MS)
       }),
@@ -367,6 +373,11 @@ export async function mountGpuTextReader(
   } catch (err) {
     teardown()
     throw err instanceof Error ? err : new Error(String(err))
+  } finally {
+    if (firstFrameTimer !== null) {
+      clearTimeout(firstFrameTimer)
+      firstFrameTimer = null
+    }
   }
 
   // 首帧后两帧 + flush(卡 §3.2 样板;无 WebGL2 时同样走到底)。

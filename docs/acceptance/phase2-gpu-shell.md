@@ -80,8 +80,8 @@ npm run build && npm run typecheck && node --test test/*.test.js && PLAYWRIGHT_B
 
 **t212fix 修复（提交 `a046234`，仅改 `test/e2e/run.mjs` 与 webkit/firefox 基线，查过 `git show --stat`）**：
 
-1. **`reader-dict-gpu` 点击稳定**：新增 `waitNodeRectStable`（`run.mjs:606`）——点击字典相关语义节点前等待其 rect 稳定再点、带重试；调用点 11 处（10 处 `selection-dict` + 1 处 `dict-lookup`，grep 计数，查过）。
-2. **firefox 无 WebGL2 前置守卫**：新增 `hasWebGL2`（`run.mjs:571`）/ `assertNoWebGL2ErrorPage`（`run.mjs:582`）——GPU 壳用例（含新场景 `gpu-phase2-acceptance-gpu` 与各生产例）先探测引擎能力，无 WebGL2 时如实断言无-WebGL2 降级错误页并计 pass，不再进入壳断言。调用点：`assertNoWebGL2ErrorPage` 11 处、`hasWebGL2` 15 处（grep 计数，查过）。
+1. **`reader-dict-gpu` 点击稳定**：新增 `waitNodeRectStable`（`run.mjs:575`）——点击字典相关语义节点前等待其 rect 稳定再点、带重试；调用点 11 处（10 处 `selection-dict` + 1 处 `dict-lookup`，grep 计数，查过）。
+2. **firefox 无 WebGL2 前置守卫**：新增 `hasWebGL2`（`run.mjs:540`）/ `assertNoWebGL2ErrorPage`（`run.mjs:551`）——GPU 壳用例（含新场景 `gpu-phase2-acceptance-gpu` 与各生产例）先探测引擎能力，无 WebGL2 时如实断言无-WebGL2 降级错误页并计 pass，不再进入壳断言。调用点：`assertNoWebGL2ErrorPage` 11 处、`hasWebGL2` 15 处（grep 计数，查过）。
 3. **基线重录**（`--update` 增量追加口径，browser-e2e.md「基线语义」节）：firefox 基线 68→84（新增 16 条：`shelf-gpu` + 15 条 gpu-* 用例；10 条既有条目记录刷新——状态仍 pass，snapshot/perf/ms 更新为修复后实况，如 boot-shelf 的 snapshot 现为无-WebGL2 错误页文案）；webkit 基线 83→84（+`shelf-gpu`，旧条目零变化）。
 
 **复验（日志均查过）**：`reader-dict-gpu` chromium 连续 10 跑全过（`/tmp/proofs/t212fix-dict-run{1..10}.log`，各 `pass=1 known-fail=0 fail=0`）；11 例回归全过（`/tmp/proofs/t212fix-regression.log:201` `chromium: pass=11 known-fail=0 fail=0`，含 `reader-dict-gpu` `:117` ✓）；firefox 全量 `pass=83 known-fail=1 fail=0`（`/tmp/proofs/t212fix-ff-full.log:177`，`:174` ✓ 与基线一致）。修复并入后终验全量三引擎 83/1/0、EXIT=0（上表）。
@@ -114,10 +114,10 @@ npm run build && npm run typecheck && node --test test/*.test.js && PLAYWRIGHT_B
 | 故事 | 内容 | 证据 | 结论 |
 | --- | --- | --- | --- |
 | 1 | 所有页面与阅读器同一套 GPU 渲染层 | 9 壳路由只挂 GPU 壳宿主（`test/gpu-phase2.test.js` 静态断言，查过）；各页 `gpu-*-production-gpu` 用例走生产 `App.vue` 路径 | 自动化已覆盖（媒体阅读器属第三期） |
-| 2 | 全站共用渲染器与画布，页面切换不闪烁 | `gpu-phase2-acceptance-gpu` 阶段 A/B/C：九壳路由巡览全程恰 1 张 WebGL2 canvas 同元素（expando 身份 + `isContextLost()===false`），rAF 探针 `missingFrames/blankFrames===0`（`run.mjs:24971-24991,25093-25099`，查过） | 自动化已覆盖 |
+| 2 | 全站共用渲染器与画布，页面切换不闪烁 | `gpu-phase2-acceptance-gpu` 阶段 A/B/C：九壳路由巡览全程恰 1 张 WebGL2 canvas 同元素（expando 身份 + `isContextLost()===false`），rAF 探针 `missingFrames/blankFrames===0`（`run.mjs:25819-25847,25942-25951`，查过） | 自动化已覆盖（证据面=9 壳路由共享画布内切场景 + 运行期同一时刻单画布；进出阅读器为渲染层销毁重建，口径见 ADR-0002 #t217 F2 增记） |
 | 3 | 书库/详情/发现/书源/订阅/我的/设置/阅读页滚动跑满刷新率 | 自动化仅有 headless 采样（`text-scroll-perf`、`controls-scroll-perf` 等），**真机帧率判据未执行** | **未验证（待真机，§6.1）** |
 | 19 | 搜索/书源编辑/设置/弹窗中原生输入、粘贴、光标、IME | `gpu-search-gpu`（搜索框原生输入）、`gpu-search-production-gpu`（生产搜索链路）、`gpu-sources-gpu`（书源编辑表单）、`native-input-layer`/`native-ime-clipboard`（第一期）；`gpu-phase2-acceptance-gpu` ③ 断言语义/输入层外无可见旧文本 DOM | 自动化已覆盖 |
-| 20 | Tab/方向键/回车/空格/Esc 全站导航、焦点可见 | `gpu-phase2-acceptance-gpu` 阶段 D：Tab 焦点进入语义层，恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它（`run.mjs:25101-25121`，查过）；**仅 DOM 层断言，真机读屏覆盖不含**（用例内如实声明） | **部分覆盖（键盘导航 DOM 层已覆盖；真机读屏未执行，§6.2）** |
+| 20 | Tab/方向键/回车/空格/Esc 全站导航、焦点可见 | `gpu-phase2-acceptance-gpu` 阶段 D：Tab 焦点进入语义层，恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它（`run.mjs:25953-25973`，查过）；**仅 DOM 层断言，真机读屏覆盖不含**（用例内如实声明） | **部分覆盖（键盘导航 DOM 层已覆盖；真机读屏未执行，§6.2）** |
 | 24 | 页面切换状态与返回位置稳定、不闪白不重建 | `gpu-phase2-acceptance-gpu` 阶段 B/C：home/shelf 滚动偏移（\|Δy\|≤2）、搜索关键词（原生字段）、sources 字典 tab 切走再切回保持；`09de05e`（t212b-fix）修复 setHome 在 rebuildGeometry 前钳制恢复滚动的问题 | 自动化已覆盖 |
 | 25 | 书架封面与图片解码、列表滚动流畅 | `gpu-shelf-gpu`（封面缓存/网格列表滚动）；**真机流畅性判据未执行** | **部分覆盖（自动化已覆盖；真机未执行，§6.1）** |
 | 26 | 加载/空/错误/弹窗/提示视觉状态一致、无未绘制空白 | 各页用例的加载/空/错误态断言（#206–#211 各票）；`gpu-phase2-acceptance-gpu` ③ 语义节点带 role/aria-label、旧 DOM 恒 0、TreeWalker 扫无 stray 文本 | 自动化已覆盖 |
@@ -148,9 +148,9 @@ for sym in PAGE_TITLES pageTitle brandLabel scrollActiveNav; do grep -c "$sym" s
 
 ## 5. 关键验收：`gpu-phase2-acceptance-gpu`（t212b）
 
-第二期阶段验收场景（`run.mjs:24717` 起，查过）：真 `App.vue` + `mountGpuAppShell`（非 smoke 页），作为 #212 的验收缝，验证规格 #194 第二阶段五条验收目标：
+第二期阶段验收场景（`run.mjs:25569` 起，查过）：真 `App.vue` + `mountGpuAppShell`（非 smoke 页），作为 #212 的验收缝，验证规格 #194 第二阶段五条验收目标：
 
-1. **切页不闪白/不整页重建**：九壳路由巡览（home→search→explore→sources→rss→profile→storage→shelf→detail→home）全程恰 1 张 WebGL2 canvas、同一元素（expando 身份 + `isContextLost()===false`）；rAF 像素探针 `window.__P2PROBE__`（`run.mjs:24973`）每帧把画布 drawImage 到 64×64 采样 canvas 判「采样像素全同色=空白帧」，`window.__P2REF__`（`:24971`）持画布身份引用；断言 `missingFrames===0 && blankFrames===0`（`:25099`）。未重画帧保留最后完整 UI → 空白帧只可能是真「闪白」。
+1. **切页不闪白/不整页重建**：九壳路由巡览（home→search→explore→sources→rss→profile→storage→shelf→detail→home）全程恰 1 张 WebGL2 canvas、同一元素（expando 身份 + `isContextLost()===false`）；rAF 像素探针 `window.__P2PROBE__`（`run.mjs:25825`）每帧把画布 drawImage 到 64×64 采样 canvas 判「采样像素全同色=空白帧」，`window.__P2REF__`（`:25823`）持画布身份引用；断言 `missingFrames===0 && blankFrames===0`（`:25950-25951`）。未重画帧保留最后完整 UI → 空白帧只可能是真「闪白」。
 2. **页面状态与回位保持**：home/shelf 滚动偏移（|Δy|≤2）、搜索关键词（原生字段）、sources 字典 tab，切走再切回仍保持。
 3. **DOM 仅承载语义/选中层与原生输入/IME**：旧 DOM（`.mo-head`/`.mo-shell`/`.mo-home`/`.mo-pane`/`.mo-nav`/`.mo-detail-pane`/`.mo-shelf`/home-pane/storage-pane）恒 0；语义节点带 role/aria-label；语义/输入层外无可见旧文本 DOM（TreeWalker 扫直接文本）。
 4. **键盘**：Tab 焦点进入语义层（恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它）；**仅 DOM 层断言，真机读屏（TalkBack/VoiceOver）覆盖不含——用例内如实声明**。
@@ -180,7 +180,7 @@ VoiceOver（iOS/macOS）、TalkBack（Android）、桌面读屏（NVDA/JAWS）�
 
 ### 6.5 headless firefox 无 WebGL2
 
-三引擎行为如实：chromium/webkit 真实 GPU 渲染；headless firefox 无 WebGL2（环境事实，同第一期）。t212fix 起 GPU 壳用例（含新场景 `gpu-phase2-acceptance-gpu` 与各生产例）带 `hasWebGL2`/`assertNoWebGL2ErrorPage` 前置守卫（`run.mjs:571/582`）：无 WebGL2 引擎上如实断言无-WebGL2 降级错误页并计 pass，不进入壳断言、不新增 known-fail；首轮（无守卫）firefox 17 例失败，修复后全量 `pass=83 known-fail=1 fail=0`（`/tmp/proofs/t212fix-ff-full.log:177`）。
+三引擎行为如实：chromium/webkit 真实 GPU 渲染；headless firefox 无 WebGL2（环境事实，同第一期）。t212fix 起 GPU 壳用例（含新场景 `gpu-phase2-acceptance-gpu` 与各生产例）带 `hasWebGL2`/`assertNoWebGL2ErrorPage` 前置守卫（`run.mjs:540/551`）：无 WebGL2 引擎上如实断言无-WebGL2 降级错误页并计 pass，不进入壳断言、不新增 known-fail；首轮（无守卫）firefox 17 例失败，修复后全量 `pass=83 known-fail=1 fail=0`（`/tmp/proofs/t212fix-ff-full.log:177`）。
 
 ### 6.6 `--only` 过滤的 exit=1 噪音口径
 

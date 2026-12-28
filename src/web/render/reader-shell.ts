@@ -35,11 +35,11 @@ import {
   type ReaderStatusSpec,
 } from './ui-reader-status'
 
-/** #t204c1 目录语义角色:卡契约要求 textbox/text;SemanticRole 联合未含此二值且
- * ui-semantic.ts 不在本卡白名单。语义注册表按原值存储(E2E 可断言),DOM 镜像对未知
- * 角色回退 generic(不影响命中/焦点/读屏名称)。 */
-const TOC_ROLE_TEXTBOX = 'textbox' as unknown as SemanticRole
-const TOC_ROLE_TEXT = 'text' as unknown as SemanticRole
+/** #t204c1 目录语义角色:卡契约要求 textbox/text。#t217 R2:两值已并入 SemanticRole
+ * 联合并在 ROLE_MAP 显式映射(textbox→textbox、text→generic),cast 移除;目录输入框
+ * 在语义 DOM 镜像为一等 textbox 角色(读屏可达),卷行保持 generic 契约。 */
+const TOC_ROLE_TEXTBOX: SemanticRole = 'textbox'
+const TOC_ROLE_TEXT: SemanticRole = 'text'
 import { NativeInputLayer } from './native-input'
 import type { NativeFieldEventRecord, NativeFieldSpec } from './native-input'
 import { UiTextRenderer } from './ui-text'
@@ -514,6 +514,12 @@ function noteAnchorKey(r: NotesRecord): string {
 export interface ReaderShellOptions extends ReaderSceneOptions {
   /** 书名(顶条标题 = 书名 · 章题)。 */
   bookName: string
+  /**
+   * #t217 M5:壳宿主根元素(渲染器 canvas 是它的直接子元素)。focusCanvas 兜底聚焦经它
+   * 查询并缓存本壳自己的 canvas,避免全局 document 查询(ADR-0002 单画布下全局查询
+   * 理论上可聚焦他人 canvas)。未注入且桥宿主均缺失时不做焦点归位(防御性 no-op)。
+   */
+  canvasHost?: HTMLElement | null
   /** 全书进度百分比 0..100(底条右侧「全书 NN%」)。 */
   bookPercent?: number
   /** 粗指针(触屏)判定;缺省 false。 */
@@ -3334,8 +3340,22 @@ export class ReaderShell implements RenderScene {
         return
       }
     }
-    const canvas = document.querySelector('canvas')
-    if (canvas instanceof HTMLCanvasElement) canvas.focus({ preventScroll: true })
+    // #t217 M5:兜底聚焦改用本壳自己的 canvas 引用——渲染器 canvas 是宿主根
+    // (options.canvasHost)的直接子元素;查询一次并缓存,避免全局 document 查询。
+    // canvasHost 未注入且桥宿主均缺失时无从定位自己的 canvas,不做任何事(防御;
+    // 与本方法「无画布时不做任何事」口径一致)。
+    const own = this.ownRendererCanvas()
+    if (own) own.focus({ preventScroll: true })
+  }
+
+  /** #t217 M5:本壳渲染器 canvas(canvasHost 直接子元素);查询一次缓存,引用失效重查。 */
+  private ownCanvasEl: HTMLCanvasElement | null = null
+  private ownRendererCanvas(): HTMLCanvasElement | null {
+    if (this.ownCanvasEl && this.ownCanvasEl.isConnected) return this.ownCanvasEl
+    const host = this.options.canvasHost
+    const canvas = host ? host.querySelector(':scope > canvas') : null
+    this.ownCanvasEl = canvas instanceof HTMLCanvasElement ? canvas : null
+    return this.ownCanvasEl
   }
 
   /** 保存草稿(卡片 E.5):content = draft.trim()(允许空串);在飞忽略重复点击。

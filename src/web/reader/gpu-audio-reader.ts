@@ -52,8 +52,9 @@ export interface GpuAudioReaderMountOptions {
   initialPosition?: number
   local?: boolean
   autoPlay?: boolean
-  /** 旧接口保留位;本卡控制器**不**调用 saveProgress(由 App t215c 接 onProgress),故仅占位。 */
-  call?: (method: string, params?: any) => Promise<any>
+  /** 旧接口保留位;本卡控制器**不**调用 saveProgress(由 App t215c 接 onProgress),故仅占位。
+   * #t217 R4:RPC 缝 any → unknown(params 由实现侧自行收窄;返回值消费方需显式收窄)。 */
+  call?: (method: string, params?: unknown) => Promise<unknown>
   /** 备用 book(本卡不落盘)。 */
   book?: { id: string }
   onPrev?: (continuePlay: boolean) => void
@@ -544,11 +545,15 @@ export async function mountGpuAudioReader(
   if (initialPhase !== 'empty' && initialPhase !== 'external') startLoad()
 
   // 等首帧或无 WebGL2 状态(≤15s;超时清理 + onError + reject 中文错误)。
+  // #t217 M2:首帧超时 timer 句柄——race settle(成功/失败)后 finally 清 pending 超时
+  // (与同文件 remainingInterval 清理口径一致);回调 firing 后自 null,clearTimeout 幂等。
+  let firstFrameTimer: ReturnType<typeof globalThis.setTimeout> | null = null
   try {
     await Promise.race([
       firstFrame,
       new Promise<never>((_resolve, reject) => {
-        globalThis.setTimeout(() => {
+        firstFrameTimer = globalThis.setTimeout(() => {
+          firstFrameTimer = null
           reject(new Error(`首帧超时:${FIRST_FRAME_TIMEOUT_MS / 1000}s 内渲染器未出帧也未报告无 WebGL2 状态`))
         }, FIRST_FRAME_TIMEOUT_MS)
       }),
@@ -560,6 +565,11 @@ export async function mountGpuAudioReader(
     fire(options.onError ?? (() => undefined), message)
     teardown()
     throw err instanceof Error ? err : new Error(message)
+  } finally {
+    if (firstFrameTimer !== null) {
+      globalThis.clearTimeout(firstFrameTimer)
+      firstFrameTimer = null
+    }
   }
 
   // 挂载竞态 token:await 期间被 destroy → 自毁,不交句柄。

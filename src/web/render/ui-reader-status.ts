@@ -474,3 +474,69 @@ export class ReaderStatusStack {
     this.toast = null
   }
 }
+
+// ---------------------------------------------------------------------------
+// #t217 R3 ReaderStatusHost:壳侧共享组合类(三壳状态接线去重)
+// ---------------------------------------------------------------------------
+
+export interface ReaderStatusHostOptions {
+  /** 变更驱动的重排回调(壳层 relayoutStatus:重算状态行布局)。先于 requestFrame。 */
+  onLayout?: () => void
+  /** 变更驱动的重绘请求回调(壳层 requestFrame)。 */
+  requestFrame?: () => void
+  /** toast 缺省存在时长(透传 ReaderStatusStack;缺省 READER_TOAST_MS)。 */
+  defaultToastMs?: number
+}
+
+/**
+ * #t217 R3:壳侧状态条共享组合类——持有 ReaderStatusStack,统一 audio/video/comic
+ * 三壳此前逐字节相同的 setStatus/setStatuses/showToast/statusView/specs/dispose 接线。
+ * 任一槽变更:先 onLayout(壳层重排状态行)再 requestFrame(壳层请求重绘)——与旧壳层
+ * 内联接线「栈更新→重排→请求重绘」终态一致(调度器合并帧请求),公共行为零漂移。
+ * 壳层仍保留各自的 relayoutStatus/绘制/命中/语义拼装(各壳 insets/避让不同,不抽象)。
+ */
+export class ReaderStatusHost {
+  private readonly stack: ReaderStatusStack
+  private readonly opts: ReaderStatusHostOptions
+
+  constructor(opts: ReaderStatusHostOptions = {}) {
+    this.opts = opts
+    this.stack = new ReaderStatusStack({
+      onChange: () => {
+        this.opts.onLayout?.()
+        this.opts.requestFrame?.()
+      },
+      ...(opts.defaultToastMs !== undefined ? { defaultToastMs: opts.defaultToastMs } : {}),
+    })
+  }
+
+  /** 常驻状态单槽(替换);null/空白文本 = 清空。 */
+  setStatus(status: ReaderStatusSpec | null | undefined): void {
+    this.stack.setStatus(status)
+  }
+
+  /** 常驻状态整批替换(多条同显;空条目过滤;顺序即布局顺序)。 */
+  setStatuses(specs: readonly (ReaderStatusSpec | null | undefined)[]): void {
+    this.stack.setStatuses(specs)
+  }
+
+  /** 瞬时提示 toast(autoDismissMs 到期自动消失;新 toast 替换旧 toast)。 */
+  showToast(spec: ReaderStatusSpec | null | undefined): void {
+    this.stack.showToast(spec)
+  }
+
+  /** 观测视图(单测/冒烟/E2E 断言用;副本)。 */
+  view(): { loading: ReaderStatusSpec | null; persistent: ReaderStatusSpec[]; toast: ReaderStatusSpec | null } {
+    return this.stack.view()
+  }
+
+  /** 当前全部槽 specs(壳层 relayoutStatus 布局用;loading → 常驻 → toast)。 */
+  specs(): ReaderStatusSpec[] {
+    return this.stack.specs()
+  }
+
+  /** 释放:清定时器与全部槽(壳层 unmount 用;幂等;不触发回调)。 */
+  dispose(): void {
+    this.stack.dispose()
+  }
+}

@@ -54,7 +54,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs  # 浏
 
 ## 用例与断言面(94 个)
 
-当前 `test/e2e/run.mjs` 共 **94 个 CASES**(93 个单引号定义 + `reader-203-acceptance-gpu` 用双引号定义——§4.2 验收命令 grep 要求双引号字面量,`run.mjs:17637`;计数脚本:`grep -cE "^    name: ['\"]" test/e2e/run.mjs`,与 `test/gpu-phase3.test.js` 的「CASES 数与文档一致」静态断言同源);
+当前 `test/e2e/run.mjs` 共 **94 个 CASES**(93 个单引号定义 + `reader-203-acceptance-gpu` 用双引号定义——§4.2 验收命令 grep 要求双引号字面量,`run.mjs:17649`;计数脚本:`grep -cE "^    name: ['\"]" test/e2e/run.mjs`,与 `test/gpu-phase3.test.js` 的「CASES 数与文档一致」静态断言同源);
 t216d(#216 第四张卡)基线现状:**三引擎基线各 94 条**——chromium/webkit 新增第三期阶段验收场景 `gpu-phase3-acceptance-gpu`(t216d 首录,双浏览器零漂移复跑);firefox 补录 84→94(新增 10 条:4 生产阅读 + `reader-status-gpu` + 4 smoke + `gpu-phase3-acceptance-gpu`,全部经无 WebGL2 守卫计 pass;另更新一条过期条目 `reader-pdf-original`——t212fix 时点的 known-fail 条目,t214c 已转 normal,删旧追加新 pass 条目),零漂移复跑 pass=94 fail=0(卡中 lead 修复环境补回 firefox 引擎后执行,见第三期验收报告 §3/§6.3)。
 历史记录(t214c 时点):chromium/webkit 基线各 88 条——`reader-pdf-original` 删旧 known-fail 条目后按新断言重录(mock 现在为 b5 提供 `/e2e-fixture.pdf` 夹具,原版路径真实启用),`gpu-pdf-production-gpu` 新增;firefox 基线未动(仍 84 条):同 t213c 已知状态,待后续卡补录。
 历史记录(t213c 时点):chromium/webkit 基线各 86 条——`reader-comic` 删旧条目+旧 png 后按新断言重录,`gpu-comic-production-gpu` 新增;firefox 基线未动(仍 84 条):`reader-comic` 仍是旧 DOM 口径记录、`gpu-comic-production-gpu` 未录(本卡范围只重录 chromium,webkit),另有既有缺口 `gpu-comic-reader-smoke-gpu` 亦未录(本卡之前即如此);firefox 全量跑会报「基线中没有此用例」与 reader-comic 漂移,属已知状态,待后续卡补录。
@@ -87,7 +87,7 @@ t216d(#216 第四张卡)基线现状:**三引擎基线各 94 条**——chromium
 | gpu-video-production-gpu | 生产页真实 `App.vue` 的 GPU 视频阅读(t215c,#215):`gpu-video-host` 出现、恰 1 张 WebGL2 canvas、唯一 `<video>` 叠层(`data-role="gpu-video-overlay"`)src=clip.webm 且 `elementFromPoint` 视频中心===叠层、全局无旧 `.mo-audio`/`.mo-video`/`.mo-controls`;壳语义节点 `video-back`(返回,t216e)/`video-book`/`video-title`/`video-source-label`/`video-toggle`/`video-next`/`video-progress`/`video-time`;真实点击下一章→第2章、真实点击播放→saveProgress {bookId:b4, chapterIndex:1, position>0};移动视口截图 `gpu-video-production-gpu-mobile`;真实点击 `video-back`→详情路由 `gpu-detail-host` 可见(t216e 返回真链路);全程零 pageerror/console error;无 WebGL2 走错误页断言 |
 | gpu-text-reader-smoke-gpu | `mountGpuTextReader` 控制器冒烟(独立主机 gpu-text-reader-smoke.html):getContent/convertChinese(简→繁)/getPinyinMap 桥、原生搜索输入框、close 后语义容器清除且 root 销毁;无 WebGL2 走错误页 |
 
-### 共享 WebGL2 渲染器底座(#196)
+### 共享 WebGL2 共享渲染层(#196)
 
 | 用例 | 断言 |
 | --- | --- |
@@ -198,7 +198,7 @@ t204b3(提交 bc27636)在 `App.vue` 接入生产 GPU 文字阅读时退役了 7 
 
 ## 共享 WebGL2 渲染器验收缝(#196)
 
-渲染底座在 `src/web/render/**`(术语见 `src/web/render/GLOSSARY.md`,架构见
+共享渲染层在 `src/web/render/**`(术语见 `src/web/render/GLOSSARY.md`,架构见
 `docs/adr/0002-webgl2-only-rendering.md`):单画布、单 WebGL2 上下文,场景在其中切换;
 基础图元/纹理缓存/rAF 时间差调度(静态不重绘)/输入分发/DPI/上下文丢失恢复/错误页。
 该卡时点**产品页面与阅读器未迁移**(仍为 DOM 路径),只加底座与最小验收场景;
@@ -271,7 +271,7 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
 - 用例计数(2026-12-19,#198 收尾后):三引擎各跑同一套 27 用例,均 `pass=25 known-fail=2 fail=0`
   (known-fail = reader-pdf-original、webgl2-render-path,如实缺口)。controls-scroll-perf 实际采样:
   chromium p50 22.3 / p95 27.5 / max 30.2ms(258 帧,0 长任务),webkit p50 16.0 / p95 17.0 / max 22.0ms(292 帧,0 长任务)。
-- 渲染底座扩展(同卡增量,均改既有文件):`RenderScene.onInputPrevent`(画布内 Tab 焦点不带出画布)、
+- 共享渲染层扩展(同卡增量,均改既有文件):`RenderScene.onInputPrevent`(画布内 Tab 焦点不带出画布)、
   `RenderInputEvent.keydown.shiftKey`、text-atlas 按「字号|颜色」分组打图集、texture-cache 图片解码路径。
 - 纯模块单测:`test/controls-*.test.js` 7 个文件(焦点模型/命中测试 44px tap/cover 裁切与图片相位/
   滚动物理/语义注册表/主题令牌/语义窗口化同步回归),node --test 直引 .ts,无 jsdom/Canvas 依赖。
@@ -290,7 +290,8 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
 - 同步:增/改/删与 registry 一致(列表/网格窗口化滚动进出、弹窗开关、toast 过期都不留陈旧节点);
   节点几何 left/top/width/height 与 SemanticRect 一一对齐(约 1px);无边界的节点(toast)不定位。
 - 角色映射:button/tablist/tab/list/listitem/grid 同名,griditem→gridcell,image/icon→img,
-  dialog/alert/status 同名,heading 同名,scrollbox→group。状态映射:disabled→aria-disabled、
+  dialog/alert/status 同名,heading 同名,scrollbox→group,textbox→textbox,text→generic
+  (#t217 R2:textbox/text 并入 SemanticRole 与 ROLE_MAP 显式映射;目录输入框/卷行用)。状态映射:disabled→aria-disabled、
   selected→aria-selected、expanded→aria-expanded、checked→aria-checked、busy→aria-busy、
   error→aria-invalid、modal→aria-modal;focused 不是 ARIA 状态,落 `data-focused`。
 - canvas 侧:`role="application"` + `aria-label`;聚焦时 `aria-activedescendant` 指向当前焦点
@@ -409,12 +410,12 @@ DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`
   (`gpu-reader-production-gpu`/`gpu-reader-toc-production-gpu`/`gpu-text-reader-smoke-gpu`)。
   生产页用例走真实 `App.vue`(非冒烟页);`boot-shelf`/`nav-pages`/`detail-toc`
   的旧 DOM 判据已随壳化换成语义节点判据(见「产品页面与媒体阅读」表)。
-- **`gpu-phase2-acceptance-gpu`(t212b,`run.mjs:25557` 起)**:第二期阶段验收缝,
+- **`gpu-phase2-acceptance-gpu`(t212b,`run.mjs:25569` 起)**:第二期阶段验收缝,
   真 `App.vue` + `mountGpuAppShell`,验五条——①九壳路由巡览全程恰 1 张 WebGL2
   canvas 同元素(expando 身份 + `isContextLost()===false`),rAF 像素探针
-  `window.__P2REF__`(画布身份,`:25811`)/`window.__P2PROBE__`(`{frames,missingFrames,blankFrames}`,
-  `:25813`;每帧 drawImage 到 64×64 采样 canvas,采样像素全同色=空白帧)断言
-  `missingFrames/blankFrames===0`(`:25938`);②home/shelf 滚动偏移(|Δy|≤2)、搜索
+  `window.__P2REF__`(画布身份,`:25823`)/`window.__P2PROBE__`(`{frames,missingFrames,blankFrames}`,
+  `:25825`;每帧 drawImage 到 64×64 采样 canvas,采样像素全同色=空白帧)断言
+  `missingFrames/blankFrames===0`(`:25950-25951`);②home/shelf 滚动偏移(|Δy|≤2)、搜索
   关键词(原生字段)、sources 字典 tab 切走再切回保持;③旧 DOM 恒 0、语义节点带
   role/aria-label、TreeWalker 扫语义/输入层外无 stray 文本;④Tab 焦点入语义层
   (恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它,**仅 DOM 层
@@ -430,13 +431,13 @@ DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`
   firefox 重录 68→84(新增 16 条用例 + 10 条既有条目记录刷新),webkit +`shelf-gpu` 1 条(旧条目零变化)。
   终验全量运行三引擎对比全部「与基线一致」;首轮「基线中没有此用例」缺口已消除。
   (t216d 时点更新:三引擎基线各 94 条——chromium/webkit 随 t213–t216 各卡增至 94;firefox 于 t216d 补录 84→94 并零漂移复跑(卡中 lead 修复环境补回 firefox 引擎;含一条过期条目 `reader-pdf-original` 更新),见上「用例与断言面」节与第三期验收报告 §3/§6.3。)
-- **firefox 无 WebGL2 前置守卫(t212fix,`run.mjs:571/582`)**:GPU 壳用例(含新场景
+- **firefox 无 WebGL2 前置守卫(t212fix,`run.mjs:540/551`)**:GPU 壳用例(含新场景
   `gpu-phase2-acceptance-gpu` 与各生产例)带 `hasWebGL2`/`assertNoWebGL2ErrorPage` 守卫:
   无 WebGL2 引擎(headless firefox,环境事实)上如实断言无-WebGL2 降级错误页并计 pass,
   不进入壳断言、不新增 known-fail;首轮(无守卫)firefox 17 例失败,修复后 firefox 全量
   `pass=83 known-fail=1 fail=0`(`/tmp/proofs/t212fix-ff-full.log:177`)。
 - **`reader-dict-gpu` 点击稳定(t212fix)**:字典相关点击改用 `waitNodeRectStable`
-  (`run.mjs:606`)语义 rect 稳定等待 + 重试(11 处点击位),修复首轮 chromium 15s 超时;
+  (`run.mjs:575`)语义 rect 稳定等待 + 重试(11 处点击位),修复首轮 chromium 15s 超时;
   连续 10 跑全过、11 例回归全过(日志见第二期验收报告 §3)。
 - 验收报告与逐票提交清单见[第二期验收报告](../acceptance/phase2-gpu-shell.md);
   渲染决策见 [ADR-0002](../adr/0002-webgl2-only-rendering.md)。
@@ -466,7 +467,7 @@ DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`
   GPU 应用壳对话框(t216b);阅读页 App 级状态 DOM 收口为 GPU 状态条组件 `ui-reader-status.ts`
   + 5 阅读器接入(t216c,含两 fix)。DOM 例外只剩:语义/选区层、原生输入/IME、视频原生叠层、
   音频隐藏引擎、隐藏 file inputs、sr-only live 区、无 WebGL2 错误页。
-- **`gpu-phase3-acceptance-gpu`(t216d,`run.mjs:25982` 起)**:第三期阶段验收缝,真 `App.vue`,
+- **`gpu-phase3-acceptance-gpu`(t216d,`run.mjs:25994` 起)**:第三期阶段验收缝,真 `App.vue`,
   走查 5 阅读器(《三体》/《漫画·测试》/《有声·测试》/《视频·测试》/《PDF·本地》)与必要壳路由
   (home/shelf/detail):每阅读器恰 1 张 WebGL2 canvas(宿主会话内同元素 expando 身份);
   **DOM 例外运行时清点**——遍历 `document.querySelectorAll('*')` 按允许清单归类(清单以 t216d
@@ -561,7 +562,7 @@ e2e 只新增 **devDependencies**,产品运行时依赖零新增;`package.json` 
 | playwright-core | 1.66.0(playwright 的依赖) | Apache-2.0 | 14M | playwright 内部实现,run.mjs 直接 `import { chromium, firefox, webkit } from 'playwright-core'` |
 | esbuild | 0.28.2 | MIT | 12M | `vendor.mjs` 把 react/react-dom/react-dom/client/zod 打成 `window.__MO_VENDOR__`;#196 起另用于 `build:smoke` 打包渲染器验收场景(`src/web/render/smoke.ts` → `dist/client/render-smoke.js`)。**此前 esbuild 只是 Vite 7 的传递依赖**(lock 中 Vite 要求 `^0.27.0 \|\| ^0.28.0`),vendor.mjs 直接 import 后按 npm 规范显式声明;取 0.28.2 同时满足 Vite 的 peer 范围,不与 Vite 打架 |
 
-#196 无新增依赖:渲染底座零第三方(纯 WebGL2 + 平台 API),验收场景复用既有 esbuild。
+#196 无新增依赖:共享渲染层零第三方(纯 WebGL2 + 平台 API),验收场景复用既有 esbuild。
 #197 无新增依赖:排版核心纯函数零依赖;渲染侧零第三方(复用既有 esbuild 打包、
 共享 TextureCache 与平台 FontFace/document.fonts/Intl.Segmenter API)。
 #198 无新增依赖:控件库零第三方(纯 WebGL2 图元/文字 quad/图片纹理 quad + 平台 API),

@@ -30,8 +30,13 @@ export const FOCUSED_ATTR = 'data-focused'
 /**
  * 语义角色 → ARIA role。griditem→gridcell、image/icon→img、scrollbox→group、
  * dialog/alert/status→同名,均为卡面映射表里最近的合法 ARIA 映射。
+ * #t217 R2:textbox→textbox(ARIA 1.2 同名合法角色;目录查询/跳转输入框);
+ * text→generic(ARIA 1.2 无独立 text 角色;卷行是分隔标签而非散文段落,不取 paragraph;
+ * 显式映射保持既有「卷行非 button generic」契约,不再是 ?? 兜底)。
+ * Record<SemanticRole,string> 由类型检查强制全角色覆盖;单测
+ * test/controls-semantic.test.js 锁定完整性。
  */
-const ROLE_MAP: Readonly<Record<SemanticRole, string>> = {
+export const SEMANTIC_ROLE_MAP: Readonly<Record<SemanticRole, string>> = {
   button: 'button',
   tablist: 'tablist',
   tab: 'tab',
@@ -46,6 +51,8 @@ const ROLE_MAP: Readonly<Record<SemanticRole, string>> = {
   icon: 'img',
   heading: 'heading',
   scrollbox: 'group',
+  textbox: 'textbox',
+  text: 'generic',
 }
 
 /** states → ARIA 属性:error→aria-invalid,其余同名;focused 走 data-focused(见 FOCUSED_ATTR)。 */
@@ -162,7 +169,8 @@ export class SemanticDomLayer {
   }
 
   private applyNode(rec: SemNodeRec, node: SemanticNode): void {
-    const role = ROLE_MAP[node.role] ?? 'generic'
+    // SEMANTIC_ROLE_MAP 已覆盖全部联合角色(类型强制);?? 仅防御联合外运行时值。
+    const role = SEMANTIC_ROLE_MAP[node.role] ?? 'generic'
     if (role !== rec.appliedRole) {
       rec.el.setAttribute('role', role)
       rec.appliedRole = role

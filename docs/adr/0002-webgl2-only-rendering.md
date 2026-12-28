@@ -10,7 +10,8 @@
 
 ## 决定
 
-- 统一 GPU 绘制：所有可见内容由插件唯一一套 WebGL2 共享渲染层绘制；所有页面与阅读器共用一套渲染器/画布，同一时刻呈现一个视图，在其中切换场景；不设每屏独立画布。DOM 只保留不可见的语义/选区层（选择、复制、屏幕阅读器语义、键盘操作）、原生输入框与 IME；正文排版与绘制不靠 DOM。视频画面用原生 `<video>` 叠层，是唯一不经 WebGL2 绘制的可见内容；播放器控件与歌词仍由共享渲染层绘制。
+- 统一 GPU 绘制：所有可见内容由插件唯一一套 WebGL2 共享渲染层绘制；所有页面与阅读器共用一套渲染器/画布，同一时刻呈现一个视图，在其中切换场景；不设每屏独立画布。DOM 只保留不可见的语义/选区层（选择、复制、屏幕阅读器语义、键盘操作）、原生输入框与 IME；正文排版与绘制不靠 DOM。视频画面用原生 `<video>` 叠层，是正常模式下唯一不经 WebGL2 绘制的可见内容（失败态错误页为另一例外）；播放器控件仍由共享渲染层绘制（当前产品无歌词源，不涉及歌词界面）。
+- 生命周期口径（#t217 F2 增记）：「共用一套渲染器/画布」的准确含义是——9 条壳路由共用 gpu-app-shell 渲染器（路由内切场景、同一 canvas 元素）；进入/退出阅读器时 App 销毁壳渲染器、由阅读器控制器新建 renderer（shell↔reader 边界重建）；运行期同一时刻恰 1 张 WebGL2 画布（E2E 验收场景 8 站清点断言）。**不是**「一个长期存在的 renderer 容纳全站场景」。
 - 阅读模型沿用 ADR-0001：连续滚动、章界无缝、段落锚点、段落窗默认 120 段、自动滚动；只换渲染层。
 - 文字排版覆盖简体/繁体中文、拉丁字母、数字、标点、常见 emoji 与现有拼音注音；不要求阿拉伯/希伯来 bidi、竖排、复杂合字。验收要求视觉等价，不要求与旧 DOM 逐行逐像素一致。
 - 支持面：桌面 Chrome/Edge/Safari/Firefox 最新两版、iOS Safari、Android Chrome；内嵌 WebView（含微信）若支持 WebGL2 可运行，但不按 120Hz 验收。只支持目标浏览器 WebGL2；无 WebGL2 或上下文恢复失败显示错误页，不降质、不降帧、不切 Canvas2D、不留 DOM 回退。
@@ -19,7 +20,7 @@
 - 无障碍验收：iOS VoiceOver / Android TalkBack / 桌面读屏与键盘导航、划词、复制、笔记高亮逐项真机实测，与旧版体验等价。
 - 数据：旧阅读数据（划线笔记、书签、阅读进度）不保留，可在新渲染层下清空重建；书源、订阅、登录态、设置照常保留。
 - 未提交的 `CanvasTextReader` 试探不纳入新架构，实施时丢弃清理。
-- 分阶段落地：先做共享渲染底座 + 文字阅读，再迁书库/详情，再到漫画/PDF/音视频界面；旧 DOM 路径在对应阶段直接替换，不留回退；每期真机可测。
+- 分阶段落地：先做共享渲染层 + 文字阅读，再迁书库/详情，再到漫画/PDF/音视频界面；旧 DOM 路径在对应阶段直接替换，不留回退；每期真机可测。
 - 依赖：允许引入渲染框架（如 three.js/PixiJS）与按需小依赖（如 HarfBuzz WASM、断行库）；新增依赖需逐个说明体积、许可证与必要性。具体选型留待规格/实施，不写死。
 
 ## 被否方案
@@ -47,7 +48,7 @@
 
 ## 实施状态（2026-12-23）
 
-第一期（共享渲染底座 + 文字阅读）已落地：文字阅读经共享 WebGL2 渲染层 `src/web/render/**`（单画布、单上下文、场景切换；文字排版/命中/重排引擎、控件库、语义 DOM 层、原生输入叠层）绘制，生产经 `mountGpuTextReader` 接入 `App.vue`（ReaderShell + ReaderScene + 设置/批注/书签/搜索/词典/朗读等桥 + 目录面板）。旧 DOM 文字阅读路径（CanvasReader / ScrollReader）已删除，不留回退。第二、三期页面迁移（书库/详情/发现/书源/订阅/我的与漫画/PDF/音视频界面）当时尚未进行，这些界面仍为 DOM 渲染（第二期后续状态见下节）。旧阅读数据清理、发布说明与第一期验收按 #204 执行；E2E 验收缝与基线见 `docs/agents/browser-e2e.md`。
+第一期（共享渲染层 + 文字阅读）已落地：文字阅读经共享 WebGL2 渲染层 `src/web/render/**`（单画布、单上下文、场景切换；文字排版/命中/重排引擎、控件库、语义 DOM 层、原生输入叠层）绘制，生产经 `mountGpuTextReader` 接入 `App.vue`（ReaderShell + ReaderScene + 设置/批注/书签/搜索/词典/朗读等桥 + 目录面板）。旧 DOM 文字阅读路径（CanvasReader / ScrollReader）已删除，不留回退。第二、三期页面迁移（书库/详情/发现/书源/订阅/我的与漫画/PDF/音视频界面）当时尚未进行，这些界面仍为 DOM 渲染（第二期后续状态见下节）。旧阅读数据清理、发布说明与第一期验收按 #204 执行；E2E 验收缝与基线见 `docs/agents/browser-e2e.md`。
 
 ## 实施状态（2026-12-26，第二期）
 
@@ -55,4 +56,4 @@
 
 ## 实施状态（2026-12-28，第三期）
 
-第三期（媒体阅读器 GPU 化与收口，#213–#216）已落地：漫画/PDF 原版/音频/视频四类阅读器分别经 `mountGpuComicReader`/`mountGpuPdfReader`/`mountGpuAudioReader`/`mountGpuVideoReader` 切到共享 WebGL2 渲染层（ComicShell/PdfShell/AudioShell/VideoShell，t213–#215）；视频画面为原生 `<video data-role="gpu-video-overlay">` 叠层（唯一不经渲染层绘制的可见内容，播放器控件仍由渲染层绘制），音频为隐藏 `<audio data-role="gpu-audio-engine">` 引擎。旧 DOM 阅读器路径已删除、不留回退：ComicReader.vue/PdfReader.vue/AudioReader.vue/VideoReader.vue/MediaControls.vue 与 App.vue 旧 chrome/阅读条/面板 DOM（t216a，静态契约 `test/gpu-phase3.test.js`）；确认/关于弹层迁 GPU 应用壳对话框（t216b），阅读页 App 级状态收口为 GPU 状态条组件 `ui-reader-status.ts` + 5 阅读器接入（t216c）。全站至此 GPU 化：9 壳路由 + 5 阅读器同一套渲染层；DOM 例外仅余——不可见语义/选区层（`#mo-semantic-dom`）、原生输入/IME（`[data-native-input-layer]`）、视频原生叠层、隐藏音频引擎、隐藏 file inputs、sr-only live 区（`reader-hint-live`）与无 WebGL2 错误页；离屏 Canvas2D 仅用于像素处理/字形图集/二维码解码，不入 DOM 做可见绘制。第三期阶段验收场景 `gpu-phase3-acceptance-gpu`（t216d）双浏览器（chromium/webkit）零漂移；自动化验收已完成（build/typecheck/单测 1659 pass；全量三引擎 E2E 见验收报告——t216d 终跑 chromium/webkit/firefox 三引擎，「双引擎」为 t216d 当时 firefox 补录前的旧称，t216e 更正）。**未执行/待签收**：真机性能采样、真机键盘/读屏（VoiceOver/TalkBack/桌面读屏）、iOS/Android 真机——待基线设备执行后签收；firefox 基线已于本卡补录至 94 条并零漂移复跑（卡中环境修复后执行；headless firefox 无 WebGL2 走守卫路径如实计 pass）；音频/视频壳 chrome 焦点不镜像语义层（焦点环仅 canvas 绘制）与无应用内返回节点曾为产品侧现状（t216d 验收报告 gap3）——t216e 已修复：AudioShell/VideoShell 补 `audio-back`/`video-back` 返回节点（焦点序首位，命中/Enter/Space/Escape → onBack → App `leaveReader` 回详情）与 `states.focused` 语义焦点镜像（与 comic/pdf 壳同口径），验收场景 `assertTabFocus` 音频/视频改 strict 并加返回/焦点真断言（详见 `docs/acceptance/phase3-readers.md` §6.4/§6.5 与 t216e 记录）。第三期验收报告见 `docs/acceptance/phase3-readers.md`（数字与日志行号见其 §3）；E2E 验收缝与基线见 `docs/agents/browser-e2e.md`。
+第三期（媒体阅读器 GPU 化与收口，#213–#216）已落地：漫画/PDF 原版/音频/视频四类阅读器分别经 `mountGpuComicReader`/`mountGpuPdfReader`/`mountGpuAudioReader`/`mountGpuVideoReader` 切到共享 WebGL2 渲染层（ComicShell/PdfShell/AudioShell/VideoShell，t213–#215）；视频画面为原生 `<video data-role="gpu-video-overlay">` 叠层（正常模式下唯一不经渲染层绘制的可见内容，播放器控件仍由渲染层绘制；当前产品无歌词源，不涉及歌词界面），音频为隐藏 `<audio data-role="gpu-audio-engine">` 引擎。旧 DOM 阅读器路径已删除、不留回退：ComicReader.vue/PdfReader.vue/AudioReader.vue/VideoReader.vue/MediaControls.vue 与 App.vue 旧 chrome/阅读条/面板 DOM（t216a，静态契约 `test/gpu-phase3.test.js`）；确认/关于弹层迁 GPU 应用壳对话框（t216b），阅读页 App 级状态收口为 GPU 状态条组件 `ui-reader-status.ts` + 5 阅读器接入（t216c）。全站至此 GPU 化：9 壳路由 + 5 阅读器同一套渲染层；DOM 例外仅余——不可见语义/选区层（`#mo-semantic-dom`）、原生输入/IME（`[data-native-input-layer]`）、视频原生叠层、隐藏音频引擎、隐藏 file inputs、sr-only live 区（`reader-hint-live`）与无 WebGL2 错误页；离屏 Canvas2D 仅用于像素处理/字形图集/二维码解码，不入 DOM 做可见绘制。第三期阶段验收场景 `gpu-phase3-acceptance-gpu`（t216d）双浏览器（chromium/webkit）零漂移；自动化验收已完成（build/typecheck/单测 1659 pass；全量三引擎 E2E 见验收报告——t216d 终跑 chromium/webkit/firefox 三引擎，「双引擎」为 t216d 当时 firefox 补录前的旧称，t216e 更正）。**未执行/待签收**：真机性能采样、真机键盘/读屏（VoiceOver/TalkBack/桌面读屏）、iOS/Android 真机——待基线设备执行后签收；firefox 基线已于本卡补录至 94 条并零漂移复跑（卡中环境修复后执行；headless firefox 无 WebGL2 走守卫路径如实计 pass）；音频/视频壳 chrome 焦点不镜像语义层（焦点环仅 canvas 绘制）与无应用内返回节点曾为产品侧现状（t216d 验收报告 gap3）——t216e 已修复：AudioShell/VideoShell 补 `audio-back`/`video-back` 返回节点（焦点序首位，命中/Enter/Space/Escape → onBack → App `leaveReader` 回详情）与 `states.focused` 语义焦点镜像（与 comic/pdf 壳同口径），验收场景 `assertTabFocus` 音频/视频改 strict 并加返回/焦点真断言（详见 `docs/acceptance/phase3-readers.md` §6.4/§6.5 与 t216e 记录）。第三期验收报告见 `docs/acceptance/phase3-readers.md`（数字与日志行号见其 §3）；E2E 验收缝与基线见 `docs/agents/browser-e2e.md`。

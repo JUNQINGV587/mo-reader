@@ -313,3 +313,15 @@ test('语义层:destroy 清理容器/节点/canvas 属性,再 sync 不复活', (
   registry.upsert({ id: 'z2', role: 'button', name: 'Z2' })
   assert.equal(host.children.length, 0, '销毁后 registry 变更不再落 DOM')
 })
+/* ---------- #t217 R2:textbox/text 角色镜像(显式映射,不再走 ?? 兜底) ---------- */
+
+test('#t217 R2:textbox 节点镜像 role=textbox;text 节点镜像 role=generic(显式映射)', () => {
+  const { registry, cont } = makeLayer()
+  registry.upsert({ id: 'q1', role: 'textbox', name: '搜索章节' })
+  registry.upsert({ id: 'v1', role: 'text', name: '第一卷' })
+  const q = cont.children.find((c) => c.getAttribute('data-semantic-id') === 'q1')
+  const v = cont.children.find((c) => c.getAttribute('data-semantic-id') === 'v1')
+  assert.ok(q && v, '两个语义节点都应落 DOM')
+  assert.equal(q.getAttribute('role'), 'textbox', 'textbox 应镜像为 textbox(修复前兜底 generic)')
+  assert.equal(v.getAttribute('role'), 'generic', 'text 显式映射 generic(卷行契约,非兜底)')
+})

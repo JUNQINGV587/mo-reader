@@ -359,16 +359,6 @@ export const PROFILE_ACTIONS = [
 
 export type ProfileAction = (typeof PROFILE_ACTIONS)[number]
 
-/**
- * 壳侧回调签名(payload 可选:note-jump/note-edit/note-remove 带 {id},
- * note-edit-text 带 {value},profile-theme 带 {name},auto-task-enabled 带
- * {checked},auto-task-interval/target 带 {value},backup-password/
- * backup-import-password 带 {value},#t211d webdav-url/username/password/
- * download-name/download-password 带 {value},webdav-allow-private 带
- * {checked};其余无 payload)。
- */
-export type ProfileActionHandler = (action: ProfileAction, payload?: string) => void
-
 // ---------------------------------------------------------------------------
 // 语义节点 id(卡 §要求3;尽量沿用旧 testid 名)
 // ---------------------------------------------------------------------------

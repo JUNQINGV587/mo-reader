@@ -168,7 +168,6 @@ export interface GpuExploreView {
 /** 筛选输入框字段 id(语义节点 explore-query 同名;场景镜像 exploreQueryMirror)。 */
 export const EXPLORE_QUERY_FIELD = 'explore-query'
 
-export type GpuExploreNativeField = typeof EXPLORE_QUERY_FIELD
 
 // ---------------------------------------------------------------------------
 // 常量

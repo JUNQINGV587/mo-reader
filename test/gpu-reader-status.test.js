@@ -25,6 +25,7 @@ import {
   readerStatusFocusIds,
   readerStatusFocusRect,
   ReaderStatusStack,
+  ReaderStatusHost,
 } from '../src/web/render/ui-reader-status.ts'
 
 const VW = 1280
@@ -273,4 +274,39 @@ test('一致性:同一布局喂命中/语义/焦点,几何互不冲突', () => {
   const focused = nodes.find((n) => n.id === 'reader-status-action')
   assert.deepEqual(focused.bounds, rows[0].action, '语义 bounds 与布局同源')
   assert.ok(rows[0].banner.y >= 48, '应在顶条之下')
+})
+// ---------------------------------------------------------------- #t217 R3 壳侧共享组合类
+
+test('#t217 R3:ReaderStatusHost 组合接线 — 变更触发 onLayout+requestFrame;view/specs 透传;dispose 清空', () => {
+  const events = []
+  const host = new ReaderStatusHost({
+    onLayout: () => events.push('layout'),
+    requestFrame: () => events.push('frame'),
+  })
+  // setStatus:栈更新 → onLayout(壳层重排)→ requestFrame(壳层请求重绘)。
+  host.setStatus({ tone: 'info', text: '加载中' })
+  assert.deepEqual(events, ['layout', 'frame'], '变更应先重排后请求重绘')
+  events.length = 0
+  assert.deepEqual(host.view().persistent.map((s) => s.text), ['加载中'])
+  assert.deepEqual(host.specs().map((s) => s.text), ['加载中'])
+  // setStatuses:空条目过滤,顺序即布局顺序。
+  host.setStatuses([{ tone: 'notice', text: '甲' }, null, { tone: 'info', text: '乙' }])
+  assert.deepEqual(host.view().persistent.map((s) => s.text), ['甲', '乙'])
+  events.length = 0
+  // showToast:autoDismissMs=0 不建定时器;toast 槽替换。
+  host.showToast({ tone: 'info', text: '提示', autoDismissMs: 0 })
+  assert.deepEqual(events, ['layout', 'frame'])
+  assert.equal(host.view().toast?.text, '提示')
+  assert.deepEqual(host.specs().map((s) => s.text), ['甲', '乙', '提示'], 'specs 顺序:常驻 → toast')
+  events.length = 0
+  // dispose:清定时器与全部槽(不触发回调;与 ReaderStatusStack.dispose 同口径)。
+  host.dispose()
+  assert.equal(host.view().persistent.length, 0)
+  assert.equal(host.view().toast, null)
+  assert.deepEqual(events, [], 'dispose 不触发 onLayout/requestFrame')
+  // 缺省 options:无回调也不抛(壳层未注入时安全)。
+  const bare = new ReaderStatusHost()
+  bare.setStatus({ tone: 'info', text: 'x' })
+  assert.equal(bare.view().persistent.length, 1)
+  bare.dispose()
 })

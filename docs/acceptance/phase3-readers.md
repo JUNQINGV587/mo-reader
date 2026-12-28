@@ -91,7 +91,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs --brow
 | 15 | 漫画页面加载/缩放/平移/进度/错误状态 GPU 下流畅且行为不变 | t213（`mountGpuComicReader` + ComicShell）；`gpu-comic-production-gpu`（宿主/画质面板/灰度/Escape/回详情）；`gpu-phase3-acceptance-gpu` 漫画段（canvas/DOM 清点/语义节点/Tab）；**真机流畅性未执行** | **部分覆盖（自动化已覆盖；真机未执行，§6.1）** |
 | 16 | PDF 页面新渲染层正常显示，缩放/滚动/跳页/进度保留 | t214（PdfShell）；`gpu-pdf-production-gpu`（翻页/缩放/适应宽度/原生跳页/双路返回）；`reader-pdf-original`（normal，夹具原版）；`gpu-phase3-acceptance-gpu` PDF 段 | 自动化已覆盖 |
 | 17 | 音频播放控件/进度/交互由共享渲染层绘制 | t215（AudioShell）；`gpu-audio-production-gpu`（隐藏引擎/下一章/播放→saveProgress）；`gpu-phase3-acceptance-gpu` 音频段（隐藏引擎无 controls 不可见断言） | 自动化已覆盖 |
-| 18 | 视频画面按原生叠层显示在正确位置与层级，控件与歌词由渲染层绘制且对齐 | t215（VideoShell）；`gpu-video-production-gpu`（叠层 src/elementFromPoint/播放）；`gpu-phase3-acceptance-gpu` 视频段（唯一 `<video>`、elementFromPoint 命中中心、旧 `.mo-video` 0） | 自动化已覆盖 |
+| 18 | 视频画面按原生叠层显示在正确位置与层级，控件与歌词由渲染层绘制且对齐 | t215（VideoShell）；`gpu-video-production-gpu`（叠层 src/elementFromPoint/播放）；`gpu-phase3-acceptance-gpu` 视频段（唯一 `<video>`、elementFromPoint 命中中心、旧 `.mo-video` 0） | 视频叠层与控件自动化已覆盖；**歌词：当前产品无歌词源**（`git grep -il "lyric\|lrc" main -- src/` 0 命中，旧版亦无），歌词子句不适用、无实现与测试（#t217 F1 如实登记） |
 | 19 | 原生输入/粘贴/光标/IME | 第二期（`gpu-search-gpu` 等）+ `native-input-layer`/`native-ime-clipboard`；`gpu-phase3-acceptance-gpu` DOM 清点允许原生输入层（PDF 跳页字段/detail 智能筛选字段实测在列，`t216d-dom-audit.log`） | 自动化已覆盖 |
 | 20 | Tab/方向键/回车/空格/Esc 全站导航、焦点可见 | `gpu-phase3-acceptance-gpu` 键盘段：五阅读器壳 Tab 均恰一个 `[data-focused=true]` + aria-activedescendant（t216e：音频/视频壳已补 `states.focused` 焦点镜像，strict=false 豁免删除，§6.4 已修复）；**仅 DOM 层断言，真机读屏覆盖不含** | **部分覆盖（键盘导航 DOM 层五阅读器全覆盖；真机读屏未执行，§6.2）** |
 | 21 | 读屏读到正文/标题/按钮/状态，语义与视觉同步 | 语义层自动化断言（`semantic-dom-layer` 等 + 本场景语义节点 role/aria-label）；**VoiceOver/TalkBack/桌面读屏真机未执行** | **未验证（待真机，§6.2）** |
@@ -120,7 +120,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs --brow
 | 浏览器验收内容（语义层/选区/键盘/触屏/上下文丢失/导航/媒体叠层对齐；截图视觉等价不逐像素） | 对应用例齐备（§4 表）；截图为视觉等价证据（§3 截图节） | 符合 |
 | 无障碍测试（VoiceOver/TalkBack/桌面读屏真机逐项） | **未执行**（§6.2） | 未执行，待签收 |
 | 性能测试（真机帧率/长任务采样） | **未执行**（§6.1）；headless 采样仅链路回归 | 未执行，待签收 |
-| 视觉基线（旧 DOM 版本对照） | 旧 DOM 版本已删除、不可再渲染，逐版对照不可执行；截图入库作视觉基线（§3），视觉等价靠用例断言 + 截图人工核对 | 口径调整如实记录（旧 DOM 不存在，无从对照） |
+| 视觉基线（旧 DOM 版本对照） | 旧 DOM 版本已删除、不可再渲染，逐版对照不可执行；截图入库作视觉基线（§3），视觉等价靠用例断言 + 截图人工核对 | 口径调整如实记录（未按原文执行，**待用户/lead 拍板**，§6.11） |
 | 上下文丢失与不支持场景（错误页/恢复后继续阅读） | `renderer-no-webgl2`/`renderer-context-loss` + 错误页守卫 | 符合 |
 
 ### 旧路径无残留核对（grep 命令与结果，查过）
@@ -142,7 +142,7 @@ for s in canvas2d Canvas2D domFallback legacyDomReader useLegacyReader; do grep 
 
 ## 5. 关键验收：`gpu-phase3-acceptance-gpu`（t216d）
 
-第三期阶段验收场景（`run.mjs:25982` 起，查过）：真 `App.vue`（非 smoke 页），作为 #216 的验收缝。巡览路线：home → shelf → 《三体》详情→文字阅读→返回 → 《漫画·测试》→ 《有声·测试》→ 《视频·测试》→ 《PDF·本地》→ home 收尾。
+第三期阶段验收场景（`run.mjs:25994` 起，查过）：真 `App.vue`（非 smoke 页），作为 #216 的验收缝。巡览路线：home → shelf → 《三体》详情→文字阅读→返回 → 《漫画·测试》→ 《有声·测试》→ 《视频·测试》→ 《PDF·本地》→ home 收尾。
 
 ### 5.1 逐阅读器断言面
 
@@ -176,7 +176,9 @@ for s in canvas2d Canvas2D domFallback legacyDomReader useLegacyReader; do grep 
 15. **sr-only live 区**：`reader-hint-live`（`.mo-sr-only` role=status aria-live=polite；实测含朗读不可用提示文案——读屏语义，视觉不可见）；
 16. **错误页（no-WebGL2 路径）**：`render-error-page`/`mo-home-error-shelf`（仅无 WebGL2 引擎时存在）。
 
-三类例外归组（卡片口径）：①语义/选区层 = 第 10 项；②原生输入/IME = 第 11、14 项（原生输入字段 + 隐藏 file inputs）；③视频原生叠层 = 第 12 项。音频隐藏引擎（13）、sr-only live 区（15）、错误页（16）为同属「非可见绘制面」的既有例外。confirm/about 已迁 GPU 壳对话框（t216b）：运行时清点无 `confirm-mask`/`about-*` DOM（`assertNoOldDom` 0；对话框语义与开合由 `gpu-shelf-gpu` 的 `shell-dialog` 断言覆盖，run.mjs:941-972，查过）。
+**可见 DOM 样式面例外（#t217 F5 补记，2 处；domAudit 只查元素/文本、不查 style 属性，故独立于上表元素清单）**：① `.mo` 根 inline 背景色——阅读态主题背景（`App.vue` 模板 `:style="view === 'reader' ? { background: readerThemeColors.bg } : undefined"`，位于画布后/不可见面积，不绘制内容）；② `.mo-reader-canvas` CSS `filter: brightness()`——容器级亮度后处理（`readerBrightnessStyle` 计算属性挂容器 style，亮度设置实现，不绘制内容）。两处均标为「可见 DOM 样式面例外（非内容绘制）」；本卡不改产品代码，文档化例外。
+
+三类例外归组（卡片口径）：①语义/选区层 = 第 10 项；②原生输入/IME = 第 11、14 项（原生输入字段 + 隐藏 file inputs）；③视频原生叠层 = 第 12 项。音频隐藏引擎（13）、sr-only live 区（15）为同属「非可见绘制面」的既有例外；错误页（16）为**失败态可见 DOM 例外**（仅无 WebGL2/恢复失败时存在且可见，规格失败策略要求；不属于「非可见绘制面」）。confirm/about 已迁 GPU 壳对话框（t216b）：运行时清点无 `confirm-mask`/`about-*` DOM（`assertNoOldDom` 0；对话框语义与开合由 `gpu-shelf-gpu` 的 `shell-dialog` 断言覆盖，run.mjs:941-972，查过）。
 
 **断言结果**（全量终跑日志 §3）：home/shelf/detail/5 阅读器共 8 个清点站，清单外元素 **0**、层外可见文本 **0**、`<img>` **0**、canvas 恰 1（WebGL2）。
 
@@ -255,6 +257,14 @@ t216d 现状：AudioShell/VideoShell 无 back 语义节点、Escape 无动作（
 
 **firefox 定向**：`--only=gpu-phase3-acceptance-gpu,gpu-audio-reader-smoke-gpu,gpu-video-reader-smoke-gpu,gpu-audio-production-gpu,gpu-video-production-gpu --browsers=firefox` → **pass=5 fail=0、真实差异 0**（无 WebGL2 守卫路径不产截图、snapshot body 不变 → firefox 基线条目零改；EXIT=1 为 `--only` 未运行用例噪音，§6.7 口径；日志 `/root/reader-proofs/t216e-e2e-firefox-targeted.log`）。
 
+### 6.11 视觉对照基线口径调整：**待用户/lead 拍板**（#t217 F4 登记）
+
+规格 #194 测试决策「视觉基线：以旧 DOM 版本作为视觉对照基线……通过截图与人工对照确认视觉等价」**未按原文执行**。如实说明：旧 DOM 版本在工作树已删除（不可再渲染），但 main 版本仍可构建、**一次性对照从未执行**（三份报告与台账均无对 main 版做截图/人工对照的任何记录）；实际做法为 GPU 截图基线 + 用例断言 + 人工抽样。§4 表「视觉基线」行已同步指向本节。该口径调整属验收方法替换，**记为待用户/lead 拍板项**（不写成已满足）：拍板选项——对 main 版构建做一次截图对照（可只读 worktree 执行），或正式认可「GPU 截图基线 + 用例断言」为新口径。台账同步登记于 `/root/reader-cards/notes-194.md`（交 lead，不写仓库）。
+
+### 6.12 备份导入预览标签含已失效「双栏」键（#t217 F8 记录，本卡不改）
+
+备份导入预览标签表 `BACKUP_IMPORT_SETTING_LABELS` 含已失效的 `dualColumn: '双栏'` 键（`src/web/app/gpu-profile-bindings.ts:195`，旧 34 键逐字迁移）：导入旧备份时预览可能显示「双栏」标签，但该设置在 GPU 路径不生效（§4 未交付子集已声明双栏不生效）。与旧版行为一致、纯文案、不生效；保持现状（与旧版一致），本卡不改产品。
+
 ## 7. 复现命令与环境依赖
 
 ```bash
@@ -280,7 +290,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs
 
 **规格 #194 全站统一 WebGL2 绘制与终端帧率验收——三期交付完成（自动化部分），真机项待签收。**
 
-- **全站交付物**：第一期共享渲染底座 + 文字阅读（#196–#204）；第二期产品页面 GPU 壳化（#205–#212，9 壳路由）；第三期漫画/PDF 原版/音频/视频阅读器 GPU 化与收口（#213–#216，18 提交，base `fc94605` 往回含 t213a）。全站一套 WebGL2 共享渲染层；DOM 例外只剩语义/选区层、原生输入/IME、视频原生叠层、隐藏音频引擎、隐藏 file inputs、sr-only live 区、无 WebGL2 错误页（七类，实测枚举见第三期报告 §5.2）；无回退开关（静态契约 `test/gpu-phase2.test.js`/`test/gpu-phase3.test.js` 守卫）。
+- **全站交付物**：第一期共享渲染层 + 文字阅读（#196–#204）；第二期产品页面 GPU 壳化（#205–#212，9 壳路由）；第三期漫画/PDF 原版/音频/视频阅读器 GPU 化与收口（#213–#216，18 提交，base `fc94605` 往回含 t213a）。全站一套 WebGL2 共享渲染层；DOM 例外只剩语义/选区层、原生输入/IME、视频原生叠层、隐藏音频引擎、隐藏 file inputs、sr-only live 区、无 WebGL2 错误页（七类，实测枚举见第三期报告 §5.2）；无回退开关（静态契约 `test/gpu-phase2.test.js`/`test/gpu-phase3.test.js` 守卫）。
 - **三阶段报告**：[第一期 phase1-gpu-reading.md](phase1-gpu-reading.md)（文字阅读）、[第二期 phase2-gpu-shell.md](phase2-gpu-shell.md)（产品页面壳化）、[第三期 phase3-readers.md](phase3-readers.md)（阅读器 GPU 化与收口，本卡）。
 - **自动化证据数字**（第三期收口时点，日志路径见第三期报告 §2/§3；t216e 更新见 §6.10）：build/typecheck 0；单测 **1659 pass / 0 fail**（t216e 后 **1666 pass / 0 fail**）；E2E 用例 **94**（CASES，脚本计数）；新场景 `gpu-phase3-acceptance-gpu` chromium/webkit 首录 pass=1（consoleErrors=[]）、零漂移复跑 ✓、三引擎终跑全过；firefox 基线 **94 条**（补录 + 零漂移复跑 pass=94 fail=0，含一条过期条目更新）；三引擎全量终跑 chromium pass=93 fail=1 / webkit pass=93 fail=1 / firefox pass=94 fail=0（两个失败均为负载/时序类既有抖动——`controls-scroll-perf` p95 33.3ms、`semantic-dom-layer` 窗口同步——隔离复跑均通过；EXIT=1，明细见第三期报告 §3）。**t216e**：单测 1666 pass / 0 fail；定向双浏览器（10 用例 × chromium/webkit）`--update` 首录与零漂移复跑全过（18 张/浏览器基线截图重录，results.json 零改）；全量 chromium 与 firefox 定向见 §6.10。
 - **未执行真机项与待签收项**：真机性能采样（p95 帧时间/长任务判据）、真机键盘/读屏（VoiceOver/TalkBack/桌面读屏）、iOS/Android 真机——**未执行，待基线设备签收**；音频/视频壳 chrome 焦点不镜像语义层、无应用内返回节点——**t216e 已修复**（返回节点 + 焦点镜像 + 验收 strict 化，§6.4/§6.5/§6.10）；webkit ubuntu 构建缺系统库（已用本地 debian 构建恢复，环境事项交 lead）——第三期报告 §6.3。

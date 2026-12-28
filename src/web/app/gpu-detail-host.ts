@@ -14,18 +14,63 @@
  * - open-chapter 反查:壳上抛的 index 是显示序索引,宿主用 detailTocDisplayOrder
  *   的 sourceIndex 反查原 chapters 数组。
  */
-import type { GpuDetailView, GpuDetailBook, GpuDetailChapter } from './gpu-detail-bindings'
+import type {
+  GpuDetailView,
+  GpuDetailBook,
+  GpuDetailChapter,
+  GpuDetailJob,
+  GpuDetailSummary,
+  GpuDetailSwitchCandidate,
+  GpuDetailSwitchError,
+  GpuDetailSwitchPreview,
+} from './gpu-detail-bindings'
+
+/**
+ * #t217 R4:远程载荷最小记录类型(App.vue refs 透传)。字段一律 unknown——
+ * 形状由本模块运行时收窄保证(str/num/Boolean/typeof),不靠编译期 any;
+ * 任务/汇总/换源载荷直接复用 gpu-detail-bindings 的视图契约类型。
+ */
+interface GpuDetailBookRecord {
+  id?: unknown
+  name?: unknown
+  author?: unknown
+  kind?: unknown
+  rating?: unknown
+  origin?: unknown
+  originName?: unknown
+  wordCount?: unknown
+  coverUrl?: unknown
+  totalChapterNum?: unknown
+  simulateEnabled?: unknown
+}
+
+interface GpuDetailChapterRecord {
+  id?: unknown
+  title?: unknown
+  isVolume?: unknown
+}
+
+interface GpuDetailProgressRecord {
+  readMs?: unknown
+  chapterTitle?: unknown
+  chapterIndex?: unknown
+}
+
+interface GpuDetailLocalPdfStatusRecord {
+  isPdf?: unknown
+  needsReimport?: unknown
+}
 
 /** 宿主详情状态快照(App.vue refs / computed);缺省字段按安全值回退。 */
 export interface GpuDetailHostInput {
   /** currentBook ref;null/undefined → phase=empty。 */
-  currentBook: any | null
+  currentBook: GpuDetailBookRecord | null
   /** chapters ref(原序,含卷行)。 */
-  chapters?: any[] | null
+  chapters?: GpuDetailChapterRecord[] | null
   /** progress ref(阅读进度记录)。 */
-  progress?: any | null
+  progress?: GpuDetailProgressRecord | null
   /** localPdfStatus ref(旧版 PDF 重导入提示)。 */
-  localPdfStatus?: any | null
+  localPdfStatus?: GpuDetailLocalPdfStatusRecord | null
   /** introText computed(去头 emoji 的纯文本简介)。 */
   introText?: string
   /** isPdfBook / isPdfReadable / hasPdfProgress computed。 */
@@ -63,8 +108,8 @@ export interface GpuDetailHostInput {
   downloadScope?: 'rest' | 'all' | 'range'
   downloadFrom?: number
   downloadTo?: number
-  downloadJob?: any | null
-  downloadSummary?: any | null
+  downloadJob?: GpuDetailJob | null
+  downloadSummary?: GpuDetailSummary | null
   downloadBusy?: boolean
   downloadDeleting?: boolean
   deleteConfirmOpen?: boolean
@@ -72,14 +117,15 @@ export interface GpuDetailHostInput {
   mediaScope?: 'current' | 'all' | 'range'
   mediaFrom?: number
   mediaTo?: number
-  mediaJob?: any | null
-  mediaSummary?: any | null
+  mediaJob?: GpuDetailJob | null
+  /** 旧 mediaSummary ref:下载统计字段 + kind(宿主读 kind 定媒体面板;视图契约里 kind 独立)。 */
+  mediaSummary?: (GpuDetailSummary & { kind?: unknown }) | null
   mediaQuotaWarning?: string
   mediaBusy?: boolean
   mediaDeleting?: boolean
   mediaDeleteConfirmOpen?: boolean
   /** 导出面板(旧 export* refs)。 */
-  exportJob?: any | null
+  exportJob?: GpuDetailJob | null
   exportDownload?: { url?: string; fileName?: string } | null
   exportFailedDownload?: { url?: string; fileName?: string } | null
   customFonts?: Array<{ id: string; name: string }> | null
@@ -92,9 +138,9 @@ export interface GpuDetailHostInput {
   switchLoading?: boolean
   switchBusy?: boolean
   switchPreviewBusy?: boolean
-  switchCandidates?: any[] | null
-  switchErrors?: any[] | null
-  switchPreview?: any | null
+  switchCandidates?: GpuDetailSwitchCandidate[] | null
+  switchErrors?: GpuDetailSwitchError[] | null
+  switchPreview?: GpuDetailSwitchPreview | null
   switchPreviewKey?: string
   switchError?: string
   /** 模拟阅读弹窗(旧 simulateDraft ref;钳制口径与 saveSimulate 一致)。 */
@@ -104,7 +150,7 @@ export interface GpuDetailHostInput {
 
 /** 目录显示序条目(sourceIndex 指回原 chapters 数组下标,open-chapter 反查用)。 */
 export interface GpuDetailTocDisplayEntry {
-  chapter: any
+  chapter: GpuDetailChapterRecord
   sourceIndex: number
 }
 
@@ -124,7 +170,7 @@ const num = (v: unknown): number => {
  * 不改动入参数组;sourceIndex 恒指回原数组下标(open-chapter 反查共用)。
  */
 export function detailTocDisplayOrder(
-  chapters: any[] | null | undefined,
+  chapters: GpuDetailChapterRecord[] | null | undefined,
   reversed: boolean,
 ): GpuDetailTocDisplayEntry[] {
   const list = Array.isArray(chapters) ? chapters : []

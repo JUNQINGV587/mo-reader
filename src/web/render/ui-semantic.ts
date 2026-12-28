@@ -21,6 +21,10 @@ export type SemanticRole =
   | 'icon'
   | 'heading'
   | 'scrollbox'
+  // #t217 R2:目录查询/跳转输入框与卷行(原 reader-shell 用 as unknown as 强塞的私造值;
+  // 并入联合后为一级角色,ROLE_MAP 显式映射,不再走兜底)。
+  | 'textbox'
+  | 'text'
 
 export interface SemanticStates {
   disabled?: boolean

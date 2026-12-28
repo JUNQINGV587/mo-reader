@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { SemanticRegistry } from '../src/web/render/ui-semantic.ts'
+import { SEMANTIC_ROLE_MAP } from '../src/web/render/semantic-dom.ts'
 
 const node = (id, role, name, extra = {}) => ({ id, role, name, ...extra })
 
@@ -90,4 +91,22 @@ test('reset 清空集合并通知', () => {
   reg.reset()
   assert.equal(reg.size(), 0)
   assert.equal(hits, 1)
+})
+// ---- #t217 R2:SemanticRole ∪ textbox/text;ROLE_MAP 全角色显式覆盖(无 ?? 兜底路径) ----
+
+test('#t217 R2:ROLE_MAP 覆盖全部语义角色;textbox→textbox、text→generic(显式映射)', () => {
+  const roles = [
+    'button', 'tablist', 'tab', 'list', 'listitem', 'grid', 'griditem',
+    'dialog', 'alert', 'status', 'image', 'icon', 'heading', 'scrollbox',
+    'textbox', 'text',
+  ]
+  for (const r of roles) {
+    assert.ok(Object.prototype.hasOwnProperty.call(SEMANTIC_ROLE_MAP, r), `${r} 应有显式 ROLE_MAP 条目`)
+    assert.equal(typeof SEMANTIC_ROLE_MAP[r], 'string', `${r} 映射应为字符串`)
+    assert.ok(SEMANTIC_ROLE_MAP[r].length > 0, `${r} 映射不应为空`)
+  }
+  // 目录查询/跳转输入框(ARIA 1.2 textbox)与卷行(text→generic,显式映射非兜底;卷行契约保持)。
+  assert.equal(SEMANTIC_ROLE_MAP.textbox, 'textbox')
+  assert.equal(SEMANTIC_ROLE_MAP.text, 'generic')
+  assert.equal(Object.keys(SEMANTIC_ROLE_MAP).length, roles.length, 'ROLE_MAP 不应有多余/缺失角色')
 })

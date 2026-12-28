@@ -41,7 +41,6 @@ export const STORAGE_ACTIONS = [
 
 export type GpuStorageAction = (typeof STORAGE_ACTIONS)[number]
 
-export type StorageActionHandler = (action: GpuStorageAction, payload?: string) => void
 
 /* ------------------------------------------------------------------ */
 /* 文案常量(旧 DOM 逐字,卡 §1/§4)                                      */
@@ -60,7 +59,6 @@ export const STORAGE_OVERVIEW_EXPORTS_LABEL = '导出文件'
 export const STORAGE_EXPORTS_TITLE = '导出文件'
 export const STORAGE_EXPORTS_EMPTY = '还没有导出文件。导出完成后会出现在这里。'
 export const STORAGE_DELETE_HINT = '删后不能恢复'
-export const STORAGE_DELETE_TITLE_FALLBACK = '删除这个文件'
 
 export const STORAGE_QUOTA_TITLE = '媒体配额'
 export const STORAGE_QUOTA_HINT = '填 0 用默认或环境变量'
@@ -164,8 +162,10 @@ export const STORAGE_NODE = {
 export interface StorageViewInput {
   busy?: boolean
   message?: string
-  usage?: any
-  exportFiles?: any[]
+  /** #t217 R4:远程 usage 载荷(形状由 isObj 收窄链保证,不用 any)。 */
+  usage?: unknown
+  /** #t217 R4:远程导出文件列表(逐项 isObj 收窄)。 */
+  exportFiles?: unknown[]
   deleteTarget?: string
   deleting?: string
   quotaDraft?: number | string
@@ -236,7 +236,8 @@ export interface GpuStorageView {
 /* 纯函数助手(与旧宿主逐字同源,卡 §2)                                   */
 /* ------------------------------------------------------------------ */
 
-const isObj = (v: unknown): v is Record<string, any> =>
+// #t217 R4:any → unknown:收窄后的字段仍由消费点 str/num/Number/isObj 显式收窄。
+const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
 const str = (v: unknown): string =>
@@ -306,11 +307,13 @@ export function storageQuotaWarningOf(usage: unknown): string {
 /** 旧 exportFilesTotal(App.vue L3427)逐字同源:reduce 求和,Number(f?.size)||0。 */
 export function exportFilesTotalOf(files: unknown): number {
   const list = Array.isArray(files) ? files : []
-  return list.reduce((s: number, f: any) => s + (Number(f?.size) || 0), 0)
+  // #t217 R4:f?.size 的 any 直取改 isObj 收窄(非对象/数组/null → undefined,与 f?.size 同值)。
+  return list.reduce((s: number, f: unknown) => s + (Number(isObj(f) ? f.size : undefined) || 0), 0)
 }
 
 /** 旧 storageBooks(App.vue L3431)逐字同源:Array.isArray(usage?.books) ? usage.books : []。 */
-export function storageBooksOf(usage: unknown): any[] {
+/** #t217 R4:返回 unknown[](消费点逐项 isObj 收窄),不用 any[]。 */
+export function storageBooksOf(usage: unknown): unknown[] {
   const u = isObj(usage) ? usage : {}
   return Array.isArray(u.books) ? u.books : []
 }

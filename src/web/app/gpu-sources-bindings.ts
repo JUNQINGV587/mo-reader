@@ -1668,10 +1668,8 @@ export const DICT_IMPORT_SUBMIT_LABEL = '导入'
 export const DICT_IMPORT_TEXTAREA_PLACEHOLDER =
   '粘贴字典 JSON，如 [{"name":"…","url":"https://…/{{key}}","rule":"class.…@text"}]'
 export const DICT_QUERY_PLACEHOLDER = '输入要查的词'
-export const DICT_FILE_INPUT_TITLE = '选择字典 JSON 文件'
 export const DICT_RESULT_TEXT_FALLBACK = '（没有提取到释义）'
 export const DICT_RESULT_ERROR_PREFIX = '查询失败：'
-export const DICT_EDITOR_NEW_TITLE = '编辑字典：新字典'
 export const DICT_SAVE_LABEL = '保存'
 export const DICT_CANCEL_LABEL = '取消'
 

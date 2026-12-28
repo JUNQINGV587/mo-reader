@@ -86,7 +86,7 @@ E2E 与已提交基线一致：纯追加用例，旧截图未改动。`reader-pd
 - **窗口重排/窄屏**：`reader-note-gpu`/`reader-bookmarks-gpu`/`reader-speech-gpu`/`reader-dict-gpu` 等用例的 320×640 窄视口断言（面板/动作条/按钮不越界、关闭按钮 ≥44）、`reader-search-highlight-gpu` 的 320 内容宽度重排重算、`reader-selection-bar-gpu` 的 900×500 动作条夹紧（口径见 [browser-e2e.md](../agents/browser-e2e.md)）。
 - **性能采样**：`reader-scene-perf`、`text-scroll-perf`、`controls-scroll-perf` 仅作自动回归采样，**不等于**规格的真机性能判据（§5）。
 
-故事 6 的「已交付子集」说明：第一期设置面板交付了 排版（字号/行距/段距/首行缩进/预设含纸书与微信读书）、字体（黑体/宋体/上传字体）、主题（亮/sepia/暗/自定义）、更多排版（字距/标题字号/对齐/标点压缩/避头尾）、页面（左右边距/亮度）、操作（自动滚动）、朗读（音色/语速/连续）、替换、简繁与拼音。**未交付子集**如实列出：**正文限宽**——规格 #194 故事 6 要求的设置项，第一期无独立控件，`src/core/reader/settings.ts` 无 max-width/限宽字段，版心宽度由视口与页边距派生，最接近的已交付控制是 `reader-settings-page-gpu` 的左右边距/亮度（口径见 [browser-e2e.md](../agents/browser-e2e.md)）；**双栏、页眉页脚插槽、主题背景图**——旧字段（`dualColumn`/`headerSlots`/`footerSlots`/`themeBgImage`）仍保留在设置存储中作为旧数据，但 GPU 渲染与设置面板未读取、未暴露，不生效，本报告不宣称其生效。
+故事 6 的「已交付子集」说明：第一期设置面板交付了 排版（字号/行距/段距/首行缩进/预设含纸书与微信读书）、字体（黑体/宋体/上传字体）、主题（亮/sepia/暗/自定义）、更多排版（字距/标题字号/对齐/标点压缩/避头尾）、页面（左右边距/亮度）、操作（自动滚动）、朗读（音色/语速/连续）、替换、简繁与拼音。**未交付子集**如实列出：**正文限宽**——规格 #194 故事 6 要求的设置项，第一期无独立控件，`src/core/reader/settings.ts` 无 max-width/限宽字段，版心宽度由视口与页边距派生（#t217 F3 补注：GPU 路径有**固定 760px 版心限宽**——`reader-scene.ts:186-191` `contentWidthFor`，视口宽−左右边距钳 120..760，≈旧版 42 字规则；缺的是「可调限宽设置控件/字段」），最接近的已交付控制是 `reader-settings-page-gpu` 的左右边距/亮度（口径见 [browser-e2e.md](../agents/browser-e2e.md)）；**双栏、页眉页脚插槽、主题背景图**——旧字段（`dualColumn`/`headerSlots`/`footerSlots`/`themeBgImage`）仍保留在设置存储中作为旧数据，但 GPU 渲染与设置面板未读取、未暴露，不生效，本报告不宣称其生效。
 
 ## 5. 已知缺口与未验证项（诚实签收）
 

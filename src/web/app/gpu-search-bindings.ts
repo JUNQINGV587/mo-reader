@@ -73,14 +73,6 @@ export type GpuSearchAction =
   /** 结果条目点击(旧 openBook(book));payload JSON {index, bookUrl?, origin?}。 */
   | 'open-book'
 
-/** open-book 动作 payload 结构(序列化后上抛)。 */
-export interface GpuSearchBookPayload {
-  /** 结果列表索引(主口径)。 */
-  index: number
-  bookUrl?: string
-  origin?: string
-}
-
 /** 结果条目(旧 mo-result 一本书)。 */
 export interface GpuSearchBook {
   name: string
@@ -177,7 +169,6 @@ export const SEARCH_KEY_FIELD = 'search-key'
 /** 范围 select 字段 id(语义节点 search-scope 同名;场景镜像 searchScopeMirror)。 */
 export const SEARCH_SCOPE_FIELD = 'search-scope'
 
-export type GpuSearchNativeField = typeof SEARCH_KEY_FIELD | typeof SEARCH_SCOPE_FIELD
 
 // ---------------------------------------------------------------------------
 // 纯函数(旧 App 口径;单测断言具体数值)
