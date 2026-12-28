@@ -171,6 +171,11 @@ async function mount(opts: GpuAudioReaderMountOptions): Promise<void> {
       pushEvent('error', message)
       opts.onError?.(message)
     },
+    // #t216e 返回回调计数(E2E 点 audio-back/Enter/Escape 后断言 back 事件)。
+    onBack: () => {
+      pushEvent('back')
+      opts.onBack?.()
+    },
   })
   // #t216c-fix2 每次重挂都是新壳,包装随壳安装(旧壳包装随旧壳失效)。
   installInkCapture(handle.shell)

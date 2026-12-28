@@ -991,6 +991,11 @@ async function mountGpuAudio(): Promise<void> {
       onMediaError: (info) => {
         onReaderMediaError(info)
       },
+      // #t216e 顶条返回/Escape → 退出阅读回详情(leaveReader:GPU 会话内 flushReadingAnchor 空转,
+      // 仅 view='detail' + 清 pendingReaderHint;控制器随 gpuAudioActive watch 销毁,无残留播放)。
+      onBack: () => {
+        leaveReader()
+      },
     })
     if (token !== gpuAudioMountToken) {
       handle.destroy()
@@ -1068,6 +1073,11 @@ async function mountGpuVideo(): Promise<void> {
       },
       onMediaError: (info) => {
         onReaderMediaError(info)
+      },
+      // #t216e 顶条返回/Escape → 退出阅读回详情(同音频;控制器随 gpuVideoActive watch 销毁,
+      // 原生 <video> 叠层/canvas/语义层/监听清干净)。
+      onBack: () => {
+        leaveReader()
       },
     })
     if (token !== gpuVideoMountToken) {

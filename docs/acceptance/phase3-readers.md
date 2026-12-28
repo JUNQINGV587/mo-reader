@@ -1,6 +1,7 @@
 # 第三期验收报告：阅读器 GPU 化与收口（#213–#216，规格 #194 第三期）
 
 > 状态：**build/typecheck/单测（1659 pass / 0 fail）通过；新增第三期阶段验收场景 `gpu-phase3-acceptance-gpu` chromium/webkit 双浏览器首录与零漂移复跑通过；firefox 基线补录（84→94 条）与零漂移复跑通过（pass=94 fail=0，含一条过期条目更新，§3）；三引擎全量终跑见 §3；真机性能采样、真机键盘/读屏、iOS/Android 真机未执行，待基线设备签收（§6.1/§6.2）**。
+> **t216e 更新（t216d 复核 blocking gap3 收口）**：音频/视频壳返回节点（`audio-back`/`video-back`，焦点序首位，命中/Enter/Space/Escape → onBack → App `leaveReader` 回详情）与语义焦点镜像（`states.focused`，与 comic/pdf 壳同口径）已修复（§6.4/§6.5 已修复）；验收场景 `assertTabFocus` 音频/视频改 strict 并加返回/焦点真断言；单测 1659 → **1666 pass / 0 fail**（新增返回几何/命中/焦点序/节点/焦点镜像/壳层接线断言，既有断言按新行为更新未弱化）；受影响基线截图重录与全量回归见 §6.10。
 > 本报告随卡 t216d 提交；文中全部数字来自工作树（base `fc94605` + 本卡改动）的各次运行日志（§2、§7），日志路径逐处标注。
 
 ## 1. 范围与交付
@@ -92,7 +93,7 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs --brow
 | 17 | 音频播放控件/进度/交互由共享渲染层绘制 | t215（AudioShell）；`gpu-audio-production-gpu`（隐藏引擎/下一章/播放→saveProgress）；`gpu-phase3-acceptance-gpu` 音频段（隐藏引擎无 controls 不可见断言） | 自动化已覆盖 |
 | 18 | 视频画面按原生叠层显示在正确位置与层级，控件与歌词由渲染层绘制且对齐 | t215（VideoShell）；`gpu-video-production-gpu`（叠层 src/elementFromPoint/播放）；`gpu-phase3-acceptance-gpu` 视频段（唯一 `<video>`、elementFromPoint 命中中心、旧 `.mo-video` 0） | 自动化已覆盖 |
 | 19 | 原生输入/粘贴/光标/IME | 第二期（`gpu-search-gpu` 等）+ `native-input-layer`/`native-ime-clipboard`；`gpu-phase3-acceptance-gpu` DOM 清点允许原生输入层（PDF 跳页字段/detail 智能筛选字段实测在列，`t216d-dom-audit.log`） | 自动化已覆盖 |
-| 20 | Tab/方向键/回车/空格/Esc 全站导航、焦点可见 | `gpu-phase3-acceptance-gpu` 键盘段：文字/漫画/PDF 壳 Tab 恰一个 `[data-focused=true]` + aria-activedescendant；**音频/视频壳 chrome 焦点不镜像语义层（产品侧现状，§6.4）**；**仅 DOM 层断言，真机读屏覆盖不含** | **部分覆盖（键盘导航 DOM 层已覆盖；音频/视频镜像缺口 §6.4；真机读屏未执行，§6.2）** |
+| 20 | Tab/方向键/回车/空格/Esc 全站导航、焦点可见 | `gpu-phase3-acceptance-gpu` 键盘段：五阅读器壳 Tab 均恰一个 `[data-focused=true]` + aria-activedescendant（t216e：音频/视频壳已补 `states.focused` 焦点镜像，strict=false 豁免删除，§6.4 已修复）；**仅 DOM 层断言，真机读屏覆盖不含** | **部分覆盖（键盘导航 DOM 层五阅读器全覆盖；真机读屏未执行，§6.2）** |
 | 21 | 读屏读到正文/标题/按钮/状态，语义与视觉同步 | 语义层自动化断言（`semantic-dom-layer` 等 + 本场景语义节点 role/aria-label）；**VoiceOver/TalkBack/桌面读屏真机未执行** | **未验证（待真机，§6.2）** |
 | 22 | 触摸滚动/拖拽手柄/长按/滑动 | `reader-selection-touch-gpu`（touch 指针序列）等（第一期）；**真机触摸未执行** | **部分覆盖（自动化模拟触摸已覆盖；真机未执行，§6.1）** |
 | 23 | 窗口缩放/横竖屏/软键盘/字体改变重排版不丢位置 | `reader-scene-*`/`reader-settings-*` 重排断言（第一期）+ 本场景移动视口截图（375×667 resize 回流）；**真机软键盘/横竖屏未执行** | **部分覆盖（自动化已覆盖；真机未执行，§6.1）** |
@@ -148,8 +149,8 @@ for s in canvas2d Canvas2D domFallback legacyDomReader useLegacyReader; do grep 
 - **宿主与画布**：每阅读器宿主 `[data-testid="gpu-{reader|comic|audio|video|pdf}-host"]` 可见；全页恰 1 张 canvas 且为 WebGL2、上下文不丢；宿主会话内 canvas 同元素（expando `__p3` 身份）。
 - **DOM 例外运行时清点**（§5.2）：清单外元素 0、层外可见文本 0、`<img>` 0、语义容器恰 1。
 - **旧 DOM 零残留**：34 个旧类名 + 29 个旧 testid（含 confirm-mask/about-*）页面级 0（`assertNoOldDom`）。
-- **语义节点**：文字 `shell-back/shell-toc/shell-search/shell-settings/shell-more`、漫画 `comic-back/comic-quality-toggle`、音频 `audio-book/audio-title/audio-source-label`、视频 `video-book/video-title/video-source-label`、PDF 九件（`pdf-back`…`pdf-zoom-label`），role/aria-label 非空。
-- **键盘**：文字/漫画/PDF 壳 Tab 恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它；音频/视频壳如实断言「chrome 焦点不镜像语义层」现状（§6.4）。DOM 焦点始终在 canvas。真机读屏覆盖不含（如实声明）。
+- **语义节点**：文字 `shell-back/shell-toc/shell-search/shell-settings/shell-more`、漫画 `comic-back/comic-quality-toggle`、音频 `audio-back`（t216e 返回）/`audio-book/audio-title/audio-source-label`、视频 `video-back`（t216e 返回）/`video-book/video-title/video-source-label`、PDF 九件（`pdf-back`…`pdf-zoom-label`），role/aria-label 非空。
+- **键盘**：五阅读器壳 Tab 均恰一个 `[data-focused=true]` + canvas `aria-activedescendant` 指向它（t216e：音频/视频壳已补焦点镜像，§6.4 已修复；首个 Tab 焦点=各阅读器返回节点）。DOM 焦点始终在 canvas。真机读屏覆盖不含（如实声明）。
 - **媒体例外专项**：视频——唯一 `<video data-role="gpu-video-overlay">` 且 `elementFromPoint` 命中其中心；音频——唯一 `<audio data-role="gpu-audio-engine">`、无 controls、不可见（opacity 0/屏外）。
 - **截图**：5 阅读器桌面 + home 桌面 + home 移动（375×667）；全程零 pageerror/console error。
 - **无 WebGL2 守卫**：`hasWebGL2` 探测，无 WebGL2 走 `assertNoWebGL2ErrorPage`（同 t212fix 口径），不产截图。
@@ -208,13 +209,17 @@ VoiceOver（iOS/macOS）、TalkBack（Android）、桌面读屏（NVDA/JAWS）�
 
 卡开工时本机无 firefox 引擎（探针证据 `/root/reader-proofs/t216d-e2e-full.log`），卡片禁止联网安装， firefox 补录一度不可执行。**卡中 lead 修复环境补回三引擎**（firefox-1586 新增）；lead 安装的 webkit 为 ubuntu-24.04 构建、本机缺 libicu74/libjpeg8 无法启动，写手以本地 `dl/webkit-debian-13.zip`（昨日可用构建）原地恢复 webkit-2405（未联网；lead 的 ubuntu 构建留存于 `webkit-2405.ubuntu-broken` 未删；本卡未执行 `playwright install`）。firefox 基线补录（84→94，含一条过期条目更新）与零漂移复跑已完成（§3）；三引擎全量终跑见 §3。**遗留环境事项（非本卡范围）**：webkit-2405 现为 debian 构建（可用），ubuntu 构建的系统库依赖若需启用须另装 libicu74/libjpeg8，交 lead/用户决策。
 
-### 6.4 音频/视频壳 chrome 焦点不镜像语义层（产品侧现状）
+### 6.4 音频/视频壳 chrome 焦点不镜像语义层（~~产品侧现状~~ **t216e 已修复**）
 
-t216d 实测（探针 `/tmp/t216d-tab-probe.mjs`，日志留档于本卡会话）：AudioShell/VideoShell 的 Tab 焦点环只画在 canvas（focusId 内部态），语义层不镜像——Tab 后 `[data-focused=true]` 为 0、`aria-activedescendant` 为 null（状态条动作节点除外，干净挂载无此类行）。文字/漫画/PDF 壳正常镜像（恰一个聚焦节点）。此为产品侧现状（读屏用户在音频/视频阅读器内听不到焦点位置）；写手不写产品代码，如实记此 gap 供主 agent/用户决策（修复方向：AudioShell/VideoShell 节点构建处补 `states.focused`，与 comic-shell.ts:458/pdf-shell.ts:412 同口径）。场景对现状如实断言（`assertTabFocus` strict=false 分支），产品补齐镜像后该断言失败 → 触发复核与基线更新。
+t216d 实测（探针 `/tmp/t216d-tab-probe.mjs`，日志留档于本卡会话）：AudioShell/VideoShell 的 Tab 焦点环只画在 canvas（focusId 内部态），语义层不镜像——Tab 后 `[data-focused=true]` 为 0、`aria-activedescendant` 为 null（状态条动作节点除外，干净挂载无此类行）。文字/漫画/PDF 壳正常镜像（恰一个聚焦节点）。
 
-### 6.5 音频/视频壳无应用内返回节点（产品侧现状）
+**t216e 修复（t216d 复核 blocking gap3 之一）**：`audioShellNodes`/`videoShellNodes` 增 `focusId` 参数，按 comic-shell.ts:458/pdf-shell.ts:412 同口径只对焦点节点合并 `states: { ...(states ?? {}), focused: true }`（不破坏 disabled/busy/error 等既有 states；audio-stop/audio-rate 原生字段 id 不在节点集合，find 落空即不写，不可聚焦节点永不写入）；`AudioShell.nodes()`/`VideoShell.nodes()` 传 `this.focusId`，焦点变化经 syncRegistry 签名变化写入 registry → SemanticDomLayer 落 `data-focused="true"` + canvas `aria-activedescendant`。验收场景 `assertTabFocus` 音频/视频 strict=false 豁免分支删除，五阅读器一律 strict（恰一个聚焦节点 + activedescendant 指向 + 首个 Tab 焦点=返回节点）。证据：单测 `test/gpu-audio.test.js`「audioShellNodes:焦点镜像…」、`test/gpu-video.test.js`「#t216e videoShellNodes:焦点镜像…」、`test/gpu-reader-status-shell.test.js` 两壳接线测试（Tab/命中后 nodes() focused 镜像）；E2E 冒烟步骤⑭（Tab→back→prev/Shift+Tab 回绕 data-focused 唯一 + aria-activedescendant 跟随）与验收场景焦点镜像真断言（日志 `/root/reader-proofs/t216e-e2e-*.log`）。修复 commit：分支 `spec/194-t216e` 本卡提交（base `466103b`；哈希见 t216e dsh:proof）。
 
-AudioShell/VideoShell 无 back 语义节点、Escape 无动作（`audio-shell.ts:457`/`video-shell.ts:470` 注释「Escape 及其余键:无动作」，查过）；退出阅读页依赖宿主返回（DSH 槽位）或整页重载。场景退出音频/视频经整页重载（`gotoShelf` 既有兜底口径）。与 6.4 同列产品侧现状，供决策。
+### 6.5 音频/视频壳无应用内返回节点（~~产品侧现状~~ **t216e 已修复**）
+
+t216d 现状：AudioShell/VideoShell 无 back 语义节点、Escape 无动作（旧 `audio-shell.ts:457`/`video-shell.ts:470` 注释「Escape 及其余键:无动作」）；退出阅读页依赖宿主返回（DSH 槽位）或整页重载；场景退出音频/视频经整页重载（`gotoShelf` 既有兜底口径）。
+
+**t216e 修复（t216d 复核 blocking gap3 之一）**：AudioShell/VideoShell 增 `audio-back`/`video-back` 语义节点（role button、name「返回」、焦点序首位、所有相位常驻——错误/外部/空态也能返回）；布局顶条左新增 44×44 返回矩形（音频卡片整体让出顶部带、视频书名列/标题右移避让，320/390 窄屏不溢出，`audioLayout`/`videoLayout` 纯函数 + 单测；视频状态条顶缘取返回钮下缘避让，不与返回钮重叠）；壳 `draw` 沿 comic/pdf 返回绘制风格画返回钮（共享渲染层，不新增 DOM）；命中优先（`audioShellHit`/`videoShellHit` 首位判返回，视频 error 态控件禁用不挡返回）；`Enter`/`Space`/`Escape` 激活 → `onBack`（对照 pdf-shell/comic-shell 口径，`onInputPrevent` 加 Escape）；控制器 `GpuAudioReaderMountOptions`/`GpuVideoReaderMountOptions` 增 `onBack` 透传壳层；`App.vue` 音频/视频挂载传 `onBack: () => leaveReader()`（返回 → 详情路由 `gpu-detail-host`；控制器随 active watch 销毁，音频元素/视频叠层/监听清干净）。验收场景音频/视频退出改 back-node（整页重载兜底作废）并加「点击返回→详情路由→再进阅读器可继续→再返回」真链路；生产场景加「点击 audio-back/video-back→详情路由」断言。证据：单测（返回几何/命中/焦点序/节点/壳层接线，`test/gpu-audio.test.js`、`test/gpu-video.test.js`、`test/gpu-reader-status-shell.test.js`）；E2E 冒烟步骤⑭（返回节点/焦点镜像/Enter+点击+Escape 各 onBack 计次）、生产场景步骤 5.5、验收场景返回真链路（日志 `/root/reader-proofs/t216e-e2e-*.log`）。修复 commit：分支 `spec/194-t216e` 本卡提交（base `466103b`；哈希见 t216e dsh:proof）。
 
 ### 6.6 headless firefox 无 WebGL2（实测确认的已知状态）
 
@@ -231,6 +236,24 @@ AudioShell/VideoShell 无 back 语义节点、Escape 无动作（`audio-shell.ts
 ### 6.9 结论
 
 **第三期代码交付完成；自动化验收通过：build/typecheck/单测 1659 pass / 0 fail；新增阶段验收场景 `gpu-phase3-acceptance-gpu` chromium/webkit 首录与零漂移、三引擎终跑全过；firefox 基线补录 84→94（含一条过期条目更新）与零漂移复跑通过；三引擎全量终跑 firefox pass=94 fail=0，chromium/webkit 各 93/1——两个失败均为负载/时序类既有抖动（`controls-scroll-perf` p95 33.3ms、`semantic-dom-layer` 窗口同步），隔离复跑均通过（§3）。真机性能/真机键盘与读屏/iOS/Android 真机验收项未执行，待基线设备执行后签收；音频/视频壳焦点镜像与返回节点两处产品侧现状如实记录（§6.4/§6.5）；webkit ubuntu 构建缺系统库已用本地 debian 构建恢复（§6.3，环境事项交 lead）。本报告不将任何未执行的真机项签为通过。**
+
+**t216e 更新**：§6.4/§6.5 两处产品侧现状已修复（返回节点 + 焦点镜像，修复方向即 t216d 建议口径）；验收场景音频/视频 strict 化并加返回/焦点真断言；回归与基线重录见 §6.10。真机项签收状态不变。
+
+### 6.10 t216e 收口记录（gap3 修复 + 回归与基线重录）
+
+**修复内容**（t216d 复核 blocking gap3，§6.4/§6.5 已修复）：AudioShell/VideoShell 补 `audio-back`/`video-back` 返回节点（顶条左、焦点序首位、所有相位常驻；命中/Enter/Space/Escape → `onBack`）+ `states.focused` 语义焦点镜像（comic/pdf 同口径）；控制器 `onBack` 透传 + `App.vue` 音频/视频挂载 `onBack: () => leaveReader()`；验收场景 `assertTabFocus` 五阅读器一律 strict（首个 Tab 焦点=返回节点）+ 音频/视频焦点镜像真断言 + 返回真链路（点击返回→详情路由→再进阅读器可继续→再返回）；冒烟场景加返回节点/焦点镜像/返回激活断言（音频定时态回绕→audio-stop-cancel、视频回绕→video-fullscreen）；生产场景加点击返回→详情路由断言。修复 commit：分支 `spec/194-t216e` 本卡提交（base `466103b`；哈希见 t216e dsh:proof）。
+
+**单测**：1666 pass / 0 fail（基线 1659 + 新增 7：gpu-audio.test.js 返回几何/焦点镜像 2、gpu-video.test.js 返回几何/焦点镜像/壳层 Escape 3、gpu-reader-status-shell.test.js 两壳返回接线 2）；既有断言按新行为更新未弱化（焦点序/节点集合/Tab 序列/视频状态行顶缘 `shellAvoidLayout` 复刻同口径）。日志 `/root/reader-proofs/t216e-unit-2.log`。
+
+**基线重录**（顶条返回钮改音频/视频阅读器画面）：每浏览器 18 张受影响截图先删旧 png 再 `--update` 首录（清单 `/root/reader-proofs/t216e-baseline-delete.log`；首录日志 `/root/reader-proofs/t216e-e2e-targeted-update.log`：chromium/webkit 各 pass=10、新增截图各 18 张）；`results.json` 条目零改（语义节点为空 div+aria-label 不进 `innerText`、canvas 绘制不进快照——首查过，快照 body 不漂移）；firefox 零改（无 WebGL2 守卫路径不产截图，snapshot 不变）。
+
+**定向双浏览器零漂移复跑**（不带 `--update`）：chromium 10/10、webkit 10/10，无真实漂移行（EXIT=1 为 `--only` 未运行用例噪音，§6.7 口径；日志 `/root/reader-proofs/t216e-e2e-targeted-zerodrift2.log`）。**漂移事故与处理（如实记录）**：首轮零漂移复跑 chromium 有 1 条真实漂移——`gpu-audio-reader-smoke-gpu` 快照 body ""→select 选项文本（日志 `t216e-e2e-targeted-zerodrift.log`）。根因（探针 `/root/reader-proofs/t216e-smoke-probe.log`，查过）：既有 quirk——音频原生字段（定时/倍速 select）在首次字段值变化前不进 DOM（shell.mount 的 syncFields 先于 NativeInputLayer 创建，onFieldsChange 空转；后续同签名 setState 被 sig 去重吞掉）；t216e 步骤⑭的 setStop 令 selects 留在页面 → 用例末快照 body 混入选项文本。历次录制（t215a–t216d）用例末从未改字段值，body 恒 ""。处理：步骤⑭断言完成后中性收尾重挂（回「ready 无字段」同态），复跑零漂移干净；该 quirk 属产品侧既有现状（生产路径同），非本卡范围，记入非阻塞观察。
+
+**截图目视**（验收第 5 条）：返回钮可见（音频桌面/视频桌面/390×844 窄屏均左上、不遮书名/章节/徽标、窄屏不溢出）；焦点态可证伪断言进日志（冒烟步骤⑭ data-focused 唯一 + aria-activedescendant 跟随；验收场景焦点镜像真断言行）。
+
+**全量 chromium**：`node test/e2e/run.mjs --browsers=chromium` → **pass=94 known-fail=0 fail=0、与基线一致(compared)、EXIT=0**（日志 `/root/reader-proofs/t216e-e2e-full-chromium.log`；t216d 终跑的两个负载抖动 `controls-scroll-perf`/`semantic-dom-layer` 本跑均通过，无隔离复跑需要）。
+
+**firefox 定向**：`--only=gpu-phase3-acceptance-gpu,gpu-audio-reader-smoke-gpu,gpu-video-reader-smoke-gpu,gpu-audio-production-gpu,gpu-video-production-gpu --browsers=firefox` → **pass=5 fail=0、真实差异 0**（无 WebGL2 守卫路径不产截图、snapshot body 不变 → firefox 基线条目零改；EXIT=1 为 `--only` 未运行用例噪音，§6.7 口径；日志 `/root/reader-proofs/t216e-e2e-firefox-targeted.log`）。
 
 ## 7. 复现命令与环境依赖
 
@@ -259,6 +282,6 @@ PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright node test/e2e/run.mjs
 
 - **全站交付物**：第一期共享渲染底座 + 文字阅读（#196–#204）；第二期产品页面 GPU 壳化（#205–#212，9 壳路由）；第三期漫画/PDF 原版/音频/视频阅读器 GPU 化与收口（#213–#216，18 提交，base `fc94605` 往回含 t213a）。全站一套 WebGL2 共享渲染层；DOM 例外只剩语义/选区层、原生输入/IME、视频原生叠层、隐藏音频引擎、隐藏 file inputs、sr-only live 区、无 WebGL2 错误页（七类，实测枚举见第三期报告 §5.2）；无回退开关（静态契约 `test/gpu-phase2.test.js`/`test/gpu-phase3.test.js` 守卫）。
 - **三阶段报告**：[第一期 phase1-gpu-reading.md](phase1-gpu-reading.md)（文字阅读）、[第二期 phase2-gpu-shell.md](phase2-gpu-shell.md)（产品页面壳化）、[第三期 phase3-readers.md](phase3-readers.md)（阅读器 GPU 化与收口，本卡）。
-- **自动化证据数字**（第三期收口时点，日志路径见第三期报告 §2/§3）：build/typecheck 0；单测 **1659 pass / 0 fail**；E2E 用例 **94**（CASES，脚本计数）；新场景 `gpu-phase3-acceptance-gpu` chromium/webkit 首录 pass=1（consoleErrors=[]）、零漂移复跑 ✓、三引擎终跑全过；firefox 基线 **94 条**（补录 + 零漂移复跑 pass=94 fail=0，含一条过期条目更新）；三引擎全量终跑 chromium pass=93 fail=1 / webkit pass=93 fail=1 / firefox pass=94 fail=0（两个失败均为负载/时序类既有抖动——`controls-scroll-perf` p95 33.3ms、`semantic-dom-layer` 窗口同步——隔离复跑均通过；EXIT=1，明细见第三期报告 §3）。
-- **未执行真机项与待签收项**：真机性能采样（p95 帧时间/长任务判据）、真机键盘/读屏（VoiceOver/TalkBack/桌面读屏）、iOS/Android 真机——**未执行，待基线设备签收**；音频/视频壳 chrome 焦点不镜像语义层、无应用内返回节点——产品侧现状，待决策（第三期报告 §6.4/§6.5）；webkit ubuntu 构建缺系统库（已用本地 debian 构建恢复，环境事项交 lead）——第三期报告 §6.3。
-- **最终 commit**：分支 `spec/194-t216d` 顶点提交（本卡交付提交，哈希见 `git log -1 spec/194-t216d`；合并后由主 agent 填集成 commit）。旧阅读数据清空为破坏性变化，发布说明见 [RELEASE_NOTES.md](../../RELEASE_NOTES.md)。
+- **自动化证据数字**（第三期收口时点，日志路径见第三期报告 §2/§3；t216e 更新见 §6.10）：build/typecheck 0；单测 **1659 pass / 0 fail**（t216e 后 **1666 pass / 0 fail**）；E2E 用例 **94**（CASES，脚本计数）；新场景 `gpu-phase3-acceptance-gpu` chromium/webkit 首录 pass=1（consoleErrors=[]）、零漂移复跑 ✓、三引擎终跑全过；firefox 基线 **94 条**（补录 + 零漂移复跑 pass=94 fail=0，含一条过期条目更新）；三引擎全量终跑 chromium pass=93 fail=1 / webkit pass=93 fail=1 / firefox pass=94 fail=0（两个失败均为负载/时序类既有抖动——`controls-scroll-perf` p95 33.3ms、`semantic-dom-layer` 窗口同步——隔离复跑均通过；EXIT=1，明细见第三期报告 §3）。**t216e**：单测 1666 pass / 0 fail；定向双浏览器（10 用例 × chromium/webkit）`--update` 首录与零漂移复跑全过（18 张/浏览器基线截图重录，results.json 零改）；全量 chromium 与 firefox 定向见 §6.10。
+- **未执行真机项与待签收项**：真机性能采样（p95 帧时间/长任务判据）、真机键盘/读屏（VoiceOver/TalkBack/桌面读屏）、iOS/Android 真机——**未执行，待基线设备签收**；音频/视频壳 chrome 焦点不镜像语义层、无应用内返回节点——**t216e 已修复**（返回节点 + 焦点镜像 + 验收 strict 化，§6.4/§6.5/§6.10）；webkit ubuntu 构建缺系统库（已用本地 debian 构建恢复，环境事项交 lead）——第三期报告 §6.3。
+- **最终 commit**：t216d 交付 = 分支 `spec/194-t216d` 顶点提交；**t216e 收口 = 分支 `spec/194-t216e` 顶点提交（base `466103b`，哈希见 t216e dsh:proof）**；合并后由主 agent 填集成 commit。旧阅读数据清空为破坏性变化，发布说明见 [RELEASE_NOTES.md](../../RELEASE_NOTES.md)。

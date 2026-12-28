@@ -70,8 +70,8 @@ t216d(#216 第四张卡)基线现状:**三引擎基线各 94 条**——chromium
 | nav-pages | 经壳路由巡览发现/订阅/我的:语义节点 `explore-card-0` aria-label 含 mock 书源名、`rss-source-main-0`(订阅段)、`nav-profile`(回「我的」)断言(旧 `[data-testid]` 在壳路由不渲染,断言意图不变) |
 | detail-toc | 详情由 GPU 壳渲染(旧详情 DOM 已删):书名 heading 语义节点 `detail-book-name`(aria-label=书名)+ 目录渲染 3 个章节行(`detail-chapter-*`);作者/「N 章」为画布绘制、无对应语义节点,口径差异在 run.mjs 内说明 |
 | reader-comic | GPU 漫画宿主(`gpu-comic-host`)出现且内含恰 1 张 canvas、宿主内无 `<img>`、全局无旧 `img[src*="comic-"]`(旧 ComicReader.vue DOM 已随 t213c 删除)、壳语义节点 `comic-back`/`comic-quality-toggle` 齐全;无 WebGL2 走错误页守卫 |
-| reader-audio | GPU 音频宿主(`gpu-audio-host`)出现且内含 canvas,隐藏 `<audio>` 引擎 src 指向 mock tone.wav,壳语义节点 `audio-book`/`audio-title`/`audio-toggle`/`audio-next`/`audio-progress` 等齐全(旧 AudioReader.vue DOM 已随 t215c 删除),播放尝试结果如实记录 |
-| reader-video | GPU 视频宿主(`gpu-video-host`)出现且内含 canvas,唯一 `<video>` 叠层 src 指向现场录制的 clip.webm,壳语义节点 `video-book`/`video-title`/`video-toggle`/`video-next`/`video-progress` 等齐全(旧 VideoReader.vue DOM 已随 t215c 删除),环境录不出时如实失败 |
+| reader-audio | GPU 音频宿主(`gpu-audio-host`)出现且内含 canvas,隐藏 `<audio>` 引擎 src 指向 mock tone.wav,壳语义节点 `audio-back`(返回,t216e)/`audio-book`/`audio-title`/`audio-toggle`/`audio-next`/`audio-progress` 等齐全(旧 AudioReader.vue DOM 已随 t215c 删除),播放尝试结果如实记录 |
+| reader-video | GPU 视频宿主(`gpu-video-host`)出现且内含 canvas,唯一 `<video>` 叠层 src 指向现场录制的 clip.webm,壳语义节点 `video-back`(返回,t216e)/`video-book`/`video-title`/`video-toggle`/`video-next`/`video-progress` 等齐全(旧 VideoReader.vue DOM 已随 t215c 删除),环境录不出时如实失败 |
 | reader-pdf-original | normal 用例(t214c 由 known-fail 转来,带环境守卫)。mock 的 `getLocalPdfStatus` 对 b5 返回 `originalUrl:'/e2e-fixture.pdf'`(夹具由 server.mjs 现场生成),原版路径真实启用:详情 → 「继续阅读」→ GPU PDF 宿主(`gpu-pdf-host`)出现且内含 canvas;无 WebGL2 走错误页守卫 |
 
 ### WebGL2 渲染路径与生产挂载(#184 现状守卫 + #204)
@@ -83,8 +83,8 @@ t216d(#216 第四张卡)基线现状:**三引擎基线各 94 条**——chromium
 | gpu-reader-toc-production-gpu | 生产页 GPU 目录面板(真实 tocBridge,非冒烟页):「共 3 章」计数、行跳转、计数/关闭按钮语义且不重叠、旧目录抽屉不渲染;无 WebGL2 同错误页口径 |
 | gpu-comic-production-gpu | 生产页真实 `App.vue` 的 GPU 漫画阅读(t213c,#213):`gpu-comic-host` 出现、恰 1 张 WebGL2 canvas、无旧 `<img>`/`media-source-label`;壳语义节点 `comic-back`/`comic-quality-toggle`;真实点击画质开关→面板 5 节点(亮度/对比度/灰度/墨水屏/复位)、灰度开关 aria-checked null→'true'、Escape 关面板;移动视口截图 `gpu-comic-production-gpu-mobile`;`comic-back` 回详情页(详情章节语义节点出现);全程零 pageerror/console error;无 WebGL2 走错误页断言 |
 | gpu-pdf-production-gpu | 生产页真实 `App.vue` 的 GPU PDF 原版阅读(t214c,#214):`gpu-pdf-host` 出现、恰 1 张 WebGL2 canvas、宿主内无 `<img>`、全局无旧 `.mo-pdf`/`pdf-error` DOM;壳语义节点九件齐(`pdf-back`/`pdf-title`/`pdf-page-status`/`pdf-prev`/`pdf-next`/`pdf-zoom-out`/`pdf-zoom-in`/`pdf-fit-width`/`pdf-zoom-label`);真实点击翻页(第 1↔2 页,saveProgress 落盘 bookId+pdfPage)、缩放 5 击 100→150→100、适应宽度切换(标签+checked+saveProgress pdfFitWidth)、原生跳页字段输入 2+Enter 跳页、Escape 与 Tab 焦点+Enter 双路返回详情、重进原版无残留;全程零 pageerror/console error;无 WebGL2 走错误页断言 |
-| gpu-audio-production-gpu | 生产页真实 `App.vue` 的 GPU 音频阅读(t215c,#215):`gpu-audio-host` 出现、恰 1 张 WebGL2 canvas、隐藏 `<audio>` 引擎(`data-role="gpu-audio-engine"`)src=tone.wav、宿主内无 `<img>`/`<button>`、全局无旧 `.mo-audio`/`.mo-video`/`.mo-controls`;壳语义节点 `audio-book`/`audio-title`/`audio-source-label`/`audio-prev`/`audio-toggle`/`audio-next`/`audio-progress`/`audio-time`;真实点击下一章→第2章、真实点击播放→saveProgress {bookId:b3, chapterIndex:1, position>0};移动视口截图 `gpu-audio-production-gpu-mobile`;全程零 pageerror/console error;无 WebGL2 走错误页断言 |
-| gpu-video-production-gpu | 生产页真实 `App.vue` 的 GPU 视频阅读(t215c,#215):`gpu-video-host` 出现、恰 1 张 WebGL2 canvas、唯一 `<video>` 叠层(`data-role="gpu-video-overlay"`)src=clip.webm 且 `elementFromPoint` 视频中心===叠层、全局无旧 `.mo-audio`/`.mo-video`/`.mo-controls`;壳语义节点 `video-book`/`video-title`/`video-source-label`/`video-toggle`/`video-next`/`video-progress`/`video-time`;真实点击下一章→第2章、真实点击播放→saveProgress {bookId:b4, chapterIndex:1, position>0};移动视口截图 `gpu-video-production-gpu-mobile`;全程零 pageerror/console error;无 WebGL2 走错误页断言 |
+| gpu-audio-production-gpu | 生产页真实 `App.vue` 的 GPU 音频阅读(t215c,#215):`gpu-audio-host` 出现、恰 1 张 WebGL2 canvas、隐藏 `<audio>` 引擎(`data-role="gpu-audio-engine"`)src=tone.wav、宿主内无 `<img>`/`<button>`、全局无旧 `.mo-audio`/`.mo-video`/`.mo-controls`;壳语义节点 `audio-back`(返回,t216e)/`audio-book`/`audio-title`/`audio-source-label`/`audio-prev`/`audio-toggle`/`audio-next`/`audio-progress`/`audio-time`;真实点击下一章→第2章、真实点击播放→saveProgress {bookId:b3, chapterIndex:1, position>0};移动视口截图 `gpu-audio-production-gpu-mobile`;真实点击 `audio-back`→详情路由 `gpu-detail-host` 可见(t216e 返回真链路);全程零 pageerror/console error;无 WebGL2 走错误页断言 |
+| gpu-video-production-gpu | 生产页真实 `App.vue` 的 GPU 视频阅读(t215c,#215):`gpu-video-host` 出现、恰 1 张 WebGL2 canvas、唯一 `<video>` 叠层(`data-role="gpu-video-overlay"`)src=clip.webm 且 `elementFromPoint` 视频中心===叠层、全局无旧 `.mo-audio`/`.mo-video`/`.mo-controls`;壳语义节点 `video-back`(返回,t216e)/`video-book`/`video-title`/`video-source-label`/`video-toggle`/`video-next`/`video-progress`/`video-time`;真实点击下一章→第2章、真实点击播放→saveProgress {bookId:b4, chapterIndex:1, position>0};移动视口截图 `gpu-video-production-gpu-mobile`;真实点击 `video-back`→详情路由 `gpu-detail-host` 可见(t216e 返回真链路);全程零 pageerror/console error;无 WebGL2 走错误页断言 |
 | gpu-text-reader-smoke-gpu | `mountGpuTextReader` 控制器冒烟(独立主机 gpu-text-reader-smoke.html):getContent/convertChinese(简→繁)/getPinyinMap 桥、原生搜索输入框、close 后语义容器清除且 root 销毁;无 WebGL2 走错误页 |
 
 ### 共享 WebGL2 渲染器底座(#196)
@@ -451,12 +451,16 @@ DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`
 - **PDF 原版**(t214a/b/c,`3288251`/`92a2917`/`9d01cf3`):`mountGpuPdfReader` + PdfShell
   (顶条/工具栏/提示/错误条/焦点环/原生跳页字段);旧 PdfReader.vue DOM 已删。生产例
   `gpu-pdf-production-gpu`、冒烟例 `gpu-pdf-reader-smoke-gpu`;`reader-pdf-original` 转 normal。
-- **音频/视频**(t215a/b/c/d,`5d3f68c`/`d56a17e`/`fc2ee5c`/`80b217b`/`1bc27e9`):
+- **音频/视频**(t215a/b/c/d,`5d3f68c`/`d56a17e`/`fc2ee5c`/`80b217b`/`1bc27e9`;t216e 收口):
   `mountGpuAudioReader`/`mountGpuVideoReader` + AudioShell/VideoShell;视频画面为原生
   `<video data-role="gpu-video-overlay">` 叠层(唯一不经渲染层的可见内容),音频为隐藏
   `<audio data-role="gpu-audio-engine">` 引擎;旧 AudioReader.vue/VideoReader.vue/MediaControls.vue
   DOM 已删。生产例 `gpu-audio-production-gpu`/`gpu-video-production-gpu`、冒烟例
-  `gpu-audio-reader-smoke-gpu`/`gpu-video-reader-smoke-gpu`。
+  `gpu-audio-reader-smoke-gpu`/`gpu-video-reader-smoke-gpu`。t216e(t216d 复核 gap3 收口):
+  两壳补 `audio-back`/`video-back` 返回节点(顶条左、焦点序首位,命中/Enter/Space/Escape →
+  onBack → App `leaveReader` 回详情)与 `states.focused` 语义焦点镜像(与 comic/pdf 壳同口径);
+  冒烟例加返回节点/焦点镜像/返回激活断言(音频定时态 Shift+Tab 回绕→audio-stop-cancel、
+  视频回绕→video-fullscreen),生产例加点击返回→详情路由真链路。
 - **第三期收口**(t216a/b/c,`091d6b6`/`54d2336`/`6778512`/`bf76fce`/`93fc4b2`/`fc94605`):
   App.vue 旧 DOM 阅读器路径删除 + 静态契约 `test/gpu-phase3.test.js`(t216a);确认/关于弹层迁
   GPU 应用壳对话框(t216b);阅读页 App 级状态 DOM 收口为 GPU 状态条组件 `ui-reader-status.ts`
@@ -469,11 +473,13 @@ DOM(旧头/旧导航/旧页面容器)与死符号/死 CSS 已由 t212a(`c9f0546`
   实测枚举为准,日志 `/root/reader-proofs/t216d-dom-audit{,2}.log`),断言清单外元素 0、语义/输入层
   (及 sr-only live 区/测试宿主侧栏)外无可见直接文本;视频叠层 `elementFromPoint` 命中中心、音频
   隐藏引擎无 controls 不可见;旧 DOM 类/testid 零残留(含 confirm-mask/about-*);代表性语义节点
-  role/aria-label;Tab 焦点(文字/漫画/PDF 壳恰一个 `[data-focused=true]` + aria-activedescendant;
-  **音频/视频壳 chrome 焦点不镜像语义层——焦点环仅 canvas 绘制,产品侧现状,用例如实断言并记入
-  验收报告 gap**);全页单 canvas 无 Canvas2D 可见绘制;桌面 5+1 与移动截图;零 pageerror/console error。
+  role/aria-label;Tab 焦点(五阅读器壳均恰一个 `[data-focused=true]` + aria-activedescendant;
+  **t216e:音频/视频壳已补 `states.focused` 语义焦点镜像与 `audio-back`/`video-back` 返回节点
+  (焦点序首位),t216d 的「chrome 焦点不镜像」现状断言与 strict=false 豁免删除,五阅读器一律
+  strict,并加焦点镜像/返回真断言(点击返回→详情路由→音频/视频再进阅读器可继续→再返回)**);
+  全页单 canvas 无 Canvas2D 可见绘制;桌面 5+1 与移动截图;零 pageerror/console error。
   headless firefox 无 WebGL2(环境事实)走 `hasWebGL2`/`assertNoWebGL2ErrorPage` 守卫。
-  音频/视频壳无应用内返回节点(AudioShell/VideoShell 无 back、Escape 无动作),退出经整页重载。
+  五阅读器退出统一走应用内返回节点(t216e;音频/视频原整页重载兜底口径作废)。
 - **静态断言(t216d 追加,`test/gpu-phase3.test.js`)**:「run.mjs CASES 数与 browser-e2e.md 文档数一致」
   与「chromium/webkit 基线条目数 >= CASES 数」(纯文本读文件、动态计数;firefox 基线落后不入断言,
   原因见上)。

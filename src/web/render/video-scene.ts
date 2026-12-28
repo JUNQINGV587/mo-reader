@@ -89,6 +89,8 @@ export interface VideoRect {
 
 /** 布局矩形图:常驻项(head/bookName/title/sourceBadge)非空,其余按相位可空。 */
 export interface VideoSceneLayout {
+  /** 顶条返回按钮(#t216e;常驻,所有相位都在——错误/外部/空态也要能返回)。 */
+  back: VideoRect
   head: VideoRect
   bookName: VideoRect
   title: VideoRect
@@ -175,6 +177,8 @@ const LINK_H = 36
 const BADGE_W = 52
 const BADGE_H = 20
 const HEAD_GAP = 10
+// #t216e 顶条返回按钮(44×44 命中面;顶条左侧,书名列/标题右移避让,不重叠不溢出)。
+const BACK_SIZE = 44
 const MAX_VIDEO_W = 960
 /** 视频可用区默认顶部(信息头下缘 + GAP;videoLayout 内部 availTop 同口径)。 */
 export const VIDEO_AVAIL_TOP = PAD + HEAD_H + GAP
@@ -230,20 +234,23 @@ export function videoLayout(vw: number, vh: number, state: VideoSceneState, stat
   const narrow = vw <= 600
   const innerW = Math.max(0, vw - PAD * 2)
 
-  // ---- 顶条(常驻)----
+  // ---- 顶条(常驻;#t216e 左侧返回钮,书名列/标题右移避让)----
+  const back: VideoRect = { x: PAD, y: PAD, width: BACK_SIZE, height: BACK_SIZE }
+  const headTextX = PAD + BACK_SIZE + HEAD_GAP
   const head: VideoRect = { x: PAD, y: PAD, width: innerW, height: HEAD_H }
   const bookW = Math.max(48, Math.floor(innerW * 0.38))
   const badgeX = Math.max(PAD, vw - PAD - BADGE_W)
-  const bookName: VideoRect = { x: PAD, y: PAD, width: bookW, height: HEAD_H }
+  const bookName: VideoRect = { x: headTextX, y: PAD, width: bookW, height: HEAD_H }
   const title: VideoRect = {
-    x: PAD + bookW + HEAD_GAP,
+    x: headTextX + bookW + HEAD_GAP,
     y: PAD,
-    width: Math.max(0, badgeX - HEAD_GAP - (PAD + bookW + HEAD_GAP)),
+    width: Math.max(0, badgeX - HEAD_GAP - (headTextX + bookW + HEAD_GAP)),
     height: HEAD_H,
   }
   const sourceBadge: VideoRect = { x: badgeX, y: PAD + (HEAD_H - BADGE_H) / 2, width: BADGE_W, height: BADGE_H }
 
   const layout: VideoSceneLayout = {
+    back,
     head,
     bookName,
     title,
@@ -368,6 +375,7 @@ export function videoLayout(vw: number, vh: number, state: VideoSceneState, stat
 // ---------------------------------------------------------------------------
 
 export type VideoShellHitId =
+  | 'back'
   | 'prev'
   | 'toggle'
   | 'next'
@@ -381,10 +389,12 @@ function insideRect(r: VideoRect | null, x: number, y: number): boolean {
 }
 
 /**
- * 命中测试:按钮/进度/全屏返回语义 id;空白返回 null。
- * error 相位控件禁用(controlsDisabled):控件区不命中,只有 open-link/external-link。
+ * 命中测试:返回优先(#t216e,顶条左上常驻——error 相位控件禁用也能返回);
+ * 按钮/进度/全屏返回语义 id;空白返回 null。
+ * error 相位控件禁用(controlsDisabled):控件区不命中,只有 back/open-link/external-link。
  */
 export function videoShellHit(layout: VideoSceneLayout, x: number, y: number): VideoShellHitId | null {
+  if (insideRect(layout.back, x, y)) return 'back'
   if (insideRect(layout.openLink, x, y)) return 'open-link'
   if (insideRect(layout.externalLink, x, y)) return 'external-link'
   if (layout.controlsDisabled) return null
@@ -413,14 +423,15 @@ export function videoSeekStep(current: number, delta: number, duration: number):
 
 /**
  * 焦点顺序(可见且未禁用的控件,语义 id)。
- * 就绪/加载:prev → toggle → next → progress → fullscreen;
- * error:仅 video-link(控件禁用不在顺序);external:仅 video-external-link;empty:空。
+ * #t216e 返回节点首位(与 comic-back/pdf-back 一致;所有相位都在)。
+ * 就绪/加载:back → prev → toggle → next → progress → fullscreen;
+ * error:back → video-link(控件禁用不在顺序);external:back → video-external-link;empty:仅 back。
  */
 export function videoShellFocusOrder(layout: VideoSceneLayout, state: VideoSceneState): string[] {
-  if (state.phase === 'error') return layout.openLink ? ['video-link'] : []
-  if (state.phase === 'external') return layout.externalLink ? ['video-external-link'] : []
-  if (state.phase === 'empty') return []
-  const order: string[] = []
+  if (state.phase === 'error') return layout.openLink ? ['video-back', 'video-link'] : ['video-back']
+  if (state.phase === 'external') return layout.externalLink ? ['video-back', 'video-external-link'] : ['video-back']
+  if (state.phase === 'empty') return ['video-back']
+  const order: string[] = ['video-back']
   if (layout.prev) order.push('video-prev')
   if (layout.toggle) order.push('video-toggle')
   if (layout.next) order.push('video-next')

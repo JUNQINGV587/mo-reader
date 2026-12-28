@@ -46,6 +46,8 @@ export interface GpuVideoReaderMountOptions {
   onProgress?: (seconds: number) => void
   onEnded?: () => void
   onMediaError?: (payload: MediaErrorPayload) => void
+  /** 顶条返回/video-back/Escape(#t216e;透传 VideoShell.onBack,App 接 leaveReader)。 */
+  onBack?: () => void
 }
 
 export interface GpuVideoReaderStateView extends VideoSceneState {
@@ -440,6 +442,8 @@ export async function mountGpuVideoReader(
     registry,
     onAction,
     onVideoRectChange: placeVideo,
+    // #t216e 顶条返回透传(壳层 callVoid 隔离异常)。
+    onBack: options.onBack,
   })
   shellRef = shell
   shellInstance = shell

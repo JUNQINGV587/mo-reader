@@ -75,6 +75,8 @@ export type VideoShellAction =
 
 export interface VideoShellOptions {
   onAction?: (action: VideoShellAction) => void
+  /** 顶条返回(#t216e;video-back 命中/Enter/Space/Escape 同动作,对照 PdfShellOptions.onBack)。 */
+  onBack?: () => void
   /**
    * 原生 video 叠层矩形变化回调(控制器据此重排叠层)。
    * 机制:mount/setState/draw 重算布局后比较 video 矩形签名,变化即回调一次;
@@ -87,10 +89,12 @@ export interface VideoShellOptions {
 }
 
 const ACTIVATE_KEYS = new Set(['Enter', ' ', 'Spacebar'])
-const PREVENT_KEYS = new Set(['Tab', 'Enter', ' ', 'Spacebar', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
+// #t216e Escape 入 prevent(与 pdf-shell.ts:697 同口径):音频/视频壳 Escape → onBack,不放行默认行为。
+const PREVENT_KEYS = new Set(['Tab', 'Enter', ' ', 'Spacebar', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
 
 /** 命中 id → 焦点语义 id。 */
 const HIT_TO_FOCUS: Record<VideoShellHitId, string> = {
+  back: 'video-back',
   prev: 'video-prev',
   toggle: 'video-toggle',
   next: 'video-next',
@@ -122,6 +126,12 @@ const FOCUS_TO_ACTION: Partial<Record<string, VideoShellAction>> = {
 
 const FOCUS_RING: RGBA = [158, 199, 176, 255]
 
+// ---- #t216e 顶条返回钮绘制常量(comic-shell.ts:67/933 同风格:白底 0.1 + 亮字)----
+const BACK_BTN_BG: RGBA = [255, 255, 255, 255]
+const BACK_TEXT = '返回'
+const BACK_FONT = 14
+const BACK_TEXT_COLOR = 'rgb(242, 239, 232)'
+
 // ---------------------------------------------------------------------------
 // 语义节点(纯函数,单测导入)
 // ---------------------------------------------------------------------------
@@ -133,15 +143,19 @@ function semRect(r: VideoRect | null): SemanticRect | undefined {
 
 /**
  * 语义节点集合(id 前缀 video-;role 仅合法值;name 非空;bounds 都有)。
- * 常驻:video-book/video-title/video-source-label;
+ * 常驻:video-back(#t216e 顶条返回,首位)/video-book/video-title/video-source-label;
  * loading/ready:video-prev/toggle/next/time/progress/fullscreen(loading 追加 video-loading busy);
  * error:video-error(alert)+video-link(button),控件节点仍在但 states.disabled=true
  *   (不在焦点/命中里);external:video-external+video-external-link,不提供播放控件节点;
  * empty:video-empty(alert),不提供控件节点。
+ * focusId(#t216e 焦点镜像,comic-shell.ts:458/pdf-shell.ts:412 同口径):仅焦点节点合并
+ * states.focused=true(不破坏 disabled/busy/error 等既有 states);不可聚焦节点永不写入。
  */
-export function videoShellNodes(layout: VideoSceneLayout, state: VideoSceneState): SemanticNode[] {
+export function videoShellNodes(layout: VideoSceneLayout, state: VideoSceneState, focusId?: string | null): SemanticNode[] {
   const nodes: SemanticNode[] = []
   const fmt = videoFormatTime
+  // 顶条返回(#t216e;焦点序首位,与 comic-back/pdf-back 一致)
+  nodes.push({ id: 'video-back', role: 'button', name: '返回', bounds: semRect(layout.back) })
   // 信息头(常驻)
   nodes.push({ id: 'video-book', role: 'heading', name: state.bookName || '视频', bounds: semRect(layout.bookName) })
   nodes.push({ id: 'video-title', role: 'heading', name: state.title || '当前章节', bounds: semRect(layout.title) })
@@ -204,6 +218,11 @@ export function videoShellNodes(layout: VideoSceneLayout, state: VideoSceneState
   // 空
   if (layout.message && state.phase === 'empty') {
     nodes.push({ id: 'video-empty', role: 'alert', name: VIDEO_EMPTY_TEXT, bounds: semRect(layout.message) })
+  }
+  // #t216e 焦点镜像:仅焦点节点写 focused(合并既有 states.disabled/busy/error;不可聚焦节点永不写入)。
+  if (focusId) {
+    const target = nodes.find((n) => n.id === focusId)
+    if (target) target.states = { ...(target.states ?? {}), focused: true }
   }
   return nodes
 }
@@ -297,7 +316,7 @@ export class VideoShell implements RenderScene {
   /** 当前语义节点(控制器交给 SemanticDomLayer/SemanticRegistry)。 */
   nodes(): SemanticNode[] {
     if (!this.layout) return []
-    return [...videoShellNodes(this.layout, this.scene.statePublic()), ...readerStatusNodes(this.statusRows, this.focusId)]
+    return [...videoShellNodes(this.layout, this.scene.statePublic(), this.focusId), ...readerStatusNodes(this.statusRows, this.focusId)]
   }
 
   // ---- #t216c 状态条 API(控制器/App 接线;句柄 setStatus/showToast 委托到这里)----
@@ -343,8 +362,12 @@ export class VideoShell implements RenderScene {
       return
     }
     const state = this.scene.statePublic()
-    const head = (this.layout ?? videoLayout(this.env.width, this.env.height, state)).bookName
-    const topInset = head ? head.y + head.height + 8 : 8
+    const lay = this.layout ?? videoLayout(this.env.width, this.env.height, state)
+    // #t216e 顶条返回钮比信息头高(44 > HEAD_H 32):状态行顶缘取两者下缘的更大者 + 8,
+    // 状态条不与返回钮重叠(返回钮命中不被状态条吞)。
+    const head = lay.bookName
+    const backBottom = lay.back ? lay.back.y + lay.back.height : 0
+    const topInset = Math.max(head ? head.y + head.height : 0, backBottom) + 8
     const measure = makeReaderStatusMeasure(this.uiText ? (s: string) => this.uiText!.measure(s, STATUS_FONT) : null)
     const rows = readerStatusRows(
       this.env.width,
@@ -376,6 +399,8 @@ export class VideoShell implements RenderScene {
     // #t216c-fix 状态条/视频避让先重算(场景绘制的视频边框与壳层布局同一口径),再画场景。
     this.relayoutStatus()
     this.scene.draw(env, dtMs)
+    // #t216e 顶条返回钮(顶条左上,comic/pdf 返回绘制风格:圆角底 + 「返回」文字;自带 flush)。
+    this.drawBack(env)
     // #t216c 状态条:画在 WebGL2 画布上(原生 video 叠层之下),信息头之下;
     // 布局已经 videoStatusInset 避让,状态行矩形在视频矩形之外(不被不透明叠层遮盖)。
     if (this.statusRows.length > 0 && this.uiText) {
@@ -417,6 +442,8 @@ export class VideoShell implements RenderScene {
         this.setFocus(HIT_TO_FOCUS[hit])
         const action = HIT_TO_ACTION[hit]
         if (action) this.opts.onAction?.(action)
+        // #t216e 返回命中:立即 onBack(与 Enter/Escape 同动作;命中优先在 videoShellHit 首位)。
+        if (hit === 'back') this.callVoid(this.opts.onBack)
         if (hit === 'seek') this.scene.onInput?.(ev)
         this.env?.requestFrame()
         return
@@ -446,6 +473,11 @@ export class VideoShell implements RenderScene {
     }
     if (ACTIVATE_KEYS.has(key)) {
       if (this.focusId) {
+        // #t216e 返回节点:Enter/Space → onBack(与命中同动作)。
+        if (this.focusId === 'video-back') {
+          this.callVoid(this.opts.onBack)
+          return
+        }
         // #t216c 状态条动作按钮:Enter/空格激活。
         const stRow = readerStatusActionRowId(this.focusId)
         if (stRow >= 0) {
@@ -467,7 +499,36 @@ export class VideoShell implements RenderScene {
       }
       return
     }
-    // Escape 及其余键:无动作(全屏退出交给浏览器)
+    // #t216e Escape → onBack(对照 pdf-shell.ts:775/comic-shell.ts:746 口径);其余键:无动作。
+    // 原生全屏中的 Escape 是否送达页面由引擎决定(Chromium 全屏退出优先消费),壳层不额外处理。
+    if (key === 'Escape') {
+      this.callVoid(this.opts.onBack)
+      return
+    }
+  }
+
+  /** 外部回调异常隔离(对照 pdf-shell callVoid;壳层内不再包)。 */
+  private callVoid(fn: (() => void) | undefined): void {
+    if (!fn) return
+    try {
+      fn()
+    } catch {
+      /* 外部回调异常不影响壳层 */
+    }
+  }
+
+  /**
+   * 顶条返回钮绘制(#t216e;comic-shell.ts:933/pdf-shell drawButton 同风格:
+   * 圆角底 + 居中「返回」文字;共享渲染层绘制,不新增 DOM)。自带 flushQuads,
+   * 与状态条分支的 flush 互不影响(无新字形时 flush 为空操作)。
+   */
+  private drawBack(env: SceneEnv): void {
+    const l = this.layout
+    const uiText = this.uiText
+    if (!l || !uiText) return
+    env.draw.roundRect(l.back.x, l.back.y, l.back.width, l.back.height, 10, BACK_BTN_BG, 0.1)
+    uiText.drawText(env, BACK_TEXT, l.back.x + l.back.width / 2, l.back.y + (l.back.height - BACK_FONT) / 2, BACK_FONT, BACK_TEXT_COLOR, { align: 'center' })
+    uiText.flushQuads(env)
   }
 
   /** 语义集合仅在节点签名变化时写 registry(batch 合并为一次通知;无 registry 时跳过)。 */

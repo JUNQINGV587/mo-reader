@@ -112,14 +112,18 @@ function semRect(r: AudioSceneLayout['card'] | null): SemanticRect | undefined {
 
 /**
  * 语义节点集合(id 前缀 audio-;role 仅合法值;name 非空;bounds 都有)。
- * 常驻:audio-book/audio-title/audio-source-label/audio-prev/audio-toggle/audio-next/
+ * 常驻:audio-back(#t216e 顶条返回,首位)/audio-book/audio-title/audio-source-label/audio-prev/audio-toggle/audio-next/
  * audio-time/audio-progress;定时激活追加 audio-remaining/audio-stop-cancel/audio-timer-notice;
  * error→audio-error+audio-link;external→audio-external+audio-external-link;empty→audio-empty;
  * loading→audio-loading(states.busy)。error/external/empty 隐藏传输节点(布局矩形为 null)。
+ * focusId(#t216e 焦点镜像,comic-shell.ts:458/pdf-shell.ts:412 同口径):仅焦点节点合并
+ * states.focused=true(不破坏 disabled/busy/error 等既有 states);不可聚焦节点永不写入。
  */
-export function audioShellNodes(layout: AudioSceneLayout, state: AudioSceneState): SemanticNode[] {
+export function audioShellNodes(layout: AudioSceneLayout, state: AudioSceneState, focusId?: string | null): SemanticNode[] {
   const nodes: SemanticNode[] = []
   const fmt = audioFormatTime
+  // 顶条返回(#t216e;焦点序首位,与 comic-back/pdf-back 一致)
+  nodes.push({ id: 'audio-back', role: 'button', name: '返回', bounds: semRect(layout.back) })
   // 信息头(常驻)
   nodes.push({ id: 'audio-book', role: 'heading', name: state.bookName || '音频', bounds: semRect(layout.bookName) })
   nodes.push({ id: 'audio-title', role: 'heading', name: state.title || '当前章节', bounds: semRect(layout.title) })
@@ -167,6 +171,12 @@ export function audioShellNodes(layout: AudioSceneLayout, state: AudioSceneState
   if (layout.message && state.phase === 'loading') {
     nodes.push({ id: 'audio-loading', role: 'status', name: AUDIO_LOADING_TEXT, states: { busy: true }, bounds: semRect(layout.message) })
   }
+  // #t216e 焦点镜像:仅焦点节点写 focused(合并既有 states;audio-stop/audio-rate 等原生字段
+  // id 不在节点集合里,find 落空即不写,不可聚焦节点永不被标焦点)。
+  if (focusId) {
+    const target = nodes.find((n) => n.id === focusId)
+    if (target) target.states = { ...(target.states ?? {}), focused: true }
+  }
   return nodes
 }
 
@@ -191,13 +201,17 @@ export interface AudioShellOptions {
   onFieldsChange?: (specs: NativeFieldSpec[]) => void
   /** 语义注册表:壳层在 mount/draw/setState 把节点写入(供 SemanticDomLayer 渲染)。 */
   registry?: SemanticRegistry
+  /** 顶条返回(#t216e;audio-back 命中/Enter/Space/Escape 同动作,对照 PdfShellOptions.onBack)。 */
+  onBack?: () => void
 }
 
 const ACTIVATE_KEYS = new Set(['Enter', ' ', 'Spacebar'])
-const PREVENT_KEYS = new Set(['Tab', 'Enter', ' ', 'Spacebar', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
+// #t216e Escape 入 prevent(与 pdf-shell.ts:697 同口径):音频/视频壳 Escape → onBack,不放行默认行为。
+const PREVENT_KEYS = new Set(['Tab', 'Enter', ' ', 'Spacebar', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
 
 /** 命中 id → 焦点语义 id。 */
 const HIT_TO_FOCUS: Record<AudioShellHitId, string> = {
+  back: 'audio-back',
   prev: 'audio-prev',
   toggle: 'audio-toggle',
   next: 'audio-next',
@@ -229,9 +243,16 @@ const FOCUS_TO_ACTION: Partial<Record<string, AudioShellAction>> = {
 
 const FOCUS_RING: RGBA = [158, 199, 176, 255]
 
+// ---- #t216e 顶条返回钮绘制常量(comic-shell.ts:67/933 同风格:白底 0.1 + 亮字)----
+const BACK_BTN_BG: RGBA = [255, 255, 255, 255]
+const BACK_TEXT = '返回'
+const BACK_FONT = 14
+const BACK_TEXT_COLOR = 'rgb(242, 239, 232)'
+
 /**
  * 音频壳层:持有 AudioScene,产出语义节点/原生字段,处理键盘焦点与指针命中。
  * 焦点环由本壳叠加绘制(AudioScene 不画)。动作经 onAction 交控制器。
+ * #t216e:顶条返回钮(audio-back)绘制/命中/键盘激活/Escape 同 onBack;焦点镜像 states.focused。
  */
 export class AudioShell implements RenderScene {
   readonly id = 'audio-shell'
@@ -302,7 +323,7 @@ export class AudioShell implements RenderScene {
   /** 当前语义节点(控制器交给 SemanticDomLayer/SemanticRegistry)。 */
   nodes(): SemanticNode[] {
     if (!this.layout) return []
-    return [...audioShellNodes(this.layout, this.scene.statePublic()), ...readerStatusNodes(this.statusRows, this.focusId)]
+    return [...audioShellNodes(this.layout, this.scene.statePublic(), this.focusId), ...readerStatusNodes(this.statusRows, this.focusId)]
   }
 
   // ---- #t216c 状态条 API(控制器/App 接线;句柄 setStatus/showToast 委托到这里)----
@@ -373,6 +394,8 @@ export class AudioShell implements RenderScene {
     this.env = env
     this.layout = audioLayout(env.width, env.height, this.scene.statePublic())
     this.scene.draw(env, dtMs)
+    // #t216e 顶条返回钮(视口左上,comic/pdf 返回绘制风格:圆角底 + 「返回」文字;自带 flush)。
+    this.drawBack(env)
     // #t216c 状态条:画在场景内容之上(信息头之下);布局重算后绘制。
     this.relayoutStatus()
     if (this.statusRows.length > 0 && this.uiText) {
@@ -414,6 +437,8 @@ export class AudioShell implements RenderScene {
         this.focusId = HIT_TO_FOCUS[hit]
         const action = HIT_TO_ACTION[hit]
         if (action) this.opts.onAction?.(action)
+        // #t216e 返回命中:立即 onBack(与 Enter/Escape 同动作;命中优先在 audioShellHit 首位)。
+        if (hit === 'back') this.callVoid(this.opts.onBack)
         if (hit === 'seek') this.scene.onInput?.(ev)
         this.env?.requestFrame()
         return
@@ -434,6 +459,11 @@ export class AudioShell implements RenderScene {
     }
     if (ACTIVATE_KEYS.has(key)) {
       if (this.focusId) {
+        // #t216e 返回节点:Enter/Space → onBack(与命中同动作)。
+        if (this.focusId === 'audio-back') {
+          this.callVoid(this.opts.onBack)
+          return
+        }
         // #t216c 状态条动作按钮:Enter/空格激活。
         const stRow = readerStatusActionRowId(this.focusId)
         if (stRow >= 0) {
@@ -454,7 +484,35 @@ export class AudioShell implements RenderScene {
       }
       return
     }
-    // Escape 及其余键:无动作
+    // #t216e Escape → onBack(对照 pdf-shell.ts:775/comic-shell.ts:746 口径);其余键:无动作。
+    if (key === 'Escape') {
+      this.callVoid(this.opts.onBack)
+      return
+    }
+  }
+
+  /** 外部回调异常隔离(对照 pdf-shell callVoid;壳层内不再包)。 */
+  private callVoid(fn: (() => void) | undefined): void {
+    if (!fn) return
+    try {
+      fn()
+    } catch {
+      /* 外部回调异常不影响壳层 */
+    }
+  }
+
+  /**
+   * 顶条返回钮绘制(#t216e;comic-shell.ts:933/pdf-shell drawButton 同风格:
+   * 圆角底 + 居中「返回」文字;共享渲染层绘制,不新增 DOM)。自带 flushQuads,
+   * 与状态条分支的 flush 互不影响(无新字形时 flush 为空操作)。
+   */
+  private drawBack(env: SceneEnv): void {
+    const l = this.layout
+    const uiText = this.uiText
+    if (!l || !uiText) return
+    env.draw.roundRect(l.back.x, l.back.y, l.back.width, l.back.height, 10, BACK_BTN_BG, 0.1)
+    uiText.drawText(env, BACK_TEXT, l.back.x + l.back.width / 2, l.back.y + (l.back.height - BACK_FONT) / 2, BACK_FONT, BACK_TEXT_COLOR, { align: 'center' })
+    uiText.flushQuads(env)
   }
 
   private syncFields(): void {

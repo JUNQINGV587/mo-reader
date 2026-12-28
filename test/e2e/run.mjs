@@ -1387,8 +1387,8 @@ const CASES = [
         assert(buttonsInHost === 0, `GPU 音频宿主内不应有 <button>(控件由共享渲染层绘制,实际 ${buttonsInHost})`);
         const legacyClasses = await t.page.evaluate(() => document.querySelectorAll('.mo-audio, .mo-video, .mo-controls').length);
         assert(legacyClasses === 0, `旧音视频组件类应已删除:全局无 .mo-audio/.mo-video/.mo-controls(实际 ${legacyClasses})`);
-        // 2) 壳语义节点(ready 阶段):书/标题/来源/上一章/播放/下一章/进度/时间。
-        for (const id of ['audio-book', 'audio-title', 'audio-source-label', 'audio-prev', 'audio-toggle', 'audio-next', 'audio-progress', 'audio-time']) {
+        // 2) 壳语义节点(ready 阶段):返回/书/标题/来源/上一章/播放/下一章/进度/时间。
+        for (const id of ['audio-back', 'audio-book', 'audio-title', 'audio-source-label', 'audio-prev', 'audio-toggle', 'audio-next', 'audio-progress', 'audio-time']) {
           await t.page.waitForSelector(`[data-semantic-id="${id}"]`, { timeout: 10000 });
         }
         await t.shot('gpu-audio-production-gpu');
@@ -1418,10 +1418,16 @@ const CASES = [
         await t.shot('gpu-audio-production-gpu-mobile');
         await t.page.setViewportSize({ width: 1280, height: 800 });
         await t.page.waitForTimeout(400);
+        // 5.5) #t216e 返回真链路(t216d 复核 gap3):点击 audio-back → 详情路由(gpu-detail-host
+        //      可见;控制器随 gpuAudioActive watch 销毁,隐藏 <audio> 引擎/监听清干净,无残留播放)。
+        //      原场景末尾无返回步骤,此步为新增;快照 body(墨读)阅读页/详情同值,基线快照不漂移。
+        await clickNode('audio-back');
+        await t.page.waitForSelector('[data-testid="gpu-detail-host"]', { state: 'visible', timeout: 15000 });
+        t.log('#t216e 步骤5.5:点击 audio-back → 详情路由(gpu-detail-host 可见)OK');
         // 6) 收尾:全程零 pageerror/console error。
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
         assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
-        t.log('#t215c gpu-audio-production-gpu 全步骤通过(GPU 音频宿主恰 1 WebGL2 canvas/隐藏 <audio> 引擎 src=tone.wav/无旧 DOM/语义节点/真实点击下一章→第2章/真实点击播放→saveProgress position>0/移动截图/零错误)');
+        t.log('#t215c gpu-audio-production-gpu 全步骤通过(GPU 音频宿主恰 1 WebGL2 canvas/隐藏 <audio> 引擎 src=tone.wav/无旧 DOM/语义节点(含 audio-back)/真实点击下一章→第2章/真实点击播放→saveProgress position>0/移动截图/#t216e 点击 audio-back→详情路由/零错误)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);
@@ -1524,8 +1530,8 @@ const CASES = [
         assert(hit.ok, `视频中心 elementFromPoint 应命中 <video> 叠层(实际 ${JSON.stringify(hit)})`);
         const legacyClasses = await t.page.evaluate(() => document.querySelectorAll('.mo-audio, .mo-video, .mo-controls').length);
         assert(legacyClasses === 0, `旧音视频组件类应已删除:全局无 .mo-audio/.mo-video/.mo-controls(实际 ${legacyClasses})`);
-        // 2) 壳语义节点(ready 阶段):书/标题/来源/播放/下一章/进度/时间。
-        for (const id of ['video-book', 'video-title', 'video-source-label', 'video-toggle', 'video-next', 'video-progress', 'video-time']) {
+        // 2) 壳语义节点(ready 阶段):返回/书/标题/来源/播放/下一章/进度/时间。
+        for (const id of ['video-back', 'video-book', 'video-title', 'video-source-label', 'video-toggle', 'video-next', 'video-progress', 'video-time']) {
           await t.page.waitForSelector(`[data-semantic-id="${id}"]`, { timeout: 10000 });
         }
         await t.shot('gpu-video-production-gpu');
@@ -1555,10 +1561,16 @@ const CASES = [
         await t.shot('gpu-video-production-gpu-mobile');
         await t.page.setViewportSize({ width: 1280, height: 800 });
         await t.page.waitForTimeout(400);
+        // 5.5) #t216e 返回真链路(t216d 复核 gap3):点击 video-back → 详情路由(gpu-detail-host
+        //      可见;控制器随 gpuVideoActive watch 销毁,原生 <video> 叠层/canvas/语义层/监听清干净)。
+        //      原场景末尾无返回步骤,此步为新增;快照 body(墨读)阅读页/详情同值,基线快照不漂移。
+        await clickNode('video-back');
+        await t.page.waitForSelector('[data-testid="gpu-detail-host"]', { state: 'visible', timeout: 15000 });
+        t.log('#t216e 步骤5.5:点击 video-back → 详情路由(gpu-detail-host 可见)OK');
         // 6) 收尾:全程零 pageerror/console error。
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
         assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
-        t.log('#t215c gpu-video-production-gpu 全步骤通过(GPU 视频宿主恰 1 WebGL2 canvas/唯一 <video> 叠层 src=clip.webm/elementFromPoint 命中/无旧 DOM/语义节点/真实点击下一章→第2章/真实点击播放→saveProgress position>0/移动截图/零错误)');
+        t.log('#t215c gpu-video-production-gpu 全步骤通过(GPU 视频宿主恰 1 WebGL2 canvas/唯一 <video> 叠层 src=clip.webm/elementFromPoint 命中/无旧 DOM/语义节点(含 video-back)/真实点击下一章→第2章/真实点击播放→saveProgress position>0/移动截图/#t216e 点击 video-back→详情路由/零错误)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);
@@ -26005,14 +26017,17 @@ await openBookFromShelf(t.page, '三体');
       // ④ 语义节点存在（各阅读器代表性节点带 role/aria-label）+ 键盘 Tab 焦点仍可用（恰一个
       //    [data-focused=true] + canvas aria-activedescendant 指向它；仅 DOM 层断言，真机读屏
       //    （TalkBack/VoiceOver/桌面读屏）覆盖不含——如实声明）。
+      //    #t216e：音频/视频壳补齐返回节点（audio-back/video-back，焦点序首位）与语义焦点镜像
+      //    （states.focused → data-focused/aria-activedescendant），五阅读器 Tab 焦点断言统一 strict。
       // ⑤ 无回退开关/无 Canvas2D 可见绘制：全页 canvas 只有 1 张 WebGL2 主画布（离屏 2d canvas 不入 DOM；
       //    静态断言归 test/gpu-phase3.test.js）。
       // ⑥ 全程零 pageerror / console error。
       // 桌面+移动截图；双浏览器基线 chromium+webkit；headless firefox 无 WebGL2（环境事实）走
       // hasWebGL2/assertNoWebGL2ErrorPage 守卫如实断言错误页计 pass。
       // 巡览路线：home → shelf → 书1 详情→文字阅读→返回→详情→书库 → 书2 …（5 阅读器依次）→ home 收尾。
-      // 音频/视频壳无应用内返回节点（AudioShell/VideoShell 无 back、Escape 无动作，查过），
-      // 退出经整页重载回 home（gotoShelf 既有兜底口径），特此注明。
+      // #t216e：音频/视频壳已有应用内返回节点（audio-back/video-back；命中/Enter/Escape → onBack
+      // → App leaveReader → 详情路由），五阅读器退出统一走 back-node；音频/视频额外断言
+      // 「返回详情 → 再进阅读器可继续 → 再返回」真链路（t216d 的整页重载兜底口径作废）。
       const pageErrors = [];
       const onPageError = (e) => pageErrors.push(String((e && e.message) || e));
       const caseConsoleErrors = [];
@@ -26197,12 +26212,12 @@ await openBookFromShelf(t.page, '三体');
           }
         };
         // 键盘 Tab 焦点（同 gpu-phase2-acceptance-gpu 阶段 D 口径）：恰一个 [data-focused=true] +
-        // canvas aria-activedescendant 指向它。仅 DOM 层断言，真机读屏覆盖不含——如实声明。
-        // strict=false（音频/视频）：t216d 实测现状——AudioShell/VideoShell 的 chrome 按钮焦点环
-        // 只画在 canvas（focusId 内部态），语义层不镜像（Tab 后 [data-focused=true] 为 0、
-        // aria-activedescendant 为 null；状态条动作节点除外，干净挂载无此类行）。此为产品侧现状，
-        // 如实断言并记入验收报告 gap（写手不写产品代码）；产品补齐镜像后本断言失败 → 触发复核。
-        const assertTabFocus = async (what, strict) => {
+        // canvas aria-activedescendant 指向它；首个 Tab 焦点应为该阅读器的返回节点（五阅读器焦点序
+        // 首位都是返回：shell-back/comic-back/audio-back/video-back/pdf-back）。仅 DOM 层断言，
+        // 真机读屏覆盖不含——如实声明。
+        // #t216e：音频/视频壳已补语义焦点镜像（states.focused），t216d 的 strict=false 豁免分支
+        // （「chrome 焦点不镜像语义层」现状断言）删除——五阅读器一律 strict。
+        const assertTabFocus = async (what, expectedFirstFocus) => {
           await t.page.evaluate(() => {
             const c = document.querySelector('canvas');
             if (!c) throw new Error('缺少 canvas');
@@ -26221,13 +26236,10 @@ await openBookFromShelf(t.page, '三体');
             };
           });
           assert(kb.activeIsCanvas, `${what}: Tab 后 DOM 焦点应仍在 canvas(焦点模型在画布内,实际 ${JSON.stringify(kb)})`);
-          if (strict) {
-            assert(kb.focusedCount === 1, `${what}: Tab 后应恰一个聚焦语义节点(实际 ${JSON.stringify(kb)})`);
-            assert(kb.focusedId && kb.activedescendant === kb.focusedId, `${what}: canvas aria-activedescendant 应指向聚焦节点(实际 ${JSON.stringify(kb)})`);
-          } else {
-            assert(kb.focusedCount === 0, `${what}: 音频/视频壳 chrome 焦点不镜像语义层(产品侧现状,实测 0;实际 ${JSON.stringify(kb)})`);
-            assert(kb.activedescendant === null, `${what}: 语义层无聚焦节点时 aria-activedescendant 应缺省(实际 ${JSON.stringify(kb)})`);
-            t.log(`${what}: Tab 焦点现状——语义层不镜像 chrome 焦点(焦点环仅 canvas 绘制),记入验收报告 gap`);
+          assert(kb.focusedCount === 1, `${what}: Tab 后应恰一个聚焦语义节点(实际 ${JSON.stringify(kb)})`);
+          assert(kb.focusedId && kb.activedescendant === kb.focusedId, `${what}: canvas aria-activedescendant 应指向聚焦节点(实际 ${JSON.stringify(kb)})`);
+          if (expectedFirstFocus) {
+            assert(kb.focusedId === expectedFirstFocus, `${what}: 首个 Tab 焦点应为返回节点 ${expectedFirstFocus}(焦点序首位,实际 ${JSON.stringify(kb)})`);
           }
         };
         // 书库 → 书卡 → 详情（同 openBookFromShelf 口径，但不含 gotoShelf：调用方已保证在书库路由）。
@@ -26276,7 +26288,7 @@ await openBookFromShelf(t.page, '三体');
           await assertDomAudit(spec.what, { video: spec.kind === 'video', audio: spec.kind === 'audio' });
           await assertNoOldDom(spec.what);
           await assertCoreNodes(spec.what, spec.nodes);
-          await assertTabFocus(spec.what, spec.kind !== 'audio' && spec.kind !== 'video');
+          await assertTabFocus(spec.what, spec.exitNode);
         };
 
         // ---- 无 WebGL2 引擎：错误页、场景未挂载——如实断言，不出截图（同 phase2 口径）。----
@@ -26329,8 +26341,9 @@ await openBookFromShelf(t.page, '三体');
         const READERS = [
           { book: '三体', kind: 'text', host: 'gpu-reader-host', enter: 'chapter', exit: 'back-node', exitNode: 'shell-back', nodes: ['shell-back', 'shell-toc', 'shell-search', 'shell-settings', 'shell-more'] },
           { book: '漫画·测试', kind: 'comic', host: 'gpu-comic-host', enter: 'chapter', exit: 'back-node', exitNode: 'comic-back', nodes: ['comic-back', 'comic-quality-toggle'] },
-          { book: '有声·测试', kind: 'audio', host: 'gpu-audio-host', enter: 'chapter', exit: 'reload', nodes: ['audio-book', 'audio-title', 'audio-source-label'] },
-          { book: '视频·测试', kind: 'video', host: 'gpu-video-host', enter: 'chapter', exit: 'reload', nodes: ['video-book', 'video-title', 'video-source-label'] },
+          // #t216e：音频/视频补返回节点（焦点序首位）+ exit 改 back-node（原 reload 兜底作废）。
+          { book: '有声·测试', kind: 'audio', host: 'gpu-audio-host', enter: 'chapter', exit: 'back-node', exitNode: 'audio-back', nodes: ['audio-back', 'audio-book', 'audio-title', 'audio-source-label'] },
+          { book: '视频·测试', kind: 'video', host: 'gpu-video-host', enter: 'chapter', exit: 'back-node', exitNode: 'video-back', nodes: ['video-back', 'video-book', 'video-title', 'video-source-label'] },
           { book: 'PDF·本地', kind: 'pdf', host: 'gpu-pdf-host', enter: 'read-start', exit: 'back-node', exitNode: 'pdf-back', nodes: ['pdf-back', 'pdf-title', 'pdf-page-status', 'pdf-prev', 'pdf-next', 'pdf-zoom-out', 'pdf-zoom-in', 'pdf-fit-width', 'pdf-zoom-label'] },
         ];
         let firstDetailAudited = false;
@@ -26382,22 +26395,58 @@ await openBookFromShelf(t.page, '三体');
           }
           // 桌面截图（每阅读器一张，命名 gpu-phase3-acceptance-gpu-<kind>）。
           await t.shot(`gpu-phase3-acceptance-gpu-${r.kind}`);
-          // 退出阅读页。
-          if (r.exit === 'back-node') {
+          // 焦点镜像真断言（音频/视频；#t216e）：assertTabFocus 已按一次 Tab（焦点=返回节点）；
+          // 再按 → 上一章镜像唯一 + activedescendant 跟随；Shift+Tab → 返回节点回退。视频另断言
+          // Shift+Tab 在首位回绕到尾项（全屏）。音频回绕落点是原生字段 audio-stop/audio-rate
+          // （语义层无节点属预期），回绕断言由冒烟场景 setStop('1') 后的 audio-stop-cancel 与
+          // 单测 audioShellNextFocus/videoShellNextFocus 覆盖。
+          if (r.kind === 'audio' || r.kind === 'video') {
+            const backId = r.exitNode;
+            const prevId = r.kind === 'audio' ? 'audio-prev' : 'video-prev';
+            const tailId = r.kind === 'video' ? 'video-fullscreen' : null;
+            const focusMirror = async () => t.page.evaluate(() => {
+              const focused = [...document.querySelectorAll('[data-focused="true"]')];
+              const canvas = document.querySelector('canvas');
+              return {
+                focusedCount: focused.length,
+                focusedId: focused.length ? focused[0].getAttribute('data-semantic-id') : null,
+                activedescendant: canvas ? canvas.getAttribute('aria-activedescendant') : null,
+              };
+            });
+            const assertMirror = (km, want) => {
+              assert(km.focusedCount === 1, `${what}: 焦点镜像应恰一个聚焦节点(实际 ${JSON.stringify(km)})`);
+              assert(km.focusedId === want, `${what}: 焦点镜像应随焦点移动(期望 ${want},实际 ${JSON.stringify(km)})`);
+              assert(km.activedescendant === want, `${what}: aria-activedescendant 应跟随(实际 ${JSON.stringify(km)})`);
+            };
+            await t.page.keyboard.press('Tab');
+            await t.page.waitForTimeout(200);
+            assertMirror(await focusMirror(), prevId);
+            await t.page.keyboard.press('Shift+Tab');
+            await t.page.waitForTimeout(200);
+            assertMirror(await focusMirror(), backId);
+            if (tailId) {
+              await t.page.keyboard.press('Shift+Tab');
+              await t.page.waitForTimeout(200);
+              assertMirror(await focusMirror(), tailId);
+              await t.page.keyboard.press('Tab'); // 回到首位（后续点击返回不受焦点影响）
+              await t.page.waitForTimeout(200);
+            }
+            t.log(`${what}: #t216e 焦点镜像真断言——Tab→${prevId}/Shift+Tab→${backId}${tailId ? `/Shift+Tab 回绕→${tailId}` : ''} 均恰一个 data-focused + aria-activedescendant 跟随 OK`);
+          }
+          // 退出阅读页（#t216e：五阅读器统一 back-node；音频/视频再验「返回详情→再进可继续→再返回」）。
+          await clickNode(r.exitNode, 0, 0);
+          await t.page.waitForSelector('[data-semantic-id^="detail-chapter-"], [data-semantic-id="detail-title"]', { timeout: 15000 });
+          if (r.kind === 'audio' || r.kind === 'video') {
+            assert(await t.page.locator('[data-testid="gpu-detail-host"]').isVisible(), `${what}: 点击返回应进入详情路由(gpu-detail-host 应可见)`);
+            // 再进阅读器验证可继续（重挂会话：宿主/canvas/DOM 审计/旧 DOM/语义节点/Tab 焦点镜像）。
+            await openFirstChapterHere();
+            await assertReaderSession(r);
             await clickNode(r.exitNode, 0, 0);
             await t.page.waitForSelector('[data-semantic-id^="detail-chapter-"], [data-semantic-id="detail-title"]', { timeout: 15000 });
-            // 详情 → 书库（顶栏 detail-back「返回书库」直点）。
-            await clickTopbar('detail-back');
-            await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 15000 });
-          } else {
-            // 音频/视频壳无应用内返回节点（AudioShell/VideoShell 无 back、Escape 无动作，查过）：
-            // 整页重载回 home（gotoShelf 既有兜底口径），再进书库。
-            await t.page.reload({ waitUntil: 'domcontentloaded' });
-            await t.page.waitForFunction('window.__E2E__ && window.__E2E__.ready === true', null, { timeout: 60000 });
-            await t.page.waitForSelector('[data-semantic-id="nav-shelf"]', { timeout: 20000 });
-            await clickNode('nav-shelf');
-            await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 15000 });
           }
+          // 详情 → 书库（顶栏 detail-back「返回书库」直点）。
+          await clickTopbar('detail-back');
+          await t.page.waitForSelector('[data-semantic-id="shelf-title"]', { timeout: 15000 });
           await t.page.waitForTimeout(300);
         }
 
@@ -26416,7 +26465,7 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForTimeout(300);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
         assert(caseConsoleErrors.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(caseConsoleErrors)})`);
-        t.log('#t216d gpu-phase3-acceptance-gpu 全步骤通过(5 阅读器 GPU 宿主各恰 1 WebGL2 canvas 会话同身份 / DOM 例外运行时清点:home·shelf·detail·5 阅读器清单外元素 0+层外可见文本 0 / 视频叠层 elementFromPoint 命中+音频隐藏引擎无 controls 不可见 / 旧 DOM 类与 testid 零残留(含 confirm-mask/about-*) / 代表性语义节点 role+aria-label / Tab 焦点入语义层(真机读屏未覆盖) / 全页单 canvas 无 Canvas2D 可见绘制 / 桌面 5+1 与移动截图 / 零 pageerror/console error)');
+        t.log('#t216e gpu-phase3-acceptance-gpu 全步骤通过(5 阅读器 GPU 宿主各恰 1 WebGL2 canvas 会话同身份 / DOM 例外运行时清点:home·shelf·detail·5 阅读器清单外元素 0+层外可见文本 0 / 视频叠层 elementFromPoint 命中+音频隐藏引擎无 controls 不可见 / 旧 DOM 类与 testid 零残留(含 confirm-mask/about-*) / 代表性语义节点 role+aria-label(含 audio-back/video-back 返回) / Tab 焦点入语义层+五阅读器焦点序首位=返回节点+音频/视频焦点镜像真断言(真机读屏未覆盖) / 音频/视频返回真链路:点击返回→详情路由→再进阅读器可继续→再返回 / 全页单 canvas 无 Canvas2D 可见绘制 / 桌面 5+1 与移动截图 / 零 pageerror/console error)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);
@@ -28795,9 +28844,12 @@ await openBookFromShelf(t.page, '三体');
         // ---- ② 语义节点存在 + 文案 ----
         const nodes2 = await audioNodes();
         const byId2 = Object.fromEntries(nodes2.map((n) => [n.id, n]));
-        for (const id of ['audio-book', 'audio-title', 'audio-source-label', 'audio-prev', 'audio-toggle', 'audio-next', 'audio-time', 'audio-progress']) {
+        // #t216e:audio-back 返回节点入就绪态必备清单(焦点序首位)。
+        for (const id of ['audio-back', 'audio-book', 'audio-title', 'audio-source-label', 'audio-prev', 'audio-toggle', 'audio-next', 'audio-time', 'audio-progress']) {
           assert(byId2[id], `就绪态应有语义节点 ${id}(实际 ${JSON.stringify(nodes2.map((n) => n.id))})`);
         }
+        assert(nodes2[0].id === 'audio-back', `audio-back 应排节点序首位(焦点序首位,实际 ${nodes2[0].id})`);
+        assert(byId2['audio-back']?.role === 'button' && byId2['audio-back']?.name === '返回', `audio-back 应为 button/返回(实际 ${JSON.stringify(byId2['audio-back'])})`);
         assert(byId2['audio-source-label']?.name === '在线', `local:false 来源标签应为「在线」(实际 ${byId2['audio-source-label']?.name})`);
         assert(byId2['audio-toggle']?.name === '播放', `未播放 audio-toggle 名称应为「播放」(实际 ${byId2['audio-toggle']?.name})`);
         assert(byId2['audio-toggle']?.role === 'button', `audio-toggle 应为 button(实际 ${byId2['audio-toggle']?.role})`);
@@ -28805,7 +28857,7 @@ await openBookFromShelf(t.page, '三体');
         const fieldIds2 = await t.page.evaluate(() => window.__GPU_AUDIO__.handle.shell.fieldSpecs().map((f) => f.id));
         assert(fieldIds2.includes('audio-stop') && fieldIds2.includes('audio-rate'), `字段应有 audio-stop/audio-rate(实际 ${JSON.stringify(fieldIds2)})`);
         await t.shot('gpu-audio-reader-smoke-gpu');
-        t.log('#t215a 步骤②:语义节点 audio-book/title/source-label(在线)/prev/toggle(播放)/next/time/progress + 字段 audio-stop/audio-rate OK');
+        t.log('#t215a 步骤②:语义节点 audio-back(返回,首位)/audio-book/title/source-label(在线)/prev/toggle(播放)/next/time/progress + 字段 audio-stop/audio-rate OK');
         // ---- ③ setMuted(true)+play() → playing、audio-toggle→暂停、duration>0、current 前进 ----
         await t.page.evaluate(() => window.__GPU_AUDIO__.setMuted(true));
         await t.page.evaluate(() => window.__GPU_AUDIO__.play());
@@ -28978,13 +29030,77 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForTimeout(300);
         const evEnter13 = (await audioEvents()).slice(beforeAct13 + evAct13.length);
         assert(evEnter13.some((e) => e.startsWith('statusAction')), `Enter 应再触发 statusAction 回调(实际 ${JSON.stringify(evEnter13)})`);
-        // 清状态恢复常态阅读(本步为场景最后一步;用例结束快照 body 仍为空,不影响基线比较)。
+        // 清状态恢复常态阅读(快照 body 仍为空,不影响基线比较;后续步骤⑭继续本场景)。
         await t.page.evaluate(() => window.__GPU_AUDIO__.setStatus(null));
         await t.page.waitForTimeout(200);
         t.log(`#t216c-fix2 步骤⑬:状态条注入—reader-status(aria=${String(statusAria13).slice(0, 12)}…)/reader-status-action(重下本章) 节点在/点击+Enter 触发 statusAction/文字像素 inkPixels=${ink13.inkPixels}(共 ${ink13.totalPixels})/新截图 OK`);
+        // ---- ⑭ #t216e 返回节点 + 焦点镜像 + 返回激活(t216d 复核 gap3 收口)----
+        // 新挂载(focusId=null):audio-back 常驻节点序/焦点序首位;Tab/Shift+Tab 焦点镜像
+        // (data-focused 恰一 + canvas aria-activedescendant 跟随);定时态 Shift+Tab 从头回绕到尾
+        // (audio-stop-cancel);Enter/点击/Escape → onBack 计次(冒烟包装 pushEvent('back'))。
+        await mountAudio({ src: '/audio/tone.wav', title: '测试章节', bookName: '有声·测试', local: false });
+        await waitPhase('ready');
+        await t.page.waitForTimeout(300);
+        const nodes14 = await audioNodes();
+        const back14 = nodes14.find((n) => n.id === 'audio-back');
+        assert(back14 && back14.role === 'button' && back14.name === '返回', `audio-back 应为 button/返回(实际 ${JSON.stringify(back14)})`);
+        assert(nodes14[0].id === 'audio-back', `audio-back 应排节点序首位(实际 ${nodes14[0].id})`);
+        const mirror14 = () =>
+          t.page.evaluate(() => {
+            const focused = [...document.querySelectorAll('[data-focused="true"]')];
+            const canvas = document.querySelector('canvas');
+            return {
+              count: focused.length,
+              id: focused.length ? focused[0].getAttribute('data-semantic-id') : null,
+              ad: canvas ? canvas.getAttribute('aria-activedescendant') : null,
+            };
+          });
+        const expectFocus14 = async (want) => {
+          await t.page.waitForTimeout(200);
+          const km = await mirror14();
+          assert(km.count === 1, `焦点镜像应恰一个聚焦节点(实际 ${JSON.stringify(km)})`);
+          assert(km.id === want, `焦点应为 ${want}(实际 ${JSON.stringify(km)})`);
+          assert(km.ad === want, `aria-activedescendant 应指向 ${want}(实际 ${JSON.stringify(km)})`);
+        };
+        await t.page.evaluate(() => document.querySelector('canvas')?.focus());
+        await t.page.keyboard.press('Tab');
+        await expectFocus14('audio-back');
+        await t.page.keyboard.press('Tab');
+        await expectFocus14('audio-prev');
+        await t.page.keyboard.press('Shift+Tab');
+        await expectFocus14('audio-back');
+        // 定时态:焦点序尾项变 audio-stop-cancel;Shift+Tab 在首位应回绕到它(回绕断言)。
+        await t.page.evaluate(() => window.__GPU_AUDIO__.setStop('1'));
+        await t.page.waitForTimeout(250);
+        await t.page.keyboard.press('Shift+Tab');
+        await expectFocus14('audio-stop-cancel');
+        await t.page.evaluate(() => window.__GPU_AUDIO__.setStop('off'));
+        await t.page.waitForTimeout(250);
+        // 返回激活:Enter(焦点=audio-back)/点击/Escape → back 事件各一次。
+        const backsBefore14 = (await audioEvents()).filter((e) => e === 'back').length;
+        await t.page.keyboard.press('Tab'); // 定时关闭后焦点序回无定时口径;从 stop-cancel(不在序)Tab → 首位 audio-back
+        await t.page.waitForTimeout(200);
+        await expectFocus14('audio-back');
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(200);
+        await clickNode('audio-back');
+        await t.page.waitForTimeout(200);
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForTimeout(200);
+        const backsAfter14 = (await audioEvents()).filter((e) => e === 'back').length;
+        assert(backsAfter14 === backsBefore14 + 3, `Enter/点击/Escape 应各触发一次 onBack(实际 ${backsBefore14}→${backsAfter14})`);
+        // 中性收尾:新挂载回到「ready 无原生字段」态(与历次录制的用例末态同态)。既有 quirk(查过,
+        // /root/reader-proofs/t216e-smoke-probe):原生字段在首次字段值变化前不进 DOM——shell.mount 的
+        // syncFields 先于 NativeInputLayer 创建(onFieldsChange 空转),后续同签名 setState 被 sig 去重
+        // 吞掉;本步 setStop 会令 selects 留在页面 → 用例末快照 body 混入 option 文本(基线 "")漂移。
+        // 新挂载复位中性态,基线零改(该 quirk 属产品侧既有现状,非本卡范围,记入 proof)。
+        await mountAudio({ src: '/audio/tone.wav', title: '测试章节', bookName: '有声·测试', local: false });
+        await waitPhase('ready');
+        await t.page.waitForTimeout(300);
+        t.log('#t216e 步骤⑭:audio-back 节点序首位/Tab→back→prev/Shift+Tab→back/定时态 Shift+Tab 回绕→audio-stop-cancel/Enter+点击+Escape 各 onBack(back 事件 ×3)/中性收尾重挂 OK');
         assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-        t.log('#t215a gpu-audio-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/语义节点集合文案/setMuted+play+current 前进/seek 夹紧/倍速 localStorage/定时三档 1·off·chapter/点 next·prev 事件/missing.wav 404 错误态/外部播放器态/空 src/destroy 幂等重挂/移动端无溢出/桌面·定时·错误·移动·状态截图/#t216c-fix2 状态条注入语义节点+点击/Enter+文字像素证据/零 console error)');
+        t.log('#t215a gpu-audio-reader-smoke-gpu 全步骤通过(挂载 canvas=1/无 DOM 文本/语义节点集合文案(含 audio-back 返回首位)/setMuted+play+current 前进/seek 夹紧/倍速 localStorage/定时三档 1·off·chapter/点 next·prev 事件/missing.wav 404 错误态/外部播放器态/空 src/destroy 幂等重挂/移动端无溢出/桌面·定时·错误·移动·状态截图/#t216c-fix2 状态条注入语义节点+点击/Enter+文字像素证据/#t216e 返回节点+焦点镜像+返回激活(Enter/点击/Escape)/零 console error)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);
@@ -29124,9 +29240,12 @@ await openBookFromShelf(t.page, '三体');
         // ---- ② 语义节点存在 + 文案 ----
         const nodes2 = await videoNodes();
         const byId2 = Object.fromEntries(nodes2.map((n) => [n.id, n]));
-        for (const id of ['video-book', 'video-title', 'video-source-label', 'video-prev', 'video-toggle', 'video-next', 'video-time', 'video-progress', 'video-fullscreen']) {
+        // #t216e:video-back 返回节点入就绪态必备清单(焦点序首位)。
+        for (const id of ['video-back', 'video-book', 'video-title', 'video-source-label', 'video-prev', 'video-toggle', 'video-next', 'video-time', 'video-progress', 'video-fullscreen']) {
           assert(byId2[id], `就绪态应有语义节点 ${id}(实际 ${JSON.stringify(nodes2.map((n) => n.id))})`);
         }
+        assert(nodes2[0].id === 'video-back', `video-back 应排节点序首位(焦点序首位,实际 ${nodes2[0].id})`);
+        assert(byId2['video-back']?.role === 'button' && byId2['video-back']?.name === '返回', `video-back 应为 button/返回(实际 ${JSON.stringify(byId2['video-back'])})`);
         assert(byId2['video-book']?.name === '视频·测试', `video-book 名称(实际 ${byId2['video-book']?.name})`);
         assert(byId2['video-title']?.name === '测试章节', `video-title 名称(实际 ${byId2['video-title']?.name})`);
         assert(byId2['video-source-label']?.name === '在线', `local:false 来源标签应为「在线」(实际 ${byId2['video-source-label']?.name})`);
@@ -29135,7 +29254,7 @@ await openBookFromShelf(t.page, '三体');
         assert(byId2['video-progress']?.role === 'status', `video-progress 应为 status(实际 ${byId2['video-progress']?.role})`);
         assert(/^\d+:\d{2} \/ \d+:\d{2}$/.test(byId2['video-time']?.name ?? ''), `video-time 名称应为 m:ss / m:ss(实际 ${byId2['video-time']?.name})`);
         await t.shot('gpu-video-reader-smoke-gpu');
-        t.log('#t215b 步骤②:语义节点 video-book(视频·测试)/title(测试章节)/source-label(在线)/prev/toggle(播放)/next/time(m:ss / m:ss)/progress(status)/fullscreen(全屏) OK');
+        t.log('#t215b 步骤②:语义节点 video-back(返回,首位)/video-book(视频·测试)/title(测试章节)/source-label(在线)/prev/toggle(播放)/next/time(m:ss / m:ss)/progress(status)/fullscreen(全屏) OK');
         // ---- ③ 叠层几何:videoRect 与 getBoundingClientRect 一致(≤2px)、宽 ≤960、水平居中(≤2)、elementFromPoint===video、aspect 重排 ----
         const st3 = await videoState();
         const vr3 = st3.videoRect;
@@ -29205,15 +29324,15 @@ await openBookFromShelf(t.page, '三体');
           // 引擎未把点击焦点给 canvas 时显式聚焦(键盘路径仍走 canvas keydown 监听)。
           await t.page.evaluate(() => document.querySelector('canvas')?.focus());
         }
-        for (let i = 0; i < 4; i++) await t.page.keyboard.press('Tab');
+        for (let i = 0; i < 5; i++) await t.page.keyboard.press('Tab');
         const st5c = await videoState();
-        assert(st5c.focused === 'video-progress', `Tab×4(prev→toggle→next→progress)后焦点应为 video-progress(实际 ${st5c.focused})`);
+        assert(st5c.focused === 'video-progress', `Tab×5(back→prev→toggle→next→progress)后焦点应为 video-progress(实际 ${st5c.focused})`);
         await t.page.keyboard.press('ArrowRight');
         await t.page.waitForTimeout(400);
         const st5d = await videoState();
         assert(st5d.current >= st5d.duration - 0.6 && st5d.current <= st5d.duration + 0.5,
           `ArrowRight(+5s)应夹到 duration(实际 current=${st5d.current.toFixed(2)} duration=${st5d.duration.toFixed(2)})`);
-        t.log(`#t215b 步骤⑤:seek(${(st5a.duration / 2).toFixed(2)})→current≈中点 / 点画布聚焦+Tab×4→video-progress+ArrowRight(+5s)→夹到 duration=${st5d.duration.toFixed(2)} OK`);
+        t.log(`#t215b 步骤⑤:seek(${(st5a.duration / 2).toFixed(2)})→current≈中点 / 点画布聚焦+Tab×5→video-progress+ArrowRight(+5s)→夹到 duration=${st5d.duration.toFixed(2)} OK`);
         // ---- ⑥ 点 video-next → next 事件;点 video-prev → prev 事件 ----
         const beforeNext = (await videoEvents()).length;
         await clickNode('video-next');
@@ -29365,13 +29484,64 @@ await openBookFromShelf(t.page, '三体');
         await t.page.waitForTimeout(300);
         const evEnter13 = (await videoEvents()).slice(beforeAct13 + evAct13.length);
         assert(evEnter13.some((e) => e.startsWith('statusAction')), `Enter 应再触发 statusAction 回调(实际 ${JSON.stringify(evEnter13)})`);
-        // 清状态(恢复常态阅读;状态条 GPU 绘制,本用例结束快照 body 仍为空,不影响基线快照)。
+        // 清状态(恢复常态阅读;状态条 GPU 绘制,本用例结束快照 body 仍为空,不影响基线快照;后续步骤⑭继续本场景)。
         await t.page.evaluate(() => window.__GPU_VIDEO__.setStatus(null));
         await t.page.waitForTimeout(200);
         t.log(`#t216c-fix 步骤⑬:状态条避让—reader-status(aria=${String(statusAria13).slice(0, 12)}…)/reader-status-action(重下本章) 节点在/与 <video> 不相交(status 底=${(geom13.status.y + geom13.status.height).toFixed(1)} < video 顶=${geom13.video.y.toFixed(1)})/videoRect≡DOM/视频中心 elementFromPoint=video/点击+Enter 触发 statusAction + 截图 OK`);
+        // ---- ⑭ #t216e 返回节点 + 焦点镜像 + 返回激活(t216d 复核 gap3 收口)----
+        // 新挂载(focusId=null):video-back 常驻节点序/焦点序首位;Tab/Shift+Tab 焦点镜像
+        // (data-focused 恰一 + canvas aria-activedescendant 跟随);Shift+Tab 在首位回绕到尾项
+        // (video-fullscreen,语义节点);Enter/点击/Escape → onBack 计次(冒烟包装 pushEvent('back'))。
+        await mountVideo({ src: clipUrl, title: '测试章节', bookName: '视频·测试', local: false });
+        await waitPhase('ready');
+        await t.page.waitForTimeout(300);
+        const nodes14 = await videoNodes();
+        const back14 = nodes14.find((n) => n.id === 'video-back');
+        assert(back14 && back14.role === 'button' && back14.name === '返回', `video-back 应为 button/返回(实际 ${JSON.stringify(back14)})`);
+        assert(nodes14[0].id === 'video-back', `video-back 应排节点序首位(实际 ${nodes14[0].id})`);
+        const mirror14 = () =>
+          t.page.evaluate(() => {
+            const focused = [...document.querySelectorAll('[data-focused="true"]')];
+            const canvas = document.querySelector('canvas');
+            return {
+              count: focused.length,
+              id: focused.length ? focused[0].getAttribute('data-semantic-id') : null,
+              ad: canvas ? canvas.getAttribute('aria-activedescendant') : null,
+            };
+          });
+        const expectFocus14 = async (want) => {
+          await t.page.waitForTimeout(200);
+          const km = await mirror14();
+          assert(km.count === 1, `焦点镜像应恰一个聚焦节点(实际 ${JSON.stringify(km)})`);
+          assert(km.id === want, `焦点应为 ${want}(实际 ${JSON.stringify(km)})`);
+          assert(km.ad === want, `aria-activedescendant 应指向 ${want}(实际 ${JSON.stringify(km)})`);
+        };
+        await t.page.evaluate(() => document.querySelector('canvas')?.focus());
+        await t.page.keyboard.press('Tab');
+        await expectFocus14('video-back');
+        await t.page.keyboard.press('Tab');
+        await expectFocus14('video-prev');
+        await t.page.keyboard.press('Shift+Tab');
+        await expectFocus14('video-back');
+        // 回绕:Shift+Tab 在首位 → 尾项 video-fullscreen(语义节点)。
+        await t.page.keyboard.press('Shift+Tab');
+        await expectFocus14('video-fullscreen');
+        await t.page.keyboard.press('Tab');
+        await expectFocus14('video-back');
+        // 返回激活:Enter(焦点=video-back)/点击/Escape → back 事件各一次。
+        const backsBefore14 = (await videoEvents()).filter((e) => e === 'back').length;
+        await t.page.keyboard.press('Enter');
+        await t.page.waitForTimeout(200);
+        await clickNode('video-back');
+        await t.page.waitForTimeout(200);
+        await t.page.keyboard.press('Escape');
+        await t.page.waitForTimeout(200);
+        const backsAfter14 = (await videoEvents()).filter((e) => e === 'back').length;
+        assert(backsAfter14 === backsBefore14 + 3, `Enter/点击/Escape 应各触发一次 onBack(实际 ${backsBefore14}→${backsAfter14})`);
+        t.log('#t216e 步骤⑭:video-back 节点序首位/Tab→back→prev/Shift+Tab→back/回绕→video-fullscreen/Enter+点击+Escape 各 onBack(back 事件 ×3) OK');
         assert(consoleErrs.length === 0, `全用例不应产生 console error(实际 ${JSON.stringify(consoleErrs)})`);
         assert(pageErrors.length === 0, `全用例不应产生 pageerror(实际 ${JSON.stringify(pageErrors)})`);
-        t.log('#t215b gpu-video-reader-smoke-gpu 全步骤通过(挂载 canvas=1/<video>=1/无 DOM 文本/语义节点集合文案/叠层几何 elementFromPoint+居中+aspect 重排/setMuted+play+current 前进+时间文本/seek+键盘 ±5s 夹紧/点 next·prev 事件/全屏宽容/missing.webm 404 错误态/外部态 video 隐藏/空 src/destroy 幂等重挂/移动端无溢出/#t216c-fix 状态条避让 <video> 不相交+动作可点/桌面·错误·外部·移动·状态截图/零 console error)');
+        t.log('#t215b gpu-video-reader-smoke-gpu 全步骤通过(挂载 canvas=1/<video>=1/无 DOM 文本/语义节点集合文案(含 video-back 返回首位)/叠层几何 elementFromPoint+居中+aspect 重排/setMuted+play+current 前进+时间文本/seek+键盘 ±5s 夹紧/点 next·prev 事件/全屏宽容/missing.webm 404 错误态/外部态 video 隐藏/空 src/destroy 幂等重挂/移动端无溢出/#t216c-fix 状态条避让 <video> 不相交+动作可点/#t216e 返回节点+焦点镜像+返回激活(Enter/点击/Escape)/桌面·错误·外部·移动·状态截图/零 console error)');
       } finally {
         t.page.off('console', onConsole);
         t.page.off('pageerror', onPageError);

@@ -220,7 +220,8 @@ test('audioLayout 窄屏:无水平溢出、纵向堆叠、进度条宽>0', () =>
 test('audioLayout:关键控件两两不重叠(宽屏与窄屏)', () => {
   for (const [vw, vh] of [[VW, VH], [390, 844], [720, 900], [600, 800]]) {
     const l = audioLayout(vw, vh, makeState())
-    const keys = ['cover', 'bookName', 'title', 'sourceBadge', 'prev', 'toggle', 'next',
+    // #t216e back(视口左上顶条返回)入两两不重叠清单:与卡片信息头/传输/字段均不重叠。
+    const keys = ['back', 'cover', 'bookName', 'title', 'sourceBadge', 'prev', 'toggle', 'next',
       'timeCurrent', 'timeTotal', 'progress', 'stopField', 'rateField']
     for (let i = 0; i < keys.length; i++) {
       for (let j = i + 1; j < keys.length; j++) {
@@ -234,6 +235,9 @@ test('audioLayout:关键控件两两不重叠(宽屏与窄屏)', () => {
 // ---------- 12. 命中 ----------
 test('audioShellHit:按钮/进度命中,字段区与空白返回 null', () => {
   const lt = audioLayout(VW, VH, makeState({ timerActive: true, remaining: '剩余 00:59', timerNotice: '定时停止已开始' }))
+  // #t216e 返回钮命中(常驻;命中表首位——与 prev/toggle 等无重叠,命中优先口径不变)
+  assert.ok(lt.back, '返回钮矩形应存在')
+  assert.equal(audioShellHit(lt, center(lt.back).x, center(lt.back).y), 'back')
   assert.equal(audioShellHit(lt, center(lt.prev).x, center(lt.prev).y), 'prev')
   assert.equal(audioShellHit(lt, center(lt.toggle).x, center(lt.toggle).y), 'toggle')
   assert.equal(audioShellHit(lt, center(lt.next).x, center(lt.next).y), 'next')
@@ -249,6 +253,7 @@ test('audioShellHit:按钮/进度命中,字段区与空白返回 null', () => {
   const le = audioLayout(VW, VH, makeState({ phase: 'error', errorText: AUDIO_ERROR_PREFIX + 'x' }))
   assert.ok(le.openLink, '错误态应有打开链接矩形')
   assert.equal(audioShellHit(le, center(le.openLink).x, center(le.openLink).y), 'open-link')
+  assert.equal(audioShellHit(le, center(le.back).x, center(le.back).y), 'back', '错误态返回钮仍可命中(#t216e)')
   assert.equal(audioShellHit(le, 3, 3), null, '错误态空白不命中')
   // 外部态:external-link 命中
   const lx = audioLayout(VW, VH, makeState({ phase: 'external' }))
@@ -281,18 +286,21 @@ test('audioSeekStep:±5s 夹紧 0..duration', () => {
 test('audioShellFocusOrder:可见控件顺序 + 条件项', () => {
   const ready = audioLayout(VW, VH, makeState())
   const order = audioShellFocusOrder(ready, makeState())
-  assert.deepEqual(order.slice(0, 6), ['audio-prev', 'audio-toggle', 'audio-next', 'audio-progress', 'audio-stop', 'audio-rate'])
+  // #t216e 返回节点首位(与 comic-back/pdf-back 一致)
+  assert.deepEqual(order, ['audio-back', 'audio-prev', 'audio-toggle', 'audio-next', 'audio-progress', 'audio-stop', 'audio-rate'])
   // 定时激活 → 追加 audio-stop-cancel
   const tl = audioLayout(VW, VH, makeState({ timerActive: true, remaining: '剩余 00:59', timerNotice: '定时停止已开始' }))
   const torder = audioShellFocusOrder(tl, makeState({ timerActive: true, remaining: '剩余 00:59', timerNotice: '定时停止已开始' }))
   assert.ok(torder.includes('audio-stop-cancel'), '定时激活焦点序应含取消')
-  // 错误 → 只 audio-link;外部 → 只 audio-external-link;空 → 空
+  assert.equal(torder[0], 'audio-back', '定时态返回仍在首位')
+  assert.equal(torder[torder.length - 1], 'audio-stop-cancel', '取消在尾(Shift+Tab 回绕落点)')
+  // 错误 → back + audio-link;外部 → back + audio-external-link;空 → 仅 back(#t216e 返回常驻)
   const el = audioLayout(VW, VH, makeState({ phase: 'error', errorText: 'x' }))
-  assert.deepEqual(audioShellFocusOrder(el, makeState({ phase: 'error' })), ['audio-link'])
+  assert.deepEqual(audioShellFocusOrder(el, makeState({ phase: 'error' })), ['audio-back', 'audio-link'])
   const xl = audioLayout(VW, VH, makeState({ phase: 'external' }))
-  assert.deepEqual(audioShellFocusOrder(xl, makeState({ phase: 'external' })), ['audio-external-link'])
+  assert.deepEqual(audioShellFocusOrder(xl, makeState({ phase: 'external' })), ['audio-back', 'audio-external-link'])
   const sl = audioLayout(VW, VH, makeState({ phase: 'empty' }))
-  assert.deepEqual(audioShellFocusOrder(sl, makeState({ phase: 'empty' })), [])
+  assert.deepEqual(audioShellFocusOrder(sl, makeState({ phase: 'empty' })), ['audio-back'])
 })
 
 // ---------- 16. Tab 循环 ----------
@@ -314,7 +322,7 @@ test('audioShellNodes 就绪:常驻节点齐备,定时/错误/外部/空/加载�
   const st = makeState()
   const nodes = audioShellNodes(l, st)
   const ids = nodes.map((n) => n.id)
-  for (const id of ['audio-book', 'audio-title', 'audio-source-label', 'audio-prev', 'audio-toggle',
+  for (const id of ['audio-back', 'audio-book', 'audio-title', 'audio-source-label', 'audio-prev', 'audio-toggle',
     'audio-next', 'audio-time', 'audio-progress']) {
     assert.ok(ids.includes(id), `就绪态应含节点 ${id}`)
   }
@@ -323,6 +331,11 @@ test('audioShellNodes 就绪:常驻节点齐备,定时/错误/外部/空/加载�
     assert.ok(!ids.includes(id), `就绪(无定时/无错)不应含 ${id}`)
   }
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
+  // #t216e 返回节点:首位、button、「返回」、bounds=布局矩形
+  assert.equal(ids[0], 'audio-back', '返回节点应排节点序首位(焦点序首位)')
+  assert.equal(byId['audio-back'].role, 'button')
+  assert.equal(byId['audio-back'].name, '返回')
+  assert.deepEqual(byId['audio-back'].bounds, { x: l.back.x, y: l.back.y, width: l.back.width, height: l.back.height })
   assert.equal(byId['audio-book'].role, 'heading')
   assert.equal(byId['audio-book'].name, '有声·测试')
   assert.equal(byId['audio-title'].name, '测试章节')
@@ -520,4 +533,54 @@ test('audioTextAnchor:总时长文本右锚点=矩形右缘,绘制范围不压�
     // 反证旧 bug:旧锚点 rect.x + align:'right' 绘制右缘=rect.x,落进进度条。
     assert.ok(rect.x - rect.width < l.progress.x + l.progress.width, `${vw}x${vh} 旧锚点绘制范围应压进度条,证明必须用右缘`)
   }
+})
+
+// ---------- 30. #t216e 顶条返回钮(t216d 复核 gap3:返回节点 + 焦点镜像) ----------
+test('audioLayout:返回钮常驻 44×44、视口内、卡片让出顶部带(全相位 × 320/390/720/1280)', () => {
+  for (const [vw, vh] of [[320, 568], [390, 844], [720, 900], [VW, VH]]) {
+    for (const phase of ['loading', 'ready', 'error', 'external', 'empty']) {
+      const st = makeState({ phase, errorText: phase === 'error' ? AUDIO_ERROR_PREFIX + 'x' : '' })
+      const l = audioLayout(vw, vh, st)
+      const tag = `${vw}×${vh} ${phase}`
+      assert.ok(l.back, `${tag}: 返回钮矩形应存在(常驻,所有相位)`)
+      assert.ok(l.back.width >= 44 && l.back.height >= 44, `${tag}: 命中面应 ≥44(${JSON.stringify(l.back)})`)
+      assert.ok(inViewport(l.back, vw, vh), `${tag}: 返回钮应在视口内(窄屏不溢出)`)
+      // 卡片整体让出顶部带:卡片顶 ≥ 返回钮底(不重叠、不遮卡片内容)
+      assert.ok(l.card.y >= l.back.y + l.back.height, `${tag}: 卡片应在返回钮之下(card.y=${l.card.y} 返回底=${l.back.y + l.back.height})`)
+      for (const k of ['cover', 'bookName', 'title', 'sourceBadge']) {
+        assert.ok(!intersects(l.back, l[k]), `${tag}: 返回钮与 ${k} 重叠`)
+      }
+    }
+  }
+})
+
+test('audioShellNodes:焦点镜像——仅焦点节点写 focused,合并既有 states,原生字段 id 不写', () => {
+  const st = makeState()
+  const l = audioLayout(VW, VH, st)
+  // 焦点 audio-prev → 该节点 focused=true,其余节点不带 focused
+  const nodes = audioShellNodes(l, st, 'audio-prev')
+  const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
+  assert.equal(byId['audio-prev'].states.focused, true, '焦点节点应写 focused')
+  for (const n of nodes) {
+    if (n.id !== 'audio-prev') assert.ok(!n.states || !n.states.focused, `${n.id} 不应带 focused`)
+  }
+  // 无焦点(null/缺省)→ 所有节点都不带 focused(不可聚焦节点永不被标)
+  for (const n of audioShellNodes(l, st)) assert.ok(!n.states || !n.states.focused, '无焦点时不应有 focused')
+  for (const n of audioShellNodes(l, st, null)) assert.ok(!n.states || !n.states.focused, 'null 焦点时不应有 focused')
+  // 原生字段 id(audio-stop/audio-rate)不在节点集合 → find 落空,任何节点不写 focused
+  for (const n of audioShellNodes(l, st, 'audio-stop')) assert.ok(!n.states || !n.states.focused, '原生字段 id 不应写任何节点')
+  for (const n of audioShellNodes(l, st, 'audio-rate')) assert.ok(!n.states || !n.states.focused, '原生字段 id 不应写任何节点')
+  // 错误态:audio-link(焦点序第二位)focused;audio-error 的 error:true 不被破坏
+  const stE = makeState({ phase: 'error', errorText: AUDIO_ERROR_PREFIX + 'x' })
+  const lE = audioLayout(VW, VH, stE)
+  const nE = audioShellNodes(lE, stE, 'audio-link')
+  assert.equal(nE.find((n) => n.id === 'audio-link')?.states?.focused, true, '错误态焦点链接应 focused')
+  assert.equal(nE.find((n) => n.id === 'audio-error')?.states?.error, true, '错误节点 error 态保留')
+  assert.ok(!nE.find((n) => n.id === 'audio-error')?.states?.focused, '非焦点节点不应被写 focused')
+  // loading 态 busy 节点:focused 合并进既有 states(busy 保留;镜像函数对口径如实,焦点序不含它)
+  const stL = makeState({ phase: 'loading' })
+  const lL = audioLayout(VW, VH, stL)
+  const load = audioShellNodes(lL, stL, 'audio-loading').find((n) => n.id === 'audio-loading')
+  assert.equal(load?.states?.busy, true, 'busy 应保留')
+  assert.equal(load?.states?.focused, true, 'focused 应合并进既有 states')
 })

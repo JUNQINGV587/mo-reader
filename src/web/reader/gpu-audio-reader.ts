@@ -67,6 +67,8 @@ export interface GpuAudioReaderMountOptions {
   onError?: (message: string) => void
   /** 定时停止时钟注入位(默认 Date.now);冒烟/E2E 传可控时钟快进到点。 */
   clock?: AudioClock
+  /** 顶条返回/audio-back/Escape(#t216e;透传 AudioShell.onBack,App 接 leaveReader)。 */
+  onBack?: () => void
 }
 
 export interface GpuAudioReaderStateView extends AudioSceneState {
@@ -513,6 +515,8 @@ export async function mountGpuAudioReader(
     registry,
     onAction,
     onFieldsChange: (specs: NativeFieldSpec[]) => nativeLayer?.setFields(specs),
+    // #t216e 顶条返回透传(壳层 callVoid 隔离异常)。
+    onBack: options.onBack,
   })
   shellRef = shell
   shellInstance = shell

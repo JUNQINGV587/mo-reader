@@ -342,3 +342,80 @@ test('AudioShell draw() 状态行分支 drawReaderStatusRows 后有 flushQuads(�
     'audio-shell.ts draw() 状态行分支应在 drawReaderStatusRows 后有 this.uiText.flushQuads(env)(缺失 → 状态文字不可见/批量泄漏,t216c-fix2)',
   )
 })
+
+// ---------------------------------------------------------------------------
+// #t216e 顶条返回接线(t216d 复核 gap3:AudioShell/VideoShell 返回节点 + onBack/Escape/Enter/命中)
+// 壳层行为断言(fake env/stub scene,不触 DOM/像素;绘制像素与读屏镜像由 E2E 冒烟覆盖)。
+// ---------------------------------------------------------------------------
+
+test('AudioShell 顶条返回接线:命中/Enter/Escape → onBack;焦点镜像 audio-back focused', () => {
+  const scene = stubScene(audioState())
+  let backs = 0
+  const shell = new AudioShell(scene, { onBack: () => (backs += 1) })
+  shell.mount(fakeEnv())
+  const byId = Object.fromEntries(shell.nodes().map((n) => [n.id, n]))
+  assert.ok(byId['audio-back'] && byId['audio-back'].bounds, '应有 audio-back 节点')
+  assert.equal(byId['audio-back'].role, 'button')
+  assert.equal(byId['audio-back'].name, '返回')
+  assert.equal(shell.nodes()[0].id, 'audio-back', '返回节点应排节点序首位')
+  // 命中 → onBack + 焦点镜像
+  const b = byId['audio-back'].bounds
+  shell.onInput({ type: 'pointerdown', x: b.x + b.width / 2, y: b.y + b.height / 2, pointerId: 1, button: 0 })
+  assert.equal(backs, 1, '命中 audio-back 应调 onBack')
+  assert.equal(shell.nodes().find((n) => n.id === 'audio-back')?.states?.focused, true, '命中后 audio-back 应镜像焦点')
+  // Enter(焦点仍在 audio-back)→ onBack
+  shell.onInput({ type: 'keydown', key: 'Enter', x: 0, y: 0 })
+  assert.equal(backs, 2, 'Enter 在 audio-back 上应调 onBack')
+  // Escape → onBack(无需焦点)
+  shell.onInput({ type: 'keydown', key: 'Escape', x: 0, y: 0 })
+  assert.equal(backs, 3, 'Escape 应调 onBack')
+  assert.equal(shell.onInputPrevent({ type: 'keydown', key: 'Escape' }), true, 'Escape 应 prevent')
+  // onBack 缺省(未传)时命中/Escape 不抛
+  const shell2 = new AudioShell(stubScene(audioState()), {})
+  shell2.mount(fakeEnv())
+  const b2 = shell2.nodes().find((n) => n.id === 'audio-back').bounds
+  shell2.onInput({ type: 'pointerdown', x: b2.x + b2.width / 2, y: b2.y + b2.height / 2, pointerId: 1, button: 0 })
+  shell2.onInput({ type: 'keydown', key: 'Escape', x: 0, y: 0 })
+  shell2.unmount()
+  shell.unmount()
+})
+
+test('VideoShell 顶条返回接线:命中/Enter/Escape → onBack;error 态仍可返回;焦点镜像 video-back focused', () => {
+  const scene = stubScene(videoState())
+  let backs = 0
+  const shell = new VideoShell(scene, { onBack: () => (backs += 1) })
+  shell.mount(fakeEnv())
+  const byId = Object.fromEntries(shell.nodes().map((n) => [n.id, n]))
+  assert.ok(byId['video-back'] && byId['video-back'].bounds, '应有 video-back 节点')
+  assert.equal(byId['video-back'].role, 'button')
+  assert.equal(byId['video-back'].name, '返回')
+  assert.equal(shell.nodes()[0].id, 'video-back', '返回节点应排节点序首位')
+  // 命中 → onBack + 焦点镜像 + scene state focused 同步(setFocus 口径)
+  const b = byId['video-back'].bounds
+  shell.onInput({ type: 'pointerdown', x: b.x + b.width / 2, y: b.y + b.height / 2, pointerId: 1, button: 0 })
+  assert.equal(backs, 1, '命中 video-back 应调 onBack')
+  assert.equal(scene.statePublic().focused, 'video-back', '命中后 scene state focused 应同步')
+  assert.equal(shell.nodes().find((n) => n.id === 'video-back')?.states?.focused, true, '命中后 video-back 应镜像焦点')
+  // Tab 移焦:Tab→prev 镜像;Shift+Tab 从头回绕到尾项 fullscreen;Tab 回绕回首位 back
+  shell.onInput({ type: 'keydown', key: 'Tab', x: 0, y: 0, shiftKey: false })
+  assert.equal(shell.nodes().find((n) => n.id === 'video-prev')?.states?.focused, true, 'Tab 后 video-prev 应镜像焦点')
+  shell.onInput({ type: 'keydown', key: 'Tab', x: 0, y: 0, shiftKey: true })
+  assert.equal(scene.statePublic().focused, 'video-back', 'Shift+Tab 应回退到 video-back')
+  shell.onInput({ type: 'keydown', key: 'Tab', x: 0, y: 0, shiftKey: true })
+  assert.equal(scene.statePublic().focused, 'video-fullscreen', 'Shift+Tab 在首位应回绕到尾项 video-fullscreen')
+  shell.onInput({ type: 'keydown', key: 'Tab', x: 0, y: 0, shiftKey: false })
+  assert.equal(scene.statePublic().focused, 'video-back', 'Tab 在尾项应回绕到首位 video-back')
+  const backsBefore = backs
+  shell.onInput({ type: 'keydown', key: 'Enter', x: 0, y: 0 })
+  assert.equal(backs, backsBefore + 1, 'Enter 在 video-back 上应调 onBack')
+  shell.onInput({ type: 'keydown', key: 'Escape', x: 0, y: 0 })
+  assert.equal(backs, backsBefore + 2, 'Escape 应调 onBack')
+  assert.equal(shell.onInputPrevent({ type: 'keydown', key: 'Escape' }), true, 'Escape 应 prevent')
+  // error 态:控件禁用但返回仍可命中 + onBack(命中优先在 videoShellHit 首位)
+  shell.setState({ phase: 'error', errorText: '视频加载失败' })
+  const bE = shell.nodes().find((n) => n.id === 'video-back').bounds
+  const backsE = backs
+  shell.onInput({ type: 'pointerdown', x: bE.x + bE.width / 2, y: bE.y + bE.height / 2, pointerId: 1, button: 0 })
+  assert.equal(backs, backsE + 1, 'error 态命中 video-back 仍应调 onBack')
+  shell.unmount()
+})

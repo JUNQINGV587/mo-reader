@@ -109,6 +109,11 @@ async function mount(opts: GpuVideoReaderMountOptions): Promise<void> {
       pushEvent('mediaError', payload.reason)
       opts.onMediaError?.(payload)
     },
+    // #t216e 返回回调计数(E2E 点 video-back/Enter/Escape 后断言 back 事件)。
+    onBack: () => {
+      pushEvent('back')
+      opts.onBack?.()
+    },
   })
 }
 

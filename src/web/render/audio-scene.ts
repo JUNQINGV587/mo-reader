@@ -79,6 +79,8 @@ export interface AudioRect {
 
 /** 布局矩形图:常驻项(card/cover/bookName/title/sourceBadge)非空,条件项可空。 */
 export interface AudioSceneLayout {
+  /** 顶条返回按钮(#t216e;常驻,所有相位都在——错误/外部/空态也要能返回)。 */
+  back: AudioRect
   card: AudioRect
   cover: AudioRect
   bookName: AudioRect
@@ -191,6 +193,13 @@ const NOTICE_H = 22
 const MSG_H = 24
 const LINK_H = TAP
 
+// #t216e 顶条返回按钮(视口左上;常驻)。44×44 命中面,与卡片信息头不重叠:
+// 卡片整体让出顶部带(见 audioLayout topLimit),窄屏 320/390 不溢出。
+const BACK_X = 12
+const BACK_Y = 12
+const BACK_SIZE = 44
+const BACK_GAP = 8
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
 }
@@ -251,14 +260,14 @@ export function audioLayout(vw: number, vh: number, state: AudioSceneState): Aud
   if (showMessage && isLoading) contentH += GAP + MSG_H
 
   const marginY = 12
+  // #t216e 顶条返回按钮占顶部带(视口左上);卡片在其下居中/收高,不与返回钮重叠。
+  const back: AudioRect = { x: BACK_X, y: BACK_Y, width: BACK_SIZE, height: BACK_SIZE }
+  const topLimit = BACK_Y + BACK_SIZE + BACK_GAP
+  const availH = Math.max(40, vh - topLimit - marginY)
   let cardH = PAD * 2 + contentH
-  const maxCardH = vh - marginY * 2
-  let cardY = Math.round((vh - cardH) / 2)
-  if (cardH > maxCardH) {
-    cardH = Math.max(120, maxCardH)
-    cardY = marginY
-  }
-  if (cardY < marginY) cardY = marginY
+  if (cardH > availH) cardH = Math.max(120, availH)
+  let cardY = topLimit + Math.round((availH - cardH) / 2)
+  if (cardY < topLimit) cardY = topLimit
 
   const card: AudioRect = { x: cardX, y: cardY, width: cardW, height: cardH }
   let y = cardY + PAD
@@ -394,6 +403,7 @@ export function audioLayout(vw: number, vh: number, state: AudioSceneState): Aud
   }
 
   return {
+    back,
     card,
     cover,
     bookName,
@@ -424,6 +434,7 @@ export function audioLayout(vw: number, vh: number, state: AudioSceneState): Aud
 // ---------------------------------------------------------------------------
 
 export type AudioShellHitId =
+  | 'back'
   | 'prev'
   | 'toggle'
   | 'next'
@@ -436,8 +447,9 @@ function insideRect(r: AudioRect | null, x: number, y: number): boolean {
   return !!r && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height
 }
 
-/** 命中测试:按钮/进度返回语义 id;字段区与空白返回 null(字段交给 NativeInputLayer)。 */
+/** 命中测试:返回优先(#t216e,顶条左上常驻);按钮/进度返回语义 id;字段区与空白返回 null(字段交给 NativeInputLayer)。 */
 export function audioShellHit(layout: AudioSceneLayout, x: number, y: number): AudioShellHitId | null {
+  if (insideRect(layout.back, x, y)) return 'back'
   if (insideRect(layout.prev, x, y)) return 'prev'
   if (insideRect(layout.toggle, x, y)) return 'toggle'
   if (insideRect(layout.next, x, y)) return 'next'
@@ -464,15 +476,16 @@ export function audioSeekStep(current: number, delta: number, duration: number):
 }
 
 /**
- * 焦点顺序(可见控件,语义 id)。
- * 就绪/加载:prev → toggle → next → progress → stop → rate;定时激活追加 stop-cancel。
- * 错误:仅 audio-link;外部:仅 audio-external-link;空:空。
+ * 焦点顺序(可见控件,语义 id;#t216e 返回节点首位,所有相位常驻)。
+ * 就绪/加载:back → prev → toggle → next → progress → stop → rate;定时激活追加 stop-cancel。
+ * 错误:back → audio-link;外部:back → audio-external-link;空:仅 back。
  */
 export function audioShellFocusOrder(layout: AudioSceneLayout, state: AudioSceneState): string[] {
-  if (state.phase === 'error') return layout.openLink ? ['audio-link'] : []
-  if (state.phase === 'external') return layout.externalLink ? ['audio-external-link'] : []
-  if (state.phase === 'empty') return []
-  const order: string[] = []
+  // #t216e 返回节点焦点序首位(与 comic-back/pdf-back 一致;所有相位都在,错误/外部/空态也能返回)。
+  if (state.phase === 'error') return layout.openLink ? ['audio-back', 'audio-link'] : ['audio-back']
+  if (state.phase === 'external') return layout.externalLink ? ['audio-back', 'audio-external-link'] : ['audio-back']
+  if (state.phase === 'empty') return ['audio-back']
+  const order: string[] = ['audio-back']
   if (layout.prev) order.push('audio-prev')
   if (layout.toggle) order.push('audio-toggle')
   if (layout.next) order.push('audio-next')

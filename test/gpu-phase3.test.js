@@ -537,9 +537,10 @@ test('#t216d chromium/webkit 基线条目数 >= CASES 数', () => {
   const cases = [...runSrc.matchAll(/^    name: ['"]([^'"]+)['"],/gm)].map((m) => m[1])
   // 来源：t216d 首录（--update 增量追加口径，browser-e2e.md「基线语义」节）。chromium/webkit 与
   // CASES 同步录制（t216d 时点均 94=94）；后续新增用例必须同步 --update 录制，否则此断言失败提醒录制。
-  // firefox 基线不入本断言：本机无 firefox 引擎（PLAYWRIGHT_BROWSERS_PATH 缓存无 firefox，卡片禁止
-  // 联网安装），t216d 时点仍 84 条（落后 CASES 9 条：5 生产阅读 + reader-status-gpu + 4 smoke），
-  // 待有 firefox 引擎的机器补录（见验收报告 §6.3/§6.6 与 proof gap）。
+  // firefox 基线不入本断言（维持 chromium/webkit 范围）：t216d 时点本机曾无 firefox 引擎、基线 84 条
+  // 落后 CASES；其后环境补回三引擎（firefox-1586，验收报告 §6.3），firefox 已补录至 94 条并零漂移
+  // 复跑（pass=94 fail=0，验收报告 §3；#t216e 定向复跑确认无 WebGL2 守卫路径快照零变化）。
+  // firefox 与 CASES 的同步性由 §3 终跑与定向复跑记录覆盖，不在此断言硬编码。
   for (const b of ['chromium', 'webkit']) {
     const r = JSON.parse(
       readFileSync(

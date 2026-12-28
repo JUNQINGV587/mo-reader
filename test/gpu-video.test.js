@@ -191,7 +191,7 @@ test('布局宽屏 1280×800:视频宽 ≤960、16:9 高、矩形都在视口内
   assert.ok(l.video, 'ready 态 video 矩形应存在')
   assert.equal(l.video.width, Math.min(VW - 32, 960))
   assert.equal(l.video.height, Math.round(l.video.width / (16 / 9)))
-  const all = [l.head, l.bookName, l.title, l.sourceBadge, l.video, l.controls, l.prev, l.toggle, l.next, l.timeCurrent, l.timeTotal, l.progress, l.fullscreen].filter(Boolean)
+  const all = [l.back, l.head, l.bookName, l.title, l.sourceBadge, l.video, l.controls, l.prev, l.toggle, l.next, l.timeCurrent, l.timeTotal, l.progress, l.fullscreen].filter(Boolean)
   for (const r of all) {
     assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= VW + 0.01 && r.y + r.height <= VH + 0.01, `矩形应在视口内:${JSON.stringify(r)}`)
   }
@@ -229,7 +229,7 @@ test('布局宽屏:aspect 4:3 与 16:9 高度不同且夹进可用高度', () =>
 test('布局窄屏 390×844:视频占满宽、无溢出、控件不重叠', () => {
   const l = videoLayout(390, 844, makeState())
   assert.equal(l.video.width, 390 - 32)
-  const all = [l.head, l.bookName, l.title, l.sourceBadge, l.video, l.controls, l.prev, l.toggle, l.next, l.timeCurrent, l.timeTotal, l.progress, l.fullscreen].filter(Boolean)
+  const all = [l.back, l.head, l.bookName, l.title, l.sourceBadge, l.video, l.controls, l.prev, l.toggle, l.next, l.timeCurrent, l.timeTotal, l.progress, l.fullscreen].filter(Boolean)
   for (const r of all) {
     assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= 390.01 && r.y + r.height <= 844.01, `窄屏矩形应在视口内:${JSON.stringify(r)}`)
   }
@@ -311,6 +311,9 @@ test('布局 loading/error:视频区保留,loading 有消息,error 控件禁用'
 test('命中:ready 态按钮/全屏/空白', () => {
   const l = videoLayout(VW, VH, makeState())
   const c = (r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
+  // #t216e 返回钮命中(常驻;命中表首位)
+  assert.ok(l.back, '返回钮矩形应存在')
+  assert.equal(videoShellHit(l, c(l.back).x, c(l.back).y), 'back')
   assert.equal(videoShellHit(l, c(l.prev).x, c(l.prev).y), 'prev')
   assert.equal(videoShellHit(l, c(l.toggle).x, c(l.toggle).y), 'toggle')
   assert.equal(videoShellHit(l, c(l.next).x, c(l.next).y), 'next')
@@ -336,6 +339,7 @@ test('命中:error 态控件不命中,只有 open-link', () => {
   assert.equal(videoShellHit(l, c(l.toggle).x, c(l.toggle).y), null, 'error 控件区不命中')
   assert.equal(videoShellHit(l, c(l.prev).x, c(l.prev).y), null)
   assert.equal(videoShellHit(l, c(l.openLink).x, c(l.openLink).y), 'open-link')
+  assert.equal(videoShellHit(l, c(l.back).x, c(l.back).y), 'back', 'error 态返回钮仍可命中(#t216e,控件禁用不挡返回)')
 })
 
 test('命中:external 态只有 external-link', () => {
@@ -357,14 +361,14 @@ test('videoSeekStep:±5s 夹紧 0..duration', () => {
 // 7. 焦点顺序与 Tab 循环
 // ---------------------------------------------------------------------------
 
-test('焦点顺序:ready/loading 五件,error/external/empty 特例', () => {
+test('焦点顺序:ready/loading 六件(返回首位),error/external/empty 特例', () => {
   assert.deepEqual(
     videoShellFocusOrder(videoLayout(VW, VH, makeState()), makeState()),
-    ['video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen'],
+    ['video-back', 'video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen'],
   )
-  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, makeState({ phase: 'error' })), makeState({ phase: 'error' })), ['video-link'])
-  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, makeState({ phase: 'external' })), makeState({ phase: 'external' })), ['video-external-link'])
-  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, makeState({ phase: 'empty' })), makeState({ phase: 'empty' })), [])
+  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, makeState({ phase: 'error' })), makeState({ phase: 'error' })), ['video-back', 'video-link'])
+  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, makeState({ phase: 'external' })), makeState({ phase: 'external' })), ['video-back', 'video-external-link'])
+  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, makeState({ phase: 'empty' })), makeState({ phase: 'empty' })), ['video-back'])
 })
 
 test('videoShellNextFocus:Tab/Shift+Tab 循环,非移焦键 null', () => {
@@ -387,10 +391,16 @@ test('语义节点:ready 常驻集合与名称', () => {
   const nodes = videoShellNodes(videoLayout(VW, VH, st), st)
   const ids = nodes.map((n) => n.id).sort()
   assert.deepEqual(ids, [
-    'video-book', 'video-fullscreen', 'video-next', 'video-prev', 'video-progress',
+    'video-back', 'video-book', 'video-fullscreen', 'video-next', 'video-prev', 'video-progress',
     'video-source-label', 'video-time', 'video-title', 'video-toggle',
   ])
   const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
+  // #t216e 返回节点:首位、button、「返回」、bounds=布局矩形
+  assert.equal(nodes[0].id, 'video-back', '返回节点应排节点序首位(焦点序首位)')
+  assert.equal(byId['video-back'].role, 'button')
+  assert.equal(byId['video-back'].name, '返回')
+  const lb = videoLayout(VW, VH, st)
+  assert.deepEqual(byId['video-back'].bounds, { x: lb.back.x, y: lb.back.y, width: lb.back.width, height: lb.back.height })
   assert.equal(byId['video-book'].name, '视频·测试')
   assert.equal(byId['video-title'].name, '测试章节')
   assert.equal(byId['video-source-label'].name, '在线')
@@ -523,20 +533,21 @@ test('VideoShell:Tab/Shift+Tab 移焦同步到 scene state focused', () => {
   assert.equal(shell.statePublic().focused, null, '初始 focused 应为 null')
   const st0 = shell.statePublic()
   const order = videoShellFocusOrder(videoLayout(VW, VH, st0), st0)
-  assert.deepEqual(order, ['video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen'], 'ready 态焦点顺序')
+  assert.deepEqual(order, ['video-back', 'video-prev', 'video-toggle', 'video-next', 'video-progress', 'video-fullscreen'], 'ready 态焦点顺序(#t216e 返回首位)')
   const tab = (shift = false) => shell.onInput({ type: 'keydown', key: 'Tab', x: 0, y: 0, shiftKey: shift })
   tab()
-  assert.equal(shell.statePublic().focused, 'video-prev', 'Tab×1 焦点应为首项并同步到 scene state')
+  assert.equal(shell.statePublic().focused, 'video-back', 'Tab×1 焦点应为首项(返回)并同步到 scene state')
   tab(); tab(); tab()
-  assert.equal(shell.statePublic().focused, 'video-progress', 'Tab×4 焦点应为 video-progress')
+  assert.equal(shell.statePublic().focused, 'video-next', 'Tab×4 焦点应为 video-next(back→prev→toggle→next)')
   tab(true)
-  assert.equal(shell.statePublic().focused, 'video-next', 'Shift+Tab 应回退一步')
+  assert.equal(shell.statePublic().focused, 'video-toggle', 'Shift+Tab 应回退一步')
   shell.unmount()
 })
 
 test('VideoShell:pointerdown 命中控件同步焦点;error/external/empty 焦点序随相位', () => {
   const scene = new V.VideoScene(makeState())
-  const shell = new VideoShell(scene)
+  let backs = 0
+  const shell = new VideoShell(scene, { onBack: () => (backs += 1) })
   shell.mount(fakeEnv(VW, VH))
   const st = shell.statePublic()
   const nodes = videoShellNodes(videoLayout(VW, VH, st), st)
@@ -545,19 +556,27 @@ test('VideoShell:pointerdown 命中控件同步焦点;error/external/empty 焦�
   const b = toggle.bounds
   shell.onInput({ type: 'pointerdown', x: b.x + b.width / 2, y: b.y + b.height / 2 })
   assert.equal(shell.statePublic().focused, 'video-toggle', 'pointer 点 video-toggle 应同步焦点')
+  // #t216e 返回命中 → onBack + 焦点镜像(video-back focused)
+  const backNode = nodes.find((n) => n.id === 'video-back')
+  assert.ok(backNode && backNode.bounds, 'ready 态应有 video-back 节点')
+  shell.onInput({ type: 'pointerdown', x: backNode.bounds.x + backNode.bounds.width / 2, y: backNode.bounds.y + backNode.bounds.height / 2 })
+  assert.equal(backs, 1, 'pointer 点 video-back 应调 onBack')
+  assert.equal(shell.statePublic().focused, 'video-back', 'pointer 点 video-back 应同步焦点')
+  assert.equal(shell.nodes().find((n) => n.id === 'video-back')?.states?.focused, true, '焦点镜像:video-back 应写 focused')
   // error:焦点序不含控件(仅 open-link,若有)。
   shell.setState({ phase: 'error', errorText: '视频加载失败' })
   const stE = shell.statePublic()
   const orderE = videoShellFocusOrder(videoLayout(VW, VH, stE), stE)
   assert.ok(!orderE.includes('video-toggle') && !orderE.includes('video-progress'), `error 态焦点序不应含控件(实际 ${JSON.stringify(orderE)})`)
-  // external:仅 external-link;empty:空序。
+  assert.deepEqual(orderE, ['video-back', 'video-link'], 'error 态焦点序=back+link(#t216e 返回常驻)')
+  // external:back + external-link;empty:仅 back。
   shell.setState({ phase: 'external' })
   const stX = shell.statePublic()
   const orderX = videoShellFocusOrder(videoLayout(VW, VH, stX), stX)
-  assert.ok(orderX.every((id) => id === 'video-external-link'), `external 态焦点序应仅 external-link(实际 ${JSON.stringify(orderX)})`)
+  assert.deepEqual(orderX, ['video-back', 'video-external-link'], `external 态焦点序应 back+external-link(实际 ${JSON.stringify(orderX)})`)
   shell.setState({ phase: 'empty' })
   const stM = shell.statePublic()
-  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, stM), stM), [], 'empty 态焦点序应为空')
+  assert.deepEqual(videoShellFocusOrder(videoLayout(VW, VH, stM), stM), ['video-back'], 'empty 态焦点序应仅 back(#t216e)')
   shell.unmount()
 })
 
@@ -604,7 +623,9 @@ const fallbackSpec = () => ({ tone: 'notice', text: FALLBACK_TEXT, action: { lab
 function shellAvoidLayout(vw, vh, state, specs) {
   const base = videoLayout(vw, vh, state)
   const head = base.bookName
-  const topInset = head ? head.y + head.height + 8 : 8
+  // #t216e 顶条返回钮比信息头高(44 > HEAD_H 32):状态行顶缘取两者下缘的更大者 + 8(与壳层同口径)。
+  const backBottom = base.back ? base.back.y + base.back.height : 0
+  const topInset = Math.max(head ? head.y + head.height : 0, backBottom) + 8
   const rows = readerStatusRows(vw, vh, { top: topInset, bottom: 0, left: 0, right: 0 }, specs)
   const statusBottom = rows.length > 0 ? Math.max(...rows.map((r) => r.banner.y + r.banner.height)) : 0
   const inset = videoStatusInset(statusBottom)
@@ -670,7 +691,8 @@ test('#t216c-fix:状态行与视频不相交(7 组视口/相位:1 行/2 行 + �
     assert.ok(layout.video.x >= 0 && layout.video.x + layout.video.width <= c.vw + 0.01 && layout.video.y >= 0 && layout.video.y + layout.video.height <= c.vh + 0.01, `${tag}: video 矩形应在视口内`)
     // 收敛性:状态行几何只依赖信息头(与 inset 无关)→ 二次重排逐字相同(一次即不动点)。
     const head2 = layout.bookName
-    const rows2 = readerStatusRows(c.vw, c.vh, { top: head2.y + head2.height + 8, bottom: 0, left: 0, right: 0 }, specs)
+    const backBottom2 = layout.back ? layout.back.y + layout.back.height : 0
+    const rows2 = readerStatusRows(c.vw, c.vh, { top: Math.max(head2.y + head2.height, backBottom2) + 8, bottom: 0, left: 0, right: 0 }, specs)
     assert.deepEqual(rows2.map((r) => r.banner), rows.map((r) => r.banner), `${tag}: 二次重排状态行几何应相同(收敛)`)
   }
 })
@@ -714,5 +736,82 @@ test('#t216c-fix:VideoScene.setStatusInset—场景布局与壳层布局视频�
   shell.setStatus({ tone: 'notice', text: FALLBACK_TEXT, action: { label: '重下本章' } })
   assert.equal(scene.getLayout().video.y, shell.videoRect().y, '有状态:场景/壳层视频矩形同口径(场景边框与原生叠层对齐)')
   assert.ok(scene.getLayout().video.y > 60, `视频应被状态行下推(旧口径顶 60;实际 ${scene.getLayout().video.y})`)
+  shell.unmount()
+})
+
+// ---------------------------------------------------------------------------
+// #t216e 顶条返回钮 + 焦点镜像(t216d 复核 gap3:返回节点 + 语义焦点镜像)
+// ---------------------------------------------------------------------------
+
+test('#t216e video 返回钮:常驻 44×44、顶条左、书名列/标题右移避让、视频/控件不重叠(全相位 × 窄屏)', () => {
+  for (const [vw, vh] of [[320, 568], [390, 844], [600, 800], [VW, VH]]) {
+    for (const phase of ['loading', 'ready', 'error', 'external', 'empty']) {
+      const st = makeState({ phase, errorText: phase === 'error' ? VIDEO_ERROR_PREFIX + 'x' : '' })
+      const l = videoLayout(vw, vh, st)
+      const tag = `${vw}×${vh} ${phase}`
+      assert.ok(l.back, `${tag}: 返回钮矩形应存在(常驻,所有相位)`)
+      assert.ok(l.back.width >= 44 && l.back.height >= 44, `${tag}: 命中面应 ≥44(${JSON.stringify(l.back)})`)
+      assert.ok(l.back.x >= 0 && l.back.y >= 0 && l.back.x + l.back.width <= vw && l.back.y + l.back.height <= vh, `${tag}: 返回钮应在视口内(窄屏不溢出)`)
+      // 顶条左侧:书名列/标题/徽标在其右,两两不重叠
+      assert.ok(l.back.x < l.bookName.x, `${tag}: 返回钮应在书名列左侧`)
+      for (const k of ['bookName', 'title', 'sourceBadge']) {
+        assert.ok(!intersects(l.back, l[k]), `${tag}: 返回钮与 ${k} 重叠`)
+      }
+      // 视频区/控件条不重叠(返回钮底 60 < 视频 availTop 62;控件在底部)
+      for (const k of ['video', 'controls']) {
+        if (l[k]) assert.ok(!intersects(l.back, l[k]), `${tag}: 返回钮与 ${k} 重叠`)
+      }
+    }
+  }
+})
+
+test('#t216e videoShellNodes:焦点镜像——仅焦点节点写 focused,合并既有 states(disabled/busy/error),不可聚焦节点不写', () => {
+  const st = makeState()
+  const l = videoLayout(VW, VH, st)
+  // 焦点 video-prev → 该节点 focused,其余不带
+  const nodes = videoShellNodes(l, st, 'video-prev')
+  const byId = Object.fromEntries(nodes.map((n) => [n.id, n]))
+  assert.equal(byId['video-prev'].states.focused, true, '焦点节点应写 focused')
+  for (const n of nodes) {
+    if (n.id !== 'video-prev') assert.ok(!n.states || !n.states.focused, `${n.id} 不应带 focused`)
+  }
+  // 无焦点 → 全部不带
+  for (const n of videoShellNodes(l, st)) assert.ok(!n.states || !n.states.focused, '无焦点时不应有 focused')
+  for (const n of videoShellNodes(l, st, null)) assert.ok(!n.states || !n.states.focused, 'null 焦点时不应有 focused')
+  // error 态:控件 disabled=true;焦点落在 video-link 时 disabled 节点不被写 focused,link 写 focused
+  const stE = makeState({ phase: 'error', errorText: VIDEO_ERROR_PREFIX + 'x' })
+  const lE = videoLayout(VW, VH, stE)
+  const nE = videoShellNodes(lE, stE, 'video-link')
+  assert.equal(nE.find((n) => n.id === 'video-link')?.states?.focused, true, 'error 态焦点链接应 focused')
+  assert.equal(nE.find((n) => n.id === 'video-error')?.states?.error, true, '错误节点 error 态保留')
+  assert.ok(!nE.find((n) => n.id === 'video-error')?.states?.focused, '非焦点节点不应被写 focused')
+  // error 态焦点落在禁用控件(焦点序不含,防御性口径):focused 合并进 disabled,不丢 disabled
+  const nE2 = videoShellNodes(lE, stE, 'video-toggle')
+  const tg = nE2.find((n) => n.id === 'video-toggle')
+  assert.equal(tg?.states?.disabled, true, 'disabled 应保留')
+  assert.equal(tg?.states?.focused, true, 'focused 应合并进既有 states')
+  // loading 态 busy 节点同口径(busy 保留 + focused 合并)
+  const stL = makeState({ phase: 'loading' })
+  const lL = videoLayout(VW, VH, stL)
+  const load = videoShellNodes(lL, stL, 'video-loading').find((n) => n.id === 'video-loading')
+  assert.equal(load?.states?.busy, true, 'busy 应保留')
+  assert.equal(load?.states?.focused, true, 'focused 应合并进既有 states')
+})
+
+test('#t216e VideoShell:Escape → onBack;onInputPrevent(Escape)=true;Enter 激活返回', () => {
+  const scene = new V.VideoScene(makeState())
+  let backs = 0
+  const shell = new VideoShell(scene, { onBack: () => (backs += 1) })
+  shell.mount(fakeEnv(VW, VH))
+  assert.equal(shell.onInputPrevent({ type: 'keydown', key: 'Escape' }), true, 'Escape 应 prevent(与 Tab 同列)')
+  shell.onInput({ type: 'keydown', key: 'Escape', x: 0, y: 0 })
+  assert.equal(backs, 1, 'Escape 应调 onBack')
+  // Tab×1 焦点=video-back → Enter 激活
+  shell.onInput({ type: 'keydown', key: 'Tab', x: 0, y: 0, shiftKey: false })
+  shell.onInput({ type: 'keydown', key: 'Enter', x: 0, y: 0 })
+  assert.equal(backs, 2, 'Enter 在 video-back 上应调 onBack')
+  // Space 同口径
+  shell.onInput({ type: 'keydown', key: ' ', x: 0, y: 0 })
+  assert.equal(backs, 3, 'Space 在 video-back 上应调 onBack')
   shell.unmount()
 })
