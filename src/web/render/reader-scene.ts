@@ -27,7 +27,7 @@ import { smallScrollStep } from '../../core/reader/scroll-progress'
 import { LONG_PRESS_MS, LONG_PRESS_TOLERANCE } from '../../core/reader/swipe-gesture'
 import { SCROLL, clampVelocity, dragVelocity, stepInertia } from './ui-scroll'
 import type { ScrollState } from './ui-scroll'
-import { buildTextQuads, GlyphAtlas } from './text-atlas'
+import { GlyphAtlas, TextQuadWriter } from './text-atlas'
 import type { AtlasBuildResult } from './text-atlas'
 import { FontManager, SERIF_FONT_STACK, SYSTEM_FONT_STACK } from './text-fonts'
 import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
@@ -763,6 +763,8 @@ export class ReaderScene implements RenderScene {
   private options: ReaderSceneOptions
   private settings: ReaderSettings
   private theme: { paper: RGBA; text: RGBA }
+  /** 帧内复用的文本 quad 写入缓冲(逐章/加载行先 build 再立即上传)。 */
+  private readonly quadWriter = new TextQuadWriter()
   private session: ScrollSession | null = null
   private chaptersMap = new Map<number, ChapterRuntime>()
   private blockTops = new Map<number, number>()
@@ -933,71 +935,83 @@ export class ReaderScene implements RenderScene {
   }
 
   draw(env: SceneEnv, dtMs: number): void {
-    if (env.width !== this.laidW || env.height !== this.laidH) {
-      this.handleHostResize(env)
+    const b = this.settings.readerBrightness
+    const dim = typeof b === 'number' && Number.isFinite(b) && b < 100 ? Math.max(0, Math.min(100, b)) / 100 : 1
+    env.draw.setDim(dim)
+    try {
+      if (env.width !== this.laidW || env.height !== this.laidH) {
+        this.handleHostResize(env)
+      }
+      this.stepInertiaFrame(dtMs)
+      // 纸面用清屏而非整屏 quad:不产生整屏片段着色/混合成本(BUG #217)。
+      // 亮度直接乘进纸色(以及后来的着色器 u_dim),不再叠全屏暗色遮罩。
+      env.draw.clear([
+        this.theme.paper[0] * dim,
+        this.theme.paper[1] * dim,
+        this.theme.paper[2] * dim,
+        this.theme.paper[3],
+      ])
+      if (!this.ready || !this.entry || !this.build) {
+        return
+      }
+      const tex = env.cache.ensureTexture(this.entry)
+      if (!tex) return
+      const glyphs = this.build.glyphs
+      const metricsOf = (fontSize: number) => this.fonts.metrics(fontSize)
+      // #t202c 笔记高亮:正文之前绘制(暖色半透明,文字压在上仍清晰可读;无批注时零开销)。
+      const annViews = this.annotationsValue.length ? this.annotationRects() : []
+      for (const v of annViews) {
+        if (v.kind !== 'note') continue
+        for (const r of v.rects) env.draw.rect(r.x, r.y, r.w, r.h, NOTE_HIGHLIGHT, NOTE_HIGHLIGHT_ALPHA)
+      }
+      // #t203b 搜索关键词高亮:正文之前绘制(绿色半透明,文字压在上仍清晰可读;当前章全部命中、
+      // 视口裁剪,与 searchHighlightRects() 同源;无高亮时零开销)。
+      for (const hv of this.searchHighlightRects()) {
+        for (const r of hv.rects) env.draw.rect(r.x, r.y, r.w, r.h, SEARCH_HIGHLIGHT, SEARCH_HIGHLIGHT_ALPHA)
+      }
+      // #t203d1 朗读段落高亮:正文之前绘制(紫色半透明,文字压在上仍清晰可读;视口裁剪,
+      // 与 speechHighlightRects() 同源;仅当前显示章;无高亮时零开销)。
+      for (const r of this.speechHighlightRects()) {
+        env.draw.rect(r.x, r.y, r.width, r.height, SPEECH_HIGHLIGHT, SPEECH_HIGHLIGHT_ALPHA)
+      }
+      for (const idx of this.orderCache) {
+        const cs = this.chaptersMap.get(idx)
+        if (!cs?.layout) continue
+        const blockTop = this.blockTops.get(idx) ?? 0
+        const verts = this.quadWriter.build(cs.layout, {
+          originX: this.originX(),
+          originY: blockTop,
+          scrollY: this.scrollTop,
+          viewTop: this.scrollTop - blockTop - 64,
+          viewBottom: this.scrollTop - blockTop + env.height + 64,
+          glyphs,
+          metricsOf,
+        })
+        if (verts.length) env.draw.texturedBatch(tex, verts)
+      }
+      // #200b4 加载行:正文之后绘制(viewTop/viewBottom 与章循环同款行局部口径)。
+      for (const { runtime, contentTop } of this.loadRowGeoms()) {
+        const verts = this.quadWriter.build(runtime.layout, {
+          originX: this.originX(),
+          originY: contentTop,
+          scrollY: this.scrollTop,
+          viewTop: this.scrollTop - contentTop - 64,
+          viewBottom: this.scrollTop - contentTop + env.height + 64,
+          glyphs,
+          metricsOf,
+        })
+        if (verts.length) env.draw.texturedBatch(tex, verts)
+      }
+      // #t202c 下划线:正文之后、选区高亮之前(字形基线下方,不压字;无批注时零开销)。
+      this.drawAnnotationUnderlines(env, annViews)
+      // #202a 选区高亮:正文/加载行之后(蓝色半透明 GPU 矩形)。
+      this.drawSelectionHighlight(env)
+      // #t202h 选区手柄:高亮之后(深环+白芯圆角,GPU 绘制,不进 DOM;无选区零开销)。
+      this.drawSelectionHandles(env)
+    } finally {
+      // 场景内容绘制完毕恢复亮度 1:壳层条/面板随后绘制,不能被阅读亮度压暗。
+      env.draw.setDim(1)
     }
-    this.stepInertiaFrame(dtMs)
-    env.draw.rect(0, 0, env.width, env.height, this.theme.paper)
-    if (!this.ready || !this.entry || !this.build) {
-      this.drawBrightnessOverlay(env)
-      return
-    }
-    const tex = env.cache.ensureTexture(this.entry)
-    if (!tex) return
-    const glyphs = this.build.glyphs
-    const metricsOf = (fontSize: number) => this.fonts.metrics(fontSize)
-    // #t202c 笔记高亮:正文之前绘制(暖色半透明,文字压在上仍清晰可读;无批注时零开销)。
-    const annViews = this.annotationsValue.length ? this.annotationRects() : []
-    for (const v of annViews) {
-      if (v.kind !== 'note') continue
-      for (const r of v.rects) env.draw.rect(r.x, r.y, r.w, r.h, NOTE_HIGHLIGHT, NOTE_HIGHLIGHT_ALPHA)
-    }
-    // #t203b 搜索关键词高亮:正文之前绘制(绿色半透明,文字压在上仍清晰可读;当前章全部命中、
-    // 视口裁剪,与 searchHighlightRects() 同源;无高亮时零开销)。
-    for (const hv of this.searchHighlightRects()) {
-      for (const r of hv.rects) env.draw.rect(r.x, r.y, r.w, r.h, SEARCH_HIGHLIGHT, SEARCH_HIGHLIGHT_ALPHA)
-    }
-    // #t203d1 朗读段落高亮:正文之前绘制(紫色半透明,文字压在上仍清晰可读;视口裁剪,
-    // 与 speechHighlightRects() 同源;仅当前显示章;无高亮时零开销)。
-    for (const r of this.speechHighlightRects()) {
-      env.draw.rect(r.x, r.y, r.width, r.height, SPEECH_HIGHLIGHT, SPEECH_HIGHLIGHT_ALPHA)
-    }
-    for (const idx of this.orderCache) {
-      const cs = this.chaptersMap.get(idx)
-      if (!cs?.layout) continue
-      const blockTop = this.blockTops.get(idx) ?? 0
-      const verts = buildTextQuads(cs.layout, {
-        originX: this.originX(),
-        originY: blockTop,
-        scrollY: this.scrollTop,
-        viewTop: this.scrollTop - blockTop - 64,
-        viewBottom: this.scrollTop - blockTop + env.height + 64,
-        glyphs,
-        metricsOf,
-      })
-      if (verts.length) env.draw.texturedBatch(tex, verts)
-    }
-    // #200b4 加载行:正文之后绘制(viewTop/viewBottom 与章循环同款行局部口径)。
-    for (const { runtime, contentTop } of this.loadRowGeoms()) {
-      const verts = buildTextQuads(runtime.layout, {
-        originX: this.originX(),
-        originY: contentTop,
-        scrollY: this.scrollTop,
-        viewTop: this.scrollTop - contentTop - 64,
-        viewBottom: this.scrollTop - contentTop + env.height + 64,
-        glyphs,
-        metricsOf,
-      })
-      if (verts.length) env.draw.texturedBatch(tex, verts)
-    }
-    // #t202c 下划线:正文之后、选区高亮之前(字形基线下方,不压字;无批注时零开销)。
-    this.drawAnnotationUnderlines(env, annViews)
-    // #202a 选区高亮:正文/加载行之后、亮度遮罩之前(蓝色半透明 GPU 矩形)。
-    this.drawSelectionHighlight(env)
-    // #t202h 选区手柄:高亮之后、亮度遮罩之前(深环+白芯圆角,GPU 绘制,不进 DOM;无选区零开销)。
-    this.drawSelectionHandles(env)
-    // #201b5 阅读亮度:正文/加载行之后叠压暗遮罩(壳层 chrome/设置面板在其后绘制,不受影响)。
-    this.drawBrightnessOverlay(env)
   }
 
   /**
@@ -1366,16 +1380,6 @@ export class ReaderScene implements RenderScene {
         env.draw.rect(r.x, y, r.w, UNDERLINE_THICKNESS_PX, this.theme.text, 1)
       }
     }
-  }
-
-  /**
-   * #201b5 亮度遮罩:brightness<100 时全屏叠黑色半透明矩形,alpha=(100−brightness)/100;
-   * =100 时不画(默认零开销)。只画在阅读场景内,壳层条/面板在场景之后绘制不受压暗。
-   */
-  private drawBrightnessOverlay(env: SceneEnv): void {
-    const brightness = this.settings.readerBrightness
-    if (typeof brightness !== 'number' || !Number.isFinite(brightness) || brightness >= 100) return
-    env.draw.rect(0, 0, env.width, env.height, [0, 0, 0, 255], (100 - brightness) / 100)
   }
 
   onInput(ev: RenderInputEvent): void {

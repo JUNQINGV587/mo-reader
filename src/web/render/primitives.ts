@@ -70,6 +70,9 @@ export class Primitives {
   private texturedProgram: WebGLProgram
   private solidUMvp: WebGLUniformLocation | null
   private solidUColor: WebGLUniformLocation | null
+  private solidUDim: WebGLUniformLocation | null
+  private texturedUDim: WebGLUniformLocation | null
+  private dim = 1
   private texturedUMvp: WebGLUniformLocation | null
   private texturedUTex: WebGLUniformLocation | null
   private texturedUAlpha: WebGLUniformLocation | null
@@ -91,6 +94,8 @@ export class Primitives {
     this.texturedProgram = layer.textured.program
     this.solidUMvp = layer.solid.uniforms.u_mvp
     this.solidUColor = layer.solid.uniforms.u_color ?? null
+    this.solidUDim = layer.solid.uniforms.u_dim ?? null
+    this.texturedUDim = layer.textured.uniforms.u_dim ?? null
     this.texturedUMvp = layer.textured.uniforms.u_mvp
     this.texturedUTex = layer.textured.uniforms.u_tex ?? null
     this.texturedUAlpha = layer.textured.uniforms.u_alpha ?? null
@@ -122,11 +127,32 @@ export class Primitives {
     this.clipStack.length = 0
     this.projection = mat3ProjectToClip(Math.max(width, 1), Math.max(height, 1))
     const gl = this.gl
+    this.dim = 1
     gl.disable(gl.SCISSOR_TEST)
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
     gl.disable(gl.DEPTH_TEST)
     gl.disable(gl.CULL_FACE)
+  }
+
+  /**
+   * 用指定颜色清空整个颜色缓冲(忽略裁剪)。整屏背景应走这里而不是画一个全屏 quad:
+   * 清屏不产生整屏片段着色与混合(BUG #217:阅读页每帧纸面曾占 ~2-4ms)。
+   */
+  clear(color: RGBA, alpha = 1): void {
+    const gl = this.gl
+    gl.disable(gl.SCISSOR_TEST)
+    gl.clearColor(color[0] / 255, color[1] / 255, color[2] / 255, (color[3] / 255) * alpha)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+  }
+
+  /**
+   * 设置场景级亮度乘法(0..1):实心/纹理片元在着色器里乘上它,替代整屏暗色遮罩
+   * (全屏混合在软件/移动 GPU 上每帧多一次整屏 pass,BUG #217 亮度变体实测超标)。
+   * 只影响随后由本对象绘制的场景内容;调用方须在壳层 UI 之前恢复为 1。
+   */
+  setDim(factor: number): void {
+    this.dim = Number.isFinite(factor) ? Math.max(0, Math.min(1, factor)) : 1
   }
 
   /** 实心矩形(左上 + 宽高,逻辑坐标)。 */
@@ -287,6 +313,11 @@ export class Primitives {
 
   private emitSolid(verts: Float32Array, color: RGBA, alpha: number): void {
     const gl = this.gl
+    // 不透明实心填充(如阅读页整屏纸面)不需要混合:整屏混合在软件/移动 GPU 上
+    // 会多一次读回与混色(BUG #217:无头 60Hz 判据下整屏纸面把帧间隔从 16.7 拖到 ~21ms)。
+    // 透明填充与纹理字形仍开启混合;每次绘制按需切换,不依赖上一笔的状态。
+    if (alpha >= 1 && color[3] >= 255) gl.disable(gl.BLEND)
+    else gl.enable(gl.BLEND)
     gl.useProgram(this.solidProgram)
     this.applyScissor()
     if (this.solidUMvp) {
@@ -295,12 +326,14 @@ export class Primitives {
     if (this.solidUColor) {
       gl.uniform4f(this.solidUColor, color[0] / 255, color[1] / 255, color[2] / 255, (color[3] / 255) * alpha)
     }
+    if (this.solidUDim) gl.uniform1f(this.solidUDim, this.dim)
     this.uploadAndDraw(this.vaoSolid, verts)
   }
 
   private emitTextured(verts: Float32Array, texture: WebGLTexture | null, alpha: number): void {
     if (!texture) return
     const gl = this.gl
+    gl.enable(gl.BLEND)
     gl.useProgram(this.texturedProgram)
     this.applyScissor()
     if (this.texturedUMvp) {
@@ -310,6 +343,7 @@ export class Primitives {
     gl.bindTexture(gl.TEXTURE_2D, texture)
     if (this.texturedUTex) gl.uniform1i(this.texturedUTex, 0)
     if (this.texturedUAlpha) gl.uniform1f(this.texturedUAlpha, alpha)
+    if (this.texturedUDim) gl.uniform1f(this.texturedUDim, this.dim)
     this.uploadAndDraw(this.vaoTextured, verts)
   }
 }

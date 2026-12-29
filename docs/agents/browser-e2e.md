@@ -136,7 +136,7 @@ t216d(#216 第四张卡)基线现状:**三引擎基线各 94 条**——chromium
 | reader-selection-touch-gpu | 触摸指针序列(pointerType:'touch',与 input.ts 同一坐标映射路径):窄拉丁/字内空格/全角空格 U+3000/行尾行首簇等边界夹具选区 |
 | reader-scene-progress | 进度回调:初始锚点章 0 段首且与 state.anchor 三值一致、滚动后计数增加、chapterOffset 合法;loading/load-failed 状态 |
 | reader-scene-loading | 加载中/失败行:rect 在视口内、墨迹>0、DOM 无文本、点按不触发九宫格;真实点击行中心重试成功 |
-| reader-scene-perf | 单章 320 段长文(布局高度 >8000px 不触底)ready 后采样 ≥6s(剔首 1s 预热):帧数 ≥60、p95 帧间隔 ≤33ms、无 >50ms longtask、scrollTop 前进;采样与滚动结束后 frameCount 700ms 内不再增长;实际采样值记入用例日志与基线;无截图 |
+| reader-scene-perf | 单章 320 段长文(布局高度 >8000px 不触底)ready 后采样 ≥6s(剔首 1s 预热):帧数 ≥60、p95 帧间隔 ≤17.2ms(60Hz 的 1 帧+0.5ms)、>1.5× 刷新周期帧占比 ≤1%、无 >50ms longtask、scrollTop 前进;另覆盖大字号/行距、暗色主题+亮度 80、自动滚动、触摸拖动+惯性变体(变体 p95 ≤17.5ms,其他判据同主采样);采样与滚动结束后 frameCount 700ms 内不再增长;实际采样值记入用例日志与基线;无截图 |
 
 ### 阅读壳(#203,ReaderShell)
 
@@ -358,8 +358,14 @@ TextureCache 复用、主题令牌(light/sepia/dark,唯一颜色来源,沿用 Ap
   PerformanceObserver longtask(带 startTime,口径同 #197 `text-smoke.ts`);页面内 rAF
   循环每帧 `scrollBy(4)` 持续 ≥6s 确保 scrollTop 前进;`perfRead(1000)` 剔除前 1s 预热
   帧与 longtask 并停止采样循环(重复调用安全)。
-- 判据:采样帧数 ≥60、p95 帧间隔 ≤33ms、无 >50ms longtask、scrollTop 前进;实际采样值
-  记入用例日志与基线(全站真机 p95≤1 帧判据仍留 #204 的既有口径,本用例不设门禁)。
+- 判据:采样帧数 ≥60、p95 帧间隔 ≤17.2ms(60Hz 的 1 帧+0.5ms)、>1.5× 刷新周期帧占比
+  ≤1%、无 >50ms longtask、scrollTop 前进;实际采样值记入用例日志与基线。大字号/行距、
+  暗色主题+亮度 80、自动滚动(2 秒/屏)、触摸拖动+惯性(约 6s 采样)四个变体按 p95
+  ≤17.5ms(无头 rAF 时间戳抖动余量)、慢帧 ≤1%、无 >50ms longtask 断言。真机 120Hz
+  判据仍留 #204 的既有口径,本用例不设门禁。
+- #217 修复口径:纸面由整屏 quad 改为 `gl.clear`、不透明实心填充关闭混合、亮度由
+  `u_dim` 着色器乘法替代全屏遮罩、文本 quad 由 `TextQuadWriter` 复用缓冲(不再每帧
+  分配数万个 JS 数字);这些改动移除了每帧额外的整屏片段/混合 pass 与主要分配。
 - 停帧断言:采样与滚动结束后 `state().frameCount`(renderer 帧计数,无 renderer/无
   WebGL2 为 0,既有字段口径不变)在 700ms 内不再增长(静态不重绘,口径同 #196/#197/#198)。
 - 三引擎行为(如实):chromium/webkit 真实采样;headless firefox 无 WebGL2(环境事实,

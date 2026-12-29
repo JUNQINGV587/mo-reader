@@ -441,6 +441,7 @@ function perfRead(warmupMs: number): {
   p50: number
   p95: number
   max: number
+  slowOver15Pct: number
   longtasks: number
   maxLongtask: number
 } {
@@ -461,12 +462,16 @@ function perfRead(warmupMs: number): {
   const q = (p: number): number =>
     intervals.length === 0 ? 0 : intervals[Math.min(intervals.length - 1, Math.floor(p * intervals.length))]
   const lt = perfLongtasks.filter((e) => e.startTime >= from && e.startTime <= now)
+  // 规格 #194 帧率判据的慢帧口径:帧间隔超过 1.5× 60Hz 刷新周期(25ms)的占比。
+  // 分母为剔除预热后的全部帧间隔;无帧时为 0。
+  const slowCount = intervals.filter((iv) => iv > 25).length
   return {
     frames: intervals.length,
     durationMs: now - from,
     p50: q(0.5),
     p95: q(0.95),
     max: intervals.length === 0 ? 0 : intervals[intervals.length - 1],
+    slowOver15Pct: intervals.length === 0 ? 0 : (slowCount / intervals.length) * 100,
     longtasks: lt.length,
     maxLongtask: lt.reduce((m, e) => Math.max(m, e.duration), 0),
   }

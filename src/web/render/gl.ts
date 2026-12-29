@@ -7,6 +7,8 @@ export interface ProgramUniforms {
   u_color?: WebGLUniformLocation | null
   u_tex?: WebGLUniformLocation | null
   u_alpha?: WebGLUniformLocation | null
+  /** 场景级亮度乘法(0..1),用于无全屏 pass 的亮度压暗。 */
+  u_dim?: WebGLUniformLocation | null
 }
 
 export interface GLProgram {
@@ -37,9 +39,10 @@ void main() {
 const SOLID_FRAG = `#version 300 es
 precision mediump float;
 uniform vec4 u_color;
+uniform float u_dim;
 out vec4 outColor;
 void main() {
-  outColor = u_color;
+  outColor = vec4(u_color.rgb * u_dim, u_color.a);
 }
 `
 
@@ -58,11 +61,12 @@ const TEXTURED_FRAG = `#version 300 es
 precision mediump float;
 uniform sampler2D u_tex;
 uniform float u_alpha;
+uniform float u_dim;
 in vec2 v_uv;
 out vec4 outColor;
 void main() {
   vec4 c = texture(u_tex, v_uv);
-  outColor = vec4(c.rgb, c.a * u_alpha);
+  outColor = vec4(c.rgb * u_dim, c.a * u_alpha);
 }
 `
 
@@ -123,6 +127,7 @@ function linkProgram(gl: WebGL2RenderingContext, vertSource: string, fragSource:
     if (name === 'u_color') uniforms.u_color = gl.getUniformLocation(program, name)
     if (name === 'u_tex') uniforms.u_tex = gl.getUniformLocation(program, name)
     if (name === 'u_alpha') uniforms.u_alpha = gl.getUniformLocation(program, name)
+    if (name === 'u_dim') uniforms.u_dim = gl.getUniformLocation(program, name)
   }
   return { program, uniforms }
 }
@@ -131,7 +136,7 @@ function linkProgram(gl: WebGL2RenderingContext, vertSource: string, fragSource:
 export function createGLLayer(gl: WebGL2RenderingContext): GLLayer {
   return {
     gl,
-    solid: linkProgram(gl, SOLID_VERT, SOLID_FRAG, ['u_color']),
-    textured: linkProgram(gl, TEXTURED_VERT, TEXTURED_FRAG, ['u_tex', 'u_alpha']),
+    solid: linkProgram(gl, SOLID_VERT, SOLID_FRAG, ['u_color', 'u_dim']),
+    textured: linkProgram(gl, TEXTURED_VERT, TEXTURED_FRAG, ['u_tex', 'u_alpha', 'u_dim']),
   }
 }

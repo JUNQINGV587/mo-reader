@@ -267,6 +267,9 @@ export async function mountGpuTextReader(
     anchor: null,
     pinyinMap: loader.getPinyinMap(),
     theme: themeToSceneTheme(currentSettings.theme, currentSettings.customThemes),
+    // 亮度由场景内绘制(#217 去掉外层 CSS brightness);挂载时先交代已保存的亮度。
+    // 其余排版字段的初始下发牵动锚点恢复,留待独立票处理,不在本性能修复里改布局初值。
+    settings: { readerBrightness: currentSettings.readerBrightness },
     onReadingProgress: handleReadingProgress,
     bookName: book.name ?? '',
     bookPercent: options.initialBookPercent,

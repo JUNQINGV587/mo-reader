@@ -1659,9 +1659,14 @@ function flushReadingAnchor(): void {
   saveReadingAnchor(readingAnchor.value, true)
 }
 
-const readerBrightnessStyle = computed(() => ({
-  filter: effectiveSettings.value.readerBrightness < 100 ? `brightness(${effectiveSettings.value.readerBrightness}%)` : undefined,
-}))
+const readerBrightnessStyle = computed(() => {
+  // GPU 文字阅读的亮度由阅读场景内的遮罩绘制;若外层再套 CSS brightness(),
+  // 会双重压暗,并让浏览器每帧为整张 canvas 多走一次滤镜合成(BUG #217)。
+  if (gpuTextActive.value) return {}
+  return {
+    filter: effectiveSettings.value.readerBrightness < 100 ? `brightness(${effectiveSettings.value.readerBrightness}%)` : undefined,
+  }
+})
 const readerContrastNotice = computed(() =>
   lowContrastWarning(readerThemeColors.value.text, readerThemeColors.value.bg),
 )

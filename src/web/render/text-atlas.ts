@@ -110,69 +110,91 @@ export interface TextQuadOptions {
  * 基线定位:行文字盒顶 textTop,基线 = textTop + (lineHeight - (ascent+descent))/2 + ascent
  * (行内垂直居中;含拼音带的行 textTop 已下移);字形 dx/dy 为墨迹盒左上相对基线原点的偏移。
  */
-export function buildTextQuads(result: TextLayoutResult, opts: TextQuadOptions): Float32Array {
-  const out: number[] = []
-  const pushQuad = (
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    u0: number,
-    v0: number,
-    u1: number,
-    v1: number,
-  ) => {
-    out.push(
-      x, y, u0, v0,
-      x + w, y, u1, v0,
-      x, y + h, u0, v1,
-      x + w, y + h, u1, v1,
-      x, y + h, u0, v1,
-      x + w, y, u1, v0,
-    )
-  }
-  for (const line of result.lines) {
-    if (line.blank || line.clusters.length === 0) continue
-    if (line.top + line.height < opts.viewTop || line.top > opts.viewBottom) continue
-    const fm = opts.metricsOf(line.fontSize)
-    const baselineY = line.textTop + (line.lineHeight - (fm.ascent + fm.descent)) / 2 + fm.ascent
-    for (const cluster of line.clusters) {
-      if (cluster.text.trim() === '') continue
-      const m = opts.glyphs.get(glyphKey(cluster.text, line.fontSize))
-      if (m) {
-        pushQuad(
-          opts.originX + cluster.x + m.dx,
-          opts.originY + baselineY + m.dy - opts.scrollY,
-          m.width,
-          m.height,
-          m.u0,
-          m.v0,
-          m.u1,
-          m.v1,
-        )
+export class TextQuadWriter {
+  /** 复用的顶点缓冲:避免每帧为可见簇分配数万个 JS 数字/数组(滚动卡顿/GC 源头,#217)。 */
+  private verts = new Float32Array(4096)
+
+  build(result: TextLayoutResult, opts: TextQuadOptions): Float32Array {
+    let written = 0
+    const pushQuad = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      u0: number,
+      v0: number,
+      u1: number,
+      v1: number,
+    ) => {
+      if (written + 24 > this.verts.length) {
+        const next = new Float32Array(Math.max(written + 24, this.verts.length * 2))
+        next.set(this.verts.subarray(0, written))
+        this.verts = next
       }
-      const py = cluster.pinyin
-      if (py) {
-        const pm = opts.glyphs.get(glyphKey(py.text, py.fontSize))
-        if (pm) {
-          const pfm = opts.metricsOf(py.fontSize)
-          const pyBaseline =
-            line.top + (line.pinyinBand - (pfm.ascent + pfm.descent)) / 2 + pfm.ascent
+      const b = this.verts
+      const x1 = x + w
+      const y1 = y + h
+      b[written++] = x; b[written++] = y; b[written++] = u0; b[written++] = v0
+      b[written++] = x1; b[written++] = y; b[written++] = u1; b[written++] = v0
+      b[written++] = x; b[written++] = y1; b[written++] = u0; b[written++] = v1
+      b[written++] = x1; b[written++] = y1; b[written++] = u1; b[written++] = v1
+      b[written++] = x; b[written++] = y1; b[written++] = u0; b[written++] = v1
+      b[written++] = x1; b[written++] = y; b[written++] = u1; b[written++] = v0
+    }
+    for (const line of result.lines) {
+      if (line.blank || line.clusters.length === 0) continue
+      if (line.top + line.height < opts.viewTop || line.top > opts.viewBottom) continue
+      const fm = opts.metricsOf(line.fontSize)
+      const baselineY = line.textTop + (line.lineHeight - (fm.ascent + fm.descent)) / 2 + fm.ascent
+      for (const cluster of line.clusters) {
+        if (cluster.text.trim() === '') continue
+        const m = opts.glyphs.get(glyphKey(cluster.text, line.fontSize))
+        if (m) {
           pushQuad(
-            opts.originX + py.x + pm.dx,
-            opts.originY + pyBaseline + pm.dy - opts.scrollY,
-            pm.width,
-            pm.height,
-            pm.u0,
-            pm.v0,
-            pm.u1,
-            pm.v1,
+            opts.originX + cluster.x + m.dx,
+            opts.originY + baselineY + m.dy - opts.scrollY,
+            m.width,
+            m.height,
+            m.u0,
+            m.v0,
+            m.u1,
+            m.v1,
           )
+        }
+        const py = cluster.pinyin
+        if (py) {
+          const pm = opts.glyphs.get(glyphKey(py.text, py.fontSize))
+          if (pm) {
+            const pfm = opts.metricsOf(py.fontSize)
+            const pyBaseline =
+              line.top + (line.pinyinBand - (pfm.ascent + pfm.descent)) / 2 + pfm.ascent
+            pushQuad(
+              opts.originX + py.x + pm.dx,
+              opts.originY + pyBaseline + pm.dy - opts.scrollY,
+              pm.width,
+              pm.height,
+              pm.u0,
+              pm.v0,
+              pm.u1,
+              pm.v1,
+            )
+          }
         }
       }
     }
+    return this.verts.subarray(0, written)
   }
-  return Float32Array.from(out)
+}
+
+/**
+ * 布局结果 → 可见 quad 顶点(x,y,u,v 交错,每 quad 6 顶点,与 primitives.quadVerts 同布局)。
+ * 纯函数:字形度量与字体度量注入,Node 单测可跑(无 DOM)。
+ * 基线定位:行文字盒顶 textTop,基线 = textTop + (lineHeight - (ascent+descent))/2 + ascent
+ * (行内垂直居中;含拼音带的行 textTop 已下移);字形 dx/dy 为墨迹盒左上相对基线原点的偏移。
+ * 逐帧热路径请用 TextQuadWriter 复用缓冲;本函数保留给一次性/测试调用。
+ */
+export function buildTextQuads(result: TextLayoutResult, opts: TextQuadOptions): Float32Array {
+  return new TextQuadWriter().build(result, opts)
 }
 
 export interface AtlasGlyph extends GlyphQuadMetrics {
