@@ -43,6 +43,8 @@ export interface SceneEnv {
   readonly height: number
   /** 设备像素比。 */
   readonly dpr: number
+  /** GL MAX_TEXTURE_SIZE(图集分页/上限用;缺省按 4096 处理)。 */
+  readonly maxTextureSize?: number
   /** 基础图元绘制器(实心矩形/圆角矩形/线/纹理 quad/裁剪/变换/透明度)。 */
   readonly draw: Primitives
   /** 共享纹理缓存:同一 key+url 只加载、每代上下文只上传一次。 */

@@ -132,7 +132,7 @@ export class TextScene implements RenderScene {
       }
     }
     const oldKey = this.entry?.key ?? null
-    this.build = this.atlas.build(requests, this.fonts, cssColor(c.theme.text), glyphScaleForDpr(env.dpr))
+    this.build = this.atlas.build(requests, this.fonts, cssColor(c.theme.text), glyphScaleForDpr(env.dpr), env.maxTextureSize)
     this.builtDpr = env.dpr
     this.entry = env.cache.putCanvas(this.build.key, this.build.canvas)
     if (oldKey && oldKey !== this.build.key) env.cache.remove(oldKey)

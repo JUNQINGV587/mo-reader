@@ -74,6 +74,8 @@ class SharedRendererImpl implements SharedRenderer {
   private logicalWidth = 0
   private logicalHeight = 0
   private dpr = 1
+  /** GL MAX_TEXTURE_SIZE:字形图集据此决定最大边(手机常为 4096/8192)。 */
+  private maxTextureSize = 4096
   private firstFrameDone = false
   private dtRing: number[] = []
 
@@ -121,6 +123,12 @@ class SharedRendererImpl implements SharedRenderer {
     this.gl = gl
     this.webgl2 = true
     this.contextGeneration = 1
+    try {
+      const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+      if (typeof maxTex === 'number' && Number.isFinite(maxTex) && maxTex > 0) this.maxTextureSize = maxTex
+    } catch {
+      // 查询失败按默认 4096
+    }
     try {
       this.layer = createGLLayer(gl)
       this.prim = new Primitives(this.layer)
@@ -254,6 +262,7 @@ class SharedRendererImpl implements SharedRenderer {
       width: this.logicalWidth,
       height: this.logicalHeight,
       dpr: this.dpr,
+      maxTextureSize: this.maxTextureSize,
       draw: this.prim as Primitives, // 调用方保证 ready 态非空
       cache: this.cache,
       requestFrame: () => this.requestFrame(),

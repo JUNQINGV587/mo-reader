@@ -200,7 +200,7 @@ export class UiTextRenderer {
     g.pending.clear()
     const requests = [...g.requested].map((cluster) => ({ cluster, fontSize: g.fontSize }))
     const oldKey = g.entry?.key ?? null
-    const build = this.atlas.build(requests, this.fonts, g.color, scale)
+    const build = this.atlas.build(requests, this.fonts, g.color, scale, env.maxTextureSize)
     g.entry = this.cache.putCanvas(build.key, build.canvas)
     if (oldKey && oldKey !== build.key) this.cache.remove(oldKey)
     g.glyphs = build.glyphs

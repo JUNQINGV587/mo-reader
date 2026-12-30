@@ -2381,7 +2381,7 @@ export class ReaderScene implements RenderScene {
       }
     }
     const oldKey = this.entry?.key ?? null
-    this.build = this.atlas.build(requests, this.fonts, cssColor(this.theme.text), glyphScaleForDpr(env.dpr))
+    this.build = this.atlas.build(requests, this.fonts, cssColor(this.theme.text), glyphScaleForDpr(env.dpr), env.maxTextureSize)
     this.entry = env.cache.putCanvas(this.build.key, this.build.canvas)
     if (oldKey && oldKey !== this.build.key) env.cache.remove(oldKey)
   }

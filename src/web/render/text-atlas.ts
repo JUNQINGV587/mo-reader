@@ -10,8 +10,14 @@ import type { FontManager } from './text-fonts'
 import type { TextLayoutResult } from '../../core/reader/text-layout'
 
 export const ATLAS_PAD = 2
+/** 初始图集宽度(窄图集先试;装不下再换更宽的候选)。 */
 export const ATLAS_WIDTH = 1024
+/** 旧实现的高度上限(仅保留导出兼容;现按设备纹理上限自适应,见 ATLAS_MAX_SIZE)。 */
 export const ATLAS_MAX_HEIGHT = 2048
+/** 图集单边上限默认值:4096(桌面/手机 WebGL2 普遍支持;设备上限更低时按 GL MAX_TEXTURE_SIZE 收窄)。 */
+export const ATLAS_MAX_SIZE = 4096
+/** 宽度候选:从窄到宽,取第一个能装下的(窄图集内存小,宽图集能装更多字)。 */
+export const ATLAS_WIDTH_CANDIDATES = [ATLAS_WIDTH, 2048, ATLAS_MAX_SIZE] as const
 /** 缺字哨兵:不在任何正常字体映射里,栈回退时各引擎统一画 notdef 盒。 */
 export const MISSING_SENTINEL = '\uFFFF'
 /** 哨兵光栅画布(足够容纳任意字号的 notdef)。 */
@@ -77,8 +83,8 @@ export function glyphKey(cluster: string, fontSize: number): string {
   return `${fontSize}|${cluster}`
 }
 
-/** 图集光栅化倍率上限:与设备 DPR 对齐(手机 3x);4x 设备封顶 3x 以控制图集体积。 */
-export const MAX_GLYPH_SCALE = 3
+/** 图集光栅化倍率上限:与设备 DPR 对齐(手机常见 3x/3.5x);4x 设备封顶 4x。 */
+export const MAX_GLYPH_SCALE = 4
 
 /** 把设备 DPR 规范成图集光栅倍率([1, MAX_GLYPH_SCALE],保留两位小数)。 */
 export function glyphScaleForDpr(dpr: number): number {
@@ -265,6 +271,7 @@ export class GlyphAtlas {
     fonts: FontManager,
     textColor: string,
     scale = 1,
+    maxTextureSize = ATLAS_MAX_SIZE,
   ): AtlasBuildResult {
     const uniq = new Map<string, { cluster: string; fontSize: number }>()
     for (const r of requests) {
@@ -400,23 +407,25 @@ export class GlyphAtlas {
       return measured
     }
 
-    // 2) 打包(1024 不够 → 2048 重打;仍不够 → 降倍率重试;1x 仍不够 → 抛错,由渲染层错误页承接)
+    // 2) 打包:按设备纹理上限挑宽度候选(1024 → 2048 → 4096),取第一个高度不超上限的;
+    //    全装不下才降倍率重试(3→2→1,多章正文窗口在高 DPR 下最易撞上);1x 仍不够 → 抛错。
+    const maxDimRaw = Number.isFinite(maxTextureSize) && maxTextureSize > 0 ? Math.floor(maxTextureSize) : ATLAS_MAX_SIZE
+    const maxDim = Math.max(256, Math.min(ATLAS_MAX_SIZE, maxDimRaw))
+    const widthCandidates: number[] = ATLAS_WIDTH_CANDIDATES.filter((w) => w <= maxDim)
+    if (widthCandidates.length === 0) widthCandidates.push(maxDim)
     const tryPack = (measured: Measured[]): { pack: AtlasPackResult; atlasW: number } | null => {
       const packInputs = measured.map((m) => ({
         id: glyphKey(m.cluster, m.fontSize),
         width: m.inkW,
         height: m.inkH,
       }))
-      let atlasW = ATLAS_WIDTH
-      let pack = packShelf(packInputs, atlasW, ATLAS_PAD)
-      if (pack.height > ATLAS_MAX_HEIGHT || [...pack.cells.values()].some((c) => c === null)) {
-        atlasW = ATLAS_WIDTH * 2
-        pack = packShelf(packInputs, atlasW, ATLAS_PAD)
-        if (pack.height > ATLAS_MAX_HEIGHT || [...pack.cells.values()].some((c) => c === null)) {
-          return null
-        }
+      for (const atlasW of widthCandidates) {
+        const pack = packShelf(packInputs, atlasW, ATLAS_PAD)
+        if (pack.height > maxDim) continue
+        if ([...pack.cells.values()].some((c) => c === null)) continue
+        return { pack, atlasW }
       }
-      return { pack, atlasW }
+      return null
     }
 
     const scales: number[] = [targetScale]
@@ -436,7 +445,7 @@ export class GlyphAtlas {
         break
       }
     }
-    if (!packed) throw new Error('text-atlas: 字形超出图集上限(1024/2048 × 2048)')
+    if (!packed) throw new Error(`text-atlas: 字形超出图集上限(最大 ${maxDim}px)`)
     const { pack, atlasW } = packed
 
     // 3) 光栅化到图集 canvas(脱离 DOM)

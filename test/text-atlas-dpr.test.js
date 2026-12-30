@@ -77,7 +77,9 @@ test('glyphScaleForDpr: 规范到 [1,3],非有限值按 1', () => {
   assert.equal(glyphScaleForDpr(2), 2)
   assert.equal(glyphScaleForDpr(2.625), 2.63)
   assert.equal(glyphScaleForDpr(3), 3)
-  assert.equal(glyphScaleForDpr(4), 3)
+  assert.equal(glyphScaleForDpr(3.5), 3.5)
+  assert.equal(glyphScaleForDpr(4), 4)
+  assert.equal(glyphScaleForDpr(5), 4)
   assert.equal(glyphScaleForDpr(Number.NaN), 1)
   assert.equal(glyphScaleForDpr(Number.POSITIVE_INFINITY), 1)
 })
@@ -113,15 +115,15 @@ test('GlyphAtlas: 默认 scale=1 时几何保持原值', () => {
   })
 })
 
-test('GlyphAtlas: 请求倍率装不下时按 3→2→1 降级,逻辑几何跟随实际倍率', () => {
+test('GlyphAtlas: 设备纹理上限 2048 时 4000 字形仍按 3→2 降级,逻辑几何跟随实际倍率', () => {
   withFakeDocument(() => {
     const fonts = makeFakeFonts()
     const atlas = new GlyphAtlas()
-    // 4000 个单字符簇:scale3 单元 28×40,2048² 只放得下 73×51=3723 个 → 必须降级;
-    // scale2 单元 20×28,可放 102×73=7446 个 → 在 2 倍率下装下。
+    // 4000 个单字符簇,设备 MAX_TEXTURE_SIZE=2048:scale3 单元 28×40,2048² 放不下
+    // → 降级;scale2 单元 20×28,2048² 能装下。
     const requests = []
     for (let i = 0; i < 4000; i++) requests.push({ cluster: String.fromCodePoint(0xe000 + i), fontSize: 16 })
-    const r = atlas.build(requests, fonts, '#1a1a1a', 3)
+    const r = atlas.build(requests, fonts, '#1a1a1a', 3, 2048)
     assert.equal(r.scale, 2, `应降级到 2,实际 ${r.scale}`)
     const g = r.glyphs.get(`16|${requests[0].cluster}`)
     assert.ok(g, '降级后字形仍应在结果里')
@@ -133,12 +135,30 @@ test('GlyphAtlas: 请求倍率装不下时按 3→2→1 降级,逻辑几何跟�
   })
 })
 
+test('GlyphAtlas: 默认 4096 上限下 4000 字形保持 3 倍(高 DPR 多章不再静默降级发虚)', () => {
+  withFakeDocument(() => {
+    const fonts = makeFakeFonts()
+    const atlas = new GlyphAtlas()
+    // 手机 DPR3 正文窗口(约 7 章,~1500 唯一字)或 UI 累计字形会超过旧 2048² 容量;
+    // 新策略放宽到 4096 宽,3 倍光栅应能装下而不退回 2 倍。
+    const requests = []
+    for (let i = 0; i < 4000; i++) requests.push({ cluster: String.fromCodePoint(0xe000 + i), fontSize: 16 })
+    const r = atlas.build(requests, fonts, '#1a1a1a', 3)
+    assert.equal(r.scale, 3, `应保持 3 倍,实际 ${r.scale}`)
+    assert.ok(r.width <= 4096 && r.height <= 4096, `图集尺寸应在 4096 内,实际 ${r.width}x${r.height}`)
+    const g = r.glyphs.get(`16|${requests[0].cluster}`)
+    assert.ok(g, '字形应在结果里')
+    assert.equal(g.width, 8)
+    assert.equal(g.height, 12)
+  })
+})
+
 test('GlyphAtlas: 单个字形物理尺寸超过图集上限时抛错', () => {
   withFakeDocument(() => {
     const fonts = makeFakeFonts()
     const atlas = new GlyphAtlas()
     assert.throws(
-      () => atlas.build([{ cluster: '永', fontSize: 4000 }], fonts, '#1a1a1a', 1),
+      () => atlas.build([{ cluster: '永', fontSize: 4000 }], fonts, '#1a1a1a', 1, 2048),
       /字形超出图集上限/,
     )
   })

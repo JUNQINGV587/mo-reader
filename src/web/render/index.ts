@@ -30,6 +30,7 @@ export {
   ATLAS_PAD,
   ATLAS_WIDTH,
   ATLAS_MAX_HEIGHT,
+  ATLAS_MAX_SIZE,
   MISSING_SENTINEL,
 } from './text-atlas'
 export type {
