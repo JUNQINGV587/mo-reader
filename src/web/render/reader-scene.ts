@@ -941,6 +941,9 @@ export class ReaderScene implements RenderScene {
     const b = this.settings.readerBrightness
     const dim = typeof b === 'number' && Number.isFinite(b) && b < 100 ? Math.max(0, Math.min(100, b)) / 100 : 1
     env.draw.setDim(dim)
+    // env 每帧重建(width/height/dpr/maxTextureSize):DPR 变化时 relayoutAll→rebuildAtlas
+    // 必须用当帧 env,否则沿用挂载时的旧 dpr 光栅化 → 高 DPR 下文字发虚。
+    this.env = env
     try {
       if (env.width !== this.laidW || env.height !== this.laidH || env.dpr !== this.laidDpr) {
         this.handleHostResize(env)

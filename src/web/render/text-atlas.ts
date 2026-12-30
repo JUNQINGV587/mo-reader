@@ -14,10 +14,11 @@ export const ATLAS_PAD = 2
 export const ATLAS_WIDTH = 1024
 /** 旧实现的高度上限(仅保留导出兼容;现按设备纹理上限自适应,见 ATLAS_MAX_SIZE)。 */
 export const ATLAS_MAX_HEIGHT = 2048
-/** 图集单边上限默认值:4096(桌面/手机 WebGL2 普遍支持;设备上限更低时按 GL MAX_TEXTURE_SIZE 收窄)。 */
-export const ATLAS_MAX_SIZE = 4096
+/** 图集单边上限默认值:8192(iPhone 新系统 canvas 上限 8192²;实际按设备 GL MAX_TEXTURE_SIZE
+ * 与 canvas 可用上限收窄;旧设备上限 4096 / 2048 仍会自动贴合)。 */
+export const ATLAS_MAX_SIZE = 8192
 /** 宽度候选:从窄到宽,取第一个能装下的(窄图集内存小,宽图集能装更多字)。 */
-export const ATLAS_WIDTH_CANDIDATES = [ATLAS_WIDTH, 2048, ATLAS_MAX_SIZE] as const
+export const ATLAS_WIDTH_CANDIDATES = [ATLAS_WIDTH, 2048, 4096, ATLAS_MAX_SIZE] as const
 /** 缺字哨兵:不在任何正常字体映射里,栈回退时各引擎统一画 notdef 盒。 */
 export const MISSING_SENTINEL = '\uFFFF'
 /** 哨兵光栅画布(足够容纳任意字号的 notdef)。 */
@@ -83,8 +84,8 @@ export function glyphKey(cluster: string, fontSize: number): string {
   return `${fontSize}|${cluster}`
 }
 
-/** 图集光栅化倍率上限:与设备 DPR 对齐(手机常见 3x/3.5x);4x 设备封顶 4x。 */
-export const MAX_GLYPH_SCALE = 4
+/** 图集光栅化倍率上限:与设备 DPR 对齐;封顶 8 仅防异常 dpr 值把图集撑爆。 */
+export const MAX_GLYPH_SCALE = 8
 
 /** 把设备 DPR 规范成图集光栅倍率([1, MAX_GLYPH_SCALE],保留两位小数)。 */
 export function glyphScaleForDpr(dpr: number): number {
@@ -413,6 +414,7 @@ export class GlyphAtlas {
     const maxDim = Math.max(256, Math.min(ATLAS_MAX_SIZE, maxDimRaw))
     const widthCandidates: number[] = ATLAS_WIDTH_CANDIDATES.filter((w) => w <= maxDim)
     if (widthCandidates.length === 0) widthCandidates.push(maxDim)
+    else if (widthCandidates[widthCandidates.length - 1] < maxDim) widthCandidates.push(maxDim)
     const tryPack = (measured: Measured[]): { pack: AtlasPackResult; atlasW: number } | null => {
       const packInputs = measured.map((m) => ({
         id: glyphKey(m.cluster, m.fontSize),

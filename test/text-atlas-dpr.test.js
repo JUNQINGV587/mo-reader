@@ -79,7 +79,9 @@ test('glyphScaleForDpr: 规范到 [1,3],非有限值按 1', () => {
   assert.equal(glyphScaleForDpr(3), 3)
   assert.equal(glyphScaleForDpr(3.5), 3.5)
   assert.equal(glyphScaleForDpr(4), 4)
-  assert.equal(glyphScaleForDpr(5), 4)
+  assert.equal(glyphScaleForDpr(5), 5)
+  assert.equal(glyphScaleForDpr(8), 8)
+  assert.equal(glyphScaleForDpr(9), 8)
   assert.equal(glyphScaleForDpr(Number.NaN), 1)
   assert.equal(glyphScaleForDpr(Number.POSITIVE_INFINITY), 1)
 })
@@ -135,21 +137,35 @@ test('GlyphAtlas: 设备纹理上限 2048 时 4000 字形仍按 3→2 降级,逻
   })
 })
 
-test('GlyphAtlas: 默认 4096 上限下 4000 字形保持 3 倍(高 DPR 多章不再静默降级发虚)', () => {
+test('GlyphAtlas: 默认 8192 上限下 4000 字形保持 3 倍(高 DPR 多章不再静默降级发虚)', () => {
   withFakeDocument(() => {
     const fonts = makeFakeFonts()
     const atlas = new GlyphAtlas()
     // 手机 DPR3 正文窗口(约 7 章,~1500 唯一字)或 UI 累计字形会超过旧 2048² 容量;
-    // 新策略放宽到 4096 宽,3 倍光栅应能装下而不退回 2 倍。
+    // 新策略按设备上限放宽(默认 8192),3 倍光栅应能装下而不退回 2 倍。
     const requests = []
     for (let i = 0; i < 4000; i++) requests.push({ cluster: String.fromCodePoint(0xe000 + i), fontSize: 16 })
     const r = atlas.build(requests, fonts, '#1a1a1a', 3)
     assert.equal(r.scale, 3, `应保持 3 倍,实际 ${r.scale}`)
-    assert.ok(r.width <= 4096 && r.height <= 4096, `图集尺寸应在 4096 内,实际 ${r.width}x${r.height}`)
+    assert.ok(r.width <= 8192 && r.height <= 8192, `图集尺寸应在 8192 内,实际 ${r.width}x${r.height}`)
     const g = r.glyphs.get(`16|${requests[0].cluster}`)
     assert.ok(g, '字形应在结果里')
     assert.equal(g.width, 8)
     assert.equal(g.height, 12)
+  })
+})
+
+test('GlyphAtlas: 更高 DPR(4x/5x)大窗口保持目标倍率', () => {
+  withFakeDocument(() => {
+    const fonts = makeFakeFonts()
+    const atlas = new GlyphAtlas()
+    // 1600 个字形 + 4096/8192 设备上限:DPR4/5 也应装下(旧 4 倍封顶/2048 上限会降级)。
+    const requests = []
+    for (let i = 0; i < 1600; i++) requests.push({ cluster: String.fromCodePoint(0xe000 + i), fontSize: 16 })
+    const r4 = atlas.build(requests, fonts, '#1a1a1a', 4, 8192)
+    assert.equal(r4.scale, 4, `DPR4 应保持 4 倍,实际 ${r4.scale}`)
+    const r5 = atlas.build(requests, fonts, '#1a1a1a', 5, 8192)
+    assert.equal(r5.scale, 5, `DPR5 应保持 5 倍,实际 ${r5.scale}`)
   })
 })
 

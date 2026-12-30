@@ -17,6 +17,33 @@ import type {
   SceneEnv,
 } from './types'
 
+/** 探测 canvas 某方向可用的最大像素(超限画布会被浏览器作废成空白,如 iOS Safari 4096/8192 上限)。 */
+function canvasDimUsable(dim: number, horizontal: boolean): boolean {
+  try {
+    const probe = document.createElement('canvas')
+    probe.width = horizontal ? dim : 16
+    probe.height = horizontal ? 16 : dim
+    const ctx = probe.getContext('2d')
+    if (!ctx) return false
+    ctx.fillStyle = '#ff0000'
+    ctx.fillRect(0, 0, 1, 1)
+    const d = ctx.getImageData(0, 0, 1, 1).data
+    probe.width = 0
+    probe.height = 0
+    return d[3] === 255 && d[0] === 255
+  } catch {
+    return false
+  }
+}
+
+/** 贴图图集同时受 GL 纹理上限与 canvas 尺寸上限约束:取两者较小值。 */
+function probeMaxCanvasDim(): number {
+  for (const dim of [8192, 4096, 2048, 1024]) {
+    if (canvasDimUsable(dim, true) && canvasDimUsable(dim, false)) return dim
+  }
+  return 1024
+}
+
 export interface RendererOptions {
   /** 清屏色(RGBA 0..255),默认近黑。 */
   clearColor?: RGBA
@@ -74,8 +101,8 @@ class SharedRendererImpl implements SharedRenderer {
   private logicalWidth = 0
   private logicalHeight = 0
   private dpr = 1
-  /** GL MAX_TEXTURE_SIZE:字形图集据此决定最大边(手机常为 4096/8192)。 */
-  private maxTextureSize = 4096
+  /** 图集最大边:GL MAX_TEXTURE_SIZE 与 canvas 可用上限的较小值(手机常 4096/8192)。 */
+  private maxTextureSize = 8192
   private firstFrameDone = false
   private dtRing: number[] = []
 
@@ -125,9 +152,10 @@ class SharedRendererImpl implements SharedRenderer {
     this.contextGeneration = 1
     try {
       const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE)
-      if (typeof maxTex === 'number' && Number.isFinite(maxTex) && maxTex > 0) this.maxTextureSize = maxTex
+      const glMax = typeof maxTex === 'number' && Number.isFinite(maxTex) && maxTex > 0 ? maxTex : 8192
+      this.maxTextureSize = Math.min(glMax, probeMaxCanvasDim())
     } catch {
-      // 查询失败按默认 4096
+      // 查询失败按默认 8192
     }
     try {
       this.layer = createGLLayer(gl)
