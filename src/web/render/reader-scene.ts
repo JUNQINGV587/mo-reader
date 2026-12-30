@@ -27,7 +27,7 @@ import { smallScrollStep } from '../../core/reader/scroll-progress'
 import { LONG_PRESS_MS, LONG_PRESS_TOLERANCE } from '../../core/reader/swipe-gesture'
 import { SCROLL, clampVelocity, dragVelocity, stepInertia } from './ui-scroll'
 import type { ScrollState } from './ui-scroll'
-import { GlyphAtlas, TextQuadWriter } from './text-atlas'
+import { GlyphAtlas, TextQuadWriter, glyphScaleForDpr } from './text-atlas'
 import type { AtlasBuildResult } from './text-atlas'
 import { FontManager, SERIF_FONT_STACK, SYSTEM_FONT_STACK } from './text-fonts'
 import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
@@ -774,6 +774,8 @@ export class ReaderScene implements RenderScene {
   private scrollTop = 0
   private laidW = 0
   private laidH = 0
+  /** 上次建图集时的光栅倍率(DPR 变化 → 重建图集,否则字形按旧倍率放大会发虚)。 */
+  private laidDpr = 0
   private env: SceneEnv | null = null
   private ready = false
   private fonts = new FontManager()
@@ -879,6 +881,7 @@ export class ReaderScene implements RenderScene {
     this.env = env
     this.laidW = env.width
     this.laidH = env.height
+    this.laidDpr = env.dpr
     this.session = createScrollSession({
       order: this.options.order,
       startChapter: this.options.startChapter,
@@ -939,7 +942,7 @@ export class ReaderScene implements RenderScene {
     const dim = typeof b === 'number' && Number.isFinite(b) && b < 100 ? Math.max(0, Math.min(100, b)) / 100 : 1
     env.draw.setDim(dim)
     try {
-      if (env.width !== this.laidW || env.height !== this.laidH) {
+      if (env.width !== this.laidW || env.height !== this.laidH || env.dpr !== this.laidDpr) {
         this.handleHostResize(env)
       }
       this.stepInertiaFrame(dtMs)
@@ -2346,6 +2349,7 @@ export class ReaderScene implements RenderScene {
     const yBefore = anchorBefore ? this.anchorContentY(anchorBefore) : null
     this.laidW = env.width
     this.laidH = env.height
+    this.laidDpr = env.dpr
     this.relayoutAll()
     this.restoreAfterRelayout(anchorBefore, yBefore)
     this.syncAnchorProtection()
@@ -2377,7 +2381,7 @@ export class ReaderScene implements RenderScene {
       }
     }
     const oldKey = this.entry?.key ?? null
-    this.build = this.atlas.build(requests, this.fonts, cssColor(this.theme.text))
+    this.build = this.atlas.build(requests, this.fonts, cssColor(this.theme.text), glyphScaleForDpr(env.dpr))
     this.entry = env.cache.putCanvas(this.build.key, this.build.canvas)
     if (oldKey && oldKey !== this.build.key) env.cache.remove(oldKey)
   }

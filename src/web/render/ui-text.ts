@@ -4,11 +4,13 @@
 import type { SceneEnv } from './types'
 import type { FontManager } from './text-fonts'
 import type { TextureCache, TextureEntry } from './texture-cache'
-import { GlyphAtlas, glyphKey, type AtlasGlyph } from './text-atlas'
+import { GlyphAtlas, glyphKey, glyphScaleForDpr, type AtlasGlyph } from './text-atlas'
 
 interface TextGroup {
   fontSize: number
   color: string
+  /** 上次建图集时的光栅倍率(DPR 变化需整组重建,否则按旧 dpr 字形放大发虚)。 */
+  scale: number
   entry: TextureEntry | null
   glyphs: Map<string, AtlasGlyph>
   /** 已请求但尚未入图集的簇;非空即 dirty。 */
@@ -159,7 +161,15 @@ export class UiTextRenderer {
     const k = groupKey(fontSize, color)
     let g = this.groups.get(k)
     if (!g) {
-      g = { fontSize, color, entry: null, glyphs: new Map(), pending: new Set(), requested: new Set() }
+      g = {
+        fontSize,
+        color,
+        scale: 0,
+        entry: null,
+        glyphs: new Map(),
+        pending: new Set(),
+        requested: new Set(),
+      }
       this.groups.set(k, g)
     }
     return g
@@ -177,7 +187,9 @@ export class UiTextRenderer {
    * 绘制顺序保持「先累积先提交」。
    */
   private collect(env: SceneEnv, g: TextGroup, clusters: readonly string[]): void {
-    let dirty = false
+    const scale = glyphScaleForDpr(env.dpr)
+    // 设备 DPR 变化(外接屏/缩放/旋转):旧图集按旧倍率光栅化,必须整组重建。
+    let dirty = g.entry !== null && g.scale !== scale
     for (const c of clusters) {
       g.requested.add(c)
       if (!g.glyphs.has(glyphKey(c, g.fontSize))) dirty = true
@@ -187,10 +199,11 @@ export class UiTextRenderer {
     g.pending.clear()
     const requests = [...g.requested].map((cluster) => ({ cluster, fontSize: g.fontSize }))
     const oldKey = g.entry?.key ?? null
-    const build = this.atlas.build(requests, this.fonts, g.color)
+    const build = this.atlas.build(requests, this.fonts, g.color, scale)
     g.entry = this.cache.putCanvas(build.key, build.canvas)
     if (oldKey && oldKey !== build.key) this.cache.remove(oldKey)
     g.glyphs = build.glyphs
+    g.scale = scale
     this.builds++
   }
 }

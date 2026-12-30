@@ -6,7 +6,7 @@
 
 import { layoutText } from '../../core/reader/text-layout'
 import type { TextLayoutResult } from '../../core/reader/text-layout'
-import { buildTextQuads, GlyphAtlas } from './text-atlas'
+import { buildTextQuads, GlyphAtlas, glyphScaleForDpr } from './text-atlas'
 import type { AtlasBuildResult } from './text-atlas'
 import { FontManager } from './text-fonts'
 import type { RenderScene, SceneEnv, RGBA } from './types'
@@ -59,6 +59,8 @@ export class TextScene implements RenderScene {
   private env: SceneEnv | null = null
   private scrollY = 0
   private scrolling = false
+  /** 上次建图集时的光栅倍率(DPR 变化 → 重建图集)。 */
+  private builtDpr = 0
   /** E2E 性能采样:rAF 时间戳环(场景自记,smoke 读取;上限 FRAME_RECORDER_MAX)。 */
   frameRecorder: Array<{ t: number; dt: number }> | null = null
 
@@ -130,13 +132,17 @@ export class TextScene implements RenderScene {
       }
     }
     const oldKey = this.entry?.key ?? null
-    this.build = this.atlas.build(requests, this.fonts, cssColor(c.theme.text))
+    this.build = this.atlas.build(requests, this.fonts, cssColor(c.theme.text), glyphScaleForDpr(env.dpr))
+    this.builtDpr = env.dpr
     this.entry = env.cache.putCanvas(this.build.key, this.build.canvas)
     if (oldKey && oldKey !== this.build.key) env.cache.remove(oldKey)
   }
 
   draw(env: SceneEnv, dtMs: number): void {
     const c = this.config
+    if (this.builtDpr !== 0 && this.builtDpr !== env.dpr && this.env) {
+      this.rebuild(env)
+    }
     const layout = this.layout
     const build = this.build
     const entry = this.entry
