@@ -6945,9 +6945,11 @@ let mountedHomeVersionLabel = ''
 
 function homeBookSource(book: any): HomeBindingsBook {
   const progress = book?.progress ?? null
+  const cover = String(book?.coverUrl ?? '').trim()
   return {
     id: String(book?.id ?? ''),
     name: String(book?.name ?? ''),
+    ...(cover ? { coverUrl: cover } : {}),
     chapterIndex: progress ? Number(progress.chapterIndex ?? 0) : undefined,
     chapterLabel: String(book?.latestChapterTitle ?? '').trim(),
     totalChapterNum: Number(book?.totalChapterNum ?? 0),

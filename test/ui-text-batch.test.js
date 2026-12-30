@@ -203,3 +203,70 @@ test('ui-text 同帧跨图集批次:旧字符串顶点必须仍以第1代纹理�
     rmSync(outDir, { recursive: true, force: true })
   }
 })
+test('ui-text 超长文本:顶点追加不因展开传参爆栈', () => {
+  // 发现页曾把脚本残片当分类名(数千字),drawText 用 acc.push(...verts) 展开传参爆栈。
+  const outDir = mkdtempSync(join(tmpdir(), 'ui-text-long-'))
+  try {
+    for (const name of ['ui-text', 'text-atlas']) {
+      buildSync({
+        entryPoints: [join(REPO_ROOT, 'src', 'web', 'render', `${name}.ts`)],
+        bundle: true,
+        format: 'cjs',
+        platform: 'node',
+        target: 'node22',
+        outfile: join(outDir, `${name}.cjs`),
+        logLevel: 'silent',
+      })
+    }
+    const { UiTextRenderer } = nodeRequire(join(outDir, 'ui-text.cjs'))
+    const { glyphKey } = nodeRequire(join(outDir, 'text-atlas.cjs'))
+    const fakeFonts = {
+      shape: (text) => [...text],
+      widthOf: (cluster, fontSize) => fontSize,
+      metrics: (fontSize) => ({ ascent: fontSize * 0.8, descent: fontSize * 0.2 }),
+      stackSpec: () => 'fake',
+    }
+    const fakeCache = {
+      putCanvas: (key) => ({ key }),
+      ensureTexture: (entry) => ({ key: entry.key }),
+      remove: () => {},
+    }
+    let submitted = 0
+    const fakeEnv = {
+      draw: {
+        texturedBatch: (_tex, verts) => { submitted += verts.length },
+        texturedQuadUV: () => {},
+      },
+    }
+    let buildSeq = 0
+    const fakeAtlas = {
+      build(requests) {
+        buildSeq += 1
+        const glyphs = new Map()
+        for (const r of requests) {
+          const k = glyphKey(r.cluster, r.fontSize)
+          if (!glyphs.has(k)) glyphs.set(k, makeGlyph(r.cluster, r.fontSize, buildSeq))
+        }
+        return {
+          key: `atlas-long-${buildSeq}`,
+          canvas: { __fakeCanvasGen: buildSeq },
+          width: 64,
+          height: 64,
+          glyphs,
+          glyphCount: glyphs.size,
+          missingGlyphs: 0,
+          missingClusters: [],
+          attribution: new Map(),
+        }
+      },
+    }
+    const renderer = new UiTextRenderer(fakeFonts, fakeCache)
+    renderer.atlas = fakeAtlas
+    const LONG = 20000
+    renderer.drawText(fakeEnv, 'A'.repeat(LONG), 0, 0, FONT_SIZE, COLOR)
+    renderer.flushQuads(fakeEnv)
+    assert.equal(submitted, LONG * 24, `应提交 ${LONG} 个 quad,实际顶点数 ${submitted}`)
+  } finally {
+    rmSync(outDir, { recursive: true, force: true })
+  }
+})

@@ -73,7 +73,7 @@ export class UiTextRenderer {
       if (opts.align === 'center') pen = x - w / 2
       else pen = x - w
     }
-    if (opts?.maxWidth && opts.maxWidth > 0) {
+    if (opts?.maxWidth && opts.maxWidth > 0 && this.measure(text, fontSize) > opts.maxWidth) {
       // 超宽按字符截断加省略号(单行口径)
       let acc = 0
       let cut = clusters.length
@@ -120,7 +120,8 @@ export class UiTextRenderer {
         acc = []
         this.batch.set(k, acc)
       }
-      acc.push(...verts)
+      // 逐项追加：verts 随文本长度增长，展开传参会撞引擎参数上限（长文本分类名 → RangeError）。
+      for (const v of verts) acc.push(v)
     }
     return this.measure(text, fontSize)
   }

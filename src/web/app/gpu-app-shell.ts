@@ -8318,16 +8318,17 @@ class GpuAppShellScene implements RenderScene {
           type ChipRel = { text: string; url: string; w: number; active: boolean; isMore: boolean }
           const chipRels: ChipRel[] = []
           for (const cat of visCats) {
+            const chipW = Math.min(Math.ceil(measure(cat.name, 13)) + 24, innerW)
             chipRels.push({
               text: cat.name,
               url: cat.url,
-              w: Math.ceil(measure(cat.name, 13)) + 24,
+              w: chipW,
               active: exploreIsActiveCategory(active, group, cat),
               isMore: false,
             })
           }
           if (moreLabel) {
-            chipRels.push({ text: moreLabel, url: '', w: Math.ceil(measure(moreLabel, 13)) + 24, active: false, isMore: true })
+            chipRels.push({ text: moreLabel, url: '', w: Math.min(Math.ceil(measure(moreLabel, 13)) + 24, innerW), active: false, isMore: true })
           }
           // 流式换行(行高 30,间距 8)
           let relX = 0
@@ -9944,12 +9945,15 @@ class GpuAppShellScene implements RenderScene {
     const refreshW = 112
     const groupsW = 76
     const importW = 112
-    const head: SemanticRect = { x: cx, y, width: Math.max(120, cw - refreshW - groupsW - importW - 24), height: 30 }
+    const headControlsW = refreshW + 8 + groupsW + 8 + importW
+    const headTwoRows = cw - headControlsW - 24 < 120
+    const head: SemanticRect = { x: cx, y, width: headTwoRows ? cw : Math.max(120, cw - headControlsW - 24), height: 30 }
     this.rssHeadingNodes.push({ id: 'rss-heading', role: 'heading', name: RSS_PAGE_TITLE, rect: head })
     controls.push({ id: 'rss-heading', role: 'heading', name: RSS_PAGE_TITLE, focusable: false, rect: head, region: 'home', action: null })
-    const refreshRect: SemanticRect = { x: cx + cw - refreshW - 8 - groupsW - 8 - importW, y: y - 3, width: refreshW, height: 36 }
-    const groupsRect: SemanticRect = { x: cx + cw - groupsW - 8 - importW, y: y - 3, width: groupsW, height: 36 }
-    const importRect: SemanticRect = { x: cx + cw - importW, y: y - 3, width: importW, height: 36 }
+    const headBtnY = headTwoRows ? y + 40 : y - 3
+    const refreshRect: SemanticRect = { x: cx + cw - refreshW - 8 - groupsW - 8 - importW, y: headBtnY, width: refreshW, height: 36 }
+    const groupsRect: SemanticRect = { x: cx + cw - groupsW - 8 - importW, y: headBtnY, width: groupsW, height: 36 }
+    const importRect: SemanticRect = { x: cx + cw - importW, y: headBtnY, width: importW, height: 36 }
     controls.push({
       id: 'rss-refresh-all', role: 'button', name: rssRefreshLabel(busy), focusable: true,
       rect: refreshRect, region: 'home',
@@ -9967,7 +9971,7 @@ class GpuAppShellScene implements RenderScene {
       rect: importRect, region: 'home',
       action: () => this.rssAction('rss-open-import'),
     })
-    y += 34
+    y += headTwoRows ? 40 + 36 + 8 : 34
     const subtitleText = rssSubtitle(sources.length, unreadCount)
     const subtitle: SemanticRect = { x: cx, y, width: cw, height: 18 }
     controls.push({ id: 'rss-subtitle', role: 'status', name: subtitleText, focusable: false, rect: subtitle, region: 'home', action: null })
@@ -10142,6 +10146,8 @@ class GpuAppShellScene implements RenderScene {
     }
     const sideH = sidePad + sideHeadH + 8 + sideBodyH + sidePad
     const sideCard: SemanticRect = { x: sideX, y: colTop, width: sideW, height: sideH }
+    // 窄屏两栏变上下堆叠：右栏(main)必须落在左栏卡之下，否则两张卡重叠。
+    const mainTop = cols.single ? colTop + sideH + 16 : colTop
     sideCtrl.rect = sideCard
 
     // ---- 右栏:文章区(占位或文章卡)----
@@ -10181,9 +10187,9 @@ class GpuAppShellScene implements RenderScene {
       mainH = 16 + 48 + 10 + 24 + 6 + 40 + 10 + 40 + 16
       const innerX = mainX + 16
       const innerW = mainW - 32
-      let py = colTop + 16
+      let py = mainTop + 16
       placeholderGeom = {
-        card: { x: mainX, y: colTop, width: mainW, height: mainH },
+        card: { x: mainX, y: mainTop, width: mainW, height: mainH },
         glyph: { x: innerX + (innerW - 48) / 2, y: py, width: 48, height: 48 },
         title: { x: innerX, y: py + 48 + 10, width: innerW, height: 24 },
         titleText,
@@ -10208,13 +10214,13 @@ class GpuAppShellScene implements RenderScene {
       const metaText = `${articles.length} 篇 · ${unreadCount} 未读`
       const refreshW2 = 72
       const markAllW = 88
-      const markAllRect: SemanticRect = { x: mainX + mainW - 12 - markAllW, y: colTop + 12, width: markAllW, height: 30 }
-      const refreshRect2: SemanticRect = { x: markAllRect.x - 8 - refreshW2, y: colTop + 12, width: refreshW2, height: 30 }
-      const titleRect: SemanticRect = { x: mainX + 12, y: colTop + 12, width: Math.max(80, refreshRect2.x - (mainX + 12) - 8), height: 24 }
-      const metaRect: SemanticRect = { x: mainX + 12, y: colTop + 38, width: Math.max(80, mainW - 24), height: 16 }
-      const filterRect: SemanticRect = { x: mainX + 12, y: colTop + 60, width: 120, height: 32 }
-      const sortRect: SemanticRect = { x: filterRect.x + 120 + 12, y: colTop + 60, width: 120, height: 32 }
-      const contentTop = colTop + 60 + 32 + 10
+      const markAllRect: SemanticRect = { x: mainX + mainW - 12 - markAllW, y: mainTop + 12, width: markAllW, height: 30 }
+      const refreshRect2: SemanticRect = { x: markAllRect.x - 8 - refreshW2, y: mainTop + 12, width: refreshW2, height: 30 }
+      const titleRect: SemanticRect = { x: mainX + 12, y: mainTop + 12, width: Math.max(80, refreshRect2.x - (mainX + 12) - 8), height: 24 }
+      const metaRect: SemanticRect = { x: mainX + 12, y: mainTop + 38, width: Math.max(80, mainW - 24), height: 16 }
+      const filterRect: SemanticRect = { x: mainX + 12, y: mainTop + 60, width: 120, height: 32 }
+      const sortRect: SemanticRect = { x: filterRect.x + 120 + 12, y: mainTop + 60, width: 120, height: 32 }
+      const contentTop = mainTop + 60 + 32 + 10
       let contentH = 0
       let loadingRect: SemanticRect | null = null
       const loadingText = ''
@@ -10289,7 +10295,7 @@ class GpuAppShellScene implements RenderScene {
       controls.push({ id: 'rss-filter', role: 'status', name: '文章筛选', focusable: false, rect: filterRect, region: 'home', action: null })
       controls.push({ id: 'rss-sort', role: 'status', name: '文章排序', focusable: false, rect: sortRect, region: 'home', action: null })
       activeGeom = {
-        card: { x: mainX, y: colTop, width: mainW, height: mainH },
+        card: { x: mainX, y: mainTop, width: mainW, height: mainH },
         title: titleRect, titleText,
         meta: metaRect, metaText,
         refresh: refreshRect2, markAllRead: markAllRect,
@@ -10592,13 +10598,16 @@ class GpuAppShellScene implements RenderScene {
       y += cardH + cardGap
     } else if (v.hasStats) {
       // -- 热力卡(全宽;周为列 7 行;旧 L10880–10905 口径)--
-      const heatWeeks = profileHeatWeeks(v.heat)
       const cellSize = 14
       const cellGap = 4
       const pitch = cellSize + cellGap
+      const allWeeks = profileHeatWeeks(v.heat)
+      const maxWeeks = Math.max(1, Math.floor((cw - pad * 2 + cellGap) / pitch))
+      const heatWeeks = allWeeks.length > maxWeeks ? allWeeks.slice(allWeeks.length - maxWeeks) : allWeeks
       const headH = 26
       const legendH = 14
-      const gridH = heatWeeks.length > 0 ? heatWeeks.length * pitch - cellGap : cellSize
+      const dayRows = heatWeeks.reduce((max, wk) => Math.max(max, wk.length), 0)
+      const gridH = dayRows > 0 ? dayRows * pitch - cellGap : cellSize
       const gridW = heatWeeks.length > 0 ? heatWeeks.length * pitch - cellGap : cellSize
       const cardH = pad + headH + 10 + gridH + 12 + legendH + pad
       const heatCard: SemanticRect = { x: cx, y, width: cw, height: cardH }
@@ -13771,13 +13780,13 @@ class GpuAppShellScene implements RenderScene {
               const on = chip.active
               d.roundRect(chip.rect.x, y0, chip.rect.width, chip.rect.height, 999, rgba(on ? THEME.accentSoft : THEME.paper2), 1)
               this.strokeRoundRect(env, chip.rect.x, y0, chip.rect.width, chip.rect.height, 999, on ? THEME.accent : THEME.line, on ? THEME.accentSoft : THEME.paper2)
-              text.drawText(env, chip.text, chip.rect.x + chip.rect.width / 2, centerY(y0, chip.rect.height, 13), 13, on ? C.accent : C.ink2, { align: 'center' })
+              text.drawText(env, chip.text, chip.rect.x + chip.rect.width / 2, centerY(y0, chip.rect.height, 13), 13, on ? C.accent : C.ink2, { align: 'center', maxWidth: Math.max(13, chip.rect.width - 24) })
             }
             if (card.more) {
               const y0 = card.more.rect.y - off
               d.roundRect(card.more.rect.x, y0, card.more.rect.width, card.more.rect.height, 999, rgba(THEME.paper2), 1)
               this.strokeRoundRect(env, card.more.rect.x, y0, card.more.rect.width, card.more.rect.height, 999, THEME.line, THEME.paper2)
-              text.drawText(env, card.more.label, card.more.rect.x + card.more.rect.width / 2, centerY(y0, card.more.rect.height, 13), 13, C.ink2, { align: 'center' })
+              text.drawText(env, card.more.label, card.more.rect.x + card.more.rect.width / 2, centerY(y0, card.more.rect.height, 13), 13, C.ink2, { align: 'center', maxWidth: Math.max(13, card.more.rect.width - 24) })
             }
           }
         }
@@ -14136,7 +14145,7 @@ class GpuAppShellScene implements RenderScene {
 
     // -- 空态 --
     if (data.empty) {
-      text.drawText(env, sourcesEmptyText(), data.empty.text.x, centerY(data.empty.text.y - off, data.empty.text.height, 14), 14, C.ink3, { align: 'center', maxWidth: data.empty.text.width })
+      text.drawText(env, sourcesEmptyText(), data.empty.text.x + data.empty.text.width / 2, centerY(data.empty.text.y - off, data.empty.text.height, 14), 14, C.ink3, { align: 'center', maxWidth: data.empty.text.width })
       if (data.empty.action) drawPrimary(data.empty.action, '导入书源', { disabled: v?.busy === true })
     }
 
@@ -14176,7 +14185,7 @@ class GpuAppShellScene implements RenderScene {
       const page = v?.page ?? 1
       const pageCount = v?.pageCount ?? 1
       drawBtn(pg.prev, '上一页', { disabled: busy || page <= 1 })
-      text.drawText(env, pg.infoText, pg.info.x, centerY(pg.info.y - off, pg.info.height, 13), 13, C.ink3, { align: 'center', maxWidth: pg.info.width })
+      text.drawText(env, pg.infoText, pg.info.x + pg.info.width / 2, centerY(pg.info.y - off, pg.info.height, 13), 13, C.ink3, { align: 'center', maxWidth: pg.info.width })
       drawBtn(pg.next, '下一页', { disabled: busy || page >= pageCount })
     }
 
@@ -14588,8 +14597,8 @@ class GpuAppShellScene implements RenderScene {
         const em = side.empty
         d.roundRect(em.glyph.x, em.glyph.y - off, em.glyph.width, em.glyph.height, em.glyph.width / 2, rgba(THEME.accentSoft), 1)
         text.drawText(env, '订', em.glyph.x + em.glyph.width / 2, centerY(em.glyph.y - off, em.glyph.height, 18), 18, C.accent, { align: 'center' })
-        text.drawText(env, em.titleText, em.title.x, centerY(em.title.y - off, em.title.height, 15), 15, C.ink2, { align: 'center' })
-        text.drawText(env, em.messageText, em.message.x, centerY(em.message.y - off, em.message.height, 12.5), 12.5, C.ink3, { align: 'center', maxWidth: em.message.width })
+        text.drawText(env, em.titleText, em.title.x + em.title.width / 2, centerY(em.title.y - off, em.title.height, 15), 15, C.ink2, { align: 'center' })
+        text.drawText(env, em.messageText, em.message.x + em.message.width / 2, centerY(em.message.y - off, em.message.height, 12.5), 12.5, C.ink3, { align: 'center', maxWidth: em.message.width })
         drawPrimary(em.action, '导入订阅源', { fontSize: 13 })
       } else if (side.filterEmpty) {
         text.drawText(env, side.filterEmptyText, side.filterEmpty.x, centerY(side.filterEmpty.y - off, side.filterEmpty.height, 13), 13, C.ink3)
@@ -14622,8 +14631,8 @@ class GpuAppShellScene implements RenderScene {
       this.strokeRoundRect(env, ph.card.x, y0, ph.card.width, ph.card.height, 14, THEME.line, THEME.paper2)
       d.roundRect(ph.glyph.x, ph.glyph.y - off, ph.glyph.width, ph.glyph.height, ph.glyph.width / 2, rgba(THEME.accentSoft), 1)
       text.drawText(env, '读', ph.glyph.x + ph.glyph.width / 2, centerY(ph.glyph.y - off, ph.glyph.height, 20), 20, C.accent, { align: 'center' })
-      text.drawText(env, ph.titleText, ph.title.x, centerY(ph.title.y - off, ph.title.height, 16), 16, C.ink2, { align: 'center' })
-      text.drawText(env, ph.messageText, ph.message.x, centerY(ph.message.y - off, ph.message.height, 12.5), 12.5, C.ink3, { align: 'center', maxWidth: ph.message.width })
+      text.drawText(env, ph.titleText, ph.title.x + ph.title.width / 2, centerY(ph.title.y - off, ph.title.height, 16), 16, C.ink2, { align: 'center' })
+      text.drawText(env, ph.messageText, ph.message.x + ph.message.width / 2, centerY(ph.message.y - off, ph.message.height, 12.5), 12.5, C.ink3, { align: 'center', maxWidth: ph.message.width })
       drawPrimary(ph.action, ph.actionText, { fontSize: 13 })
     } else if (ma.active) {
       const ac = ma.active
@@ -16049,7 +16058,7 @@ class GpuAppShellScene implements RenderScene {
         const card = view.inProgress.find((c) => `shelf-mini-${c.id}` === m.id)
         if (!card) continue
         if (m.cover) this.drawShelfCover(env, card.id, card.name, card.coverUrl, { ...m.cover, y: m.cover.y - off }, 15)
-        text.drawText(env, card.name, m.rect.x, m.rect.y + 56 - off, 10, C.ink2, { maxWidth: m.rect.width, align: 'center' })
+        text.drawText(env, card.name, m.rect.x + m.rect.width / 2, m.rect.y + 56 - off, 10, C.ink2, { maxWidth: m.rect.width, align: 'center' })
       }
       // 全部书籍
       if (b.allBooks) {

@@ -51,6 +51,17 @@ export function parseExploreCategories(
   const evalScript = options.evalScript ?? defaultExploreScript
   // Legado 的 exploreUrl 也常见「整段 JSON 数组」：先整体尝试，失败再按行解析。
   if (/^\s*\[/.test(text) && collectJson(text, baseUrl, categories)) return categories
+  // Legado 的「整段脚本」形式：`<js>…</js>`，完成值按 @js 同口径展开（JSON 数组/换行字符串）。
+  const whole = text.trim()
+  if (/^<js>/i.test(whole) && /<\/js>$/.test(whole)) {
+    const script = whole.replace(/^<js>/i, '').replace(/<\/js>$/, '')
+    try {
+      collectScriptResult(evalScript(script, { baseUrl, source: options.source }), baseUrl, categories)
+    } catch {
+      // 脚本失败只影响该段，不影响其它分类。
+    }
+    return categories
+  }
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim()
     if (!trimmed) continue
@@ -191,6 +202,9 @@ function resolveCategoryUrl(urlRule: string, baseUrl: string): string {
     placeholders.push(match)
     return `__MO_PH_${placeholders.length - 1}__`
   })
+  // 非绝对地址且带空白/引号/括号/分号等 URL 里不该出现的字符：这是脚本或 JSON 残片，
+  // 不是分类地址。URL 构造器会把它们当相对路径百分号编码，产出几 KB 长的垃圾分类名。
+  if (!BARE_URL.test(raw) && /[\s"'<>[\]{};`()]/.test(masked)) return ''
 
   let resolved: string
   try {

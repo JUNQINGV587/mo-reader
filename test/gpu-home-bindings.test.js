@@ -200,6 +200,35 @@ test('buildHomeView 接着读与更新书映射', () => {
   assert.equal(buildHomeView({ ...BASE_INPUT, homeReady: true, shelfBookCount: 1 }).continueBook, null)
 })
 
+test('buildHomeView 透传封面地址（接着读 + 书架更新卡片）', () => {
+  const view = buildHomeView({
+    ...BASE_INPUT,
+    homeReady: true,
+    shelfBookCount: 2,
+    continueBook: {
+      id: 'b1',
+      name: '三体',
+      coverUrl: '  https://example.com/cover.jpg  ',
+      chapterIndex: 0,
+      timeLabel: '1 小时',
+      percent: 0,
+    },
+    updatesBooks: [
+      { id: 'b1', name: '三体', coverUrl: 'https://example.com/cover.jpg', updateLabel: '更新 第三章' },
+      { id: 'b2', name: '本地书', coverUrl: '', updateLabel: '本地书' },
+    ],
+  })
+  assert.equal(view.continueBook.coverUrl, 'https://example.com/cover.jpg')
+  assert.equal(view.updates[0].coverUrl, 'https://example.com/cover.jpg')
+  assert.equal('coverUrl' in view.updates[1], false)
+  assert.equal('coverUrl' in buildHomeView({
+    ...BASE_INPUT,
+    homeReady: true,
+    shelfBookCount: 1,
+    continueBook: { id: 'x', name: '书', chapterIndex: 2, timeLabel: '', percent: null },
+  }).continueBook, false)
+})
+
 test('mapHomeAction 动作表', () => {
   assert.deepEqual(mapHomeAction('continue', 'b1'), { kind: 'continue', bookId: 'b1' })
   assert.deepEqual(mapHomeAction('book', 'b2'), { kind: 'open-book', bookId: 'b2' })

@@ -29,6 +29,8 @@ export interface HomeBindingsStats {
 export interface HomeBindingsBook {
   id: string
   name: string
+  /** 封面地址；缺省/空串时壳层回退首字。 */
+  coverUrl?: string
   /** 0 基当前章（progress?.chapterIndex）；继续卡「第 N+1 章」用 */
   chapterIndex?: number
   /** 最新章节标题（latestChapterTitle）→「更新 X」 */
@@ -170,9 +172,11 @@ function buildStats(stats: HomeBindingsStats | null | undefined): GpuHomeStats |
 }
 
 function toContinueBook(book: HomeBindingsBook): GpuHomeBook {
+  const cover = (book.coverUrl ?? '').trim()
   return {
     id: book.id,
     name: book.name,
+    ...(cover ? { coverUrl: cover } : {}),
     chapterIndex: Number(book.chapterIndex ?? 0),
     timeLabel: (book.timeLabel ?? '').trim() || '刚开始读',
     percent: Number(book.percent ?? 0) || 0,
@@ -184,9 +188,11 @@ function toUpdateBook(book: HomeBindingsBook): GpuHomeBook {
   // （N=round(chapterIndex)），与旧 shelfUpdateLabel 的「更新 totalChapterNum 章」口径不同；
   // 留空 chapterIndex 让壳层落到 updateLabel，保持旧文案。
   const timeLabel = (book.timeLabel ?? '').trim()
+  const cover = (book.coverUrl ?? '').trim()
   return {
     id: book.id,
     name: book.name,
+    ...(cover ? { coverUrl: cover } : {}),
     chapterLabel: (book.chapterLabel ?? '').trim() || undefined,
     updateLabel: (book.updateLabel ?? '').trim() || '本地书',
     ...(timeLabel ? { timeLabel } : {}),
