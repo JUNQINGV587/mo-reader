@@ -7329,6 +7329,17 @@ async function mountHomeShell(): Promise<void> {
                       : startRoute === 'storage' ? savedStorageScroll
                         : savedHomeScroll,
       version: mountedVersion,
+      // #218 DSH 宿主里封面与页面跨源:交给服务端代取成 data: URL,避免画布被污染。
+      resolveImageSrc: async (url: string) => {
+        try {
+          if (!/^https?:\/\//i.test(url)) return null
+          if (new URL(url).origin === location.origin) return null
+          const res = await call<{ dataUrl?: string }>('getCoverDataUrl', { url })
+          return res?.dataUrl || null
+        } catch {
+          return null
+        }
+      },
       onNavigate: (next) => {
         // explore 沿用旧导航的懒加载（openExplore）；其余视图直接 navTo。
         if (next === 'explore') openExplore()

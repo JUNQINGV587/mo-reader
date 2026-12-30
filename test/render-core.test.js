@@ -160,3 +160,35 @@ test('scheduler: stop() 取消待决帧;dt 钳制在 0..250ms', () => {
   assert.ok(frames[0] <= 250, `dt 应被钳制(实际 ${frames[0]})`)
   assert.ok(frames[0] >= 0)
 })
+
+test('scheduler: onFrame 抛错不打死调度(下一帧仍可排)', () => {
+  const clock = makeFakeClock()
+  const frames = []
+  let fail = true
+  const s = new FrameScheduler(clock.hooks)
+  s.configure({
+    isAnimating: () => false,
+    onFrame: (dt) => {
+      if (fail) throw new Error('texImage2D 炸了')
+      frames.push(dt)
+    },
+  })
+  const origError = console.error
+  const errors = []
+  console.error = (...args) => errors.push(args.join(' '))
+  try {
+    s.requestFrame()
+    clock.advance(16)
+    clock.tick() // 抛错,但捕获后静态自停
+    assert.equal(clock.pending.size, 0)
+    assert.equal(s.isRunning, false)
+    assert.equal(errors.length, 1)
+    fail = false
+    s.requestFrame() // 下一帧请求仍能起跑
+    clock.advance(16)
+    clock.tick()
+    assert.equal(frames.length, 1)
+  } finally {
+    console.error = origError
+  }
+})

@@ -131,6 +131,7 @@ export const REMOTE_METHODS = Object.freeze([
   'uploadFont',
   'getFont',
   'deleteFont',
+  'getCoverDataUrl',
 ])
 
 /**

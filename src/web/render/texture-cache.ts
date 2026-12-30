@@ -34,16 +34,37 @@ function waitForImageLoad(img: HTMLImageElement): Promise<void> {
   })
 }
 
+export interface TextureCacheOptions {
+  /**
+   * 图片地址解析钩子:返回替代的图片地址(如服务端代取后的 data: URL);返回空/抛错按原 url 加载。
+   * DSH 宿主里封面与页面跨源,直接 <img> 上传会污染画布 → 由宿主经 remote 代取。
+   */
+  resolveSrc?(url: string): Promise<string | null>
+}
+
+/** 跨源 http(s) 图片需显式 CORS(否则 texImage2D 会因画布被污染抛 SecurityError)。 */
+function needsCrossOrigin(url: string): boolean {
+  if (!/^https?:/i.test(url)) return false
+  if (typeof location === 'undefined') return false
+  try {
+    return new URL(url, location.href).origin !== location.origin
+  } catch {
+    return false
+  }
+}
+
 export class TextureCache {
   private entries = new Map<string, TextureEntry>()
   private inFlight = new Map<string, Promise<TextureEntry>>()
   private uploads = 0
   private glGeneration = 1
   private glGetter: () => WebGL2RenderingContext | null
+  private resolveSrc: ((url: string) => Promise<string | null>) | null
   private disposed = false
 
-  constructor(glGetter: () => WebGL2RenderingContext | null) {
+  constructor(glGetter: () => WebGL2RenderingContext | null, options: TextureCacheOptions = {}) {
     this.glGetter = glGetter
+    this.resolveSrc = options.resolveSrc ?? null
   }
 
   /** 加载(key, url):同 key 同 url 复用;同 key 并发加载合并;失败置 loadError。 */
@@ -65,8 +86,20 @@ export class TextureCache {
     const entry: TextureEntry = { key, url, source: null, texture: null, uploadedGeneration: -1, loadError: false }
     this.entries.set(key, entry)
     try {
+      let src = url
+      if (this.resolveSrc) {
+        try {
+          const resolved = await this.resolveSrc(url)
+          if (resolved) src = resolved
+        } catch {
+          // 解析失败按原 url 加载(失败也只影响这一张图)
+        }
+      }
       const img = new Image()
-      img.src = url
+      // 跨源图片显式带 CORS:能过就正常显示;服务器没给 CORS 头则加载失败、回退首字封面,
+      // 不再在 texImage2D 处抛 SecurityError 打断整帧绘制。
+      if (needsCrossOrigin(src)) img.crossOrigin = 'anonymous'
+      img.src = src
       if (typeof img.decode === 'function') {
         try {
           await img.decode()
@@ -132,7 +165,20 @@ export class TextureCache {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     // 不翻转:v=0 对应图像顶行,与 texturedQuad 的 uv 布局一致。
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, entry.source)
+    try {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, entry.source)
+    } catch {
+      // 坏图/跨源污染:作废这张纹理并标记失败(调用方回退首字封面),绝不打断整帧。
+      try {
+        gl.deleteTexture(tex)
+      } catch {
+        // 忽略释放失败
+      }
+      entry.texture = null
+      entry.uploadedGeneration = -1
+      entry.loadError = true
+      return null
+    }
     entry.uploadedGeneration = this.glGeneration
     this.uploads++
     return tex

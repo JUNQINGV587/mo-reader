@@ -85,7 +85,12 @@ export class FrameScheduler {
     this.lastFrameTime = nowMs
     this.pendingFrame = false
     this.frameCount++
-    config.onFrame(dt)
+    try {
+      config.onFrame(dt)
+    } catch (error) {
+      // 单帧绘制异常不能让调度器永久停摆(否则界面冻结、后续输入再也不重绘)。
+      console.error('[render] 帧回调失败:', error)
+    }
     if (config.isAnimating() || this.pendingFrame) this.schedule()
     else this.running = false
   }

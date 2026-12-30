@@ -26,6 +26,8 @@ export interface RendererOptions {
   contextLossTimeoutMs?: number
   /** 首帧完成(或错误页就绪)后回调一次——测试就绪信号。 */
   onFirstFrame?: () => void
+  /** 图片地址解析钩子(跨源封面经宿主代取,见 TextureCacheOptions.resolveSrc)。 */
+  resolveImageSrc?(url: string): Promise<string | null>
 }
 
 export interface SharedRenderer {
@@ -77,7 +79,9 @@ class SharedRendererImpl implements SharedRenderer {
 
   constructor(options: RendererOptions = {}) {
     this.options = options
-    this.cache = new TextureCache(() => (this.glLost ? null : this.gl))
+    this.cache = new TextureCache(() => (this.glLost ? null : this.gl), {
+      resolveSrc: options.resolveImageSrc,
+    })
     this.scheduler = new FrameScheduler({
       requestFrame: (cb) => requestAnimationFrame(cb),
       cancelFrame: (handle) => cancelAnimationFrame(handle),

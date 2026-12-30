@@ -249,6 +249,9 @@ type Args = Record<string, unknown> | undefined
 
 /** pageHint 只是服务端按约 800 字/页给出的粗估，真实定位由阅读器 findPageFor 完成。 */
 const SEARCH_PAGE_HINT_CHARS = 800
+/** #218 封面代取缓存:同 URL 10 分钟内复用;最多留 100 条 data: URL,超了丢最旧的。 */
+const COVER_DATA_URL_TTL_MS = 10 * 60_000
+const COVER_DATA_URL_CACHE_MAX = 100
 /** 结果片段在首个命中前后各保留的字数。 */
 const SEARCH_SNIPPET_CONTEXT = 30
 /** HTTP TTS 单次请求超时与音频上限：一段几百字音频远小于 8MB。 */
@@ -678,6 +681,7 @@ export class ReaderService extends TypertRemoteService {
 
   /** 先到的取消（#145）：cancelSearch 可能先于 searchBooks 处理，拿到的 token 在有效期内立即取消。 */
   cancelledSearchTokens = new Map<string, number>()
+  coverDataUrlCache = new Map<string, { dataUrl: string; at: number }>()
 
   constructor(ctx: any, _options: any = {}) {
     super(ctx, 'reader')
@@ -3475,6 +3479,24 @@ export class ReaderService extends TypertRemoteService {
       : `成功 ${ok} 项`
     await this.saveAutoTask({ task: { ...task, lastAt: startedAt, lastMessage: message } })
     return { ok, failed, skipped: 0, message, at: startedAt, errors }
+  }
+
+  /** 跨源封面的服务端代取(#218):按 URL 抓图返回 data: URL;失败返回空串,绝不抛错。 */
+  async getCoverDataUrl(args?: Args) {
+    const url = String(args?.url ?? '').trim()
+    if (!/^https?:\/\//i.test(url)) return { dataUrl: '' }
+    const now = Date.now()
+    const cached = this.coverDataUrlCache.get(url)
+    if (cached && now - cached.at < COVER_DATA_URL_TTL_MS) return { dataUrl: cached.dataUrl }
+    const cover = await loadCoverImage(url)
+    if (!cover) return { dataUrl: '' }
+    const dataUrl = `data:${cover.mediaType};base64,${cover.data.toString('base64')}`
+    if (this.coverDataUrlCache.size >= COVER_DATA_URL_CACHE_MAX) {
+      const oldest = this.coverDataUrlCache.keys().next().value
+      if (oldest !== undefined) this.coverDataUrlCache.delete(oldest)
+    }
+    this.coverDataUrlCache.set(url, { dataUrl, at: now })
+    return { dataUrl }
   }
 
   async getAboutInfo() {

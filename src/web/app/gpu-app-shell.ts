@@ -892,6 +892,8 @@ export interface GpuAppShellOptions {
   version?: string
   /** #t206b 原生输入字段变更回调(mount 层接 NativeInputLayer.setFields)。 */
   onToolFieldsChange?(specs: NativeFieldSpec[]): void
+  /** 跨源封面解析钩子(DSH 宿主经 remote 代取);缺省按原地址加载。 */
+  resolveImageSrc?(url: string): Promise<string | null>
 }
 
 export interface GpuAppDialog {
@@ -17224,6 +17226,7 @@ export async function mountGpuAppShell(
   const renderer: SharedRenderer = createRenderer({
     clearColor: [THEME.paper[0], THEME.paper[1], THEME.paper[2], 255],
     preserveDrawingBuffer: true, // E2E 像素断言用 readPixels
+    resolveImageSrc: options.resolveImageSrc,
   })
   renderer.mount(host)
   const mounted = renderer.state()
