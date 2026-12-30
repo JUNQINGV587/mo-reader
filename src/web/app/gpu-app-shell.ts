@@ -2193,8 +2193,6 @@ export function homeUpdateLabel(book: GpuHomeBook): string {
 // ---------------------------------------------------------------------------
 
 const TOPBAR_HEIGHT = 55
-/** 宽屏(侧边栏)布局的界面字号放大系数:桌面/折叠屏宽屏下界面字偏小一档。 */
-const WIDE_UI_TEXT_SCALE = 1.2
 const BOTTOM_NAV_HEIGHT = 60
 const SIDE_NAV_WIDTH = 208
 const HOME_MAX_WIDTH = 780
@@ -5104,8 +5102,6 @@ class GpuAppShellScene implements RenderScene {
     this.ensureText(env)
     this.env = env
     const layout = computeGpuAppShellLayout(env.width, env.height)
-    // 宽屏界面字号放大(measure/drawText 同口径;正文阅读字号不走 UiTextRenderer,不受影响)。
-    if (this.text) this.text.scale = layout.navMode === 'side' ? WIDE_UI_TEXT_SCALE : 1
     const layoutChanged = !sameLayout(layout, this.layout)
     this.layout = layout
     // #t206a:shelf 路由 this.geom 恒 null(不建 home 几何),用 builtRoute 判定避免每帧重建。
@@ -6026,14 +6022,12 @@ class GpuAppShellScene implements RenderScene {
       const coverW = compact ? 60 : 80
       const coverH = compact ? 84 : 112
       const contH = single ? 132 : 160
-      // 宽屏界面字号放大后,三格竖排的统计卡需要更高(否则三行文字重叠)。
-      const statsH = single ? 64 : 208
       const cb = view.continueBook
       const contCard: SemanticRect = { x: left, y, width: single ? cw : Math.max(200, cw - Math.min(300, Math.max(200, Math.round(cw * 0.3))) - 20), height: contH }
       const statsW = Math.min(300, Math.max(200, Math.round(cw * 0.3)))
       const statsRect: SemanticRect = single
-        ? { x: left, y: y + contH + 12, width: cw, height: statsH }
-        : { x: left + cw - statsW, y, width: statsW, height: statsH }
+        ? { x: left, y: y + contH + 12, width: cw, height: 64 }
+        : { x: left + cw - statsW, y, width: statsW, height: contH }
       const covX = contCard.x + (single ? 14 : 16)
       const continueCoverRect: SemanticRect | null = cb
         ? { x: covX, y: contCard.y + (contH - coverH) / 2, width: coverW, height: coverH }
@@ -6041,8 +6035,8 @@ class GpuAppShellScene implements RenderScene {
       const continueBtnRect: SemanticRect | null = cb
         ? { x: contCard.x + contCard.width - 16 - 64, y: contCard.y + (contH - 36) / 2, width: 64, height: 36 }
         : null
-      if (single) y += contH + 12 + statsH + 12
-      else y += Math.max(contH, statsH) + 12
+      if (single) y += contH + 12 + 64 + 12
+      else y += contH + 12
       // 在读 minis(至多 4)+ 全部书籍
       const MINI_W = 76
       const MINI_H = 72
@@ -16187,10 +16181,9 @@ class GpuAppShellScene implements RenderScene {
     const labelSize = fitFontSize(m, cell[0], 10, maxW, 8)
     const valueSize = fitFontSize(m, cell[1], Math.max(10, Math.min(15, r.height * 0.34)), maxW, 8.5)
     const noteSize = fitFontSize(m, cell[2], 9, maxW, 8)
-    const scale = text.scale
     text.drawText(env, cell[0], r.x + 6, r.y + 3, labelSize, C.ink3, { maxWidth: maxW })
-    text.drawText(env, cell[1], r.x + 6, r.y + 4 + labelSize * 1.2 * scale, valueSize, C.ink, { maxWidth: maxW })
-    text.drawText(env, cell[2], r.x + 6, r.y + r.height - noteSize * 1.2 * scale - 3, noteSize, C.ink3, { maxWidth: maxW })
+    text.drawText(env, cell[1], r.x + 6, r.y + 4 + labelSize * 1.2, valueSize, C.ink, { maxWidth: maxW })
+    text.drawText(env, cell[2], r.x + 6, r.y + r.height - noteSize * 1.2 - 3, noteSize, C.ink3, { maxWidth: maxW })
   }
 
   /** 网格卡:封面(投影/圆角/图片回退/徽标/选择态)+ 名称/作者/进度条/状态/tags。 */
