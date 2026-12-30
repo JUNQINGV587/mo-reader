@@ -2384,9 +2384,23 @@ export class ReaderScene implements RenderScene {
       }
     }
     const oldKey = this.entry?.key ?? null
-    this.build = this.atlas.build(requests, this.fonts, cssColor(this.theme.text), glyphScaleForDpr(env.dpr), env.maxTextureSize)
+    const targetScale = glyphScaleForDpr(env.dpr)
+    this.build = this.atlas.build(requests, this.fonts, cssColor(this.theme.text), targetScale, env.maxTextureSize)
     this.entry = env.cache.putCanvas(this.build.key, this.build.canvas)
     if (oldKey && oldKey !== this.build.key) env.cache.remove(oldKey)
+    // 临时排查(字体发虚):把当次图集/DPR 参数暴露给 App 诊断上报。
+    ;(globalThis as { __moReaderSceneDiag?: unknown }).__moReaderSceneDiag = {
+      dpr: env.dpr,
+      maxTextureSize: env.maxTextureSize ?? null,
+      targetScale,
+      atlasScale: this.build.scale,
+      atlasW: this.build.width,
+      atlasH: this.build.height,
+      glyphs: this.build.glyphCount,
+      cssW: env.width,
+      cssH: env.height,
+      font: this.fonts.stackSpec(requests[0]?.fontSize ?? 19),
+    }
   }
 
   // ---------- 内部:滚动行为 ----------
