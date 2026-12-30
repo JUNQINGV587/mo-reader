@@ -631,7 +631,7 @@ async function checkOneSource(url: string, timeoutMs: number): Promise<SourceChe
 }
 
 export class ReaderService extends TypertRemoteService {
-  static inject = ['storageDomain', 'timer']
+  static inject = ['storageDomain']
 
   db: any = null
 
