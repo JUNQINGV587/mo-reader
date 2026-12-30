@@ -28,6 +28,11 @@ export class UiTextRenderer {
   private atlas = new GlyphAtlas()
   private fonts: FontManager
   private cache: TextureCache
+  /**
+   * 界面字号缩放(默认 1)。宽屏布局下壳层把界面字号放大一档;
+   * measure 与 drawText 同口径缩放,几何与文字保持一致(正文阅读字号不走这里,不受影响)。
+   */
+  scale = 1
   /** 本帧批量累积:groupKey → 交错 x,y,u,v 顶点。 */
   private batch = new Map<string, number[]>()
   /** 图集构建次数(观测:主题切换/新增文字才会增长,滚动帧不增长)。 */
@@ -40,6 +45,10 @@ export class UiTextRenderer {
 
   /** 文本实测宽度(排版口径;用于居中/截断)。 */
   measure(text: string, fontSize: number): number {
+    return this.measureAt(text, fontSize * this.scale)
+  }
+
+  private measureAt(text: string, fontSize: number): number {
     let w = 0
     for (const cluster of this.fonts.shape(text)) w += this.fonts.widthOf(cluster, fontSize)
     return w
@@ -66,20 +75,27 @@ export class UiTextRenderer {
     opts?: { alpha?: number; lineHeight?: number; align?: 'left' | 'center' | 'right'; maxWidth?: number },
   ): number {
     const alpha = opts?.alpha ?? 1
+    // 界面字号缩放:按缩放后字号排版/光栅化,并把 yTop 上移半个行高增量,
+    // 使文字仍居中在原文本框里(centerY 用原字号算的框中心不变)。
+    const scale = this.scale
+    const size = fontSize * scale
+    const lhFactor = opts?.lineHeight ? opts.lineHeight / fontSize : 1.4
+    const y = scale === 1 ? yTop : yTop - ((size - fontSize) * lhFactor) / 2
+    const lineHeight = opts?.lineHeight ? opts.lineHeight * scale : undefined
     let pen = x
     const clusters = this.fonts.shape(text)
     if (opts?.align && opts.align !== 'left') {
-      const w = this.measure(text, fontSize)
+      const w = this.measureAt(text, size)
       if (opts.align === 'center') pen = x - w / 2
       else pen = x - w
     }
-    if (opts?.maxWidth && opts.maxWidth > 0 && this.measure(text, fontSize) > opts.maxWidth) {
+    if (opts?.maxWidth && opts.maxWidth > 0 && this.measureAt(text, size) > opts.maxWidth) {
       // 超宽按字符截断加省略号(单行口径)
       let acc = 0
       let cut = clusters.length
       for (let i = 0; i < clusters.length; i++) {
-        acc += this.fonts.widthOf(clusters[i], fontSize)
-        if (acc > opts.maxWidth - this.fonts.widthOf('…', fontSize)) {
+        acc += this.fonts.widthOf(clusters[i], size)
+        if (acc > opts.maxWidth - this.fonts.widthOf('…', size)) {
           cut = i
           break
         }
@@ -91,17 +107,17 @@ export class UiTextRenderer {
         return this.drawText(env, clipped, x, yTop, fontSize, color, { ...opts, maxWidth: 0 })
       }
     }
-    const g = this.ensureGroup(fontSize, color)
+    const g = this.ensureGroup(size, color)
     this.collect(env, g, clusters)
-    const baseline = this.baseline(yTop, fontSize, opts?.lineHeight)
+    const baseline = this.baseline(y, size, lineHeight)
     const entry = g.entry
-    if (!entry) return this.measure(text, fontSize)
+    if (!entry) return this.measureAt(text, size)
     const tex = this.cache.ensureTexture(entry)
-    if (!tex) return this.measure(text, fontSize)
+    if (!tex) return this.measureAt(text, size)
     const verts: number[] = []
     let cx = pen
     for (const cluster of clusters) {
-      const m = g.glyphs.get(glyphKey(cluster, fontSize))
+      const m = g.glyphs.get(glyphKey(cluster, size))
       if (m && !m.missing) {
         const qx = cx + m.dx
         const qy = baseline + m.dy
@@ -111,10 +127,10 @@ export class UiTextRenderer {
           env.draw.texturedQuadUV(tex, qx, qy, m.width, m.height, m.u0, m.v0, m.u1, m.v1, alpha)
         }
       }
-      cx += m ? m.advance : this.fonts.widthOf(cluster, fontSize)
+      cx += m ? m.advance : this.fonts.widthOf(cluster, size)
     }
     if (verts.length > 0) {
-      const k = groupKey(fontSize, color)
+      const k = groupKey(size, color)
       let acc = this.batch.get(k)
       if (!acc) {
         acc = []
@@ -123,7 +139,7 @@ export class UiTextRenderer {
       // 逐项追加：verts 随文本长度增长，展开传参会撞引擎参数上限（长文本分类名 → RangeError）。
       for (const v of verts) acc.push(v)
     }
-    return this.measure(text, fontSize)
+    return this.measureAt(text, size)
   }
 
   /** 提交本帧累积的文字批量(每图集一次 draw call)。 */
