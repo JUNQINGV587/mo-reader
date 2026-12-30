@@ -24,6 +24,7 @@ import {
   type RGBA,
   type SceneEnv,
   type SharedRenderer,
+  mat3Scale,
 } from '../render/index'
 import { UiTextRenderer } from '../render/ui-text'
 import { UI_THEMES, type UiRgb, type UiTokens } from '../render/ui-tokens'
@@ -2193,15 +2194,32 @@ export function homeUpdateLabel(book: GpuHomeBook): string {
 // ---------------------------------------------------------------------------
 
 const TOPBAR_HEIGHT = 55
+/**
+ * 宽屏(侧栏布局,真实宽度 > 900)界面整体放大倍率:布局按 1/zoom 逻辑尺寸计算,
+ * 再用绘制变换整体放大(字号/行距/卡片/图标同步等比放大,不会互相叠字)。正文阅读字号不受影响。
+ */
+const WIDE_UI_ZOOM = 1.2
+
+/** 输入事件坐标按整体放大倍率换算回逻辑坐标(布局/命中测试都是逻辑坐标)。 */
+function scaleInputEvent(ev: RenderInputEvent, k: number): RenderInputEvent {
+  if (ev.type === 'wheel') {
+    return { ...ev, x: ev.x * k, y: ev.y * k, deltaX: ev.deltaX * k, deltaY: ev.deltaY * k }
+  }
+  return { ...ev, x: ev.x * k, y: ev.y * k }
+}
 const BOTTOM_NAV_HEIGHT = 60
 const SIDE_NAV_WIDTH = 208
 const HOME_MAX_WIDTH = 780
 const HIT_MIN = 44
 
-export function computeGpuAppShellLayout(width: number, height: number): GpuAppShellLayout {
+export function computeGpuAppShellLayout(
+  width: number,
+  height: number,
+  opts?: { navMode?: 'side' | 'bottom' },
+): GpuAppShellLayout {
   const w = Math.max(0, Math.floor(width))
   const h = Math.max(0, Math.floor(height))
-  const navMode: 'side' | 'bottom' = w > 900 ? 'side' : 'bottom'
+  const navMode: 'side' | 'bottom' = opts?.navMode ?? (w > 900 ? 'side' : 'bottom')
   const compact = w <= 720
   const topbar: GpuAppShellLayoutRect = { x: 0, y: 0, width: w, height: TOPBAR_HEIGHT }
   const nav: GpuAppShellLayoutRect =
@@ -2854,6 +2872,8 @@ class GpuAppShellScene implements RenderScene {
   private coverPending = new Set<string>()
   private version: string
   private layout: GpuAppShellLayout | null = null
+  /** 宽屏界面整体放大倍率(1=未放大);配合 draw 的缩放变换与输入/语义层坐标换算。 */
+  private uiZoom = 1
   private geom: HomeGeom | null = null
   private topbarGeom: GpuTopbarLayout | null = null
   private geomDirty = true
@@ -4508,7 +4528,11 @@ class GpuAppShellScene implements RenderScene {
   private syncToolFields(): void {
     const cb = this.options.onToolFieldsChange
     if (!cb) return
-    const specs = this.getShelfToolFields()
+    const zoom = this.uiZoom
+    const raw = this.getShelfToolFields()
+    // 原生输入叠层是 DOM(真实 CSS 坐标):字段位置按整体放大倍率换算。
+    const specs =
+      zoom === 1 ? raw : raw.map((s) => ({ ...s, x: s.x * zoom, y: s.y * zoom, width: s.width * zoom, height: s.height * zoom }))
     const key = specs.map((s) => `${s.id}|${s.x}|${s.y}|${s.width}|${s.height}|${s.value ?? ''}`).join(';')
     if (key === this.lastToolFieldsKey) return
     this.lastToolFieldsKey = key
@@ -4682,6 +4706,8 @@ class GpuAppShellScene implements RenderScene {
 
   onInput(ev: RenderInputEvent): void {
     if (this.destroyed) return
+    // 宽屏整体放大时:输入坐标换算回逻辑坐标(布局/几何/命中测试都在逻辑坐标系)。
+    if (this.uiZoom !== 1) ev = scaleInputEvent(ev, 1 / this.uiZoom)
     switch (ev.type) {
       case 'pointerdown': {
         // #t206b 工具菜单展开时:菜单外点击 = 关菜单(scrim 语义),吞掉本次点击。
@@ -5101,7 +5127,11 @@ class GpuAppShellScene implements RenderScene {
     if (this.destroyed) return
     this.ensureText(env)
     this.env = env
-    const layout = computeGpuAppShellLayout(env.width, env.height)
+    // 宽屏(真实宽度 > 900)整体放大:布局按 1/zoom 的逻辑尺寸计算,再整体放大绘制。
+    const zoom = env.width > 900 ? WIDE_UI_ZOOM : 1
+    this.uiZoom = zoom
+    if (this.text) this.text.glyphZoom = zoom
+    const layout = computeGpuAppShellLayout(env.width / zoom, env.height / zoom, zoom !== 1 ? { navMode: 'side' } : undefined)
     const layoutChanged = !sameLayout(layout, this.layout)
     this.layout = layout
     // #t206a:shelf 路由 this.geom 恒 null(不建 home 几何),用 builtRoute 判定避免每帧重建。
@@ -5114,33 +5144,39 @@ class GpuAppShellScene implements RenderScene {
     this.clampScroll()
     const d = env.draw
     d.rect(0, 0, env.width, env.height, rgba(THEME.paper), 1)
-    this.drawTopbar(env, layout)
-    this.drawNav(env, layout)
-    if (this.route === 'detail') this.drawDetail(env, layout)
-    else if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
-    else if (this.route === 'search') this.drawSearch(env, layout)
-    else if (this.route === 'explore') this.drawExplore(env, layout)
-    else if (this.route === 'sources') this.drawSources(env, layout)
-    else if (this.route === 'rss') this.drawRss(env, layout)
-    else if (this.route === 'profile') this.drawProfile(env, layout)
-    else if (this.route === 'storage') this.drawStorage(env, layout)
-    else this.drawHome(env, layout)
-    // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
-    if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
-    // #t207d 换源/模拟阅读弹窗覆盖层(文件 sheet 之后绘制;两者同开时盖住 sheet)。
-    if (this.route === 'detail' && this.detailSwitchLayout) this.drawSwitchSheet(env, layout)
-    if (this.route === 'detail' && this.detailSimulateLayout) this.drawSimulateSheet(env, layout)
-    this.drawToast(env, layout)
-    this.drawDialog(env, layout)
-    this.drawBookEdit(env, layout)
-    // #t211b 笔记编辑弹窗(与书籍信息弹窗同层绘制;弹窗门控在方法内)。
-    this.drawNoteEditor(env, layout)
-    // #t211c 备份导入预览弹窗(与笔记编辑弹窗同层绘制;弹窗门控在方法内)。
-    this.drawBackupImportPreview(env, layout)
-    this.syncSemantic()
-    // #t206b 原生输入字段同步(工具折展开/几何变化 → mount 层 setFields;key 去抖)。
-    this.syncToolFields()
-    this.text?.flushQuads(env)
+    if (zoom !== 1) d.pushTransform(mat3Scale(zoom, zoom))
+    try {
+      this.drawTopbar(env, layout)
+      this.drawNav(env, layout)
+      if (this.route === 'detail') this.drawDetail(env, layout)
+      else if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
+      else if (this.route === 'search') this.drawSearch(env, layout)
+      else if (this.route === 'explore') this.drawExplore(env, layout)
+      else if (this.route === 'sources') this.drawSources(env, layout)
+      else if (this.route === 'rss') this.drawRss(env, layout)
+      else if (this.route === 'profile') this.drawProfile(env, layout)
+      else if (this.route === 'storage') this.drawStorage(env, layout)
+      else this.drawHome(env, layout)
+      // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
+      if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
+      // #t207d 换源/模拟阅读弹窗覆盖层(文件 sheet 之后绘制;两者同开时盖住 sheet)。
+      if (this.route === 'detail' && this.detailSwitchLayout) this.drawSwitchSheet(env, layout)
+      if (this.route === 'detail' && this.detailSimulateLayout) this.drawSimulateSheet(env, layout)
+      this.drawToast(env, layout)
+      this.drawDialog(env, layout)
+      this.drawBookEdit(env, layout)
+      // #t211b 笔记编辑弹窗(与书籍信息弹窗同层绘制;弹窗门控在方法内)。
+      this.drawNoteEditor(env, layout)
+      // #t211c 备份导入预览弹窗(与笔记编辑弹窗同层绘制;弹窗门控在方法内)。
+      this.drawBackupImportPreview(env, layout)
+      this.syncSemantic()
+      // #t206b 原生输入字段同步(工具折展开/几何变化 → mount 层 setFields;key 去抖)。
+      this.syncToolFields()
+      // 文字批量提交必须在缩放变换栈内(emitTextured 用当前模型矩阵)。
+      this.text?.flushQuads(env)
+    } finally {
+      if (zoom !== 1) d.popTransform()
+    }
   }
 
   private clampScroll(): void {
@@ -17032,6 +17068,7 @@ class GpuAppShellScene implements RenderScene {
   private buildDesiredNodes(): Map<string, DesiredNode> {
     const nodes = new Map<string, DesiredNode>()
     const off = this.scrollOffset
+    const zoom = this.uiZoom
     const add = (id: string, role: SemanticRole, name: string, rect: SemanticRect | null, states?: SemanticStates): void => {
       // #t206a:SemanticRegistry.upsert 对 states 与旧值浅合并(ui-semantic.ts:
       // `{...prev.states, ...node.states}`,render/ 保护目录不可改);若清除某状态
@@ -17053,7 +17090,10 @@ class GpuAppShellScene implements RenderScene {
           modal: false,
           ...(states ?? {}),
         },
-        bounds: rect ?? undefined,
+        // 语义层是 DOM(真实 CSS 坐标):bounds 按整体放大倍率换算。
+        bounds: rect
+          ? { x: rect.x * zoom, y: rect.y * zoom, width: rect.width * zoom, height: rect.height * zoom }
+          : undefined,
       })
     }
     for (const c of this.controls) {

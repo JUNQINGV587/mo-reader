@@ -32,6 +32,11 @@ export class UiTextRenderer {
   private batch = new Map<string, number[]>()
   /** 图集构建次数(观测:主题切换/新增文字才会增长,滚动帧不增长)。 */
   builds = 0
+  /**
+   * 字形光栅的额外倍率(默认 1)。壳层做整体 UI 等比放大(布局按 1/zoom 排 + 变换放大)时,
+   * 字形要按 dpr×zoom 光栅才能 1:1 清晰;只影响图集光栅倍率,逻辑字号/布局不变。
+   */
+  glyphZoom = 1
 
   constructor(fonts: FontManager, cache: TextureCache) {
     this.fonts = fonts
@@ -188,7 +193,7 @@ export class UiTextRenderer {
    * 绘制顺序保持「先累积先提交」。
    */
   private collect(env: SceneEnv, g: TextGroup, clusters: readonly string[]): void {
-    const scale = glyphScaleForDpr(env.dpr)
+    const scale = glyphScaleForDpr(env.dpr) * this.glyphZoom
     // 设备 DPR 变化(外接屏/缩放/旋转):旧图集按旧倍率光栅化,必须整组重建。
     let dirty = g.entry !== null && g.scale !== scale
     for (const c of clusters) {

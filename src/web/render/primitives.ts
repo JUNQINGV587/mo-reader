@@ -293,13 +293,28 @@ export class Primitives {
       gl.disable(gl.SCISSOR_TEST)
       return
     }
+    // 裁剪矩形是逻辑坐标,和顶点一样要过当前变换栈(壳层整体放大时等比例放大裁剪区);
+    // 变换为轴对齐仿射(scale/translate),取四角包围盒即可。
+    const m = this.currentModel()
+    const tx0 = m[0] * clip.x + m[2] * clip.y + m[4]
+    const ty0 = m[1] * clip.x + m[3] * clip.y + m[5]
+    const tx1 = m[0] * (clip.x + clip.w) + m[2] * clip.y + m[4]
+    const ty1 = m[1] * (clip.x + clip.w) + m[3] * clip.y + m[5]
+    const tx2 = m[0] * clip.x + m[2] * (clip.y + clip.h) + m[4]
+    const ty2 = m[1] * clip.x + m[3] * (clip.y + clip.h) + m[5]
+    const tx3 = m[0] * (clip.x + clip.w) + m[2] * (clip.y + clip.h) + m[4]
+    const ty3 = m[1] * (clip.x + clip.w) + m[3] * (clip.y + clip.h) + m[5]
+    const minX = Math.min(tx0, tx1, tx2, tx3)
+    const maxX = Math.max(tx0, tx1, tx2, tx3)
+    const minY = Math.min(ty0, ty1, ty2, ty3)
+    const maxY = Math.max(ty0, ty1, ty2, ty3)
     const dpr = this.dpr
     gl.enable(gl.SCISSOR_TEST)
     gl.scissor(
-      Math.round(clip.x * dpr),
-      Math.round((this.logicalHeight - (clip.y + clip.h)) * dpr),
-      Math.max(1, Math.round(clip.w * dpr)),
-      Math.max(1, Math.round(clip.h * dpr)),
+      Math.round(minX * dpr),
+      Math.round((this.logicalHeight - maxY) * dpr),
+      Math.max(1, Math.round((maxX - minX) * dpr)),
+      Math.max(1, Math.round((maxY - minY) * dpr)),
     )
   }
 
