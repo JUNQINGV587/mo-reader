@@ -206,17 +206,6 @@ export class UiTextRenderer {
     g.glyphs = build.glyphs
     g.scale = scale
     this.builds++
-    // 临时排查(字体发虚):UI 文本图集的倍率/尺寸(取最小倍率与最大边长)。
-    const uiDiag = ((globalThis as { __moReaderUiDiag?: Record<string, unknown> }).__moReaderUiDiag ??= {})
-    const prevScale = typeof uiDiag.minScale === 'number' ? uiDiag.minScale : Infinity
-    uiDiag.minScale = Math.min(prevScale, scale)
-    uiDiag.lastScale = scale
-    uiDiag.maxW = Math.max(typeof uiDiag.maxW === 'number' ? uiDiag.maxW : 0, build.width)
-    uiDiag.maxH = Math.max(typeof uiDiag.maxH === 'number' ? uiDiag.maxH : 0, build.height)
-    uiDiag.builds = (typeof uiDiag.builds === 'number' ? uiDiag.builds : 0) + 1
-    uiDiag.glyphs = build.glyphCount
-    uiDiag.dpr = env.dpr
-    uiDiag.maxTextureSize = env.maxTextureSize ?? null
   }
 }
 

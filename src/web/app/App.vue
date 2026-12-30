@@ -275,41 +275,6 @@ function setErrorStatus(text: string) {
   void call('logAppError', { message, source: 'reader' }).catch(() => {})
 }
 
-/**
- * 临时排查(字体发虚):把手机端真实渲染参数写进应用日志(source=diag),
- * 至少覆盖 UI 首页与阅读页两次快照;确认问题后可移除。
- */
-let fontDiagSent = 0
-function sendFontDiag(phase: string): void {
-  if (typeof window === 'undefined' || fontDiagSent >= 4) return
-  try {
-    const w = window as unknown as Record<string, any>
-    const canvas = document.querySelector('.mo-reader-host canvas') as HTMLCanvasElement | null
-    const rect = canvas ? canvas.getBoundingClientRect() : null
-    const payload = {
-      phase,
-      ua: navigator.userAgent,
-      dpr: window.devicePixelRatio,
-      inner: [window.innerWidth, window.innerHeight],
-      screen: [window.screen.width, window.screen.height],
-      vv: window.visualViewport ? { scale: window.visualViewport.scale, w: window.visualViewport.width, h: window.visualViewport.height } : null,
-      canvas: canvas ? { w: canvas.width, h: canvas.height, cw: canvas.clientWidth, ch: canvas.clientHeight, rw: rect?.width, rh: rect?.height } : null,
-      ui: w.__moReaderUiDiag ?? null,
-      scene: w.__moReaderSceneDiag ?? null,
-    }
-    fontDiagSent += 1
-    void call('logAppError', { message: `FONTDIAG ${JSON.stringify(payload).slice(0, 1600)}`, source: 'diag' }).catch(() => {})
-  } catch {
-    /* 诊断失败不影响使用 */
-  }
-}
-setTimeout(() => sendFontDiag('ui'), 4000)
-watch(view, (next) => {
-  if (next !== 'reader') return
-  setTimeout(() => sendFontDiag('reader'), 3000)
-  setTimeout(() => sendFontDiag('reader-late'), 9000)
-})
-
 let statusClearTimer: ReturnType<typeof setTimeout> | null = null
 watch(status, (value) => {
   // 成功/普通状态覆盖了错误文案时，同步退回 polite；setErrorStatus 同时写两者，不会误清。
