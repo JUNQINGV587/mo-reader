@@ -445,7 +445,8 @@ const qrCanvas = ref<HTMLCanvasElement | null>(null)
 const qrImageInput = ref<HTMLInputElement | null>(null)
 let qrStream: MediaStream | null = null
 let qrTimer: ReturnType<typeof setInterval> | null = null
-const SOURCE_PAGE_SIZE = 50
+// 每页 20 个:书源行在窄屏约 180px 高,50 个一页仍要滚近万像素。
+const SOURCE_PAGE_SIZE = 20
 const sourcePage = ref(1)
 const selectedSourceIds = ref<Set<string>>(new Set())
 const checkReport = ref<{ total: number; ok: number; problems: Array<{ name: string; message: string }> } | null>(null)
@@ -631,6 +632,26 @@ const exploreFilteredSections = computed(() => {
       }),
     }))
     .filter((section) => section.items.length > 0)
+})
+/** 发现页默认只铺前 12 个源,其余点「显示更多」追加,避免几百张卡片一次拉出几万像素。 */
+const EXPLORE_SOURCE_PAGE = 12
+const exploreVisibleCount = ref(EXPLORE_SOURCE_PAGE)
+const exploreFilteredTotal = computed(() =>
+  exploreFilteredSections.value.reduce((total, section) => total + section.items.length, 0),
+)
+const exploreDisplayedSections = computed(() => {
+  const sections: Array<{ name: string; items: any[]; totalItems: number }> = []
+  let budget = exploreVisibleCount.value
+  for (const section of exploreFilteredSections.value) {
+    if (budget <= 0) break
+    const items = section.items.slice(0, budget)
+    sections.push({ name: section.name, items, totalItems: section.items.length })
+    budget -= items.length
+  }
+  return sections
+})
+watch(exploreQuery, () => {
+  exploreVisibleCount.value = EXPLORE_SOURCE_PAGE
 })
 function toggleExploreExpand(url: string) {
   const next = new Set(exploreExpanded.value)
@@ -1133,7 +1154,10 @@ async function openAbout() {
   try {
     const [info, logs] = await Promise.all([call('getAboutInfo'), call('listAppErrors')])
     aboutInfo.value = info
-    appErrors.value = logs?.errors ?? []
+    // 旧诊断提交留下的 FONTDIAG2 调试日志文件已从数据目录删除；运行中的存储缓存可能仍带这几条，展示时跳过。
+    appErrors.value = (logs?.errors ?? []).filter(
+      (entry: any) => !String(entry?.message ?? '').startsWith('FONTDIAG2'),
+    )
   } catch (error) {
     aboutInfo.value = { note: errorText(error) }
   } finally {
@@ -2072,6 +2096,28 @@ watch(view, (value) => {
   if (value !== 'reader') closeReaderDict()
 })
 const enabledSources = computed(() => sources.value.filter((source) => source.enabled !== false))
+/** 搜索范围里的书源筛词：461 项原生下拉在手机上难找，输入名字/地址/分组即可缩小选项。 */
+const searchScopeQuery = ref('')
+const searchScopeSources = computed(() => {
+  const query = searchScopeQuery.value.trim().toLowerCase()
+  if (!query) return enabledSources.value
+  const matched = enabledSources.value.filter((source) =>
+    `${source.bookSourceName || ''} ${source.bookSourceUrl || ''} ${source.bookSourceGroup || ''}`
+      .toLowerCase()
+      .includes(query),
+  )
+  if (searchScope.value.startsWith('source:')) {
+    const currentUrl = searchScope.value.slice(7)
+    const current = enabledSources.value.find((source) => source.bookSourceUrl === currentUrl)
+    if (current && !matched.includes(current)) matched.unshift(current)
+  }
+  return matched
+})
+const searchScopeGroups = computed(() => {
+  const query = searchScopeQuery.value.trim().toLowerCase()
+  if (!query) return sourceGroups.value
+  return sourceGroups.value.filter((group) => String(group).toLowerCase().includes(query))
+})
 const scopedSourceUrls = computed<string[] | null>(() => {
   if (searchScope.value.startsWith('group:')) {
     const group = searchScope.value.slice(6)
@@ -2315,9 +2361,9 @@ function shortDuration(ms: number): string {
 /** 更新标记（#140）：优先显示最新章节名，其次章节总数；两者都没有就不显示。 */
 function shelfUpdateLabel(book: any): string {
   const latest = String(book?.latestChapterTitle ?? '').trim()
-  if (latest) return `更新 ${latest}`
+  if (latest) return `更新至 ${latest}`
   const total = Number(book?.totalChapterNum) || 0
-  if (total > 0) return `更新 ${total} 章`
+  if (total > 0) return `共 ${total} 章`
   return ''
 }
 
@@ -5024,6 +5070,29 @@ async function saveSourceGroupRow(group: any) {
   }
 }
 
+/** 分组改名草稿是否与已存值不同:只有改过才显示「保存」,避免每行常驻四个按钮。 */
+function sourceGroupDirty(group: any): boolean {
+  return String(sourceGroupDrafts.value[group.id] ?? '').trim() !== String(group.name ?? '').trim()
+}
+const dirtySourceGroups = computed(() => sourceGroupEntities.value.filter((group) => sourceGroupDirty(group)))
+async function saveAllSourceGroups() {
+  const dirty = dirtySourceGroups.value
+  if (!dirty.length) return
+  try {
+    let result: any = null
+    for (const group of dirty) {
+      const name = String(sourceGroupDrafts.value[group.id] ?? group.name ?? '').trim()
+      result = await call('saveSourceGroup', { id: group.id, name, order: group.order })
+    }
+    sourceGroupEntities.value = result?.groups ?? []
+    sourceGroupDrafts.value = Object.fromEntries(sourceGroupEntities.value.map((item: any) => [item.id, item.name]))
+    sourceGroupNotice.value = `已保存 ${dirty.length} 个分组`
+    await refresh()
+  } catch (error) {
+    sourceGroupNotice.value = errorText(error)
+  }
+}
+
 async function removeSourceGroup(group: any) {
   try {
     const result = await call('removeSourceGroup', { id: group.id })
@@ -5635,6 +5704,7 @@ async function loadExploreGroups(force = false) {
   if (exploreLoading.value) return
   if (!force && exploreGroups.value.length) return
   exploreLoading.value = true
+  exploreVisibleCount.value = EXPLORE_SOURCE_PAGE
   if (force) exploreGroups.value = []
   exploreActive.value = null
   exploreBooks.value = []
@@ -9999,7 +10069,6 @@ onMounted(async () => {
                 class="mo-cover-glyph"
                 :style="{ fontFamily: activeCoverFontFamily || undefined }"
               >{{ String(book.name || '书').slice(0, 1) }}</span>
-              <span v-if="book.originName" class="mo-cover-origin">{{ book.originName }}</span>
               <span v-if="book.download?.downloaded" class="mo-cover-badge" data-testid="shelf-download-badge">已下 {{ book.download.downloaded }} 章</span>
               <span v-if="shelfSelecting" class="mo-cover-check" :class="{ on: selectedBookIds.has(book.id) }">
                 {{ selectedBookIds.has(book.id) ? '✓' : '' }}
@@ -10012,6 +10081,7 @@ onMounted(async () => {
             </span>
             <span class="mo-cover-status">{{ shelfProgress(book)?.text ?? '未读' }}</span>
             <span class="mo-cover-tags">
+              <span v-if="book.originName" class="mo-cover-origin" :title="book.originName">{{ book.originName }}</span>
               <span v-if="bookTimeLabel(book)" class="mo-cover-time" data-testid="shelf-time">读了 {{ bookTimeShort(book) }}</span>
               <span v-if="shelfUpdateLabel(book)" class="mo-cover-update" :title="shelfUpdateLabel(book)" data-testid="shelf-update">
                 {{ shelfUpdateLabel(book) }}
@@ -10244,14 +10314,18 @@ onMounted(async () => {
             <select v-model="searchScope" class="mo-select">
               <option value="">全部启用源</option>
               <optgroup label="按分组">
-                <option v-for="group in sourceGroups" :key="`g-${group}`" :value="`group:${group}`">分组：{{ group }}</option>
+                <option v-for="group in searchScopeGroups" :key="`g-${group}`" :value="`group:${group}`">分组：{{ group }}</option>
               </optgroup>
               <optgroup label="按书源">
-                <option v-for="source in enabledSources" :key="`s-${source.id}`" :value="`source:${source.bookSourceUrl}`">
+                <option v-for="source in searchScopeSources" :key="`s-${source.id}`" :value="`source:${source.bookSourceUrl}`">
                   书源：{{ source.bookSourceName || source.bookSourceUrl }}
                 </option>
               </optgroup>
             </select>
+          </label>
+          <label v-if="enabledSources.length > 12" class="mo-field mo-field-search mo-scope-filter">
+            <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
+            <input v-model="searchScopeQuery" placeholder="筛选书源" aria-label="筛选搜索范围的书源" data-testid="search-scope-filter" />
           </label>
           <label class="mo-check"><input v-model="searchExact" type="checkbox" />精确书名</label>
           <button v-if="searching" class="mo-btn tiny" data-testid="search-cancel" @click="cancelSearch">取消</button>
@@ -10430,13 +10504,13 @@ onMounted(async () => {
               <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
               <input v-model="exploreQuery" placeholder="找书源或分类" aria-label="筛选书源分类" />
             </label>
-            <span class="muted">共 {{ exploreFilteredSections.reduce((total, section) => total + section.items.length, 0) }} 个源</span>
+            <span class="muted">共 {{ exploreFilteredTotal }} 个源</span>
           </div>
 
-          <div v-for="section in exploreFilteredSections" :key="section.name" class="mo-explore-section">
+          <div v-for="section in exploreDisplayedSections" :key="section.name" class="mo-explore-section">
             <div class="mo-explore-section-head">
               <h3>{{ section.name }}</h3>
-              <span class="muted">{{ section.items.length }} 个源</span>
+              <span class="muted">{{ section.totalItems }} 个源</span>
             </div>
             <div class="mo-source-grid">
               <article v-for="group in section.items" :key="group.source.bookSourceUrl" class="mo-explore-card">
@@ -10470,6 +10544,11 @@ onMounted(async () => {
                 </div>
               </article>
             </div>
+          </div>
+          <div v-if="exploreFilteredTotal > exploreVisibleCount" class="mo-explore-more">
+            <button class="mo-btn" data-testid="explore-more" @click="exploreVisibleCount += EXPLORE_SOURCE_PAGE * 2">
+              显示更多（还有 {{ exploreFilteredTotal - exploreVisibleCount }} 个）
+            </button>
           </div>
 
           <StatePanel
@@ -11136,14 +11215,6 @@ onMounted(async () => {
               <svg class="mo-i" aria-hidden="true"><use href="#mo-i-search" /></svg>
               <input v-model="sourceFilter" class="mo-filter" placeholder="筛选名称 / 地址 / 分组" aria-label="筛选书源" />
             </label>
-            <select v-model="sourceGroup" class="mo-select" aria-label="分组筛选">
-              <option value="">全部分组</option>
-              <option v-for="group in sourceGroups" :key="group" :value="group">{{ group }}</option>
-            </select>
-            <select v-model="sourceDomain" class="mo-select" aria-label="域名筛选">
-              <option value="">全部域名</option>
-              <option v-for="domain in sourceDomains" :key="domain" :value="domain">{{ domain }}</option>
-            </select>
             <select v-model="sourceSort" class="mo-select" aria-label="排序">
               <option value="name">按名称</option>
               <option value="url">按地址</option>
@@ -11159,6 +11230,14 @@ onMounted(async () => {
                 <svg class="mo-i" aria-hidden="true"><use href="#mo-i-down" /></svg>
               </summary>
               <div class="mo-filter-menu">
+                <select v-model="sourceGroup" class="mo-select" aria-label="分组筛选">
+                  <option value="">全部分组</option>
+                  <option v-for="group in sourceGroups" :key="group" :value="group">{{ group }}</option>
+                </select>
+                <select v-model="sourceDomain" class="mo-select" aria-label="域名筛选">
+                  <option value="">全部域名</option>
+                  <option v-for="domain in sourceDomains" :key="domain" :value="domain">{{ domain }}</option>
+                </select>
                 <select v-model="sourceLogin" class="mo-select" aria-label="登录要求">
                   <option value="all">全部登录要求</option>
                   <option value="required">需登录</option>
@@ -11182,10 +11261,19 @@ onMounted(async () => {
               </div>
             <div v-for="(group, index) in sourceGroupEntities" :key="group.id" class="mo-group-manage-row">
               <input v-model="sourceGroupDrafts[group.id]" class="mo-group-input" :aria-label="`书源分组 ${group.name}`" />
-              <button class="mo-btn tiny" data-testid="source-group-save" @click="saveSourceGroupRow(group)">保存</button>
-              <button class="mo-btn tiny" :disabled="index === 0" @click="moveSourceGroup(index, -1)">↑</button>
-              <button class="mo-btn tiny" :disabled="index === sourceGroupEntities.length - 1" @click="moveSourceGroup(index, 1)">↓</button>
+              <button
+                v-if="sourceGroupDirty(group)"
+                class="mo-btn tiny primary"
+                data-testid="source-group-save"
+                @click="saveSourceGroupRow(group)"
+              >保存</button>
+              <button class="mo-btn tiny" :disabled="index === 0" :aria-label="`上移分组 ${group.name}`" @click="moveSourceGroup(index, -1)">↑</button>
+              <button class="mo-btn tiny" :disabled="index === sourceGroupEntities.length - 1" :aria-label="`下移分组 ${group.name}`" @click="moveSourceGroup(index, 1)">↓</button>
               <button class="mo-btn tiny danger" data-testid="source-group-remove" @click="removeSourceGroup(group)">删除</button>
+            </div>
+            <div v-if="dirtySourceGroups.length" class="mo-row">
+              <span class="muted">有 {{ dirtySourceGroups.length }} 个分组改名未保存</span>
+              <button class="mo-btn" data-testid="source-group-save-all" @click="saveAllSourceGroups">全部保存</button>
             </div>
             <div class="mo-group-manage-row">
               <input v-model="newSourceGroupName" class="mo-group-input" placeholder="新分组名" data-testid="source-group-new" @keyup.enter="createSourceGroup" />
@@ -11953,11 +12041,12 @@ onMounted(async () => {
           </ul>
         </div>
 
-        <div class="mo-card" data-testid="backup-card">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">备份</h3>
-            <span class="muted">整包导出 · 一次性下载</span>
-          </div>
+        <details class="mo-fold mo-profile-fold" data-testid="backup-card">
+          <summary class="mo-fold-summary">
+            <span class="mo-fold-title">备份</span>
+            <span class="muted mo-fold-hint">整包导出 · 一次性下载</span>
+            <svg class="mo-i mo-fold-chevron" aria-hidden="true"><use href="#mo-i-down" /></svg>
+          </summary>
           <p class="muted" data-testid="backup-note">
             打包书目、进度、书签、笔记、书源、订阅历史与收藏、分组、设置（含朗读与 TXT 目录规则）、主题、替换规则、字典规则、封面和自定义字体。
           </p>
@@ -12072,7 +12161,7 @@ onMounted(async () => {
               <span class="muted">{{ backupJob.fileName }}</span>
             </div>
           </template>
-        </div>
+        </details>
 
         <div v-if="backupImportJob && backupImportJob.status === 'paused' && backupImportJob.preview" class="mo-sheet-mask" data-testid="backup-import-mask" @click.self="cancelBackupImport">
           <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="导入备份预览" data-testid="backup-import-preview">
@@ -12117,11 +12206,12 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div class="mo-card" data-testid="webdav-card">
-          <div class="mo-card-head">
-            <h3 class="mo-card-title">WebDAV</h3>
-            <span class="muted">{{ webdavConfig?.url ? "已配置" : "未配置" }}</span>
-          </div>
+        <details class="mo-fold mo-profile-fold" data-testid="webdav-card">
+          <summary class="mo-fold-summary">
+            <span class="mo-fold-title">WebDAV</span>
+            <span class="muted mo-fold-hint">{{ webdavConfig?.url ? "已配置" : "未配置" }}</span>
+            <svg class="mo-i mo-fold-chevron" aria-hidden="true"><use href="#mo-i-down" /></svg>
+          </summary>
           <p class="muted">地址填网盘上的目录，例如 Nextcloud 的 /remote.php/dav/files/账号/墨读/；只支持 http 和 https。</p>
           <div class="mo-webdav-form">
             <label class="mo-webdav-field">
@@ -12296,7 +12386,7 @@ onMounted(async () => {
             </div>
             <p v-if="webdavTransferMessage" class="muted" role="status" data-testid="webdav-transfer-message">{{ webdavTransferMessage }}</p>
           </div>
-        </div>
+        </details>
         <div class="mo-card" data-testid="profile-entries">
           <div class="mo-card-head">
             <h3 class="mo-card-title">设置</h3>
@@ -14570,15 +14660,17 @@ onMounted(async () => {
   font: 700 40px/1 'Songti SC', serif;
 }
 .mo-cover-origin {
-  position: absolute;
-  left: 6px;
-  bottom: 6px;
+  flex: none;
+  max-width: 50%;
   padding: 1px 5px;
   border-radius: 3px;
-  background: rgba(0, 0, 0, 0.35);
-  color: rgba(255, 255, 255, 0.88);
+  background: rgba(35, 33, 28, 0.07);
+  color: var(--mo-ink-2);
   font-size: 9px;
   letter-spacing: 0.04em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mo-cover-badge {
   position: absolute;
@@ -14594,9 +14686,15 @@ onMounted(async () => {
   margin-top: 2px;
   font-weight: 600;
   font-size: 13px;
+  line-height: 1.35;
+  min-height: 2.7em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
 }
 .mo-cover-meta {
   font-size: 11px;
@@ -14708,7 +14806,6 @@ onMounted(async () => {
 .mo-shelf-list .mo-cover-glyph {
   font-size: 20px;
 }
-.mo-shelf-list .mo-cover-origin,
 .mo-shelf-list .mo-cover-badge {
   display: none;
 }
@@ -14722,6 +14819,10 @@ onMounted(async () => {
 }
 .mo-shelf-list .mo-cover-name {
   margin-top: 0;
+  min-height: 0;
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .mo-shelf-list .mo-cover-tags {
   min-height: 0;
@@ -17902,6 +18003,12 @@ html.mo-reading button[aria-label="Open sidebar"] {
 }
 .mo .mo-fold + .mo-fold {
   margin-top: 10px;
+}
+.mo .mo-profile > .mo-fold {
+  margin-top: 14px;
+}
+.mo .mo-profile > .mo-fold + .mo-card {
+  margin-top: 14px;
 }
 .mo .mo-fold > summary {
   display: flex;
