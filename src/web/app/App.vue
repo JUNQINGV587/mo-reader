@@ -286,6 +286,17 @@ const PAGE_TITLES: Record<View, string> = {
 }
 const pageTitle = computed(() => PAGE_TITLES[view.value] ?? '墨读')
 const brandLabel = computed(() => pageTitle.value)
+/** 详情页左上角按钮回到来源视图(搜索结果/发现/书库…),而不是固定回书库。 */
+const detailBackView = ref<View>('shelf')
+const brandAriaLabel = computed(() => {
+  if (view.value !== 'detail') return '回到书库'
+  const name = PAGE_TITLES[detailBackView.value] ?? '书库'
+  return `返回${name}`
+})
+function onBrandClick() {
+  if (view.value === 'detail') navTo(detailBackView.value)
+  else navTo('shelf')
+}
 const greeting = computed(() => {
   const hour = new Date().getHours()
   if (hour < 6) return '夜深了'
@@ -1540,7 +1551,6 @@ const readerTheme = computed<Theme>(() => {
   return isBuiltinThemeName(value) ? value : 'light'
 })
 /** 打包时写死的时间戳，用来看「现在跑的是哪一版」。 */
-const BUILD_STAMP = typeof __MO_BUILD__ === 'string' ? __MO_BUILD__ : 'dev'
 
 const readerThemeColors = computed<ThemeColors>(() => {
   const base = resolveThemeColors(readerThemeId.value, effectiveSettings.value.customThemes)
@@ -2077,7 +2087,7 @@ const searchScopeLabel = computed(() => {
     const source = sources.value.find((item) => item.bookSourceUrl === url)
     return source?.bookSourceName || url
   }
-  return `${enabledSources.value.length} 个启用源`
+  return enabledSources.value.length ? `${enabledSources.value.length} 个启用书源` : '所有启用书源'
 })
 
 const TOC_REVERSED_KEY = 'mo-reader-toc-reversed'
@@ -3690,7 +3700,40 @@ const statsHours = computed(() => {
   return Array.from({ length: 24 }, (_, index) => Math.max(0, Number(hours[index]) || 0))
 })
 const statsHoursMax = computed(() => Math.max(1, ...statsHours.value))
-const statsSessions = computed(() => (stats.value?.sessions ?? []).slice(0, 8))
+/**
+ * 同一本书相邻(间隔/重叠在 5 分钟内)的会话合并成一条:反复打开同一本书不再在
+ * 「最近的阅读」里刷出多条同一分钟的碎片记录。章节取结束时间最晚的一条。
+ */
+function mergeRecentSessions(sessions: any[]): any[] {
+  const sorted = [...sessions].sort((a, b) => String(b.start).localeCompare(String(a.start)))
+  const groups: any[] = []
+  for (const session of sorted) {
+    const start = Date.parse(session.start)
+    const end = Date.parse(session.end)
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue
+    const last = groups[groups.length - 1]
+    if (last && last.bookId === session.bookId) {
+      const gap = Date.parse(last.start) - end
+      // 相互重叠的会话也合并(同一本书多次打开/长会话重叠)。
+      if (gap <= 5 * 60 * 1000) {
+        const lastEnd = Date.parse(last.end)
+        last.start = new Date(Math.min(Date.parse(last.start), start)).toISOString()
+        last.end = new Date(Math.max(lastEnd, end)).toISOString()
+        last.ms = Number(last.ms) + Number(session.ms || 0)
+        if (end > lastEnd) last.chapterTitle = session.chapterTitle
+        continue
+      }
+    }
+    groups.push({ ...session, ms: Number(session.ms) || 0 })
+  }
+  return groups
+}
+// 最近阅读只展示有意义的会话:不足 1 分钟的碎片不铺在列表里(时长统计仍完整)。
+const statsSessions = computed(() => {
+  const merged = mergeRecentSessions(stats.value?.sessions ?? [])
+  const meaningful = merged.filter((session: any) => Number(session.ms) >= 60_000)
+  return (meaningful.length ? meaningful : merged).slice(0, 8)
+})
 const statsStreak = computed(() => Math.max(0, Number(stats.value?.streak) || 0))
 
 function heatLevel(ms: number): number {
@@ -4452,6 +4495,20 @@ function coverStyle(book: any) {
   return {
     background: `linear-gradient(150deg, hsl(${hue} 24% 44%), hsl(${(hue + 46) % 360} 26% 26%))`,
   }
+}
+
+/** 加载失败的封面 URL(本次会话内记住):失败后隐藏 img,显示书名首字兜底,不再露破图图标。 */
+const failedCoverUrls = ref<Set<string>>(new Set())
+function coverFailed(url?: string | null): boolean {
+  return Boolean(url) && failedCoverUrls.value.has(String(url))
+}
+function markCoverFailed(url?: string | null): void {
+  if (!url) return
+  const key = String(url)
+  if (failedCoverUrls.value.has(key)) return
+  const next = new Set(failedCoverUrls.value)
+  next.add(key)
+  failedCoverUrls.value = next
 }
 
 async function importSources() {
@@ -5739,6 +5796,7 @@ async function openBook(book: any) {
   const seq = ++openSeq
   // 新书详情从顶部开始,别继承上一本书/来源页的滚动位置。
   viewScrollTops.delete('detail')
+  if (view.value !== 'detail') detailBackView.value = view.value
   busy.value = true
   filesOpen.value = false
   introOpen.value = true
@@ -5783,6 +5841,7 @@ async function openBook(book: any) {
 async function openShelfBook(book: any) {
   const seq = ++openSeq
   viewScrollTops.delete('detail')
+  if (view.value !== 'detail') detailBackView.value = view.value
   busy.value = true
   filesOpen.value = false
   introOpen.value = true
@@ -6382,6 +6441,15 @@ function exportShelf(kind: 'legado' | 'full') {
 function startShelfSelect() {
   shelfSelecting.value = true
   selectedBookIds.value = new Set()
+}
+
+/** 从顶栏菜单跳到底部的「书架工具」(导入导出/网址加书/TXT 规则/分组)。 */
+function openShelfTools() {
+  shelfToolsOpen.value = false
+  nextTick(() => {
+    const el = document.querySelector('[data-testid="shelf-toolbox"]') as HTMLElement | null
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
 }
 
 function exitShelfSelect() {
@@ -7634,17 +7702,8 @@ const speechBlockedReason = computed(() => {
   return plan.kind === 'blocked' ? plan.message : ''
 })
 
-/** 进入阅读页时用一次提示说明朗读为什么不可用，不常驻挡住正文 */
-let speechBlockedNotified = false
-watch([view, readerKind, speechBlockedReason], ([current, kind, reason]) => {
-  if (current !== 'reader') {
-    speechBlockedNotified = false
-    return
-  }
-  if (kind !== 'text' || !reason || speechBlockedNotified) return
-  speechBlockedNotified = true
-  showReaderHint(reason)
-})
+// 朗读不可用不再在进入阅读页时弹提示:入口保持禁用并带 title,用户打开「更多」时
+// 在面板底部/设置朗读分组里看到具体原因;真正点朗读时 toggleSpeechPlay 会给出提示。
 
 /** 阅读页高亮：朗读范围优先，其次搜索命中范围 */
 const readerHighlight = computed(() => speechHighlight.value ?? highlightText.value)
@@ -9599,7 +9658,7 @@ onMounted(async () => {
     </svg>
     <template v-if="view !== 'reader'">
       <header class="mo-head" :class="{ 'mo-head-shelf': view === 'shelf', 'mo-head-detail': view === 'detail' }">
-        <button class="mo-brand" type="button" aria-label="回到书库" @click="navTo('shelf')">
+        <button class="mo-brand" type="button" :aria-label="brandAriaLabel" :title="brandAriaLabel" @click="onBrandClick">
           <span v-if="!compactChrome" class="mo-brand-mark" aria-hidden="true">墨</span>
           <svg v-if="compactChrome" class="mo-i mo-brand-icon" aria-hidden="true"><use href="#mo-i-book" /></svg>
           <span class="mo-brand-text">
@@ -9653,6 +9712,10 @@ onMounted(async () => {
               <svg class="mo-i" aria-hidden="true"><use href="#mo-i-edit" /></svg>
               管理
             </button>
+            <button type="button" role="menuitem" @click="openShelfTools">
+              <svg class="mo-i" aria-hidden="true"><use href="#mo-i-list" /></svg>
+              书架工具
+            </button>
           </div>
         </div>
       </header>
@@ -9684,7 +9747,7 @@ onMounted(async () => {
           @click="continueShelfBook(continueBook)"
         >
           <span class="mo-home-cover" :style="coverStyle(continueBook)">
-            <img v-if="continueBook.coverUrl" :src="continueBook.coverUrl" alt="" loading="lazy" />
+            <img v-if="continueBook.coverUrl && !coverFailed(continueBook.coverUrl)" :src="continueBook.coverUrl" alt="" loading="lazy" @error="markCoverFailed(continueBook.coverUrl)" />
             <span v-else class="mo-cover-glyph">{{ String(continueBook.name || '书').slice(0, 1) }}</span>
           </span>
           <span class="mo-home-body">
@@ -9713,7 +9776,7 @@ onMounted(async () => {
               @click="openShelfBook(book)"
             >
               <span class="mo-home-upcover" :style="coverStyle(book)">
-                <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
+                <img v-if="book.coverUrl && !coverFailed(book.coverUrl)" :src="book.coverUrl" alt="" loading="lazy" @error="markCoverFailed(book.coverUrl)" />
                 <span v-else class="mo-cover-glyph">{{ String(book.name || '书').slice(0, 1) }}</span>
               </span>
               <b>{{ book.name }}</b>
@@ -9845,7 +9908,7 @@ onMounted(async () => {
             @click="continueShelfBook(continueBook)"
           >
             <span class="mo-home-cover" :style="coverStyle(continueBook)">
-              <img v-if="continueBook.coverUrl" :src="continueBook.coverUrl" alt="" loading="lazy" />
+              <img v-if="continueBook.coverUrl && !coverFailed(continueBook.coverUrl)" :src="continueBook.coverUrl" alt="" loading="lazy" @error="markCoverFailed(continueBook.coverUrl)" />
               <span v-else class="mo-cover-glyph">{{ String(continueBook.name || '书').slice(0, 1) }}</span>
             </span>
             <span class="mo-home-body">
@@ -9879,7 +9942,7 @@ onMounted(async () => {
                   :style="coverStyle(book)"
                   @click="openShelfBook(book)"
                 >
-                  <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
+                  <img v-if="book.coverUrl && !coverFailed(book.coverUrl)" :src="book.coverUrl" alt="" loading="lazy" @error="markCoverFailed(book.coverUrl)" />
                   <span v-else class="mo-cover-glyph">{{ String(book.name || '书').slice(0, 1) }}</span>
                 </button>
               </div>
@@ -9930,7 +9993,7 @@ onMounted(async () => {
             @click="onShelfBookClick(book)"
           >
             <span class="mo-cover" :style="coverStyle(book)">
-              <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
+              <img v-if="book.coverUrl && !coverFailed(book.coverUrl)" :src="book.coverUrl" alt="" loading="lazy" @error="markCoverFailed(book.coverUrl)" />
               <span
                 v-else
                 class="mo-cover-glyph"
@@ -10152,7 +10215,7 @@ onMounted(async () => {
         <header class="mo-page-head">
           <div class="mo-page-title">
             <h2>找一本书</h2>
-            <p class="mo-page-sub">在 {{ searchScopeLabel }} 里检索</p>
+            <p class="mo-page-sub">在 {{ searchScopeLabel }}中检索</p>
           </div>
         </header>
 
@@ -10191,7 +10254,7 @@ onMounted(async () => {
             </select>
           </label>
           <label class="mo-check"><input v-model="searchExact" type="checkbox" />精确书名</label>
-          <button v-if="searching" class="mo-btn ghost" data-testid="search-cancel" @click="cancelSearch">取消</button>
+          <button v-if="searching" class="mo-btn tiny" data-testid="search-cancel" @click="cancelSearch">取消</button>
         </div>
         <p v-if="searchJob && searching" class="mo-progress" data-testid="search-progress">{{ searchProgressText(searchJob) }}</p>
 
@@ -10222,7 +10285,7 @@ onMounted(async () => {
           <div class="mo-results">
             <button v-for="book in books" :key="book.origin + book.bookUrl" class="mo-result" data-testid="book" @click="openBook(book)">
               <span class="mo-result-cover" :style="coverStyle(book)">
-                <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
+                <img v-if="book.coverUrl && !coverFailed(book.coverUrl)" :src="book.coverUrl" alt="" loading="lazy" @error="markCoverFailed(book.coverUrl)" />
                 <span v-else>{{ String(book.name || '书').slice(0, 1) }}</span>
               </span>
               <span class="mo-result-main">
@@ -10263,7 +10326,7 @@ onMounted(async () => {
           v-else-if="searchEmpty"
           glyph="寻"
           title="没有找到相关书籍"
-          :message="`没有在${searchScopeLabel}里找到「${searchKey.trim()}」，换个关键词或扩大范围再试。`"
+          :message="`没有在${searchScopeLabel}中找到「${searchKey.trim()}」，换个关键词或扩大范围再试。`"
           data-testid="search-no-results"
         >
           <button class="mo-btn" data-testid="search-empty-retry" :disabled="searching" @click="search">
@@ -10308,7 +10371,7 @@ onMounted(async () => {
         <header class="mo-page-head">
           <div class="mo-page-title">
             <h2>按分类找书</h2>
-            <p class="mo-page-sub">{{ exploreSources.length }} 个书源可发现</p>
+            <p class="mo-page-sub">{{ exploreLoading ? '正在加载发现分类…' : exploreSources.length + ' 个书源有发现分类' }}</p>
           </div>
           <div class="mo-page-actions">
             <button class="mo-btn ghost" :disabled="exploreLoading" data-testid="explore-refresh" @click="loadExploreGroups(true)">
@@ -10382,7 +10445,7 @@ onMounted(async () => {
                     <h4>{{ group.source.bookSourceName || group.source.bookSourceUrl }}</h4>
                     <p class="muted">{{ group.source.bookSourceGroup || '未分组' }}</p>
                   </div>
-                  <span class="mo-explore-count">{{ group.categories.length }}</span>
+                  <span class="mo-explore-count" :title="`${group.categories.length} 个分类`">{{ group.categories.length }} 类</span>
                 </header>
                 <p v-if="group.error" class="muted mo-explore-error">{{ group.error }}</p>
                 <p v-else-if="group.categories.length === 0" class="muted">这个源没有分类</p>
@@ -10443,7 +10506,7 @@ onMounted(async () => {
               @click="openBook(book)"
             >
               <span class="mo-result-cover" :style="coverStyle(book)">
-                <img v-if="book.coverUrl" :src="book.coverUrl" alt="" loading="lazy" />
+                <img v-if="book.coverUrl && !coverFailed(book.coverUrl)" :src="book.coverUrl" alt="" loading="lazy" @error="markCoverFailed(book.coverUrl)" />
                 <span v-else>{{ String(book.name || '书').slice(0, 1) }}</span>
               </span>
               <span class="mo-result-main">
@@ -10493,7 +10556,7 @@ onMounted(async () => {
       <section v-if="view === 'detail' && currentBook" class="mo-pane mo-detail-pane">
         <div class="mo-hero">
           <span class="mo-hero-cover" :style="coverStyle(currentBook)">
-            <img v-if="currentBook.coverUrl" :src="currentBook.coverUrl" alt="" />
+            <img v-if="currentBook.coverUrl && !coverFailed(currentBook.coverUrl)" :src="currentBook.coverUrl" alt="" @error="markCoverFailed(currentBook.coverUrl)" />
             <span v-else>{{ String(currentBook.name || '书').slice(0, 1) }}</span>
           </span>
           <div class="mo-hero-main">
@@ -10505,7 +10568,10 @@ onMounted(async () => {
             <p class="muted">
               {{ currentBook.originName || currentBook.origin }} · {{ chapters.length || currentBook.totalChapterNum || '…' }} 章
               <span v-if="currentBook.wordCount"> · {{ currentBook.wordCount }}</span>
-              <span v-if="bookStatus(currentBook)" class="mo-tag soft">{{ bookStatus(currentBook) }}</span>
+              <span
+                v-if="bookStatus(currentBook) && !String(currentBook.kind || '').includes(bookStatus(currentBook))"
+                class="mo-tag soft"
+              >{{ bookStatus(currentBook) }}</span>
               <span v-if="currentBook.id" class="mo-tag soft" data-testid="detail-in-shelf">已在书架</span>
               <span v-if="isPdfBook" class="mo-tag soft" data-testid="pdf-tag">PDF · 原版</span>
             </p>
@@ -12252,7 +12318,7 @@ onMounted(async () => {
               @click="selectTheme(themeName)"
             >{{ BUILTIN_THEMES[themeName].name }}</button>
           </div>
-          <p class="muted mo-about" data-testid="profile-about">墨读 v{{ version }} · GPL-3.0 · 数据目录 {{ dataDir || '—' }}</p>
+          <p class="muted mo-about" data-testid="profile-about">墨读 v{{ version }} · GPL-3.0</p>
         </div>
         <div class="mo-card" data-testid="auto-task-card">
           <div class="mo-card-head">
@@ -12913,7 +12979,7 @@ onMounted(async () => {
                 <span class="mo-bar-pct" data-testid="reader-bar-percent">{{ readerBarPercent }}</span>
               </div>
               <button class="mo-bar-item" data-testid="reader-bar-settings" aria-label="设置" @click="openSettings($event)">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="M12 3.6v2.2M12 18.2v2.2M4.6 12h2.2M17.2 12h2.2M6.7 6.7l1.6 1.6M15.7 15.7l1.6 1.6M17.3 6.7l-1.6 1.6M8.3 15.7l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M16 7h4M4 12h2M10 12h10M4 17h10M18 17h2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /><circle cx="14" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="1.8" /><circle cx="8" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="1.8" /><circle cx="16" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="1.8" /></svg>
                 <span>设置</span>
               </button>
             </footer>
@@ -13162,6 +13228,9 @@ onMounted(async () => {
                   <span class="mo-more-label">{{ entry.label }}</span>
                 </button>
               </div>
+              <p v-if="speechBlockedReason" class="muted mo-more-hint" data-testid="reader-more-speech-hint">
+                朗读不可用：{{ speechBlockedReason }}
+              </p>
             </div>
           </div>
         </transition>
@@ -13186,7 +13255,7 @@ onMounted(async () => {
               @keydown.tab="trapSettingsFocus"
             >
               <div class="mo-sheet-head">
-                <strong id="mo-settings-title">阅读设置 <small class="mo-build-stamp" data-testid="settings-build" title="构建时间">构建 {{ BUILD_STAMP }}</small></strong>
+                <strong id="mo-settings-title">阅读设置</strong>
                 <button class="mo-icon-btn" data-testid="settings-close" title="关闭" @click="closeSettings">✕</button>
               </div>
               <p class="muted mo-settings-today" data-testid="settings-today">今日阅读 {{ formatReadingDuration(todayReadingMs) }}</p>
@@ -14061,14 +14130,14 @@ onMounted(async () => {
           </div>
           <p v-if="aboutBusy" class="muted">读取中…</p>
           <template v-else>
-            <p>墨读 v{{ aboutInfo?.version || version }} · Node {{ aboutInfo?.node || '—' }} · {{ aboutInfo?.platform || '—' }}</p>
+            <p>墨读 v{{ aboutInfo?.version || version }}</p>
             <p v-if="aboutInfo?.builtAt" class="muted">构建时间 {{ aboutInfo.builtAt }}</p>
             <p class="muted" data-testid="about-password-note">{{ aboutInfo?.note }}</p>
             <div class="mo-row"><h4>最近错误</h4><button class="mo-btn tiny" @click="clearAppLogs">清空</button></div>
             <p v-if="!appErrors.length" class="muted" data-testid="about-no-errors">暂无记录</p>
             <div v-for="entry in appErrors" :key="entry.id" class="mo-row" data-testid="about-error-row">
               <span class="muted">{{ entry.at }}</span>
-              <span>{{ entry.message }}</span>
+              <span class="mo-log-message">{{ entry.message }}</span>
             </div>
           </template>
         </div>
@@ -14436,9 +14505,10 @@ onMounted(async () => {
   justify-content: center;
   width: 22px;
   height: 22px;
-  border: 1px solid rgba(255, 255, 255, 0.75);
+  border: 2px solid rgba(255, 255, 255, 0.92);
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.28);
+  background: rgba(0, 0, 0, 0.42);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   color: #fff;
   font-size: 13px;
   line-height: 1;
@@ -15244,6 +15314,16 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: 8px;
   margin: 8px 0;
+}
+.mo-log-message {
+  flex: 1 1 100%;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-family: var(--mo-mono);
+  font-size: 12px;
+  line-height: 1.5;
 }
 .mo-row input {
   flex: 1;
@@ -16124,6 +16204,11 @@ html.mo-reading button[aria-label="Open sidebar"] {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 0 0 8px;
+}
+.mo-more-hint {
+  margin: 4px 6px 8px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 /* 平板上别把四格拉成一条横带：内容限宽居中，看起来才像一块面板。 */
 @media (min-width: 600px) {
@@ -20430,9 +20515,6 @@ html.mo-reading button[aria-label="Open sidebar"] {
 /* 书架：顶部继续读 + 大封面墙。 */
 .mo .mo-shelf-continue {
   margin: 0 0 20px;
-}
-.mo .mo-shelf-pane > .mo-fold {
-  display: none;
 }
 .mo .mo-shelf {
   grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
