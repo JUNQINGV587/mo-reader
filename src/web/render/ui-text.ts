@@ -104,12 +104,14 @@ export class UiTextRenderer {
     const tex = this.cache.ensureTexture(entry)
     if (!tex) return this.measure(text, fontSize)
     const verts: number[] = []
+    // 字形 quad 对齐到设备像素网格(含壳层整体放大倍率):避免亚像素采样造成的边缘发虚。
+    const snap = env.dpr * this.glyphZoom
     let cx = pen
     for (const cluster of clusters) {
       const m = g.glyphs.get(glyphKey(cluster, fontSize))
       if (m && !m.missing) {
-        const qx = cx + m.dx
-        const qy = baseline + m.dy
+        const qx = Math.round((cx + m.dx) * snap) / snap
+        const qy = Math.round((baseline + m.dy) * snap) / snap
         if (alpha >= 1) {
           pushGlyphQuad(verts, qx, qy, m)
         } else {

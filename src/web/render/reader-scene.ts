@@ -992,6 +992,7 @@ export class ReaderScene implements RenderScene {
           viewBottom: this.scrollTop - blockTop + env.height + 64,
           glyphs,
           metricsOf,
+          snap: env.dpr,
         })
         if (verts.length) env.draw.texturedBatch(tex, verts)
       }
@@ -1005,6 +1006,7 @@ export class ReaderScene implements RenderScene {
           viewBottom: this.scrollTop - contentTop + env.height + 64,
           glyphs,
           metricsOf,
+          snap: env.dpr,
         })
         if (verts.length) env.draw.texturedBatch(tex, verts)
       }

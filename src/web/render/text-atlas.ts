@@ -118,6 +118,8 @@ export interface TextQuadOptions {
   viewBottom: number
   metricsOf(fontSize: number): TextQuadFontMetrics
   glyphs: ReadonlyMap<string, GlyphQuadMetrics>
+  /** 可选:设备像素/逻辑像素倍率;给出时把 quad 左上角对齐到设备像素网格(避免亚像素采样发虚)。 */
+  snap?: number
 }
 
 /**
@@ -132,6 +134,8 @@ export class TextQuadWriter {
 
   build(result: TextLayoutResult, opts: TextQuadOptions): Float32Array {
     let written = 0
+    const snap = opts.snap && opts.snap > 0 ? opts.snap : 0
+    const snapX = (v: number) => (snap ? Math.round(v * snap) / snap : v)
     const pushQuad = (
       x: number,
       y: number,
@@ -167,8 +171,8 @@ export class TextQuadWriter {
         const m = opts.glyphs.get(glyphKey(cluster.text, line.fontSize))
         if (m) {
           pushQuad(
-            opts.originX + cluster.x + m.dx,
-            opts.originY + baselineY + m.dy - opts.scrollY,
+            snapX(opts.originX + cluster.x + m.dx),
+            snapX(opts.originY + baselineY + m.dy - opts.scrollY),
             m.width,
             m.height,
             m.u0,
@@ -185,8 +189,8 @@ export class TextQuadWriter {
             const pyBaseline =
               line.top + (line.pinyinBand - (pfm.ascent + pfm.descent)) / 2 + pfm.ascent
             pushQuad(
-              opts.originX + py.x + pm.dx,
-              opts.originY + pyBaseline + pm.dy - opts.scrollY,
+              snapX(opts.originX + py.x + pm.dx),
+              snapX(opts.originY + pyBaseline + pm.dy - opts.scrollY),
               pm.width,
               pm.height,
               pm.u0,
@@ -308,8 +312,8 @@ export class GlyphAtlas {
         sctx.clearRect(0, 0, scratchSize, scratchSize)
         sctx.font = fonts.stackSpec(phys)
         const m = sctx.measureText(MISSING_SENTINEL)
-        const aL = m.actualBoundingBoxLeft ?? 0
-        const aA = m.actualBoundingBoxAscent ?? phys * 0.88
+        const aL = Math.round(m.actualBoundingBoxLeft ?? 0)
+        const aA = Math.round(m.actualBoundingBoxAscent ?? phys * 0.88)
         const aD = m.actualBoundingBoxDescent ?? phys * 0.12
         const w = Math.max(1, Math.ceil(aL + (m.actualBoundingBoxRight ?? m.width)))
         const h = Math.max(1, Math.ceil(aA + aD))
@@ -373,9 +377,10 @@ export class GlyphAtlas {
         sctx.clearRect(0, 0, scratchSize, scratchSize)
         sctx.font = fonts.stackSpec(phys)
         const m = sctx.measureText(it.cluster)
-        const aL = m.actualBoundingBoxLeft ?? 0
+        // 字形在单元内按整数像素位置落笔:小数偏移会让 CoreText 走亚像素栅格,笔画边缘更发虚。
+        const aL = Math.round(m.actualBoundingBoxLeft ?? 0)
         const aR = m.actualBoundingBoxRight ?? m.width
-        const aA = m.actualBoundingBoxAscent ?? phys * 0.88
+        const aA = Math.round(m.actualBoundingBoxAscent ?? phys * 0.88)
         const aD = m.actualBoundingBoxDescent ?? phys * 0.12
         const inkW = Math.max(1, Math.ceil(aL + aR))
         const inkH = Math.max(1, Math.ceil(aA + aD))
