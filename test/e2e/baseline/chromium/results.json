@@ -2,6 +2,588 @@
   "browser": "chromium",
   "cases": [
     {
+      "name": "boot-shelf",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 62,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 墨 书库 ve2e-mock 书库 发现 订阅 我的 12 月 19 日 · 周六 我的书架 5 本 · 1 本在读 三 接着读 · 第 1 章 三体 1 时 · 已读 0% 继续 今天 0 分 昨天没读 连续 0 天 · 累计 0 分 在读 1 本 三 全部书籍 5 本 三 三体 刘慈欣 读至 第一章 坠落 读了 1 时 更新 第三章 三体问题 漫 漫画·测试 E2E 未读 更新 第一话 有 有声·测试 E2E 未读 更新 第一集 视 视频·测试 E2E 未读 更新 第一段 P PDF·本地 E2E 未读 更新 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 598,
+        "frameCount": 19,
+        "avgFrameMs": 31.58,
+        "p50FrameMs": 16.69999999999999,
+        "p95FrameMs": 149.9,
+        "longTaskCount": 4,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 371
+      }
+    },
+    {
+      "name": "nav-pages",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 4819,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 墨 书库 发现 1 个书源 ve2e-mock 书库 发现 订阅 我的 12 月 19 日 · 周六 我的书架 5 本 · 1 本在读 三 接着读 · 第 1 章 三体 1 时 · 已读 0% 继续 今天 0 分 昨天没读 连续 0 天 · 累计 0 分 在读 1 本 三 全部书籍 5 本 三 三体 刘慈欣 读至 第一章 坠落 读了 1 时 更新 第三章 三体问题 漫 漫画·测试 E2E 未读 更新 第一话 有 有声·测试 E2E 未读 更新 第一集 视 视频·测试 E2E 未读 更新 第一段 P PDF·本地 E2E 未读 更新 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 5809,
+        "frameCount": 329,
+        "avgFrameMs": 17.63,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999272,
+        "longTaskCount": 5,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 437
+      }
+    },
+    {
+      "name": "detail-toc",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 1172,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 详情 三体 · 3 章 ve2e-mock 书库 发现 订阅 我的 三 三体 刘慈欣 · 连载 https://e2e.source.test · 3 章 连载中已在书架 累计 1 小时 继续阅读 换源 更多 已读 0% 第一章 坠落 作品简介 收起 文化大革命期间，叶文洁向宇宙发出信息，三体文明决定入侵地球。 目录 共 3 章 跳 第一章 坠落 当前 第二章 红岸 第三章 三体问题",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 7335,
+        "frameCount": 421,
+        "avgFrameMs": 17.42,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.700000000000728,
+        "longTaskCount": 5,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 437
+      }
+    },
+    {
+      "name": "reader-text",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2076,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 9780,
+        "frameCount": 567,
+        "avgFrameMs": 17.25,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.700000000000728,
+        "longTaskCount": 6,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 498
+      }
+    },
+    {
+      "name": "reader-select-copy",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2935,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% 划线 笔记 复制 查词 ✕ 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 13448,
+        "frameCount": 787,
+        "avgFrameMs": 17.09,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.700000000000728,
+        "longTaskCount": 6,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 498
+      }
+    },
+    {
+      "name": "reader-settings-typography",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3880,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 18060,
+        "frameCount": 1018,
+        "avgFrameMs": 17.73,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999272,
+        "longTaskCount": 6,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 498
+      }
+    },
+    {
+      "name": "reader-settings-theme",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 4299,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 23083,
+        "frameCount": 1273,
+        "avgFrameMs": 18.13,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999272,
+        "longTaskCount": 6,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 498
+      }
+    },
+    {
+      "name": "reader-pinyin",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3685,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇yǔ宙zhòu很hěn大dà，生shēng活huó更大dà。🚀 黑hēi暗àn森sēn林lín法fǎ则zé第dì一yī条tiáo：生shēng存是shì文wén明míng的de第dì一yī需xū要yào。三sān体tǐ文wén明míng的de舰jiàn队duì正zhèng在zài逼bī近jìn地dì球qiú。 叶yè文wén洁jié望wàng着zhe星xīng空kōng，🌌 轻qīng声shēng说shuō：你nǐ们men不bù会huì懂dǒng得dé我wǒ们men的de。 三体 第二章 红岸 红岸基地dì的de抛物面天线指向太阳。📡 叶yè文wén洁jié按下发射键，向宇yǔ宙zhòu发出了一yī条tiáo信息。黑hēi暗àn森sēn林lín的de法fǎ则zé，从这一yī刻起改变了方向。 三体 第三章 三体问题 三sān体tǐ问题没有解析解。🪐 三sān颗恒星xīng在zài引力的de迷宫里 dancing，文wén明míng在zài混沌中挣扎。地dì球qiú的de人们men第dì一yī次认真抬头看星xīng星xīng。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 181
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 27505,
+        "frameCount": 1505,
+        "avgFrameMs": 18.27,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999272,
+        "longTaskCount": 6,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 498
+      }
+    },
+    {
+      "name": "reader-custom-font",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3998,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 32237,
+        "frameCount": 1754,
+        "avgFrameMs": 18.38,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999272,
+        "longTaskCount": 6,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 498
+      }
+    },
+    {
+      "name": "reader-comic",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2746,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 在线 画质 全文 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 3,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "comic-reader",
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 35724,
+        "frameCount": 1963,
+        "avgFrameMs": 18.19,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999272,
+        "longTaskCount": 6,
+        "maxLongTaskMs": 157,
+        "longTaskTotalMs": 498
+      }
+    },
+    {
+      "name": "reader-audio",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2574,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 ♪ 有声·测试 全文 在线 0:00 / 0:02 定时 不定时 1 分钟 5 分钟 15 分钟 本章结束 倍速 0.5× 0.75× 1× 1.25× 1.5× 1.75× 2×",
+        "counts": {
+          "img": 0,
+          "audio": 1,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "audio-reader",
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 3584,
+        "frameCount": 215,
+        "avgFrameMs": 16.67,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999955,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-video",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2761,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 视频·测试 全文 在线 0:00 / 0:03 全屏",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 1,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader",
+          "video-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 3773,
+        "frameCount": 226,
+        "avgFrameMs": 16.67,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.700000000000273,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-pdf-original",
+      "kind": "known-fail",
+      "status": "known-fail",
+      "detail": "当前构建无本地 PDF 文件可加载:mock 的 getLocalPdfStatus 返回 available=false,PDF 原版渲染路径(pdfjs canvas/textLayer)不会启用,如实记录缺口。 | 实测: PDF 原版渲染未启用(如实缺口:getLocalPdfStatus available=false,回落文本模式)",
+      "ms": 1017,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 详情 PDF·本地 · 1 章 ve2e-mock 书库 发现 订阅 我的 P PDF·本地 E2E · PDF local://pdf5 · 1 章 已在书架 开始阅读 换源 更多 作品简介 收起 PDF 阅读器验收用：mock 环境没有本地 PDF 文件，原版渲染如实记缺口。 目录 共 1 章 跳 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 2031,
+        "frameCount": 122,
+        "avgFrameMs": 16.67,
+        "p50FrameMs": 16.69999999999999,
+        "p95FrameMs": 16.700000000000045,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "webgl2-render-path",
+      "kind": "known-fail",
+      "status": "known-fail",
+      "detail": "#184 之后文本阅读统一为 DOM(ScrollReader),当前构建没有 WebGL2 渲染路径;本用例断言 WebGL2 canvas 存在,如实失败以记录旧 DOM 现状。 | 实测: 当前构建无 WebGL2 渲染(旧 DOM 现状):canvas=0, webgl2=0",
+      "ms": 1851,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 4237,
+        "frameCount": 254,
+        "avgFrameMs": 16.67,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999955,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "perf-sample",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3870,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 66% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 8806,
+        "frameCount": 528,
+        "avgFrameMs": 16.67,
+        "p50FrameMs": 16.699999999999818,
+        "p95FrameMs": 16.799999999999272,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
       "name": "renderer-single-canvas",
       "kind": "normal",
       "status": "pass",
@@ -463,2354 +1045,6 @@
         "longTaskCount": 2,
         "maxLongTaskMs": 162,
         "longTaskTotalMs": 307
-      }
-    },
-    {
-      "name": "reader-scene-chapters",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 1117,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 1079,
-        "frameCount": 52,
-        "avgFrameMs": 20.53,
-        "p50FrameMs": 16.69999999999999,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 1,
-        "maxLongTaskMs": 86,
-        "longTaskTotalMs": 86
-      }
-    },
-    {
-      "name": "reader-scene-core",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 1787,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 1767,
-        "frameCount": 77,
-        "avgFrameMs": 22.94,
-        "p50FrameMs": 16.69999999999999,
-        "p95FrameMs": 66.59999999999991,
-        "longTaskCount": 2,
-        "maxLongTaskMs": 113,
-        "longTaskTotalMs": 180
-      }
-    },
-    {
-      "name": "reader-scene-auto-scroll",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 200,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 365,
-        "frameCount": 12,
-        "avgFrameMs": 30.55,
-        "p50FrameMs": 16.699999999999996,
-        "p95FrameMs": 166.6,
-        "longTaskCount": 1,
-        "maxLongTaskMs": 116,
-        "longTaskTotalMs": 116
-      }
-    },
-    {
-      "name": "reader-scene-input",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 4038,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 4020,
-        "frameCount": 206,
-        "avgFrameMs": 19.5,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.399999999999864,
-        "longTaskCount": 1,
-        "maxLongTaskMs": 125,
-        "longTaskTotalMs": 125
-      }
-    },
-    {
-      "name": "reader-scene-progress",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 1688,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 1671,
-        "frameCount": 56,
-        "avgFrameMs": 29.46,
-        "p50FrameMs": 16.700000000000045,
-        "p95FrameMs": 116.60000000000002,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 102,
-        "longTaskTotalMs": 379
-      }
-    },
-    {
-      "name": "reader-scene-loading",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2439,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 2420,
-        "frameCount": 99,
-        "avgFrameMs": 24.41,
-        "p50FrameMs": 16.700000000000003,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 2,
-        "maxLongTaskMs": 115,
-        "longTaskTotalMs": 223
-      }
-    },
-    {
-      "name": "reader-scene-perf",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 10051,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 10039,
-        "frameCount": 468,
-        "avgFrameMs": 21.44,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.39999999999998,
-        "longTaskCount": 1,
-        "maxLongTaskMs": 132,
-        "longTaskTotalMs": 132
-      }
-    },
-    {
-      "name": "reader-shell-bars",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 1821,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 1810,
-        "frameCount": 93,
-        "avgFrameMs": 19.35,
-        "p50FrameMs": 16.700000000000003,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 3,
-        "maxLongTaskMs": 114,
-        "longTaskTotalMs": 247
-      }
-    },
-    {
-      "name": "reader-shell-rail",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 1905,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 1874,
-        "frameCount": 101,
-        "avgFrameMs": 18.48,
-        "p50FrameMs": 16.69999999999999,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 3,
-        "maxLongTaskMs": 97,
-        "longTaskTotalMs": 212
-      }
-    },
-    {
-      "name": "reader-shell-more",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 1305,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 1299,
-        "frameCount": 68,
-        "avgFrameMs": 19.12,
-        "p50FrameMs": 16.69999999999999,
-        "p95FrameMs": 33.39999999999998,
-        "longTaskCount": 2,
-        "maxLongTaskMs": 92,
-        "longTaskTotalMs": 142
-      }
-    },
-    {
-      "name": "reader-settings-layout",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 5179,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 5162,
-        "frameCount": 229,
-        "avgFrameMs": 22.49,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 124,
-        "longTaskTotalMs": 522
-      }
-    },
-    {
-      "name": "reader-settings-theme-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 4879,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 4857,
-        "frameCount": 238,
-        "avgFrameMs": 20.38,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.399999999999636,
-        "longTaskCount": 3,
-        "maxLongTaskMs": 118,
-        "longTaskTotalMs": 277
-      }
-    },
-    {
-      "name": "reader-settings-theme-custom-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2465,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 2425,
-        "frameCount": 112,
-        "avgFrameMs": 21.73,
-        "p50FrameMs": 16.700000000000045,
-        "p95FrameMs": 50,
-        "longTaskCount": 3,
-        "maxLongTaskMs": 94,
-        "longTaskTotalMs": 216
-      }
-    },
-    {
-      "name": "reader-settings-font-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 4893,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 4875,
-        "frameCount": 229,
-        "avgFrameMs": 21.25,
-        "p50FrameMs": 16.699999999999932,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 3,
-        "maxLongTaskMs": 111,
-        "longTaskTotalMs": 283
-      }
-    },
-    {
-      "name": "reader-settings-font-upload",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 5249,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 5232,
-        "frameCount": 250,
-        "avgFrameMs": 20.87,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 112,
-        "longTaskTotalMs": 329
-      }
-    },
-    {
-      "name": "reader-settings-typography-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 5277,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 5259,
-        "frameCount": 236,
-        "avgFrameMs": 22.32,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 49.89999999999998,
-        "longTaskCount": 3,
-        "maxLongTaskMs": 119,
-        "longTaskTotalMs": 288
-      }
-    },
-    {
-      "name": "reader-settings-page-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 27313,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 6079,
-        "frameCount": 272,
-        "avgFrameMs": 22.36,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 13,
-        "maxLongTaskMs": 95,
-        "longTaskTotalMs": 792
-      }
-    },
-    {
-      "name": "reader-settings-operate-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 14083,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 9063,
-        "frameCount": 393,
-        "avgFrameMs": 23.07,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 18,
-        "maxLongTaskMs": 95,
-        "longTaskTotalMs": 1006
-      }
-    },
-    {
-      "name": "reader-settings-speak-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 11535,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 5414,
-        "frameCount": 244,
-        "avgFrameMs": 22.2,
-        "p50FrameMs": 16.699999999999932,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 5,
-        "maxLongTaskMs": 112,
-        "longTaskTotalMs": 372
-      }
-    },
-    {
-      "name": "reader-settings-replace-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 12706,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 7159,
-        "frameCount": 308,
-        "avgFrameMs": 23.21,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 12,
-        "maxLongTaskMs": 111,
-        "longTaskTotalMs": 730
-      }
-    },
-    {
-      "name": "reader-settings-replace-input-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 13253,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 8398,
-        "frameCount": 374,
-        "avgFrameMs": 22.42,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.5,
-        "longTaskCount": 9,
-        "maxLongTaskMs": 124,
-        "longTaskTotalMs": 592
-      }
-    },
-    {
-      "name": "reader-selection-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 3817,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 3779,
-        "frameCount": 216,
-        "avgFrameMs": 17.51,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.80000000000001,
-        "longTaskCount": 1,
-        "maxLongTaskMs": 83,
-        "longTaskTotalMs": 83
-      }
-    },
-    {
-      "name": "reader-selection-bar-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 6986,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 6941,
-        "frameCount": 381,
-        "avgFrameMs": 18.15,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.299999999999955,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 97,
-        "longTaskTotalMs": 259
-      }
-    },
-    {
-      "name": "reader-annotations-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 3544,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 3523,
-        "frameCount": 193,
-        "avgFrameMs": 18.22,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 1,
-        "maxLongTaskMs": 127,
-        "longTaskTotalMs": 127
-      }
-    },
-    {
-      "name": "reader-note-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 10872,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 8978,
-        "frameCount": 492,
-        "avgFrameMs": 18.22,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.30000000000018,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 100,
-        "longTaskTotalMs": 312
-      }
-    },
-    {
-      "name": "reader-bookmarks-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 12281,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 9229,
-        "frameCount": 461,
-        "avgFrameMs": 19.99,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 9,
-        "maxLongTaskMs": 85,
-        "longTaskTotalMs": 548
-      }
-    },
-    {
-      "name": "reader-notes-panel-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 12808,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 12788,
-        "frameCount": 597,
-        "avgFrameMs": 21.41,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 28,
-        "maxLongTaskMs": 125,
-        "longTaskTotalMs": 2053
-      }
-    },
-    {
-      "name": "reader-note-edit-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 14569,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 14556,
-        "frameCount": 632,
-        "avgFrameMs": 23.02,
-        "p50FrameMs": 16.699999999999932,
-        "p95FrameMs": 50,
-        "longTaskCount": 32,
-        "maxLongTaskMs": 118,
-        "longTaskTotalMs": 2277
-      }
-    },
-    {
-      "name": "reader-selection-touch-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2830,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 2831,
-        "frameCount": 157,
-        "avgFrameMs": 17.83,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 1,
-        "maxLongTaskMs": 98,
-        "longTaskTotalMs": 98
-      }
-    },
-    {
-      "name": "reader-search-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 12065,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 12042,
-        "frameCount": 603,
-        "avgFrameMs": 19.95,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.399999999999864,
-        "longTaskCount": 8,
-        "maxLongTaskMs": 123,
-        "longTaskTotalMs": 636
-      }
-    },
-    {
-      "name": "reader-search-highlight-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 14063,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 14042,
-        "frameCount": 734,
-        "avgFrameMs": 19.12,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.30000000000109,
-        "longTaskCount": 7,
-        "maxLongTaskMs": 92,
-        "longTaskTotalMs": 475
-      }
-    },
-    {
-      "name": "reader-dict-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 14511,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 14489,
-        "frameCount": 659,
-        "avgFrameMs": 21.98,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50.100000000000364,
-        "longTaskCount": 37,
-        "maxLongTaskMs": 125,
-        "longTaskTotalMs": 2747
-      }
-    },
-    {
-      "name": "reader-speech-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 30003,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 29980,
-        "frameCount": 1693,
-        "avgFrameMs": 17.7,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.80000000000109,
-        "longTaskCount": 12,
-        "maxLongTaskMs": 119,
-        "longTaskTotalMs": 949
-      }
-    },
-    {
-      "name": "reader-speech-http-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 13720,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 13701,
-        "frameCount": 679,
-        "avgFrameMs": 20.15,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 23,
-        "maxLongTaskMs": 123,
-        "longTaskTotalMs": 1881
-      }
-    },
-    {
-      "name": "reader-speech-continuous-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 12054,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 12035,
-        "frameCount": 609,
-        "avgFrameMs": 19.76,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.399999999999864,
-        "longTaskCount": 16,
-        "maxLongTaskMs": 112,
-        "longTaskTotalMs": 1254
-      }
-    },
-    {
-      "name": "reader-203-acceptance-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 6204,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 6187,
-        "frameCount": 331,
-        "avgFrameMs": 18.68,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.299999999999955,
-        "longTaskCount": 5,
-        "maxLongTaskMs": 115,
-        "longTaskTotalMs": 352
-      }
-    },
-    {
-      "name": "reader-settings-chinese-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 11465,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 11466,
-        "frameCount": 514,
-        "avgFrameMs": 22.28,
-        "p50FrameMs": 16.700000000000045,
-        "p95FrameMs": 33.400000000000546,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 166,
-        "longTaskTotalMs": 410
-      }
-    },
-    {
-      "name": "gpu-text-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 5716,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 5681,
-        "frameCount": 299,
-        "avgFrameMs": 19.01,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 8,
-        "maxLongTaskMs": 164,
-        "longTaskTotalMs": 716
-      }
-    },
-    {
-      "name": "reader-toc-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 10479,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 10478,
-        "frameCount": 537,
-        "avgFrameMs": 19.49,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.399999999999636,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 116,
-        "longTaskTotalMs": 474
-      }
-    },
-    {
-      "name": "gpu-app-shell-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 9865,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 9833,
-        "frameCount": 503,
-        "avgFrameMs": 19.52,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.399999999999636,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 355,
-        "longTaskTotalMs": 518
-      }
-    },
-    {
-      "name": "gpu-shelf-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 12100,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 11997,
-        "frameCount": 595,
-        "avgFrameMs": 20.14,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 39,
-        "maxLongTaskMs": 275,
-        "longTaskTotalMs": 2442
-      }
-    },
-    {
-      "name": "shelf-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 9985,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 12092,
-        "frameCount": 587,
-        "avgFrameMs": 20.58,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.399999999999636,
-        "longTaskCount": 22,
-        "maxLongTaskMs": 294,
-        "longTaskTotalMs": 2118
-      }
-    },
-    {
-      "name": "boot-shelf",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 845,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 1686,
-        "frameCount": 44,
-        "avgFrameMs": 38.26,
-        "p50FrameMs": 16.700000000000045,
-        "p95FrameMs": 166.6,
-        "longTaskCount": 7,
-        "maxLongTaskMs": 260,
-        "longTaskTotalMs": 1064
-      }
-    },
-    {
-      "name": "gpu-detail-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 5117,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 5027,
-        "frameCount": 249,
-        "avgFrameMs": 20.15,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 5,
-        "maxLongTaskMs": 152,
-        "longTaskTotalMs": 445
-      }
-    },
-    {
-      "name": "detail-toc",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 1037,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 25011,
-        "frameCount": 1313,
-        "avgFrameMs": 19.05,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.30000000000109,
-        "longTaskCount": 21,
-        "maxLongTaskMs": 275,
-        "longTaskTotalMs": 1975
-      }
-    },
-    {
-      "name": "gpu-reader-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 16668,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 17992,
-        "frameCount": 976,
-        "avgFrameMs": 18.42,
-        "p50FrameMs": 16.69999999999891,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 15,
-        "maxLongTaskMs": 177,
-        "longTaskTotalMs": 1603
-      }
-    },
-    {
-      "name": "gpu-reader-toc-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 5845,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 24330,
-        "frameCount": 1304,
-        "avgFrameMs": 18.66,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 23,
-        "maxLongTaskMs": 188,
-        "longTaskTotalMs": 2465
-      }
-    },
-    {
-      "name": "gpu-detail-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 7866,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 7846,
-        "frameCount": 384,
-        "avgFrameMs": 20.4,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 17,
-        "maxLongTaskMs": 218,
-        "longTaskTotalMs": 1521
-      }
-    },
-    {
-      "name": "gpu-search-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 8676,
-      "consoleErrors": [
-        "Failed to load resource: the server responded with a status of 404 (Not Found)"
-      ],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 8386,
-        "frameCount": 455,
-        "avgFrameMs": 18.42,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.30000000000018,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 132,
-        "longTaskTotalMs": 435
-      }
-    },
-    {
-      "name": "gpu-explore-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 6253,
-      "consoleErrors": [
-        "Failed to load resource: the server responded with a status of 404 (Not Found)"
-      ],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 6173,
-        "frameCount": 286,
-        "avgFrameMs": 21.56,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.5,
-        "longTaskCount": 9,
-        "maxLongTaskMs": 248,
-        "longTaskTotalMs": 711
-      }
-    },
-    {
-      "name": "gpu-search-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2715,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 2631,
-        "frameCount": 136,
-        "avgFrameMs": 19.25,
-        "p50FrameMs": 16.699999999999932,
-        "p95FrameMs": 33.299999999999955,
-        "longTaskCount": 3,
-        "maxLongTaskMs": 164,
-        "longTaskTotalMs": 274
-      }
-    },
-    {
-      "name": "gpu-explore-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 1885,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 1830,
-        "frameCount": 90,
-        "avgFrameMs": 20.21,
-        "p50FrameMs": 16.700000000000017,
-        "p95FrameMs": 50,
-        "longTaskCount": 5,
-        "maxLongTaskMs": 169,
-        "longTaskTotalMs": 394
-      }
-    },
-    {
-      "name": "gpu-sources-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 24118,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 24006,
-        "frameCount": 1012,
-        "avgFrameMs": 23.71,
-        "p50FrameMs": 16.700000000000045,
-        "p95FrameMs": 50.100000000000364,
-        "longTaskCount": 146,
-        "maxLongTaskMs": 332,
-        "longTaskTotalMs": 9255
-      }
-    },
-    {
-      "name": "gpu-sources-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 3840,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 3446,
-        "frameCount": 158,
-        "avgFrameMs": 21.76,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 11,
-        "maxLongTaskMs": 176,
-        "longTaskTotalMs": 908
-      }
-    },
-    {
-      "name": "gpu-rss-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 12536,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 12462,
-        "frameCount": 569,
-        "avgFrameMs": 21.88,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 44,
-        "maxLongTaskMs": 226,
-        "longTaskTotalMs": 3326
-      }
-    },
-    {
-      "name": "gpu-rss-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 3637,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 3586,
-        "frameCount": 176,
-        "avgFrameMs": 20.37,
-        "p50FrameMs": 16.699999999999932,
-        "p95FrameMs": 49.89999999999998,
-        "longTaskCount": 9,
-        "maxLongTaskMs": 180,
-        "longTaskTotalMs": 671
-      }
-    },
-    {
-      "name": "gpu-profile-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 68759,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 68413,
-        "frameCount": 2571,
-        "avgFrameMs": 26.61,
-        "p50FrameMs": 16.69999999999709,
-        "p95FrameMs": 83.30000000000291,
-        "longTaskCount": 399,
-        "maxLongTaskMs": 463,
-        "longTaskTotalMs": 34610
-      }
-    },
-    {
-      "name": "gpu-storage-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 16767,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 16662,
-        "frameCount": 726,
-        "avgFrameMs": 22.93,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 76,
-        "maxLongTaskMs": 321,
-        "longTaskTotalMs": 4464
-      }
-    },
-    {
-      "name": "gpu-home-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 8040,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 7970,
-        "frameCount": 385,
-        "avgFrameMs": 20.69,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.400000000000546,
-        "longTaskCount": 17,
-        "maxLongTaskMs": 229,
-        "longTaskTotalMs": 1580
-      }
-    },
-    {
-      "name": "nav-pages",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 4142,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 4872,
-        "frameCount": 201,
-        "avgFrameMs": 24.21,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 13,
-        "maxLongTaskMs": 301,
-        "longTaskTotalMs": 1712
-      }
-    },
-    {
-      "name": "gpu-profile-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 4776,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 4726,
-        "frameCount": 227,
-        "avgFrameMs": 20.78,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 49.90000000000009,
-        "longTaskCount": 13,
-        "maxLongTaskMs": 179,
-        "longTaskTotalMs": 1126
-      }
-    },
-    {
-      "name": "gpu-storage-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 3465,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 3423,
-        "frameCount": 171,
-        "avgFrameMs": 19.98,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.30000000000018,
-        "longTaskCount": 5,
-        "maxLongTaskMs": 187,
-        "longTaskTotalMs": 549
-      }
-    },
-    {
-      "name": "gpu-phase2-acceptance-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 8086,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 8013,
-        "frameCount": 396,
-        "avgFrameMs": 20.24,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.30000000000018,
-        "longTaskCount": 13,
-        "maxLongTaskMs": 261,
-        "longTaskTotalMs": 1306
-      }
-    },
-    {
-      "name": "gpu-comic-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 14463,
-      "consoleErrors": [
-        "Failed to load resource: the server responded with a status of 404 (Not Found)",
-        "Failed to load resource: the server responded with a status of 404 (Not Found)",
-        "Failed to load resource: the server responded with a status of 404 (Not Found)",
-        "Failed to load resource: the server responded with a status of 404 (Not Found)",
-        "Failed to load resource: the server responded with a status of 404 (Not Found)"
-      ],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 14363,
-        "frameCount": 803,
-        "avgFrameMs": 17.89,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.80000000000109,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 123,
-        "longTaskTotalMs": 402
-      }
-    },
-    {
-      "name": "reader-comic",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 3350,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 4096,
-        "frameCount": 178,
-        "avgFrameMs": 23.03,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 49.89999999999999,
-        "longTaskCount": 10,
-        "maxLongTaskMs": 271,
-        "longTaskTotalMs": 1245
-      }
-    },
-    {
-      "name": "gpu-comic-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 8114,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 9430,
-        "frameCount": 513,
-        "avgFrameMs": 18.39,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 9,
-        "maxLongTaskMs": 181,
-        "longTaskTotalMs": 848
-      }
-    },
-    {
-      "name": "gpu-pdf-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 12017,
-      "consoleErrors": [
-        "Failed to load resource: the server responded with a status of 404 (Not Found)"
-      ],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 11906,
-        "frameCount": 611,
-        "avgFrameMs": 19.48,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.399999999999636,
-        "longTaskCount": 11,
-        "maxLongTaskMs": 189,
-        "longTaskTotalMs": 1039
-      }
-    },
-    {
-      "name": "reader-pdf-original",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2615,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 3425,
-        "frameCount": 125,
-        "avgFrameMs": 27.33,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 83.39999999999986,
-        "longTaskCount": 10,
-        "maxLongTaskMs": 295,
-        "longTaskTotalMs": 1468
-      }
-    },
-    {
-      "name": "gpu-pdf-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 7284,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 8704,
-        "frameCount": 421,
-        "avgFrameMs": 20.66,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.40000000000009,
-        "longTaskCount": 12,
-        "maxLongTaskMs": 215,
-        "longTaskTotalMs": 1343
-      }
-    },
-    {
-      "name": "gpu-audio-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 5582,
-      "consoleErrors": [
-        "Failed to load resource: the server responded with a status of 404 (Not Found)"
-      ],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 1,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 5258,
-        "frameCount": 276,
-        "avgFrameMs": 19.02,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000068,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 137,
-        "longTaskTotalMs": 663
-      }
-    },
-    {
-      "name": "reader-audio",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 3204,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 1,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 4061,
-        "frameCount": 170,
-        "avgFrameMs": 23.82,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 50,
-        "longTaskCount": 9,
-        "maxLongTaskMs": 311,
-        "longTaskTotalMs": 1335
-      }
-    },
-    {
-      "name": "reader-video",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2823,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 1,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 4028,
-        "frameCount": 212,
-        "avgFrameMs": 18.96,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 180,
-        "longTaskTotalMs": 462
-      }
-    },
-    {
-      "name": "gpu-audio-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 9564,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 1,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 10885,
-        "frameCount": 616,
-        "avgFrameMs": 17.67,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 160,
-        "longTaskTotalMs": 636
-      }
-    },
-    {
-      "name": "gpu-video-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 8790,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 1,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 9964,
-        "frameCount": 549,
-        "avgFrameMs": 18.15,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 6,
-        "maxLongTaskMs": 175,
-        "longTaskTotalMs": 624
-      }
-    },
-    {
-      "name": "webgl2-render-path",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 2459,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 系统没有中文音色，暂时不能朗读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "gpu-reader-host",
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 3191,
-        "frameCount": 123,
-        "avgFrameMs": 25.88,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 66.70000000000005,
-        "longTaskCount": 9,
-        "maxLongTaskMs": 279,
-        "longTaskTotalMs": 1217
-      }
-    },
-    {
-      "name": "reader-status-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 8700,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 系统没有中文音色，暂时不能朗读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "gpu-reader-host",
-          "reader-content",
-          "reader-hint-live",
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 3280,
-        "frameCount": 169,
-        "avgFrameMs": 19.34,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.30000000000001,
-        "longTaskCount": 4,
-        "maxLongTaskMs": 177,
-        "longTaskTotalMs": 438
-      }
-    },
-    {
-      "name": "gpu-video-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 7234,
-      "consoleErrors": [
-        "Failed to load resource: the server responded with a status of 404 (Not Found)"
-      ],
-      "snapshot": {
-        "body": "",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 1,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 7093,
-        "frameCount": 373,
-        "avgFrameMs": 18.99,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 16.800000000000182,
-        "longTaskCount": 8,
-        "maxLongTaskMs": 119,
-        "longTaskTotalMs": 811
-      }
-    },
-    {
-      "name": "gpu-phase3-acceptance-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 25170,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 1,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 6241,
-        "frameCount": 308,
-        "avgFrameMs": 20.24,
-        "p50FrameMs": 16.699999999999818,
-        "p95FrameMs": 33.30000000000018,
-        "longTaskCount": 12,
-        "maxLongTaskMs": 167,
-        "longTaskTotalMs": 1164
       }
     }
   ],

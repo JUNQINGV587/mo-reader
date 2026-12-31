@@ -23,7 +23,6 @@ const MIME = {
   '.webm': 'video/webm',
   '.ttf': 'font/ttf',
   '.otf': 'font/otf',
-  '.pdf': 'application/pdf',
 };
 
 // ---------- 媒体生成 ----------
@@ -96,54 +95,6 @@ export function makeWav(seconds = 2, freq = 440, rate = 22050) {
   header.writeUInt32LE(data.length, 40);
   return Buffer.concat([header, data]);
 }
-
-// #t214c 生产 E2E PDF 夹具:最小合法 3 页 PDF(纯矩形内容流,无字体资源;页色红/蓝/绿可辨)。
-// 与 run.mjs 冒烟场景的 makePdfFixture 同构(那边是场景内闭包,这里是生产服务器路由)。
-export function makePdfFixture() {
-  const chunks = [];
-  let offset = 0;
-  const offsets = [];
-  const push = (s) => { const b = Buffer.from(s, 'ascii'); chunks.push(b); offset += b.length; };
-  const objStart = (n) => { offsets[n] = offset; };
-  push('%PDF-1.4\n');
-  objStart(1); push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-  objStart(2); push('2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>\nendobj\n');
-  objStart(3); push('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents 6 0 R >>\nendobj\n');
-  objStart(4); push('4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << >> /Contents 7 0 R >>\nendobj\n');
-  objStart(5); push('5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents 8 0 R >>\nendobj\n');
-  const pageContent = (w, h, bg, band) => {
-    const r = (v) => Math.round(v * 1000) / 1000;
-    return [
-      'q',
-      `${bg[0]} ${bg[1]} ${bg[2]} rg`,
-      `0 0 ${w} ${h} re f`,
-      `${band[0]} ${band[1]} ${band[2]} rg`,
-      `${r(w * 0.1)} ${r(h * 0.78)} ${r(w * 0.8)} ${r(h * 0.12)} re f`,
-      '0.15 0.15 0.18 rg',
-      `${r(w * 0.1)} ${r(h * 0.72)} ${r(w * 0.55)} ${r(h * 0.025)} re f`,
-      `${r(w * 0.1)} ${r(h * 0.67)} ${r(w * 0.7)} ${r(h * 0.018)} re f`,
-      'Q',
-    ].join('\n');
-  };
-  const streamObj = (n, content) => {
-    objStart(n);
-    push(`${n} 0 obj\n<< /Length ${content.length} >>\nstream\n`);
-    push(content);
-    push('\nendstream\nendobj\n');
-  };
-  streamObj(6, pageContent(595, 842, [0.85, 0.3, 0.25], [0.96, 0.95, 0.9]));
-  streamObj(7, pageContent(842, 595, [0.25, 0.45, 0.85], [0.93, 0.95, 0.97]));
-  streamObj(8, pageContent(595, 842, [0.3, 0.62, 0.35], [0.94, 0.96, 0.92]));
-  const xrefOffset = offset;
-  push('xref\n0 9\n');
-  push('0000000000 65535 f \n');
-  for (let i = 1; i <= 8; i += 1) push(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
-  push(`trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
-  return Buffer.concat(chunks);
-}
-
-// #t214c 生产 E2E PDF 夹具实例(/e2e-fixture.pdf;mock getLocalPdfStatus 对 b5 返回该地址)。
-const PDF_FIXTURE = makePdfFixture();
 
 // 视频素材:用 Chromium 自己的 recordVideo 录一段 2s canvas 动画(真实浏览器引擎编码的 webm,
 // 不新增依赖、不伪造文件)。环境里的 ffmpeg 是 Playwright 的极简构建(只有 vp9 编码、无解码器、
@@ -226,12 +177,6 @@ export async function startServer({ port = 0 } = {}) {
     // #198 控件画廊最小验收场景:独立 esbuild 入口产物 + 专用宿主测试页。
     ['/controls-smoke.html', join(HERE, 'controls-smoke.html')],
     ['/controls-smoke.js', join(REPO_ROOT, 'dist/client/controls-smoke.js')],
-    // #200a 阅读场景(ReaderScene)验收:独立 esbuild 入口产物 + 专用宿主测试页。
-    ['/reader-smoke.html', join(HERE, 'reader-smoke.html')],
-    ['/reader-smoke.js', join(REPO_ROOT, 'dist/client/reader-smoke.js')],
-    // #201a 阅读器壳层(bars / rail / more)验收页与夹具。
-    ['/reader-shell-smoke.html', join(HERE, 'reader-shell-smoke.html')],
-    ['/reader-shell-smoke.js', join(REPO_ROOT, 'dist/client/reader-shell-smoke.js')],
     ['/fonts/cjk-subset.otf', join(REPO_ROOT, 'test/fixtures/cjk-subset.otf')],
   ];
 
@@ -254,12 +199,6 @@ export async function startServer({ port = 0 } = {}) {
         }
         res.writeHead(200, { 'content-type': MIME['.' + name.split('.').pop()] ?? 'application/octet-stream', 'cache-control': 'no-store' });
         res.end(buf);
-        return;
-      }
-      // #t214c:生产 E2E PDF 夹具(合法小 PDF,3 页;pdfjs 加载必 200,无 404 噪声)。
-      if (path === '/e2e-fixture.pdf') {
-        res.writeHead(200, { 'content-type': MIME['.pdf'], 'cache-control': 'no-store', 'content-length': PDF_FIXTURE.length });
-        res.end(PDF_FIXTURE);
         return;
       }
       const hit = routes.find(([p]) => p === path);

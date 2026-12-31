@@ -146,12 +146,6 @@ export interface ScrollSession {
    * 把取到的章插到窗口首部（#180）。只接受紧接首章的上一章，重复或乱序返回 false。
    */
   prependChapter(chapter: ScrollChapter): boolean
-  /**
-   * 上报视口锚点当前所在章序号（无锚点传 null）。锚点章在窗口内时裁剪永不裁它，
-   * 窗口允许暂时超过上限；锚点离开后若窗口仍超上限，立即从章数多的一侧回收裁剪
-   * 并返回裁剪结果；未超限或没裁到章时返回 null。
-   */
-  setAnchorChapter(index: number | null): ScrollWindowTrim | null
   /** 滚动位置是否已进入距底触发区（只在 idle 时为 true）。 */
   shouldRequestNext(metrics: ScrollMetrics): boolean
   /** 滚动位置是否已进入距顶触发区（只在回补 idle 时为 true）。 */
@@ -199,27 +193,6 @@ function normalizeChapter(chapter: ScrollChapter): ScrollChapter {
   }
 }
 
-/** 加载意图方向(修复卡 spec194-t200a-fix2):当前滚动/动作朝向哪一侧。null = 尚无方向性动作。 */
-export type LoadIntent = 'next' | 'prev' | null
-
-/**
- * 方向触发互斥(修复卡 spec194-t200a-fix2 阻断 1):短章时内容不足一屏,
- * 距底与距顶同时落在 N 屏触发区,两侧阈值同时成立。若两侧同时触发,
- * append/prepend 与 trim 交替形成微任务死循环(窗口在两组相邻章间永久振荡,
- * 宿主事件循环被饿死)。这里把触发决策收敛到意图单侧:有意图只触发该侧,
- * 无意图两侧都不触发(等第一次方向性动作)。nextReady/prevReady 由宿主
- * 按「该侧相位 idle、有可加载章、距离阈值满足」传入。
- */
-export function pickLoadBranches(
-  intent: LoadIntent,
-  nextReady: boolean,
-  prevReady: boolean,
-): { next: boolean; prev: boolean } {
-  if (intent === 'next') return { next: nextReady, prev: false }
-  if (intent === 'prev') return { next: false, prev: prevReady }
-  return { next: false, prev: false }
-}
-
 export function createScrollSession(options: ScrollSessionOptions): ScrollSession {
   const order: number[] = []
   for (const value of options.order ?? []) {
@@ -248,8 +221,6 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
   let pending: number | null = null
   let prependPhase: ScrollAppendPhase = 'idle'
   let prependPending: number | null = null
-  // 视口锚点所在章序号（宿主经 setAnchorChapter 上报）；裁剪永不裁它，窗口允许暂时超限。
-  let anchorChapter: number | null = null
   let version = 0
   let lastChange: ScrollWindowChange | null = null
   // 段落范围/章长度按章缓存：一屏滚动会每帧问一次，长章不能反复重新切段。
@@ -295,16 +266,13 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
    * 超上限时从「远端」裁章（#180）：向后追加时用户在下滑，首部是远端；
    * 向上回补时用户在顶部，末尾是远端。读者当时所在的章不裁；
    * 单章本身超过字符上限时保留该章、允许窗口暂时超限（至少留读者所在章）。
-   * 视口锚点章（setAnchorChapter 上报的章）同样永不裁；此时窗口允许暂时超限，
-   * 锚点离开后由 setAnchorChapter 的回收裁剪恢复上限（修复卡 spec194-t200a-fix 阻断 2）。
    */
   function trimFarEnd(direction: 'start' | 'end', protectedChapter: ScrollChapter): ScrollWindowTrim {
     const droppedStart: number[] = []
     const droppedEnd: number[] = []
     let droppedStartChars = 0
     let droppedEndChars = 0
-    const canDrop = (chapter: ScrollChapter) =>
-      chapter.index !== protectedChapter.index && chapter.index !== anchorChapter
+    const canDrop = (chapter: ScrollChapter) => chapter.index !== protectedChapter.index
     while (chapters.length > 1 && overWindowLimit()) {
       if (direction === 'start') {
         const first = chapters[0]
@@ -391,47 +359,6 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
     prependPending = null
     recordChange('start', normalized.index, trim)
     return true
-  }
-
-  /**
-   * 上报视口锚点所在章（修复卡 spec194-t200a-fix 阻断 2）：锚点章进入保护，裁剪永不裁它。
-   * 锚点章变化后若窗口仍超上限，立即从「离锚点更远（章数更多）」的一侧回收裁剪并返回结果；
-   * 未超限、锚点未变或锚点章不在窗口内时返回 null。回收只在锚点变化事件触发一次，
-   * 不随滚动每帧重复裁，因此收敛、不振铃。
-   */
-  function setAnchorChapter(index: number | null): ScrollWindowTrim | null {
-    const normalized = normalizeIndex(index)
-    if (normalized === anchorChapter) return null
-    anchorChapter = normalized
-    if (!chapters.length || !overWindowLimit()) return null
-    const droppedStart: number[] = []
-    const droppedEnd: number[] = []
-    let droppedStartChars = 0
-    let droppedEndChars = 0
-    while (chapters.length > 1 && overWindowLimit()) {
-      const position = chapters.findIndex((chapter) => chapter.index === anchorChapter)
-      if (position < 0) break
-      // 从离锚点更远（章数更多）的一侧裁；两侧相当时裁末尾侧。锚点章本身永不裁。
-      if (position > chapters.length - 1 - position) {
-        const first = chapters[0]
-        chapters.shift()
-        droppedStart.push(first.index)
-        droppedStartChars += chapterLengthOf(first.index)
-      } else {
-        const last = chapters[chapters.length - 1]
-        if (last.index === anchorChapter) break
-        chapters.pop()
-        droppedEnd.unshift(last.index)
-        droppedEndChars += chapterLengthOf(last.index)
-      }
-    }
-    if (droppedStart.length === 0 && droppedEnd.length === 0) return null
-    return {
-      droppedStart: Object.freeze(droppedStart),
-      droppedEnd: Object.freeze(droppedEnd),
-      droppedStartChars,
-      droppedEndChars,
-    }
   }
 
   function shouldRequestNext(metrics: ScrollMetrics): boolean {
@@ -628,7 +555,6 @@ export function createScrollSession(options: ScrollSessionOptions): ScrollSessio
     snapshot,
     appendChapter,
     prependChapter,
-    setAnchorChapter,
     shouldRequestNext,
     shouldRequestPrevious,
     requestNext,

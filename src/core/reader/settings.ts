@@ -556,21 +556,15 @@ export function normalizeReaderSettings(
 
 const STRING_SETTING_FIELDS = [
   'fontId', 'fontFamily', 'titleFontId', 'coverFontId', 'theme', 'ttsVoice', 'ttsHttpRuleId', 'presetPalette',
-  // #204a 夜间主题 id:与全量归一一致(stringOr,不校验主题表存在性),坏类型不覆盖旧值。
-  'nightThemeId',
 ]
 const BOOLEAN_SETTING_FIELDS = [
   'bold', 'compressPunctuation', 'kinsoku', 'showHeaderLine', 'showFooterLine',
   'dualColumn', 'inkMode', 'comicGrayscale', 'comicInkMode', 'ttsContinuous', 'replaceEnabled',
-  // #204a 拼音注音/文字阴影/自动夜间主题:布尔开关,补进白名单后补丁可保存。
-  'showPinyin', 'textShadow', 'autoNightTheme',
 ]
 const NUMBER_SETTING_FIELDS = [
   'fontSize', 'letterSpacing', 'lineSpacing', 'paragraphSpacing', 'indent', 'titleMode',
   'titleSize', 'headerMode', 'footerMode', 'autoPageSeconds', 'ttsRate', 'mediaQuotaBytes',
-  'comicBrightness', 'comicContrast', 'readerBrightness',
-  // #204a 背景模糊/划线宽高偏移/动画速度/手势阈值:数值字段,补进白名单后补丁可保存。
-  'themeBgBlur', 'underlineWidth', 'underlineOffset', 'animationSpeed', 'gestureThreshold',
+  'comicBrightness', 'comicContrast',
 ]
 const ENUM_SETTING_FIELDS: Record<string, readonly string[]> = {
   align: READER_ALIGNS,

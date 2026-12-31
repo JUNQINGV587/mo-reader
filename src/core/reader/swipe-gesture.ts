@@ -1,7 +1,7 @@
 /**
  * 文字阅读手势（#152 / #184）：只保留长按选词。
  *
- * 文字阅读固定为滚动形态，纵向拖动由阅读场景的惯性滚动（ui-scroll）接管，
+ * 文字阅读固定为滚动形态，纵向拖动由 ScrollReader 的原生滚动接管，
  * 横向/斜向滑动也不再翻页，因此这里只判定长按。
  */
 import type { ReaderPageAnimation } from './settings.js'

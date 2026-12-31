@@ -53,53 +53,11 @@ function seedBooks() {
     },
     {
       id: 'b5', name: 'PDF·本地', author: 'E2E', kind: 'PDF',
-      // #t214c:生产本地导入口径 origin='local'(src/server/local.ts:98;App loadLocalPdfStatus
-      // 与 localBookOpen 都按 origin==='local' 门控);getLocalPdfStatus 对本书返回夹具原文件。
-      origin: 'local', bookUrl: 'local://pdf5', tocUrl: 'local://pdf5',
+      origin: 'local://pdf5', bookUrl: 'local://pdf5', tocUrl: 'local://pdf5',
       intro: 'PDF 阅读器验收用：mock 环境没有本地 PDF 文件，原版渲染如实记缺口。',
       progress: null, totalChapterNum: 1, latestChapterTitle: '全文',
     },
   ];
-}
-
-// 设置分组字段镜像 src/core/reader/settings.ts 的 READER_SETTING_GROUPS(mock 跑在浏览器里,
-// 无法 import TS 源码;字段清单必须与真实定义保持一致,resetSettingsGroup 按组删字段)。
-const SETTING_GROUPS = {
-  layout: [
-    'fontId', 'fontFamily', 'fontMode', 'titleFontId', 'coverFontId', 'fontSize',
-    'letterSpacing', 'lineSpacing', 'paragraphSpacing', 'indent', 'bold',
-    'titleMode', 'titleSize', 'align', 'compressPunctuation', 'kinsoku', 'presetPalette',
-  ],
-  page: [
-    'theme', 'customThemes', 'padding', 'headerSlots', 'footerSlots',
-    'showHeaderLine', 'showFooterLine', 'dualColumn', 'inkMode',
-    'comicBrightness', 'comicContrast', 'comicGrayscale', 'comicInkMode', 'pageAnimation',
-    'themeBgImage', 'themeBgBlur', 'themeAccent', 'nightThemeId', 'autoNightTheme',
-    'underlineStyle', 'underlineWidth', 'underlineOffset', 'progressMode',
-    'readerBrightness', 'chineseMode', 'showPinyin', 'textShadow', 'gestureThreshold',
-  ],
-  operate: ['tapZones', 'menuItems', 'topMenuItems', 'autoPageSeconds'],
-  speak: ['ttsEngine', 'ttsVoice', 'ttsHttpRuleId', 'ttsRate', 'ttsContinuous'],
-  replace: ['replaceRules', 'replaceEnabled'],
-};
-
-// 深拷贝:返回给页面的设置对象必须是副本,防止客户端改动污染 store(真实服务端读写存储天然隔离)。
-function cloneValue(value) {
-  if (value === undefined) return undefined;
-  try {
-    return structuredClone(value);
-  } catch {
-    return JSON.parse(JSON.stringify(value));
-  }
-}
-
-// 本书覆盖层合并结果:与真实契约(getSettings/saveSettings 带 bookId)同形状。
-function bookScopeResult(globalSettings, overrides) {
-  return {
-    settings: { ...cloneValue(globalSettings), ...cloneValue(overrides) },
-    bookOverridden: Object.keys(overrides).length > 0,
-    bookOverrides: cloneValue(overrides),
-  };
 }
 
 export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
@@ -114,8 +72,7 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
       },
     ],
     books: seedBooks(),
-    globalSettings: {}, // 全局设置层(初始空,客户端自补 defaultReaderSettings);saveSettings 无 bookId 写这里
-    settings: {}, // bookId -> 本书覆盖层(默认空,客户端自补 defaultReaderSettings);saveSettings 带 bookId 只合并进这里
+    settings: {}, // bookId -> 覆盖层(默认空,客户端自补 defaultReaderSettings)
     calls: [], // {method, args} 调用流水,供断言与排错
     lastSavedSettings: null,
     fontDataPromise: null,
@@ -161,48 +118,10 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
     listBooks: () => ({ books: store.books }),
     listBookGroups: () => ({ groups: [] }),
     listSourceGroups: () => ({ groups: [] }),
-    // 设置契约对齐 src/server/service.ts:全局层 + 本书覆盖层。
-    // 无 bookId(或缺省)读写全局层;带 bookId 读合并值、写只进本书覆盖层。
-    getSettings: (args) => {
-      const bookId = typeof args?.bookId === 'string' ? args.bookId.trim() : '';
-      if (!bookId) return { settings: cloneValue(store.globalSettings) };
-      return bookScopeResult(store.globalSettings, store.settings[bookId] ?? {});
-    },
-    saveSettings: (args) => {
-      const patch = args?.settings;
-      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('缺少参数 settings');
-      store.lastSavedSettings = args; // 保留旧约定:排错/断言可见最近一次保存入参
-      const bookId = typeof args?.bookId === 'string' ? args.bookId.trim() : '';
-      const deep = cloneValue(patch); // 深拷贝入库,后续客户端改动不污染 store
-      if (!bookId) {
-        store.globalSettings = { ...store.globalSettings, ...deep };
-        return { settings: cloneValue(store.globalSettings) };
-      }
-      const overrides = { ...(store.settings[bookId] ?? {}), ...deep };
-      store.settings[bookId] = overrides;
-      return bookScopeResult(store.globalSettings, overrides);
-    },
-    resetBookSettings: (args) => {
-      const bookId = typeof args?.bookId === 'string' ? args.bookId.trim() : '';
-      if (bookId) delete store.settings[bookId];
-      return { settings: cloneValue(store.globalSettings), bookOverridden: false, bookOverrides: {} };
-    },
-    resetSettingsGroup: (args) => {
-      const group = typeof args?.group === 'string' ? args.group : '';
-      const fields = SETTING_GROUPS[group];
-      if (!fields) throw new Error('未知设置分组');
-      const bookId = typeof args?.bookId === 'string' ? args.bookId.trim() : '';
-      if (!bookId) {
-        // 全局层:删掉该组字段,客户端 normalize 时回默认值(与真实契约恢复默认等效)。
-        for (const field of fields) delete store.globalSettings[field];
-        return { settings: cloneValue(store.globalSettings) };
-      }
-      const overrides = { ...(store.settings[bookId] ?? {}) };
-      for (const field of fields) delete overrides[field];
-      if (Object.keys(overrides).length === 0) delete store.settings[bookId];
-      else store.settings[bookId] = overrides;
-      return bookScopeResult(store.globalSettings, overrides);
-    },
+    getSettings: (args) => ({ settings: store.settings[args?.bookId] ?? {}, bookOverrides: {} }),
+    saveSettings: (args) => { store.lastSavedSettings = args; return {}; },
+    resetBookSettings: () => ({}),
+    resetSettingsGroup: () => ({}),
 
     listDictRules: () => ({ rules: [] }),
     lookupDict: () => ({ entries: [] }),
@@ -240,21 +159,7 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
       ],
       hasMore: false,
     }),
-    // #194 t207c: 给 1 个候选(生产路径 gpu-detail-production-gpu 断言 switch-candidate-0 出现);
-    // 既有 smoke 夹具走自有视图数据,不受影响。
-    findSourceCandidates: () => ({
-      candidates: [{
-        sourceUrl: 'https://src-a.example/book-1',
-        bookUrl: 'https://src-a.example/book-1',
-        name: '三体(源A)',
-        author: '刘慈欣',
-        sourceName: '源A',
-        latestChapter: '第 3 章',
-        sameAuthor: true,
-        possiblyNotSameBook: false,
-        chapterCount: 3,
-      }],
-    }),
+    findSourceCandidates: () => ({ candidates: [] }),
     previewSourceCandidate: () => ({ preview: null }),
     switchBookSource: () => ({}),
     debugSource: () => ({}),
@@ -370,10 +275,7 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
     uploadFont: () => ({}),
     deleteFont: () => ({}),
 
-    // #t214c:b5(PDF·本地)返回夹具原文件(/e2e-fixture.pdf,server.mjs 提供);其它书保持如实缺口。
-    getLocalPdfStatus: (args) => (args && args.bookId === 'b5'
-      ? { isPdf: true, hasOriginal: true, originalUrl: '/e2e-fixture.pdf' }
-      : { available: false, reason: 'e2e mock 未提供本地 PDF 文件' }),
+    getLocalPdfStatus: () => ({ available: false, reason: 'e2e mock 未提供本地 PDF 文件' }),
     importLocalBook: () => ({ book: null }),
     importLocalArchive: () => ({ book: null }),
     addBook: () => ({ book: null }),
@@ -385,11 +287,7 @@ export function createMockHost({ hasFont = false, hasVideo = false } = {}) {
     updateCachedChapter: () => ({}),
 
     cacheBook: () => ({}),
-    // #194 t207c: 返回 running job(生产路径断言 download-pause 出现 + pauseJob RPC);
-    // 原 {job:null} 会让 App downloadJob=null、暂停按钮不出现。
-    startDownload: () => ({
-      job: { id: 'e2e-download-job', status: 'running', completed: 0, total: 3, failed: 0, skipped: 0, bytes: 0, error: '', failedChapters: [] },
-    }),
+    startDownload: () => ({ job: null }),
     pauseJob: () => ({}),
     resumeJob: () => ({}),
     cancelJob: () => ({}),

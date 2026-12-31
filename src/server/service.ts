@@ -58,7 +58,6 @@ import { buildReviewSummaryRequest, parseReviewSummary, reviewRule, summaryIsCon
 import { dedupeSearchResults } from '../core/source/search-results.js'
 import { mapSwitchProgress, matchBookName, sameAuthorName } from '../core/source/switch.js'
 import { openReaderStorage } from './storage.js'
-import { clearLegacyReadingDataOnce } from './legacy-reading-cleanup.js'
 import { convertChineseText, pinyinEntries } from './chinese.js'
 import { clearAllChapterCache, clearChapterCache, readCachedChapter, writeCachedChapter } from './cache.js'
 import {
@@ -249,9 +248,6 @@ type Args = Record<string, unknown> | undefined
 
 /** pageHint 只是服务端按约 800 字/页给出的粗估，真实定位由阅读器 findPageFor 完成。 */
 const SEARCH_PAGE_HINT_CHARS = 800
-/** #218 封面代取缓存:同 URL 10 分钟内复用;最多留 100 条 data: URL,超了丢最旧的。 */
-const COVER_DATA_URL_TTL_MS = 10 * 60_000
-const COVER_DATA_URL_CACHE_MAX = 100
 /** 结果片段在首个命中前后各保留的字数。 */
 const SEARCH_SNIPPET_CONTEXT = 30
 /** HTTP TTS 单次请求超时与音频上限：一段几百字音频远小于 8MB。 */
@@ -309,66 +305,6 @@ function stringArg(args: Args, name: string): string {
     throw new Error(`缺少参数 ${name}`)
   }
   return value.trim()
-}
-
-/** #t202c 批注单段区间：段落序号 + 段内字符区间（start 含、end 不含）。 */
-interface NoteRange {
-  paragraphIndex: number
-  start: number
-  end: number
-}
-
-/**
- * #t202c 规范化单段区间：paragraphIndex/start/end 必须是有限数值，截断为非负整数；
- * end<=start（截断后）视为非法丢弃。返回 null 表示非法。
- */
-function normalizeNoteRange(raw: unknown): NoteRange | null {
-  if (!raw || typeof raw !== 'object') return null
-  const r = raw as Record<string, unknown>
-  const p = Number(r.paragraphIndex)
-  const s = Number(r.start)
-  const e = Number(r.end)
-  if (!Number.isFinite(p) || !Number.isFinite(s) || !Number.isFinite(e)) return null
-  const paragraphIndex = Math.max(0, Math.trunc(p))
-  const start = Math.max(0, Math.trunc(s))
-  const end = Math.max(0, Math.trunc(e))
-  if (end <= start) return null
-  return { paragraphIndex, start, end }
-}
-
-/**
- * #t202c 规范化多段 ranges 数组：逐项丢弃非法段，相同区间（段号+起止）去重保序，
- * 最多保留 64 段；非数组返回空数组。
- */
-function normalizeNoteRanges(raw: unknown): NoteRange[] {
-  if (!Array.isArray(raw)) return []
-  const out: NoteRange[] = []
-  const seen = new Set<string>()
-  for (const item of raw) {
-    const r = normalizeNoteRange(item)
-    if (!r) continue
-    const key = `${r.paragraphIndex}:${r.start}-${r.end}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(r)
-    if (out.length >= 64) break
-  }
-  return out
-}
-
-/**
- * #t202c 读出规范化：记录已有合法 ranges 时原样返回；旧记录无 ranges 时按顶层
- * anchor 字段合成 ranges:[单段]（顶层区间有效才合成）；都不成立原样返回（旧记录仍可读）。
- * 只做视图层合成，不改动库内记录。
- */
-function withNoteRanges(record: Record<string, unknown>): Record<string, unknown> {
-  const anchor = record.anchor
-  if (!anchor || typeof anchor !== 'object') return record
-  const a = anchor as Record<string, unknown>
-  if (Array.isArray(a.ranges) && a.ranges.length > 0) return record
-  const single = normalizeNoteRange(a)
-  if (!single) return record
-  return { ...record, anchor: { ...a, ranges: [single] } }
 }
 
 /** 订阅文章 id 按链接稳定生成；没有链接时退到标题+日期+序号。 */
@@ -681,7 +617,6 @@ export class ReaderService extends TypertRemoteService {
 
   /** 先到的取消（#145）：cancelSearch 可能先于 searchBooks 处理，拿到的 token 在有效期内立即取消。 */
   cancelledSearchTokens = new Map<string, number>()
-  coverDataUrlCache = new Map<string, { dataUrl: string; at: number }>()
 
   constructor(ctx: any, _options: any = {}) {
     super(ctx, 'reader')
@@ -701,14 +636,6 @@ export class ReaderService extends TypertRemoteService {
 
   async [Service.init]() {
     this.db = await openReaderStorage(this.ctx)
-    // 升级到 GPU 文字阅读后的一次性清理（#204）：只清空旧的笔记/书签/阅读进度，
-    // 书籍/章节/书源/字典/分组/每本书设置/全局设置（含登录态与 WebDAV）/订阅/作业/
-    // 下载与媒体索引/日志全部保留。失败不阻止启动，也不写已清理标记，下次启动重试。
-    try {
-      await clearLegacyReadingDataOnce(this.db)
-    } catch {
-      // 清理失败不影响启动；标记未写入，下次启动会重试。
-    }
     // 重启后残留的 running/queued 作业没人接手：标为暂停并注明原因。
     try {
       await recoverInterruptedJobs(this.db.jobs)
@@ -3481,24 +3408,6 @@ export class ReaderService extends TypertRemoteService {
     return { ok, failed, skipped: 0, message, at: startedAt, errors }
   }
 
-  /** 跨源封面的服务端代取(#218):按 URL 抓图返回 data: URL;失败返回空串,绝不抛错。 */
-  async getCoverDataUrl(args?: Args) {
-    const url = String(args?.url ?? '').trim()
-    if (!/^https?:\/\//i.test(url)) return { dataUrl: '' }
-    const now = Date.now()
-    const cached = this.coverDataUrlCache.get(url)
-    if (cached && now - cached.at < COVER_DATA_URL_TTL_MS) return { dataUrl: cached.dataUrl }
-    const cover = await loadCoverImage(url)
-    if (!cover) return { dataUrl: '' }
-    const dataUrl = `data:${cover.mediaType};base64,${cover.data.toString('base64')}`
-    if (this.coverDataUrlCache.size >= COVER_DATA_URL_CACHE_MAX) {
-      const oldest = this.coverDataUrlCache.keys().next().value
-      if (oldest !== undefined) this.coverDataUrlCache.delete(oldest)
-    }
-    this.coverDataUrlCache.set(url, { dataUrl, at: now })
-    return { dataUrl }
-  }
-
   async getAboutInfo() {
     let version = VERSION
     let builtAt = ''
@@ -3611,8 +3520,7 @@ export class ReaderService extends TypertRemoteService {
     const notes: Array<Record<string, unknown>> = []
     for (const [, value] of this.requireDb().notes.entries()) {
       const record = value as Record<string, unknown>
-      // #t202c 读出规范化：旧记录无 ranges 时按顶层 anchor 字段合成单段 ranges（不改动库内记录）。
-      if (record.bookId === bookId) notes.push(withNoteRanges(record))
+      if (record.bookId === bookId) notes.push(record)
     }
     notes.sort((a, b) => {
       const chapter = Number(a.chapterIndex ?? 0) - Number(b.chapterIndex ?? 0)
@@ -3634,9 +3542,7 @@ export class ReaderService extends TypertRemoteService {
     for (const [id, value] of this.requireDb().books.entries()) books.set(id, value as Record<string, unknown>)
     const notes: Array<Record<string, unknown>> = []
     for (const [, value] of this.requireDb().notes.entries()) {
-      // #t202c 读出规范化：旧记录无 ranges 时按顶层 anchor 字段合成单段 ranges；
-      // withNoteRanges 可能原样返回库内记录，写 bookName 前先复制，避免改到库。
-      const record = { ...withNoteRanges(value as Record<string, unknown>) }
+      const record = { ...(value as Record<string, unknown>) }
       record.bookName = String(books.get(String(record.bookId ?? ''))?.name ?? '未知书籍')
       notes.push(record)
     }
@@ -3653,58 +3559,24 @@ export class ReaderService extends TypertRemoteService {
     const content = typeof args?.content === 'string' ? args.content : ''
     // 范围批注（#212）：段落序号 + 段内字符区间；有锚点时按锚点去重，
     // 同一页不同段落、同一段不同区间都能各自留一条。
-    // #t202c 多段批注：anchor.ranges 支持跨段（段号 + 段内字符区间，start 含 end 不含）。
-    // 规范化：非负整数、end<=start 丢弃、相同区间去重保序、最多 64 段；有效 ranges 非空时
-    // 取首段镜像到顶层字段（旧调用方继续读顶层）；ranges 缺失/全部无效时回退旧单段锚点
-    // （顶层字段语义逐字不变，单段有效才生成 ranges 镜像）；都不成立则 anchor=null（旧语义）。
     const anchorArg = args?.anchor as Record<string, unknown> | undefined
-    let anchor: {
-      chapterIndex: number
-      paragraphIndex: number
-      start: number
-      end: number
-      ranges?: NoteRange[]
-    } | null = null
-    if (anchorArg && typeof anchorArg === 'object') {
-      const chapter = Math.max(0, Math.trunc(Number(anchorArg.chapterIndex ?? chapterIndex) || 0))
-      const ranges = normalizeNoteRanges(anchorArg.ranges)
-      if (ranges.length > 0) {
-        const first = ranges[0]
-        anchor = {
-          chapterIndex: chapter,
-          paragraphIndex: first.paragraphIndex,
-          start: first.start,
-          end: first.end,
-          ranges,
-        }
-      } else if (Number.isFinite(Number(anchorArg.paragraphIndex))) {
-        // 旧单段回退：字段计算与旧实现逐字一致（保证旧调用去重结果不变）。
-        const paragraphIndex = Math.max(0, Math.trunc(Number(anchorArg.paragraphIndex) || 0))
-        const start = Math.max(0, Math.trunc(Number(anchorArg.start) || 0))
-        const end = Math.max(0, Math.trunc(Number(anchorArg.end) || 0))
-        const single: NoteRange | null = end > start ? { paragraphIndex, start, end } : null
-        anchor = {
-          chapterIndex: chapter,
-          paragraphIndex,
-          start,
-          end,
-          ...(single ? { ranges: [single] } : {}),
-        }
-      }
-    }
-    // 去重 id：单段（仅一个 range，或旧调用只带顶层单段）与旧公式逐字一致；
-    // 多段（≥2 个 range）把全部区间拼进哈希——同一输入去重，任一段不同即不同记录。
-    let idSource: string
-    if (anchor && anchor.ranges && anchor.ranges.length >= 2) {
-      idSource = `${bookId}|c${chapterIndex}|r${anchor.ranges
-        .map((r) => `${r.paragraphIndex}:${r.start}-${r.end}`)
-        .join(',')}|${type}`
-    } else if (anchor) {
-      idSource = `${bookId}|c${chapterIndex}|p${anchor.paragraphIndex}|${anchor.start}-${anchor.end}|${type}`
-    } else {
-      idSource = `${bookId}|${chapterIndex}|${page}|${type}|${quote}`
-    }
-    const id = createHash('sha1').update(idSource).digest('hex').slice(0, 24)
+    const anchor =
+      anchorArg && typeof anchorArg === 'object' && Number.isFinite(Number(anchorArg.paragraphIndex))
+        ? {
+            chapterIndex: Math.max(0, Math.trunc(Number(anchorArg.chapterIndex ?? chapterIndex) || 0)),
+            paragraphIndex: Math.max(0, Math.trunc(Number(anchorArg.paragraphIndex) || 0)),
+            start: Math.max(0, Math.trunc(Number(anchorArg.start) || 0)),
+            end: Math.max(0, Math.trunc(Number(anchorArg.end) || 0)),
+          }
+        : null
+    const id = createHash('sha1')
+      .update(
+        anchor
+          ? `${bookId}|c${chapterIndex}|p${anchor.paragraphIndex}|${anchor.start}-${anchor.end}|${type}`
+          : `${bookId}|${chapterIndex}|${page}|${type}|${quote}`,
+      )
+      .digest('hex')
+      .slice(0, 24)
     const existing = this.requireDb().notes.get(id) as Record<string, unknown> | undefined
     const record = {
       id,

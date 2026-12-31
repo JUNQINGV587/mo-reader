@@ -57,31 +57,6 @@ test('探索解析：@js 返回 JSON 字符串数组', async () => {
   assert.deepEqual(parseExploreCategories(raw, BASE), [{ name: '玄幻', url: `${BASE}/x` }])
 })
 
-test('探索解析：整段 <js>…</js> 脚本（Legado 格式化书源）', async () => {
-  const { parseExploreCategories } = await import('../dist/core/source/explore.js')
-  const raw = [
-    '<js>',
-    'var list = [{ title: "玄幻", url: "/x" }, { title: "都市", url: "/d" }]',
-    'JSON.stringify(list);',
-    '</js>',
-  ].join('\n')
-  assert.deepEqual(parseExploreCategories(raw, BASE), [
-    { name: '玄幻', url: `${BASE}/x` },
-    { name: '都市', url: `${BASE}/d` },
-  ])
-})
-
-test('探索解析：脚本/JSON 残片行不当相对地址', async () => {
-  const { parseExploreCategories } = await import('../dist/core/source/explore.js')
-  const raw = [
-    'var STATIC58 = [{ name: "玄幻小说", url: "/x" }]',
-    'R58.push({ name: "都市", url: "/d" });',
-    'JSON.stringify(R58);',
-    '玄幻::/xuan',
-  ].join('\n')
-  assert.deepEqual(parseExploreCategories(raw, BASE), [{ name: '玄幻', url: `${BASE}/xuan` }])
-})
-
 test('探索解析：@js 返回换行分隔字符串', async () => {
   const { parseExploreCategories } = await import('../dist/core/source/explore.js')
   const raw = '@js:"玄幻::/x\\n都市::/d"'

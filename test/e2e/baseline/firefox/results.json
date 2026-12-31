@@ -2,6 +2,588 @@
   "browser": "firefox",
   "cases": [
     {
+      "name": "boot-shelf",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 106,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 墨 书库 ve2e-mock 书库 发现 订阅 我的 12 月 19 日 · 周六 我的书架 5 本 · 1 本在读 三 接着读 · 第 1 章 三体 1 时 · 已读 0% 继续 今天 0 分 昨天没读 连续 0 天 · 累计 0 分 在读 1 本 三 全部书籍 5 本 三 三体 刘慈欣 读至 第一章 坠落 读了 1 时 更新 第三章 三体问题 漫 漫画·测试 E2E 未读 更新 第一话 有 有声·测试 E2E 未读 更新 第一集 视 视频·测试 E2E 未读 更新 第一段 P PDF·本地 E2E 未读 更新 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 940,
+        "frameCount": 45,
+        "avgFrameMs": 20.61,
+        "p50FrameMs": 17.100000000000023,
+        "p95FrameMs": 50.400000000000034,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "nav-pages",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 4894,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 墨 书库 发现 1 个书源 ve2e-mock 书库 发现 订阅 我的 12 月 19 日 · 周六 我的书架 5 本 · 1 本在读 三 接着读 · 第 1 章 三体 1 时 · 已读 0% 继续 今天 0 分 昨天没读 连续 0 天 · 累计 0 分 在读 1 本 三 全部书籍 5 本 三 三体 刘慈欣 读至 第一章 坠落 读了 1 时 更新 第三章 三体问题 漫 漫画·测试 E2E 未读 更新 第一话 有 有声·测试 E2E 未读 更新 第一集 视 视频·测试 E2E 未读 更新 第一段 P PDF·本地 E2E 未读 更新 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 6266,
+        "frameCount": 353,
+        "avgFrameMs": 17.74,
+        "p50FrameMs": 17.059999999999945,
+        "p95FrameMs": 17.200000000000045,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "detail-toc",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 1140,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 详情 三体 · 3 章 ve2e-mock 书库 发现 订阅 我的 三 三体 刘慈欣 · 连载 https://e2e.source.test · 3 章 连载中已在书架 累计 1 小时 继续阅读 换源 更多 已读 0% 第一章 坠落 作品简介 收起 文化大革命期间，叶文洁向宇宙发出信息，三体文明决定入侵地球。 目录 共 3 章 跳 第一章 坠落 当前 第二章 红岸 第三章 三体问题",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 7787,
+        "frameCount": 444,
+        "avgFrameMs": 17.52,
+        "p50FrameMs": 17.059999999999945,
+        "p95FrameMs": 17.199999999999818,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-text",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2064,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 10260,
+        "frameCount": 591,
+        "avgFrameMs": 17.33,
+        "p50FrameMs": 17.059999999999945,
+        "p95FrameMs": 17.199999999999818,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-select-copy",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3041,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% 划线 笔记 复制 查词 ✕ 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 14128,
+        "frameCount": 819,
+        "avgFrameMs": 17.23,
+        "p50FrameMs": 17.06000000000131,
+        "p95FrameMs": 17.199999999999818,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-settings-typography",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3985,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 18929,
+        "frameCount": 1085,
+        "avgFrameMs": 17.44,
+        "p50FrameMs": 17.06000000000131,
+        "p95FrameMs": 17.200000000000045,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-settings-theme",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 4305,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 24040,
+        "frameCount": 1365,
+        "avgFrameMs": 17.6,
+        "p50FrameMs": 17.060000000000002,
+        "p95FrameMs": 17.200000000000728,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-pinyin",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3779,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇yǔ宙zhòu很hěn大dà，生shēng活huó更大dà。🚀 黑hēi暗àn森sēn林lín法fǎ则zé第dì一yī条tiáo：生shēng存是shì文wén明míng的de第dì一yī需xū要yào。三sān体tǐ文wén明míng的de舰jiàn队duì正zhèng在zài逼bī近jìn地dì球qiú。 叶yè文wén洁jié望wàng着zhe星xīng空kōng，🌌轻qīng声shēng说shuō：你nǐ们men不bù会huì懂dǒng得dé我wǒ们men的de。 三体 第二章 红岸 红岸基地dì的de抛物面天线指向太阳。📡 叶yè文wén洁jié按下发射键，向宇yǔ宙zhòu发出了一yī条tiáo信息。黑hēi暗àn森sēn林lín的de法fǎ则zé，从这一yī刻起改变了方向。 三体 第三章 三体问题 三sān体tǐ问题没有解析解。🪐 三sān颗恒星xīng在zài引力的de迷宫里dancing，文wén明míng在zài混沌中挣扎。地dì球qiú的de人们men第dì一yī次认真抬头看星xīng星xīng。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 181
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 28585,
+        "frameCount": 1609,
+        "avgFrameMs": 17.76,
+        "p50FrameMs": 17.06000000000131,
+        "p95FrameMs": 17.200000000000728,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-custom-font",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3994,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 33381,
+        "frameCount": 1880,
+        "avgFrameMs": 17.75,
+        "p50FrameMs": 17.06000000000131,
+        "p95FrameMs": 17.219999999997526,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-comic",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2869,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 在线 画质 全文 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 3,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "comic-reader",
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 37052,
+        "frameCount": 2100,
+        "avgFrameMs": 17.64,
+        "p50FrameMs": 17.06000000000131,
+        "p95FrameMs": 17.200000000000728,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-audio",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2689,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 ♪ 有声·测试 全文 在线 0:00 / 0:02 定时 倍速",
+        "counts": {
+          "img": 0,
+          "audio": 1,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "audio-reader",
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 4010,
+        "frameCount": 230,
+        "avgFrameMs": 17.37,
+        "p50FrameMs": 17.04000000000002,
+        "p95FrameMs": 17.219999999999914,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-video",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 2835,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 视频·测试 全文 在线 0:00 / 0:03 全屏",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 1,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "reader-content",
+          "reader-hint-live",
+          "sidebar-panel-reader",
+          "video-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 4039,
+        "frameCount": 237,
+        "avgFrameMs": 17.03,
+        "p50FrameMs": 17.079999999999927,
+        "p95FrameMs": 17.199999999999818,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "reader-pdf-original",
+      "kind": "known-fail",
+      "status": "known-fail",
+      "detail": "当前构建无本地 PDF 文件可加载:mock 的 getLocalPdfStatus 返回 available=false,PDF 原版渲染路径(pdfjs canvas/textLayer)不会启用,如实记录缺口。 | 实测: PDF 原版渲染未启用(如实缺口:getLocalPdfStatus available=false,回落文本模式)",
+      "ms": 1092,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 详情 PDF·本地 · 1 章 ve2e-mock 书库 发现 订阅 我的 P PDF·本地 E2E · PDF local://pdf5 · 1 章 已在书架 开始阅读 换源 更多 作品简介 收起 PDF 阅读器验收用：mock 环境没有本地 PDF 文件，原版渲染如实记缺口。 目录 共 1 章 跳 全文",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "nav-profile",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 2282,
+        "frameCount": 131,
+        "avgFrameMs": 17.3,
+        "p50FrameMs": 17.059999999999945,
+        "p95FrameMs": 17.199999999999932,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "webgl2-render-path",
+      "kind": "known-fail",
+      "status": "known-fail",
+      "detail": "#184 之后文本阅读统一为 DOM(ScrollReader),当前构建没有 WebGL2 渲染路径;本用例断言 WebGL2 canvas 存在,如实失败以记录旧 DOM 现状。 | 实测: 当前构建无 WebGL2 渲染(旧 DOM 现状):canvas=0, webgl2=0",
+      "ms": 2031,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 0% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 4722,
+        "frameCount": 275,
+        "avgFrameMs": 17.15,
+        "p50FrameMs": 17.059999999999945,
+        "p95FrameMs": 17.199999999999818,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
+      "name": "perf-sample",
+      "kind": "normal",
+      "status": "pass",
+      "detail": "",
+      "ms": 3959,
+      "consoleErrors": [],
+      "snapshot": {
+        "body": "墨读 三体 第一章 坠落 宇宙很大，生活更大。🚀 黑暗森林法则第一条：生存是文明的第一需要。三体文明的舰队正在逼近地球。 叶文洁望着星空，🌌 轻声说：你们不会懂得我们的。 三体 第二章 红岸 红岸基地的抛物面天线指向太阳。📡 叶文洁按下发射键，向宇宙发出了一条信息。黑暗森林的法则，从这一刻起改变了方向。 三体 第三章 三体问题 三体问题没有解析解。🪐 三颗恒星在引力的迷宫里 dancing，文明在混沌中挣扎。地球的人们第一次认真抬头看星星。 66% （空章节） 系统没有中文音色，暂时不能朗读 系统没有中文音色，暂时不能朗读",
+        "counts": {
+          "img": 0,
+          "audio": 0,
+          "video": 0,
+          "canvas": 0,
+          "ruby": 0
+        },
+        "panes": [
+          "canvas-reader",
+          "reader-content",
+          "reader-hint",
+          "reader-hint-live",
+          "reader-rail",
+          "reader-rail-back",
+          "reader-rail-fullscreen",
+          "reader-rail-more",
+          "reader-rail-night",
+          "reader-rail-progress",
+          "reader-rail-search",
+          "reader-rail-settings",
+          "reader-rail-toc",
+          "sidebar-panel-reader"
+        ]
+      },
+      "perf": {
+        "elapsedMs": 9482,
+        "frameCount": 560,
+        "avgFrameMs": 16.9,
+        "p50FrameMs": 17.039999999999964,
+        "p95FrameMs": 17.199999999999818,
+        "longTaskCount": 0,
+        "maxLongTaskMs": 0,
+        "longTaskTotalMs": 0
+      }
+    },
+    {
       "name": "renderer-single-canvas",
       "kind": "normal",
       "status": "pass",
@@ -460,2324 +1042,6 @@
         "avgFrameMs": 16.73,
         "p50FrameMs": 17.099999999999994,
         "p95FrameMs": 33.31999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-scene-core",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 195,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 178,
-        "frameCount": 8,
-        "avgFrameMs": 21.96,
-        "p50FrameMs": 17.1,
-        "p95FrameMs": 50.379999999999995,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-scene-chapters",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 199,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 182,
-        "frameCount": 9,
-        "avgFrameMs": 19.1,
-        "p50FrameMs": 17.14,
-        "p95FrameMs": 33.36000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-scene-auto-scroll",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 200,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 184,
-        "frameCount": 9,
-        "avgFrameMs": 19.66,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 33.28,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-scene-input",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 251,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 230,
-        "frameCount": 12,
-        "avgFrameMs": 18.05,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 34.18000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-scene-progress",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 255,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 234,
-        "frameCount": 12,
-        "avgFrameMs": 19.14,
-        "p50FrameMs": 17.1,
-        "p95FrameMs": 33.32000000000002,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-scene-loading",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 267,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 254,
-        "frameCount": 12,
-        "avgFrameMs": 20.31,
-        "p50FrameMs": 17.11999999999999,
-        "p95FrameMs": 49.38000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-scene-perf",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 286,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 265,
-        "frameCount": 14,
-        "avgFrameMs": 18.6,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 33.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-shell-bars",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 244,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 225,
-        "frameCount": 13,
-        "avgFrameMs": 16.7,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 33.25999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-shell-rail",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 238,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 219,
-        "frameCount": 11,
-        "avgFrameMs": 19.49,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 33.39999999999998,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-shell-more",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 256,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 235,
-        "frameCount": 12,
-        "avgFrameMs": 18.33,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 33.26000000000002,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-layout",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 503,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 248,
-        "frameCount": 12,
-        "avgFrameMs": 19.43,
-        "p50FrameMs": 17.11999999999999,
-        "p95FrameMs": 49.46000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-theme-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 285,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 263,
-        "frameCount": 14,
-        "avgFrameMs": 18.05,
-        "p50FrameMs": 17.08,
-        "p95FrameMs": 33.28,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-theme-custom-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 268,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 249,
-        "frameCount": 12,
-        "avgFrameMs": 20.64,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 50.32000000000002,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-font-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 308,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 287,
-        "frameCount": 14,
-        "avgFrameMs": 19.9,
-        "p50FrameMs": 17.060000000000002,
-        "p95FrameMs": 50.360000000000014,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-font-upload",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 284,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 264,
-        "frameCount": 12,
-        "avgFrameMs": 20.61,
-        "p50FrameMs": 17.119999999999976,
-        "p95FrameMs": 49.400000000000006,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-typography-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 281,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 264,
-        "frameCount": 12,
-        "avgFrameMs": 20.58,
-        "p50FrameMs": 17.119999999999997,
-        "p95FrameMs": 50.55999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-page-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 487,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 230,
-        "frameCount": 12,
-        "avgFrameMs": 18.87,
-        "p50FrameMs": 17.119999999999997,
-        "p95FrameMs": 33.25999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-operate-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 265,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 242,
-        "frameCount": 12,
-        "avgFrameMs": 19.44,
-        "p50FrameMs": 17.139999999999993,
-        "p95FrameMs": 33.44,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-speak-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 258,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 237,
-        "frameCount": 12,
-        "avgFrameMs": 18.99,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 33.379999999999995,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-replace-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 461,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 252,
-        "frameCount": 13,
-        "avgFrameMs": 18.44,
-        "p50FrameMs": 17.1,
-        "p95FrameMs": 33.25999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-replace-input-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 274,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 260,
-        "frameCount": 13,
-        "avgFrameMs": 18.82,
-        "p50FrameMs": 16.120000000000033,
-        "p95FrameMs": 34.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-selection-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 250,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 228,
-        "frameCount": 12,
-        "avgFrameMs": 18.78,
-        "p50FrameMs": 17.1,
-        "p95FrameMs": 33.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-selection-bar-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 251,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 233,
-        "frameCount": 12,
-        "avgFrameMs": 19.03,
-        "p50FrameMs": 17.11999999999999,
-        "p95FrameMs": 33.3,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-annotations-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 256,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 235,
-        "frameCount": 12,
-        "avgFrameMs": 18.3,
-        "p50FrameMs": 17.119999999999997,
-        "p95FrameMs": 33.260000000000005,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-note-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 302,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 285,
-        "frameCount": 15,
-        "avgFrameMs": 17.96,
-        "p50FrameMs": 17.080000000000013,
-        "p95FrameMs": 33.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-bookmarks-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 321,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 307,
-        "frameCount": 15,
-        "avgFrameMs": 19.64,
-        "p50FrameMs": 17.099999999999998,
-        "p95FrameMs": 50.400000000000006,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-notes-panel-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 484,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 296,
-        "frameCount": 16,
-        "avgFrameMs": 17.9,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 34.239999999999995,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-note-edit-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 302,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 287,
-        "frameCount": 16,
-        "avgFrameMs": 17.9,
-        "p50FrameMs": 17.1,
-        "p95FrameMs": 33.239999999999995,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-selection-touch-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 240,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 220,
-        "frameCount": 11,
-        "avgFrameMs": 19.77,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 49.359999999999985,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-search-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 276,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 263,
-        "frameCount": 14,
-        "avgFrameMs": 18.51,
-        "p50FrameMs": 17.11999999999999,
-        "p95FrameMs": 49.379999999999995,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-search-highlight-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 328,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 312,
-        "frameCount": 15,
-        "avgFrameMs": 19.97,
-        "p50FrameMs": 17.119999999999997,
-        "p95FrameMs": 49.46000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-dict-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 361,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 341,
-        "frameCount": 18,
-        "avgFrameMs": 18.4,
-        "p50FrameMs": 17.119999999999997,
-        "p95FrameMs": 33.22000000000003,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-speech-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 309,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 288,
-        "frameCount": 16,
-        "avgFrameMs": 17.86,
-        "p50FrameMs": 17.1,
-        "p95FrameMs": 33.33999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-speech-http-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 300,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 284,
-        "frameCount": 15,
-        "avgFrameMs": 18.61,
-        "p50FrameMs": 17.08,
-        "p95FrameMs": 33.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-speech-continuous-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 316,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 296,
-        "frameCount": 16,
-        "avgFrameMs": 18.11,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 33.260000000000005,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-203-acceptance-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 295,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 274,
-        "frameCount": 14,
-        "avgFrameMs": 18.82,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 33.20000000000002,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-settings-chinese-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 301,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 290,
-        "frameCount": 15,
-        "avgFrameMs": 18.47,
-        "p50FrameMs": 17.080000000000013,
-        "p95FrameMs": 33.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-text-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 389,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 368,
-        "frameCount": 21,
-        "avgFrameMs": 17.46,
-        "p50FrameMs": 17.079999999999984,
-        "p95FrameMs": 33.22000000000003,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-toc-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 321,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 295,
-        "frameCount": 16,
-        "avgFrameMs": 17.87,
-        "p50FrameMs": 17.119999999999997,
-        "p95FrameMs": 33.25999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-app-shell-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 174,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 159,
-        "frameCount": 7,
-        "avgFrameMs": 21.44,
-        "p50FrameMs": 17.1,
-        "p95FrameMs": 50.34,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-shelf-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 435,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 409,
-        "frameCount": 24,
-        "avgFrameMs": 16.78,
-        "p50FrameMs": 17.060000000000002,
-        "p95FrameMs": 17.159999999999997,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "boot-shelf",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 566,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 556,
-        "frameCount": 31,
-        "avgFrameMs": 17.58,
-        "p50FrameMs": 17.08,
-        "p95FrameMs": 33.31999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "shelf-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 504,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 472,
-        "frameCount": 26,
-        "avgFrameMs": 18.02,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 33.28,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "nav-pages",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 544,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 515,
-        "frameCount": 27,
-        "avgFrameMs": 18.95,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 33.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "detail-toc",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 478,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 456,
-        "frameCount": 24,
-        "avgFrameMs": 18.9,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 33.34000000000003,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-comic",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 525,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 499,
-        "frameCount": 27,
-        "avgFrameMs": 17.89,
-        "p50FrameMs": 17.04000000000002,
-        "p95FrameMs": 33.19999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-audio",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 551,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 522,
-        "frameCount": 30,
-        "avgFrameMs": 17.14,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 17.19999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-video",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 531,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 507,
-        "frameCount": 28,
-        "avgFrameMs": 17.86,
-        "p50FrameMs": 17.080000000000013,
-        "p95FrameMs": 33.22000000000003,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "webgl2-render-path",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 544,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 514,
-        "frameCount": 28,
-        "avgFrameMs": 18.27,
-        "p50FrameMs": 17.099999999999966,
-        "p95FrameMs": 33.25999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-reader-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 588,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 557,
-        "frameCount": 29,
-        "avgFrameMs": 18.76,
-        "p50FrameMs": 17.1,
-        "p95FrameMs": 33.27999999999997,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-reader-toc-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 531,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 508,
-        "frameCount": 28,
-        "avgFrameMs": 17.94,
-        "p50FrameMs": 17.099999999999998,
-        "p95FrameMs": 33.31999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-detail-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 266,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 237,
-        "frameCount": 13,
-        "avgFrameMs": 17.76,
-        "p50FrameMs": 17.019999999999982,
-        "p95FrameMs": 33.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-search-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 615,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 590,
-        "frameCount": 32,
-        "avgFrameMs": 18.17,
-        "p50FrameMs": 17.08000000000004,
-        "p95FrameMs": 33.22000000000003,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-explore-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 641,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 613,
-        "frameCount": 36,
-        "avgFrameMs": 16.76,
-        "p50FrameMs": 17.04000000000002,
-        "p95FrameMs": 17.22,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-sources-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 628,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 594,
-        "frameCount": 34,
-        "avgFrameMs": 17.42,
-        "p50FrameMs": 17.079999999999984,
-        "p95FrameMs": 33.27999999999997,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-rss-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 601,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 574,
-        "frameCount": 31,
-        "avgFrameMs": 18.1,
-        "p50FrameMs": 17.079999999999984,
-        "p95FrameMs": 33.25999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-detail-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 508,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 479,
-        "frameCount": 27,
-        "avgFrameMs": 17.28,
-        "p50FrameMs": 17.079999999999984,
-        "p95FrameMs": 17.200000000000045,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-home-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 588,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 565,
-        "frameCount": 31,
-        "avgFrameMs": 17.8,
-        "p50FrameMs": 17.119999999999997,
-        "p95FrameMs": 33.25999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-search-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 572,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 547,
-        "frameCount": 31,
-        "avgFrameMs": 17.2,
-        "p50FrameMs": 17.099999999999966,
-        "p95FrameMs": 17.180000000000007,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-explore-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 582,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 550,
-        "frameCount": 29,
-        "avgFrameMs": 18.72,
-        "p50FrameMs": 17.139999999999986,
-        "p95FrameMs": 33.31999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-sources-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 540,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 515,
-        "frameCount": 27,
-        "avgFrameMs": 18.61,
-        "p50FrameMs": 17.119999999999948,
-        "p95FrameMs": 33.27999999999997,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-rss-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 541,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 516,
-        "frameCount": 26,
-        "avgFrameMs": 19.33,
-        "p50FrameMs": 17.11999999999999,
-        "p95FrameMs": 33.339999999999975,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-profile-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 521,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 493,
-        "frameCount": 25,
-        "avgFrameMs": 19.19,
-        "p50FrameMs": 17.10000000000001,
-        "p95FrameMs": 33.239999999999995,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-storage-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 526,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 495,
-        "frameCount": 26,
-        "avgFrameMs": 18.41,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 33.299999999999955,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-phase2-acceptance-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 485,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 457,
-        "frameCount": 22,
-        "avgFrameMs": 20.46,
-        "p50FrameMs": 17.11999999999999,
-        "p95FrameMs": 33.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-profile-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 613,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 583,
-        "frameCount": 33,
-        "avgFrameMs": 17.56,
-        "p50FrameMs": 17.060000000000002,
-        "p95FrameMs": 33.22,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-storage-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 616,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 579,
-        "frameCount": 32,
-        "avgFrameMs": 17.71,
-        "p50FrameMs": 17.119999999999997,
-        "p95FrameMs": 33.360000000000014,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-comic-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 470,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 441,
-        "frameCount": 25,
-        "avgFrameMs": 17.11,
-        "p50FrameMs": 17.080000000000013,
-        "p95FrameMs": 17.200000000000017,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-audio-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 519,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 492,
-        "frameCount": 26,
-        "avgFrameMs": 18.64,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 34.160000000000025,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-video-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 503,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 472,
-        "frameCount": 24,
-        "avgFrameMs": 19.31,
-        "p50FrameMs": 17.099999999999994,
-        "p95FrameMs": 33.27999999999997,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-pdf-production-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 525,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 497,
-        "frameCount": 24,
-        "avgFrameMs": 20.57,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 33.420000000000016,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-status-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 548,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 511,
-        "frameCount": 28,
-        "avgFrameMs": 18.13,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 33.31999999999999,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-phase3-acceptance-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 486,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 463,
-        "frameCount": 22,
-        "avgFrameMs": 20.68,
-        "p50FrameMs": 17.120000000000005,
-        "p95FrameMs": 34.200000000000045,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-comic-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 178,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 123,
-        "frameCount": 7,
-        "avgFrameMs": 17.4,
-        "p50FrameMs": 17.06,
-        "p95FrameMs": 33.239999999999995,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-audio-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 615,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 580,
-        "frameCount": 31,
-        "avgFrameMs": 18.3,
-        "p50FrameMs": 17.119999999999976,
-        "p95FrameMs": 33.260000000000105,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-video-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 527,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 496,
-        "frameCount": 28,
-        "avgFrameMs": 17.14,
-        "p50FrameMs": 17.060000000000002,
-        "p95FrameMs": 17.159999999999997,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "gpu-pdf-reader-smoke-gpu",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 212,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": []
-      },
-      "perf": {
-        "elapsedMs": 182,
-        "frameCount": 10,
-        "avgFrameMs": 17.84,
-        "p50FrameMs": 17.11999999999999,
-        "p95FrameMs": 33.24000000000001,
-        "longTaskCount": 0,
-        "maxLongTaskMs": 0,
-        "longTaskTotalMs": 0
-      }
-    },
-    {
-      "name": "reader-pdf-original",
-      "kind": "normal",
-      "status": "pass",
-      "detail": "",
-      "ms": 585,
-      "consoleErrors": [],
-      "snapshot": {
-        "body": "墨读 渲染不可用 当前浏览器不支持 WebGL2,渲染器无法启动。 进入书库",
-        "counts": {
-          "img": 0,
-          "audio": 0,
-          "video": 0,
-          "canvas": 0,
-          "ruby": 0
-        },
-        "panes": [
-          "sidebar-panel-reader"
-        ]
-      },
-      "perf": {
-        "elapsedMs": 554,
-        "frameCount": 30,
-        "avgFrameMs": 18.06,
-        "p50FrameMs": 17.099999999999966,
-        "p95FrameMs": 33.25999999999999,
         "longTaskCount": 0,
         "maxLongTaskMs": 0,
         "longTaskTotalMs": 0
