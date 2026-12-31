@@ -14,6 +14,7 @@
 
 import { ReaderScene } from './reader-scene'
 import type { ReaderSceneOptions, ReaderSceneStateView, ReaderSelectionView } from './reader-scene'
+import type { DomTextClip } from './dom-text'
 import { SpeechController } from './reader-speech'
 import type { ReaderAnnotationInput, ReaderAnnotationKind } from './reader-scene'
 import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
@@ -2303,6 +2304,32 @@ export class ReaderShell implements RenderScene {
       this.focusId = null
     }
     this.lastMode = mode
+
+    // DOM 正文层与壳层覆盖层的关系:任何模态面板/选中动作条/朗读条/状态条打开时,
+    // 正文整帧切回 WebGL 字形图集(DOM 文字在画布之上,否则会盖住这些 WebGL 面板/遮罩);
+    // 正常阅读帧用 DOM 正文,并裁剪掉顶/底条与右侧 rail 区域,避免文字浮在条上。
+    this.reader.setDomBodyBlocked(
+      this.moreOpen ||
+        (this.settingsPanel !== null && this.settingsPanel.isOpen) ||
+        this.notesPanelOpen ||
+        this.bookmarksPanelOpen ||
+        this.searchPanelOpen ||
+        this.dictPanelOpen ||
+        this.tocPanelOpen ||
+        this.noteEditorSnapshot !== null ||
+        this.selectionSnapshot() !== null ||
+        this.computeSpeechBarLayout() !== null ||
+        this.statusRows.length > 0,
+    )
+    const W = env.width
+    const H = env.height
+    let bodyClip: DomTextClip = { x: 0, y: 0, width: W, height: H }
+    if (mode === 'rail') {
+      bodyClip = { x: 0, y: 0, width: Math.max(0, W - RAIL_W), height: H }
+    } else if (this.chromeVisibleNow()) {
+      bodyClip = { x: 0, y: BAR_H, width: W, height: Math.max(0, H - BAR_H * 2) }
+    }
+    this.reader.setDomBodyClip(bodyClip)
 
     this.reader.draw(env, dtMs)
 

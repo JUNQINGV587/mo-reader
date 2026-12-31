@@ -30,6 +30,8 @@ import type { ScrollState } from './ui-scroll'
 import { GlyphAtlas, TextQuadWriter, glyphScaleForDpr } from './text-atlas'
 import type { AtlasBuildResult } from './text-atlas'
 import { FontManager, SERIF_FONT_STACK, SYSTEM_FONT_STACK } from './text-fonts'
+import { DomTextRenderer } from './dom-text'
+import type { DomTextClip } from './dom-text'
 import type { RenderInputEvent, RenderScene, RGBA, SceneEnv } from './types'
 import type { TextureEntry } from './texture-cache'
 
@@ -366,6 +368,8 @@ export interface ReaderSettings {
 }
 
 export interface ReaderSceneOptions {
+  /** 壳宿主根元素(渲染器 canvas 的直接父元素);提供时正文可用 DOM 文字层。 */
+  canvasHost?: HTMLElement | null
   /** 阅读顺序(章序号数组)。 */
   order: number[]
   /** 起始章。 */
@@ -779,6 +783,10 @@ export class ReaderScene implements RenderScene {
   private env: SceneEnv | null = null
   private ready = false
   private fonts = new FontManager()
+  /** DOM 正文文字层(试验);壳层要求回退(面板/选区等)时清空并由字形图集接管。 */
+  private domBody: DomTextRenderer | null = null
+  private domBodyBlocked = false
+  private domBodyClip: DomTextClip | null = null
   /** #201b3a 已应用自定义字体的 id(null=当前用基础栈);与 fonts.customFamily 同步维护。 */
   private fontCustomId: string | null = null
   /**
@@ -904,6 +912,8 @@ export class ReaderScene implements RenderScene {
     this.stopAutoScrollTimer()
     this.clearLongPressTimer()
     if (this.autoScrollCtl.status !== 'idle') this.autoScrollCtl.stop()
+    this.domBody?.destroy()
+    this.domBody = null
     if (this.env && this.entry) this.env.cache.remove(this.entry.key)
     this.entry = null
     this.build = null
@@ -937,6 +947,20 @@ export class ReaderScene implements RenderScene {
     return this.ready
   }
 
+  /**
+   * 壳层逐帧告知:正文 DOM 文字是否必须让位(设置/目录/搜索/笔记面板、选中动作条、朗读条、
+   * 状态条等 WebGL 覆盖层打开)。让位帧自动切回原字形图集文字,关闭后恢复 DOM 正文。
+   */
+  setDomBodyBlocked(blocked: boolean): void {
+    this.domBodyBlocked = blocked
+    if (blocked) this.domBody?.clear()
+  }
+
+  /** 正文 DOM 文字的可见裁剪区(避让阅读器顶/底条与右侧 rail;空/缺省=整屏)。 */
+  setDomBodyClip(clip: DomTextClip | null): void {
+    this.domBodyClip = clip
+  }
+
   draw(env: SceneEnv, dtMs: number): void {
     const b = this.settings.readerBrightness
     const dim = typeof b === 'number' && Number.isFinite(b) && b < 100 ? Math.max(0, Math.min(100, b)) / 100 : 1
@@ -957,12 +981,32 @@ export class ReaderScene implements RenderScene {
         this.theme.paper[2] * dim,
         this.theme.paper[3],
       ])
-      if (!this.ready || !this.entry || !this.build) {
+      if (!this.ready || !this.session) {
+        this.domBody?.clear()
         return
       }
-      const tex = env.cache.ensureTexture(this.entry)
-      if (!tex) return
-      const glyphs = this.build.glyphs
+      if (!this.domBody && this.options.canvasHost) {
+        const host = this.options.canvasHost
+        this.domBody = new DomTextRenderer(this.fonts, {
+          container: host,
+          canvas: host.querySelector('canvas'),
+        })
+      }
+      // DOM 正文:默认用于正常阅读帧;有壳层面板/选中条等覆盖层时整帧回退字形图集。
+      const useDomBody = this.domBody !== null && !this.domBodyBlocked
+      const bodyColor = `rgb(${Math.round(this.theme.text[0] * dim)}, ${Math.round(this.theme.text[1] * dim)}, ${Math.round(this.theme.text[2] * dim)})`
+      let tex: ReturnType<SceneEnv['cache']['ensureTexture']> = null
+      let glyphs: AtlasBuildResult['glyphs'] | null = null
+      if (useDomBody) {
+        this.domBody!.beginFrame()
+        this.domBody!.setClip(this.domBodyClip)
+      } else {
+        this.domBody?.clear()
+        if (!this.entry || !this.build) return
+        tex = env.cache.ensureTexture(this.entry)
+        if (!tex) return
+        glyphs = this.build.glyphs
+      }
       const metricsOf = (fontSize: number) => this.fonts.metrics(fontSize)
       // #t202c 笔记高亮:正文之前绘制(暖色半透明,文字压在上仍清晰可读;无批注时零开销)。
       const annViews = this.annotationsValue.length ? this.annotationRects() : []
@@ -980,35 +1024,48 @@ export class ReaderScene implements RenderScene {
       for (const r of this.speechHighlightRects()) {
         env.draw.rect(r.x, r.y, r.width, r.height, SPEECH_HIGHLIGHT, SPEECH_HIGHLIGHT_ALPHA)
       }
-      for (const idx of this.orderCache) {
-        const cs = this.chaptersMap.get(idx)
-        if (!cs?.layout) continue
-        const blockTop = this.blockTops.get(idx) ?? 0
-        const verts = this.quadWriter.build(cs.layout, {
-          originX: this.originX(),
-          originY: blockTop,
-          scrollY: this.scrollTop,
-          viewTop: this.scrollTop - blockTop - 64,
-          viewBottom: this.scrollTop - blockTop + env.height + 64,
-          glyphs,
-          metricsOf,
-          snap: env.dpr,
-        })
-        if (verts.length) env.draw.texturedBatch(tex, verts)
-      }
-      // #200b4 加载行:正文之后绘制(viewTop/viewBottom 与章循环同款行局部口径)。
-      for (const { runtime, contentTop } of this.loadRowGeoms()) {
-        const verts = this.quadWriter.build(runtime.layout, {
-          originX: this.originX(),
-          originY: contentTop,
-          scrollY: this.scrollTop,
-          viewTop: this.scrollTop - contentTop - 64,
-          viewBottom: this.scrollTop - contentTop + env.height + 64,
-          glyphs,
-          metricsOf,
-          snap: env.dpr,
-        })
-        if (verts.length) env.draw.texturedBatch(tex, verts)
+      if (useDomBody) {
+        for (const idx of this.orderCache) {
+          const cs = this.chaptersMap.get(idx)
+          if (!cs?.layout) continue
+          this.drawDomLayout(env, cs.layout, this.blockTops.get(idx) ?? 0, bodyColor)
+        }
+        // #200b4 加载行。
+        for (const { runtime, contentTop } of this.loadRowGeoms()) {
+          this.drawDomLayout(env, runtime.layout, contentTop, bodyColor)
+        }
+        this.domBody!.flushQuads(env)
+      } else {
+        for (const idx of this.orderCache) {
+          const cs = this.chaptersMap.get(idx)
+          if (!cs?.layout) continue
+          const blockTop = this.blockTops.get(idx) ?? 0
+          const verts = this.quadWriter.build(cs.layout, {
+            originX: this.originX(),
+            originY: blockTop,
+            scrollY: this.scrollTop,
+            viewTop: this.scrollTop - blockTop - 64,
+            viewBottom: this.scrollTop - blockTop + env.height + 64,
+            glyphs: glyphs!,
+            metricsOf,
+            snap: env.dpr,
+          })
+          if (verts.length) env.draw.texturedBatch(tex!, verts)
+        }
+        // #200b4 加载行:正文之后绘制(viewTop/viewBottom 与章循环同款行局部口径)。
+        for (const { runtime, contentTop } of this.loadRowGeoms()) {
+          const verts = this.quadWriter.build(runtime.layout, {
+            originX: this.originX(),
+            originY: contentTop,
+            scrollY: this.scrollTop,
+            viewTop: this.scrollTop - contentTop - 64,
+            viewBottom: this.scrollTop - contentTop + env.height + 64,
+            glyphs: glyphs!,
+            metricsOf,
+            snap: env.dpr,
+          })
+          if (verts.length) env.draw.texturedBatch(tex!, verts)
+        }
       }
       // #t202c 下划线:正文之后、选区高亮之前(字形基线下方,不压字;无批注时零开销)。
       this.drawAnnotationUnderlines(env, annViews)
@@ -1019,6 +1076,38 @@ export class ReaderScene implements RenderScene {
     } finally {
       // 场景内容绘制完毕恢复亮度 1:壳层条/面板随后绘制,不能被阅读亮度压暗。
       env.draw.setDim(1)
+    }
+  }
+
+  /**
+   * 用 DOM 文字呈现一份排版结果(同一 TextLayoutResult,逐簇定位)。正文参数:
+   * 字号/行高来自布局;簇 x 已含对齐(justify)/标点压缩/字距,拼音同布局的注音带。
+   * 只投可见行(viewTop/viewBottom 与字形 quad 路径同口径);颜色按亮度调暗与纸面一致。
+   */
+  private drawDomLayout(env: SceneEnv, layout: TextLayoutResult, contentTop: number, color: string): void {
+    const dom = this.domBody
+    if (!dom) return
+    const originX = this.originX()
+    const viewTop = this.scrollTop - contentTop - 64
+    const viewBottom = this.scrollTop - contentTop + env.height + 64
+    for (const line of layout.lines) {
+      if (line.blank || line.clusters.length === 0) continue
+      if (line.top + line.height < viewTop || line.top > viewBottom) continue
+      const textTop = contentTop + line.textTop - this.scrollTop
+      const pyTop = contentTop + line.top - this.scrollTop
+      for (const cluster of line.clusters) {
+        if (cluster.text.trim() !== '') {
+          dom.drawText(env, cluster.text, originX + cluster.x, textTop, line.fontSize, color, {
+            lineHeight: line.lineHeight,
+          })
+        }
+        const py = cluster.pinyin
+        if (py) {
+          dom.drawText(env, py.text, originX + py.x, pyTop, py.fontSize, color, {
+            lineHeight: line.pinyinBand,
+          })
+        }
+      }
     }
   }
 

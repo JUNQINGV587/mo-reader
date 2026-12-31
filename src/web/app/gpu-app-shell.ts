@@ -27,6 +27,7 @@ import {
   mat3Scale,
 } from '../render/index'
 import { UiTextRenderer } from '../render/ui-text'
+import { DomTextRenderer } from '../render/dom-text'
 import { UI_THEMES, type UiRgb, type UiTokens } from '../render/ui-tokens'
 import {
   SemanticRegistry,
@@ -847,6 +848,8 @@ export interface GpuHomeView {
 }
 
 export interface GpuAppShellOptions {
+  /** 内部:mountGpuAppShell 注入的宿主容器(DOM 文字层挂载点;调用方无需传)。 */
+  container?: HTMLElement
   home: GpuHomeView
   /** 书库视图;传入即启用书库路由(initialRoute 缺省 'home')。 */
   shelf?: GpuShelfView
@@ -2879,7 +2882,11 @@ class GpuAppShellScene implements RenderScene {
   private geomDirty = true
   private env: SceneEnv | null = null
   private fonts: FontManager | null = null
-  private text: UiTextRenderer | null = null
+  private text: UiTextRenderer | DomTextRenderer | null = null
+  /** WebGL 字形图集文字(无上层叠层时的备用/弹层帧使用)。 */
+  private webglText: UiTextRenderer | null = null
+  /** DOM 文字层(试验:正常页面帧使用;弹层帧切回 WebGL 文字)。 */
+  private domText: DomTextRenderer | null = null
   private controls: Control[] = []
   private focusId: string | null = null
   private pressedId: string | null = null
@@ -4679,8 +4686,38 @@ class GpuAppShellScene implements RenderScene {
   private ensureText(env: SceneEnv): void {
     if (!this.text) {
       this.fonts = new FontManager()
-      this.text = new UiTextRenderer(this.fonts, env.cache)
+      this.webglText = new UiTextRenderer(this.fonts, env.cache)
+      const container = this.options.container ?? null
+      if (container) {
+        const canvas = container.querySelector('canvas')
+        this.domText = new DomTextRenderer(this.fonts, { container, canvas })
+      }
+      this.text = this.domText ?? this.webglText
     }
+  }
+
+  /** 当前是否有需要 WebGL 遮罩盖住正文的弹层/toast:有则本帧整帧使用字形图集文字。 */
+  private hasTextOverlay(): boolean {
+    if (this.dialog) return true
+    if (this.toast) return true
+    if (this.batchResolved.bookEditOpen) return true
+    if (this.noteEditorOpen()) return true
+    if (this.backupImportPreviewOpen()) return true
+    if (
+      this.route === 'detail' &&
+      (this.detailFilesOpen || this.detailSwitchLayout || this.detailSimulateLayout)
+    ) {
+      return true
+    }
+    return false
+  }
+
+  /** 渲染器销毁时卸载 DOM 文字层(与 RenderScene.unmount 接口同口径)。 */
+  unmount(): void {
+    this.domText?.destroy()
+    this.domText = null
+    this.webglText = null
+    this.text = null
   }
 
   // -- 输入 ----------------------------------------------------------------
@@ -5130,7 +5167,8 @@ class GpuAppShellScene implements RenderScene {
     // 宽屏(真实宽度 > 900)整体放大:布局按 1/zoom 的逻辑尺寸计算,再整体放大绘制。
     const zoom = env.width > 900 ? WIDE_UI_ZOOM : 1
     this.uiZoom = zoom
-    if (this.text) this.text.glyphZoom = zoom
+    if (this.webglText) this.webglText.glyphZoom = zoom
+    if (this.domText) this.domText.glyphZoom = zoom
     const layout = computeGpuAppShellLayout(env.width / zoom, env.height / zoom, zoom !== 1 ? { navMode: 'side' } : undefined)
     const layoutChanged = !sameLayout(layout, this.layout)
     this.layout = layout
@@ -5142,12 +5180,24 @@ class GpuAppShellScene implements RenderScene {
       this.geomDirty = false
     }
     this.clampScroll()
+    // 文字后端选择:正常页面用 DOM 文字(系统字体光栅);有弹层/对话框/toast 时整帧切回
+    // WebGL 字形图集并隐藏 DOM 文字——DOM 文字层在画布之上,否则会盖住 WebGL 遮罩与面板。
+    const useDomText = this.domText !== null && !this.hasTextOverlay()
+    if (useDomText) {
+      this.text = this.domText
+      this.domText!.beginFrame()
+    } else {
+      this.domText?.clear()
+      this.text = this.webglText
+    }
     const d = env.draw
     d.rect(0, 0, env.width, env.height, rgba(THEME.paper), 1)
     if (zoom !== 1) d.pushTransform(mat3Scale(zoom, zoom))
     try {
       this.drawTopbar(env, layout)
       this.drawNav(env, layout)
+      // 主区滚动内容文字只在 layout.main 内可见(与 d.pushClip(layout.main) 同口径)。
+      if (useDomText) this.domText!.setClip(layout.main)
       if (this.route === 'detail') this.drawDetail(env, layout)
       else if (this.route === 'shelf' && this.shelf) this.drawShelf(env, layout)
       else if (this.route === 'search') this.drawSearch(env, layout)
@@ -5157,6 +5207,7 @@ class GpuAppShellScene implements RenderScene {
       else if (this.route === 'profile') this.drawProfile(env, layout)
       else if (this.route === 'storage') this.drawStorage(env, layout)
       else this.drawHome(env, layout)
+      if (useDomText) this.domText!.setClip(null)
       // #t207b 文件 sheet 覆盖层(遮罩+面板+内容;详情路由内最后绘制,盖住正文)。
       if (this.route === 'detail' && this.detailFilesOpen && this.detailFilesLayout) this.drawFilesSheet(env, layout)
       // #t207d 换源/模拟阅读弹窗覆盖层(文件 sheet 之后绘制;两者同开时盖住 sheet)。
@@ -17351,6 +17402,7 @@ export async function mountGpuAppShell(
     nativeLayer.root.addEventListener('keydown', onToolFieldKeydown)
     const sceneOptions: GpuAppShellOptions = {
       ...options,
+      container: host,
       onToolFieldsChange: (specs) => {
         nativeLayer?.setFields(specs)
       },
