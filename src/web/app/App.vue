@@ -2233,6 +2233,27 @@ async function refresh() {
   }
 }
 
+/** 轻量刷新书架列表(返回书架/首页时用):只重取 listBooks,拿到最新进度/阅读时长。 */
+async function refreshShelfBooks(): Promise<void> {
+  try {
+    const result = await call('listBooks')
+    // 服务端补写 totalChapterNum 的请求可能还在飞:保留本地已知的章数,别被旧值盖回 0。
+    const knownTotals = new Map<string, number>()
+    for (const book of shelfBooks.value) {
+      const total = Number(book?.totalChapterNum) || 0
+      if (book?.id && total > 0) knownTotals.set(book.id, total)
+    }
+    shelfBooks.value = (result?.books ?? []).map((book: any) => {
+      const known = knownTotals.get(book.id) ?? 0
+      const total = Number(book.totalChapterNum) || 0
+      return known > total ? { ...book, totalChapterNum: known } : book
+    })
+    saveHomeSnapshot()
+  } catch {
+    /* 保留现有书架,一次刷新失败不清空 */
+  }
+}
+
 function bookStatus(book: any) {
   const kind = String(book?.kind ?? '')
   if (kind.includes('完结')) return '已完结'
@@ -4419,6 +4440,9 @@ const shelfStateTabs = computed(() => [
   { key: 'done', label: '已读', count: shelfStateCounts.value.done },
 ])
 const selectedBookCount = computed(() => selectedBookIds.value.size)
+const allShelfSelected = computed(
+  () => shelfBooks.value.length > 0 && shelfBooks.value.every((book) => selectedBookIds.value.has(book.id)),
+)
 
 function coverStyle(book: any) {
   const name = String(book?.name ?? '')
@@ -5648,6 +5672,29 @@ async function loadExplorePage(page: number, replace: boolean) {
   }
 }
 
+/**
+ * 老书的记录可能没有 totalChapterNum(迁移/旧数据);知道章节数后补齐并回写。
+ * 只补缺失/为 0 的情况,不覆盖服务端已有的真实总数(避免把长书改短)。
+ */
+function backfillTotalChapters(book: any, total: number): void {
+  if (!book?.id || !(total > 0)) return
+  const current = Number(book.totalChapterNum)
+  if (Number.isFinite(current) && current > 0) return
+  book.totalChapterNum = total
+  const shelfBook = shelfBooks.value.find((item) => item.id === book.id)
+  if (shelfBook) shelfBook.totalChapterNum = total
+  void call('updateBook', { id: book.id, patch: { totalChapterNum: total } })
+    .then((result: any) => {
+      const saved = result && typeof result === 'object' ? (result.book ?? result) : null
+      const savedTotal = Number(saved?.totalChapterNum)
+      if (Number.isFinite(savedTotal) && savedTotal > 0) {
+        book.totalChapterNum = savedTotal
+        if (shelfBook) shelfBook.totalChapterNum = savedTotal
+      }
+    })
+    .catch(() => undefined)
+}
+
 /** 取目录；失败会抛给调用方：打开书籍时进入详情页显示目录错误，重试时保留已有目录。 */
 async function loadToc(book: any, tocUrlFallback: string) {
   const toc = await call('getToc', {
@@ -5656,6 +5703,7 @@ async function loadToc(book: any, tocUrlFallback: string) {
   })
   chapters.value = toc.chapters ?? []
   saveTocCache(book, chapters.value)
+  backfillTotalChapters(currentBook.value ?? book, chapters.value.length)
   if (currentBook.value?.id && view.value === 'detail') void refreshDownloadSummary()
 }
 
@@ -5689,6 +5737,8 @@ async function loadLocalPdfStatus(book: any) {
 
 async function openBook(book: any) {
   const seq = ++openSeq
+  // 新书详情从顶部开始,别继承上一本书/来源页的滚动位置。
+  viewScrollTops.delete('detail')
   busy.value = true
   filesOpen.value = false
   introOpen.value = true
@@ -5732,6 +5782,7 @@ async function openBook(book: any) {
 
 async function openShelfBook(book: any) {
   const seq = ++openSeq
+  viewScrollTops.delete('detail')
   busy.value = true
   filesOpen.value = false
   introOpen.value = true
@@ -5741,6 +5792,7 @@ async function openShelfBook(book: any) {
   currentBook.value = { ...book }
   const cachedToc = readTocCache(book)
   chapters.value = cachedToc
+  backfillTotalChapters(currentBook.value, cachedToc.length)
   // 首页快照里带了上次进度：详情先按它显示「继续阅读」，别先闪成「开始阅读」。
   progress.value = book.progress ?? null
   // 先切详情，再等目录/进度；否则首页会停在原地几秒，看起来像没点动。
@@ -5798,12 +5850,27 @@ function toggleShelfSelect(book: any) {
   selectedBookIds.value = next
 }
 
+function toggleShelfSelectAll() {
+  selectedBookIds.value = allShelfSelected.value
+    ? new Set()
+    : new Set(shelfBooks.value.map((book) => book.id))
+}
+
+function onShelfGroupPick(event: Event) {
+  shelfGroupInput.value = (event.target as HTMLSelectElement).value
+}
+
 async function applyGroupToSelected() {
   const ids = [...selectedBookIds.value]
   if (!ids.length) return
+  const group = shelfGroupInput.value.trim()
+  if (!group) {
+    status.value = '请先选择已有分组或输入新的分组名'
+    return
+  }
   busy.value = true
   try {
-    for (const id of ids) await call('updateBook', { id, patch: { group: shelfGroupInput.value.trim() } })
+    for (const id of ids) await call('updateBook', { id, patch: { group } })
     status.value = `已分组 ${ids.length} 本`
     exitShelfSelect()
     await refresh()
@@ -6543,7 +6610,8 @@ function beginBookEdit() {
     id: book.id,
     name: String(book.name ?? ''),
     author: String(book.author ?? ''),
-    intro: String(book.intro ?? ''),
+    // 旧数据里存的是 HTML 简介:编辑框显示纯文本,保存后也存纯文本。
+    intro: plainText(book.intro),
     coverUrl: String(book.coverUrl ?? ''),
   }
   bookEditNotice.value = ''
@@ -6601,7 +6669,7 @@ async function copyBookInfo(book: any) {
   const text = [
     `《${String(book?.name ?? '')}》`,
     `作者：${String(book?.author ?? '未知作者')}`,
-    book?.intro ? `简介：${String(book.intro)}` : '',
+    book?.intro ? `简介：${plainText(book.intro)}` : '',
     `来源：${String(book?.originName ?? book?.origin ?? '')}`,
     String(book?.bookUrl ?? ''),
   ].filter(Boolean).join('\n')
@@ -9384,7 +9452,19 @@ function scrollActiveNav(): void {
   active?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 
-watch(view, () => nextTick(scrollActiveNav))
+/** 每个视图各自的滚动位置:切页恢复目标页自己的位置(没去过=顶部),不继承来源页。 */
+const viewScrollTops = new Map<string, number>()
+watch(view, (next, prev) => {
+  const main = document.querySelector('main.mo-body') as HTMLElement | null
+  if (main && prev) viewScrollTops.set(prev, main.scrollTop)
+  nextTick(() => {
+    const nextMain = document.querySelector('main.mo-body') as HTMLElement | null
+    if (nextMain) nextMain.scrollTop = viewScrollTops.get(next) ?? 0
+    scrollActiveNav()
+    // 从阅读/详情/搜索结果回到书架时,列表里的进度与「继续阅读」可能已在别处更新。
+    if ((next === 'shelf' || next === 'home') && prev !== next) void refreshShelfBooks()
+  })
+})
 
 // 宿主给插件包发了 immutable 缓存头，页面本身又可能被整页缓存：
 // 回到前台时比对一次线上包的 rev，发现换过就带着新参数整页刷新一次。
@@ -9701,12 +9781,25 @@ onMounted(async () => {
 
         <div v-if="shelfSelecting" class="mo-batchbar" data-testid="shelf-batchbar">
           <div class="mo-batch-top">
-            <input v-model="shelfGroupInput" class="mo-group-input" placeholder="分组名" aria-label="分组名" />
+            <select
+              v-if="shelfGroups.length"
+              class="mo-group-select"
+              :value="shelfGroupInput"
+              aria-label="选择已有分组"
+              @change="onShelfGroupPick"
+            >
+              <option value="">已有分组</option>
+              <option v-for="name in shelfGroups" :key="name" :value="name">{{ name }}</option>
+            </select>
+            <input v-model="shelfGroupInput" class="mo-group-input" placeholder="或输入新分组名" aria-label="分组名" />
             <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="applyGroupToSelected">设分组</button>
           </div>
           <div class="mo-batch-actions">
+            <button class="mo-btn tiny" data-testid="shelf-select-all" :disabled="busy" @click="toggleShelfSelectAll">
+              {{ allShelfSelected ? '取消全选' : '全选' }}
+            </button>
             <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(true)">置顶</button>
-            <button v-if="!compactChrome" class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(false)">取消置顶</button>
+            <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="pinSelected(false)">取消置顶</button>
             <button class="mo-btn tiny" :disabled="selectedBookCount === 0 || busy" @click="refreshSelectedToc">更新目录</button>
             <button
               class="mo-btn tiny"
@@ -11076,11 +11169,18 @@ onMounted(async () => {
                 type="checkbox"
                 class="mo-pick"
                 :checked="selectedSourceIds.has(source.id)"
-                aria-label="选择书源"
+                :aria-label="'选择书源 ' + (source.bookSourceName || source.bookSourceUrl || '')"
+                title="选择书源（批量操作）"
                 @change="toggleSelectSource(source)"
               />
-              <label class="mo-switch">
-                <input type="checkbox" :checked="source.enabled !== false" @change="toggleSource(source)" />
+              <label class="mo-switch" title="启用或停用这个书源">
+                <input
+                  type="checkbox"
+                  :checked="source.enabled !== false"
+                  :aria-label="'启用书源 ' + (source.bookSourceName || source.bookSourceUrl || '')"
+                  @change="toggleSource(source)"
+                />
+                <span class="mo-switch-caption">启用</span>
                 <span class="mo-source-name">{{ source.bookSourceName || source.bookSourceUrl }}</span>
               </label>
               <span class="mo-url">{{ source.bookSourceUrl }}</span>
@@ -13868,7 +13968,7 @@ onMounted(async () => {
                     <p class="muted">
                       {{ switchPreview.chapterCount }} 章 · 最新：{{ switchPreview.latestChapter || '未知' }}
                     </p>
-                    <p v-if="switchPreview.book.intro" class="mo-switch-intro">{{ switchPreview.book.intro }}</p>
+                    <p v-if="switchPreview.book.intro" class="mo-switch-intro">{{ plainText(switchPreview.book.intro) }}</p>
                     <p class="muted">目录预览</p>
                     <ol class="mo-switch-toc">
                       <li v-for="chapter in switchPreview.chapters" :key="chapter.url || chapter.title">
@@ -15232,6 +15332,11 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 220px;
+}
+.mo-switch-caption {
+  flex: none;
+  color: var(--mo-ink-3);
+  font-size: 11px;
 }
 .mo-url {
   flex: 1;
@@ -20589,11 +20694,29 @@ html.mo-reading button[aria-label="Open sidebar"] {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.mo .mo-batchbar > .mo-batch-actions {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 .mo .mo-batch-top .mo-group-input {
   flex: 1;
   width: auto;
   min-width: 0;
+}
+.mo .mo-batch-top .mo-group-select {
+  flex: 0 1 112px;
+  min-width: 92px;
+  max-width: 140px;
+  padding: 5px 8px;
+  border: 1px solid var(--mo-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mo-ink);
+  font-size: 12px;
 }
 .mo .mo-batch-actions {
   display: flex;
@@ -20629,6 +20752,12 @@ html.mo-reading button[aria-label="Open sidebar"] {
     flex: none;
     min-height: 34px;
     white-space: nowrap;
+  }
+  /* 书架批量动作(全选/置顶/取消置顶/更新/信息/移出)比来源多:窄屏换行,别把最后几个按钮藏进横向滚动 */
+  .mo .mo-shelf-pane .mo-batch-actions {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    padding-bottom: 0;
   }
 }
 
