@@ -9,6 +9,7 @@ import { GlyphAtlas, glyphKey, glyphScaleForDpr, type AtlasGlyph } from './text-
 interface TextGroup {
   fontSize: number
   color: string
+  weight: number
   /** 上次建图集时的光栅倍率(DPR 变化需整组重建,否则按旧 dpr 字形放大发虚)。 */
   scale: number
   entry: TextureEntry | null
@@ -19,8 +20,8 @@ interface TextGroup {
   requested: Set<string>
 }
 
-function groupKey(fontSize: number, color: string): string {
-  return `${fontSize}|${color}`
+function groupKey(fontSize: number, color: string, weight: number): string {
+  return `${fontSize}|${weight}|${color}`
 }
 
 export class UiTextRenderer {
@@ -44,15 +45,15 @@ export class UiTextRenderer {
   }
 
   /** 文本实测宽度(排版口径;用于居中/截断)。 */
-  measure(text: string, fontSize: number): number {
+  measure(text: string, fontSize: number, weight: number = 400): number {
     let w = 0
-    for (const cluster of this.fonts.shape(text)) w += this.fonts.widthOf(cluster, fontSize)
+    for (const cluster of this.fonts.shape(text)) w += this.fonts.widthOf(cluster, fontSize, weight)
     return w
   }
 
   /** 基线 y(给定文本框顶边与行高):与 buildTextQuads 同口径。 */
-  baseline(yTop: number, fontSize: number, lineHeight?: number): number {
-    const fm = this.fonts.metrics(fontSize)
+  baseline(yTop: number, fontSize: number, lineHeight?: number, weight: number = 400): number {
+    const fm = this.fonts.metrics(fontSize, weight)
     const lh = lineHeight ?? fontSize * 1.4
     return yTop + (lh - (fm.ascent + fm.descent)) / 2 + fm.ascent
   }
@@ -68,23 +69,31 @@ export class UiTextRenderer {
     yTop: number,
     fontSize: number,
     color: string,
-    opts?: { alpha?: number; lineHeight?: number; align?: 'left' | 'center' | 'right'; maxWidth?: number },
+    opts?: {
+      alpha?: number
+      lineHeight?: number
+      align?: 'left' | 'center' | 'right'
+      maxWidth?: number
+      /** 字重(默认 400);标题/关键数字恢复旧 DOM 的 600/700。 */
+      weight?: number
+    },
   ): number {
     const alpha = opts?.alpha ?? 1
+    const weight = opts?.weight ?? 400
     let pen = x
     const clusters = this.fonts.shape(text)
     if (opts?.align && opts.align !== 'left') {
-      const w = this.measure(text, fontSize)
+      const w = this.measure(text, fontSize, weight)
       if (opts.align === 'center') pen = x - w / 2
       else pen = x - w
     }
-    if (opts?.maxWidth && opts.maxWidth > 0 && this.measure(text, fontSize) > opts.maxWidth) {
+    if (opts?.maxWidth && opts.maxWidth > 0 && this.measure(text, fontSize, weight) > opts.maxWidth) {
       // 超宽按字符截断加省略号(单行口径)
       let acc = 0
       let cut = clusters.length
       for (let i = 0; i < clusters.length; i++) {
-        acc += this.fonts.widthOf(clusters[i], fontSize)
-        if (acc > opts.maxWidth - this.fonts.widthOf('…', fontSize)) {
+        acc += this.fonts.widthOf(clusters[i], fontSize, weight)
+        if (acc > opts.maxWidth - this.fonts.widthOf('…', fontSize, weight)) {
           cut = i
           break
         }
@@ -96,19 +105,19 @@ export class UiTextRenderer {
         return this.drawText(env, clipped, x, yTop, fontSize, color, { ...opts, maxWidth: 0 })
       }
     }
-    const g = this.ensureGroup(fontSize, color)
+    const g = this.ensureGroup(fontSize, color, weight)
     this.collect(env, g, clusters)
-    const baseline = this.baseline(yTop, fontSize, opts?.lineHeight)
+    const baseline = this.baseline(yTop, fontSize, opts?.lineHeight, weight)
     const entry = g.entry
-    if (!entry) return this.measure(text, fontSize)
+    if (!entry) return this.measure(text, fontSize, weight)
     const tex = this.cache.ensureTexture(entry)
-    if (!tex) return this.measure(text, fontSize)
+    if (!tex) return this.measure(text, fontSize, weight)
     const verts: number[] = []
     // 字形 quad 对齐到设备像素网格(含壳层整体放大倍率):避免亚像素采样造成的边缘发虚。
     const snap = env.dpr * this.glyphZoom
     let cx = pen
     for (const cluster of clusters) {
-      const m = g.glyphs.get(glyphKey(cluster, fontSize))
+      const m = g.glyphs.get(glyphKey(cluster, fontSize, weight))
       if (m && !m.missing) {
         const qx = Math.round((cx + m.dx) * snap) / snap
         const qy = Math.round((baseline + m.dy) * snap) / snap
@@ -118,10 +127,10 @@ export class UiTextRenderer {
           env.draw.texturedQuadUV(tex, qx, qy, m.width, m.height, m.u0, m.v0, m.u1, m.v1, alpha)
         }
       }
-      cx += m ? m.advance : this.fonts.widthOf(cluster, fontSize)
+      cx += m ? m.advance : this.fonts.widthOf(cluster, fontSize, weight)
     }
     if (verts.length > 0) {
-      const k = groupKey(fontSize, color)
+      const k = groupKey(fontSize, color, weight)
       let acc = this.batch.get(k)
       if (!acc) {
         acc = []
@@ -130,7 +139,7 @@ export class UiTextRenderer {
       // 逐项追加：verts 随文本长度增长，展开传参会撞引擎参数上限（长文本分类名 → RangeError）。
       for (const v of verts) acc.push(v)
     }
-    return this.measure(text, fontSize)
+    return this.measure(text, fontSize, weight)
   }
 
   /** 提交本帧累积的文字批量(每图集一次 draw call)。 */
@@ -165,13 +174,14 @@ export class UiTextRenderer {
     return { groups: this.groups.size, glyphs, builds: this.builds }
   }
 
-  private ensureGroup(fontSize: number, color: string): TextGroup {
-    const k = groupKey(fontSize, color)
+  private ensureGroup(fontSize: number, color: string, weight: number): TextGroup {
+    const k = groupKey(fontSize, color, weight)
     let g = this.groups.get(k)
     if (!g) {
       g = {
         fontSize,
         color,
+        weight,
         scale: 0,
         entry: null,
         glyphs: new Map(),
@@ -200,12 +210,16 @@ export class UiTextRenderer {
     let dirty = g.entry !== null && g.scale !== scale
     for (const c of clusters) {
       g.requested.add(c)
-      if (!g.glyphs.has(glyphKey(c, g.fontSize))) dirty = true
+      if (!g.glyphs.has(glyphKey(c, g.fontSize, g.weight))) dirty = true
     }
     if (!dirty) return
     this.flushQuads(env)
     g.pending.clear()
-    const requests = [...g.requested].map((cluster) => ({ cluster, fontSize: g.fontSize }))
+    const requests = [...g.requested].map((cluster) => ({
+      cluster,
+      fontSize: g.fontSize,
+      weight: g.weight,
+    }))
     const oldKey = g.entry?.key ?? null
     const build = this.atlas.build(requests, this.fonts, g.color, scale, env.maxTextureSize)
     g.entry = this.cache.putCanvas(build.key, build.canvas)

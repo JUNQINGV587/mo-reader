@@ -1,15 +1,34 @@
 // #197 字体管理:系统字体栈 + FontFace 自定义字体;离屏 Canvas2D 只做测量/光栅化,
 // 不进可见渲染路径(可见文字只有 WebGL2 纹理 quad,见 text-scene/text-atlas)。
-// 字体栈策略:[自定义字体?, 'Noto Sans CJK SC', 'Noto Color Emoji', 'DejaVu Sans', sans-serif]
-// —— Canvas2D 按栈逐字回退(拉丁/数字/符号进 DejaVu 或系统 sans,彩色 emoji 进 Noto Color Emoji,
-// CJK 进 Noto Sans CJK SC);自定义字体归属用 document.fonts.check(仅对已注册 FontFace 家族可判)。
+// 字体栈策略:恢复 GPU 迁移前 DOM/CSS 的系统字体栈(旧 App.vue --mo-sans / --mo-serif)。
+// iOS/macOS 上 -apple-system 先命中苹方/系统 sans(与旧 DOM 一致);Noto 只作 Linux/Android 回退,
+// 不能排在首位——否则真机字形/字面全部换掉,看起来就"发虚"。
 // 测量/度量全部走离屏 canvas 缓存(同 key 只量一次);字体注册后清缓存重测。
 
 import type { TextShaper } from '../../core/reader/text-layout'
 
-export const SYSTEM_FONT_STACK = ['Noto Sans CJK SC', 'Noto Color Emoji', 'DejaVu Sans', 'sans-serif'] as const
-/** #201b3a 宋体(衬线)基础栈:系统已装 Noto Serif CJK SC;通用族放末尾回退。 */
-export const SERIF_FONT_STACK = ['Noto Serif CJK SC', 'Noto Color Emoji', 'DejaVu Serif', 'serif'] as const
+export const SYSTEM_FONT_STACK = [
+  '-apple-system',
+  'BlinkMacSystemFont',
+  'PingFang SC',
+  'Noto Sans SC',
+  'Noto Sans CJK SC',
+  'Microsoft YaHei',
+  'Noto Color Emoji',
+  'DejaVu Sans',
+  'sans-serif',
+] as const
+/** #201b3a 宋体(衬线)基础栈(旧 ScrollReader 默认 SERIF 口径):iOS 命中宋体/思源宋,Linux 命中 Noto。 */
+export const SERIF_FONT_STACK = [
+  'Noto Serif SC',
+  'Songti SC',
+  'Noto Serif CJK SC',
+  'Source Han Serif SC',
+  'Noto Sans SC',
+  'Noto Color Emoji',
+  'DejaVu Serif',
+  'serif',
+] as const
 
 /**
  * 自定义字体的 CSS 家族名(#201b3a):`MoReaderFont_<去非字母数字>`。
@@ -20,9 +39,19 @@ export function readerFontFamily(id: string): string {
   return `MoReaderFont_${String(id ?? '').replace(/[^a-zA-Z0-9]/g, '')}`
 }
 
-/** CSS font 简写:families 逐一带引号(通用族 sans-serif 除外),sizePx 为 px。 */
+/** 不能加引号的 CSS 通用族/系统关键字(加引号浏览器会当成普通字族名而失效)。 */
+const UNQUOTED_FAMILIES = new Set([
+  'sans-serif',
+  'serif',
+  'system-ui',
+  '-apple-system',
+  'BlinkMacSystemFont',
+  'ui-monospace',
+])
+
+/** CSS font 简写:families 除通用族/系统关键字外逐一带引号,sizePx 为 px。 */
 export function fontSpec(families: readonly string[], sizePx: number, weight: string | number = 400): string {
-  const list = families.map((f) => (f === 'sans-serif' || f === 'serif' ? f : `"${f}"`)).join(', ')
+  const list = families.map((f) => (UNQUOTED_FAMILIES.has(f) ? f : `"${f}"`)).join(', ')
   return `${weight} ${sizePx}px ${list}`
 }
 
@@ -145,25 +174,25 @@ export class FontManager implements TextShaper {
     return Array.from(text)
   }
 
-  /** 簇宽(px,按生效字体栈实测;含 letterSpacing 由排版层另加)。 */
-  widthOf(cluster: string, fontSize: number): number {
-    const key = `${fontSize}|${cluster}`
+  /** 簇宽(px,按生效字体栈与字重实测;含 letterSpacing 由排版层另加)。 */
+  widthOf(cluster: string, fontSize: number, weight: number = 400): number {
+    const key = `${fontSize}|${weight}|${cluster}`
     const hit = this.widthCache.get(key)
     if (hit !== undefined) return hit
     const ctx = this.context()
-    ctx.font = this.stackSpec(fontSize)
+    ctx.font = this.stackSpec(fontSize, weight)
     const w = ctx.measureText(cluster).width
     this.widthCache.set(key, w)
     return w
   }
 
   /** 栈的基线度量(fontBoundingBoxAscent/Descent;缺失时按 0.88/0.12 字号估计)。 */
-  metrics(fontSize: number): FontMetrics {
-    const key = String(fontSize)
+  metrics(fontSize: number, weight: number = 400): FontMetrics {
+    const key = `${fontSize}|${weight}`
     const hit = this.metricsCache.get(key)
     if (hit) return hit
     const ctx = this.context()
-    ctx.font = this.stackSpec(fontSize)
+    ctx.font = this.stackSpec(fontSize, weight)
     const m = ctx.measureText('国Ag')
     const out: FontMetrics = {
       ascent: m.fontBoundingBoxAscent || fontSize * 0.88,
@@ -177,11 +206,11 @@ export class FontManager implements TextShaper {
    * 字形归属:自定义字体已注册且 document.fonts.check 覆盖该簇 → 自定义家族名;
    * 否则 'stack'(系统栈回退命中,含缺字 notdef 场景)。
    */
-  attributionOf(cluster: string, fontSize: number): string {
+  attributionOf(cluster: string, fontSize: number, weight: number = 400): string {
     const custom = this.customFamily
     if (custom && this.loadedCustom.has(custom)) {
       try {
-        if (document.fonts.check(fontSpec([custom], fontSize), cluster)) return custom
+        if (document.fonts.check(fontSpec([custom], fontSize, weight), cluster)) return custom
       } catch {
         /* 非法 spec 按未覆盖处理 */
       }

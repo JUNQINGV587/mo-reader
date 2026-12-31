@@ -79,9 +79,9 @@ export function packShelf(
   return { cells, height: usedH }
 }
 
-/** 图集单元 key:字号 + 字素(v1 字重固定 400)。 */
-export function glyphKey(cluster: string, fontSize: number): string {
-  return `${fontSize}|${cluster}`
+/** 图集单元 key:字号 + 字重 + 字素(400 保持旧 key 形态,兼容既有测试与纹理指纹)。 */
+export function glyphKey(cluster: string, fontSize: number, weight: number = 400): string {
+  return weight === 400 ? `${fontSize}|${cluster}` : `${fontSize}|${weight}|${cluster}`
 }
 
 /** 图集光栅化倍率上限:与设备 DPR 对齐;封顶 8 仅防异常 dpr 值把图集撑爆。 */
@@ -120,6 +120,8 @@ export interface TextQuadOptions {
   glyphs: ReadonlyMap<string, GlyphQuadMetrics>
   /** 可选:设备像素/逻辑像素倍率;给出时把 quad 左上角对齐到设备像素网格(避免亚像素采样发虚)。 */
   snap?: number
+  /** 字重(默认 400)。 */
+  weight?: number
 }
 
 /**
@@ -136,6 +138,7 @@ export class TextQuadWriter {
     let written = 0
     const snap = opts.snap && opts.snap > 0 ? opts.snap : 0
     const snapX = (v: number) => (snap ? Math.round(v * snap) / snap : v)
+    const weight = opts.weight ?? 400
     const pushQuad = (
       x: number,
       y: number,
@@ -168,7 +171,7 @@ export class TextQuadWriter {
       const baselineY = line.textTop + (line.lineHeight - (fm.ascent + fm.descent)) / 2 + fm.ascent
       for (const cluster of line.clusters) {
         if (cluster.text.trim() === '') continue
-        const m = opts.glyphs.get(glyphKey(cluster.text, line.fontSize))
+        const m = opts.glyphs.get(glyphKey(cluster.text, line.fontSize, weight))
         if (m) {
           pushQuad(
             snapX(opts.originX + cluster.x + m.dx),
@@ -183,7 +186,7 @@ export class TextQuadWriter {
         }
         const py = cluster.pinyin
         if (py) {
-          const pm = opts.glyphs.get(glyphKey(py.text, py.fontSize))
+          const pm = opts.glyphs.get(glyphKey(py.text, py.fontSize, weight))
           if (pm) {
             const pfm = opts.metricsOf(py.fontSize)
             const pyBaseline =
@@ -220,6 +223,8 @@ export function buildTextQuads(result: TextLayoutResult, opts: TextQuadOptions):
 export interface AtlasGlyph extends GlyphQuadMetrics {
   cluster: string
   fontSize: number
+  /** 字重(400/600/700…)。 */
+  weight: number
   /** 栈实测推进宽度(排版口径;图集墨迹盒可能更窄)。 */
   advance: number
   missing: boolean
@@ -272,18 +277,19 @@ export class GlyphAtlas {
    * textColor 烧进图集(纸色/字色主题切换 = 重建图集)。
    */
   build(
-    requests: ReadonlyArray<{ cluster: string; fontSize: number }>,
+    requests: ReadonlyArray<{ cluster: string; fontSize: number; weight?: number }>,
     fonts: FontManager,
     textColor: string,
     scale = 1,
     maxTextureSize = ATLAS_MAX_SIZE,
   ): AtlasBuildResult {
-    const uniq = new Map<string, { cluster: string; fontSize: number }>()
+    const uniq = new Map<string, { cluster: string; fontSize: number; weight: number }>()
     for (const r of requests) {
       // 纯空白簇(空格/换行)不画墨迹,但必须进图集(零墨迹单元):否则 collect 的
       // dirty 判定(glyphs.has)永远命中空格 → 每帧整组重建(滚动/静止都重建,长任务根源)。
-      const k = glyphKey(r.cluster, r.fontSize)
-      if (!uniq.has(k)) uniq.set(k, r)
+      const norm = { cluster: r.cluster, fontSize: r.fontSize, weight: r.weight ?? 400 }
+      const k = glyphKey(norm.cluster, norm.fontSize, norm.weight)
+      if (!uniq.has(k)) uniq.set(k, norm)
     }
     const items = [...uniq.values()]
     const targetScale = Math.max(1, Number.isFinite(scale) ? scale : 1)
@@ -298,10 +304,10 @@ export class GlyphAtlas {
     const sctx = scratch.getContext('2d', { willReadFrequently: true })!
     sctx.textBaseline = 'alphabetic'
 
-    // 哨兵基准:同栈同物理字号光栅 U+FFFF 的墨迹盒 + 像素(按 字号×倍率 缓存)。
+    // 哨兵基准:同栈/字重/物理字号光栅 U+FFFF 的墨迹盒 + 像素(按 字号×字重×倍率 缓存)。
     const sentinels = new Map<string, SentinelRaster | null>()
-    const sentinelOf = (fontSize: number, s: number): SentinelRaster | null => {
-      const sk = `${fontSize}|${s}`
+    const sentinelOf = (fontSize: number, weight: number, s: number): SentinelRaster | null => {
+      const sk = `${fontSize}|${weight}|${s}`
       const cached = sentinels.get(sk)
       if (cached !== undefined) return cached
       let out: SentinelRaster | null = null
@@ -310,7 +316,7 @@ export class GlyphAtlas {
         scratch.width = scratchSize
         scratch.height = scratchSize
         sctx.clearRect(0, 0, scratchSize, scratchSize)
-        sctx.font = fonts.stackSpec(phys)
+        sctx.font = fonts.stackSpec(phys, weight)
         const m = sctx.measureText(MISSING_SENTINEL)
         const aL = Math.round(m.actualBoundingBoxLeft ?? 0)
         const aA = Math.round(m.actualBoundingBoxAscent ?? phys * 0.88)
@@ -321,7 +327,7 @@ export class GlyphAtlas {
           scratch.width = w
           scratch.height = h
           sctx.clearRect(0, 0, w, h)
-          sctx.font = fonts.stackSpec(phys)
+          sctx.font = fonts.stackSpec(phys, weight)
           sctx.fillText(MISSING_SENTINEL, aL, aA)
           out = { width: w, height: h, aL, aA, data: sctx.getImageData(0, 0, w, h).data }
         }
@@ -335,6 +341,7 @@ export class GlyphAtlas {
     interface Measured {
       cluster: string
       fontSize: number
+      weight: number
       advance: number
       /** 物理像素墨迹盒尺寸与偏移(绘制几何时除以倍率换算回逻辑坐标)。 */
       inkW: number
@@ -354,14 +361,15 @@ export class GlyphAtlas {
         scratch.width = scratchSize
         scratch.height = scratchSize
         sctx.clearRect(0, 0, scratchSize, scratchSize)
-        sctx.font = fonts.stackSpec(it.fontSize)
+        sctx.font = fonts.stackSpec(it.fontSize, it.weight)
         const advance = sctx.measureText(it.cluster).width
-        const family = fonts.attributionOf(it.cluster, it.fontSize)
+        const family = fonts.attributionOf(it.cluster, it.fontSize, it.weight)
         // 纯空白簇:只取 advance(排版占位),不进哨兵比对/不画墨迹(零墨迹单元)。
         if (it.cluster.trim() === '') {
           measured.push({
             cluster: it.cluster,
             fontSize: it.fontSize,
+            weight: it.weight,
             advance,
             inkW: 1,
             inkH: 1,
@@ -375,7 +383,7 @@ export class GlyphAtlas {
         scratch.width = scratchSize
         scratch.height = scratchSize
         sctx.clearRect(0, 0, scratchSize, scratchSize)
-        sctx.font = fonts.stackSpec(phys)
+        sctx.font = fonts.stackSpec(phys, it.weight)
         const m = sctx.measureText(it.cluster)
         // 字形在单元内按整数像素位置落笔:小数偏移会让 CoreText 走亚像素栅格,笔画边缘更发虚。
         const aL = Math.round(m.actualBoundingBoxLeft ?? 0)
@@ -385,13 +393,13 @@ export class GlyphAtlas {
         const inkW = Math.max(1, Math.ceil(aL + aR))
         const inkH = Math.max(1, Math.ceil(aA + aD))
         let missing = false
-        const sent = sentinelOf(it.fontSize, s)
+        const sent = sentinelOf(it.fontSize, it.weight, s)
         if (sent && inkW === sent.width && inkH === sent.height) {
           try {
             scratch.width = inkW
             scratch.height = inkH
             sctx.clearRect(0, 0, inkW, inkH)
-            sctx.font = fonts.stackSpec(phys)
+            sctx.font = fonts.stackSpec(phys, it.weight)
             sctx.fillText(it.cluster, aL, aA)
             missing = bytesEqual(sctx.getImageData(0, 0, inkW, inkH).data, sent.data)
           } catch {
@@ -401,6 +409,7 @@ export class GlyphAtlas {
         measured.push({
           cluster: it.cluster,
           fontSize: it.fontSize,
+          weight: it.weight,
           advance,
           inkW,
           inkH,
@@ -422,7 +431,7 @@ export class GlyphAtlas {
     else if (widthCandidates[widthCandidates.length - 1] < maxDim) widthCandidates.push(maxDim)
     const tryPack = (measured: Measured[]): { pack: AtlasPackResult; atlasW: number } | null => {
       const packInputs = measured.map((m) => ({
-        id: glyphKey(m.cluster, m.fontSize),
+        id: glyphKey(m.cluster, m.fontSize, m.weight),
         width: m.inkW,
         height: m.inkH,
       }))
@@ -467,14 +476,15 @@ export class GlyphAtlas {
     let missingGlyphs = 0
     const missingClusters: string[] = []
     for (const m of measured) {
-      const cell = pack.cells.get(glyphKey(m.cluster, m.fontSize))
+      const cell = pack.cells.get(glyphKey(m.cluster, m.fontSize, m.weight))
       if (!cell) continue
-      actx.font = fonts.stackSpec(m.fontSize * s)
+      actx.font = fonts.stackSpec(m.fontSize * s, m.weight)
       actx.fillText(m.cluster, cell.x + m.aL, cell.y + m.aA)
-      const key = glyphKey(m.cluster, m.fontSize)
+      const key = glyphKey(m.cluster, m.fontSize, m.weight)
       glyphs.set(key, {
         cluster: m.cluster,
         fontSize: m.fontSize,
+        weight: m.weight,
         dx: -m.aL / s,
         dy: -m.aA / s,
         width: m.inkW / s,

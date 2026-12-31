@@ -13393,7 +13393,7 @@ class GpuAppShellScene implements RenderScene {
       } else {
         if (st.title) {
           const titleText = st.kind === 'error' ? view?.error?.trim() || '详情加载失败' : '暂无详情'
-          text.drawText(env, titleText, st.title.x + st.title.width / 2, st.title.y - off, st.kind === 'error' ? 15 : 18, st.kind === 'error' ? C.danger : C.ink, { align: 'center', maxWidth: st.title.width })
+          text.drawText(env, titleText, st.title.x + st.title.width / 2, st.title.y - off, st.kind === 'error' ? 15 : 18, st.kind === 'error' ? C.danger : C.ink, { align: 'center', maxWidth: st.title.width, weight: 600 })
         }
         if (st.body && st.kind === 'empty') {
           text.drawText(env, '该书籍暂无详情信息', st.body.x + st.body.width / 2, st.body.y - off, 12.5, C.ink2, { align: 'center', maxWidth: st.body.width })
@@ -13409,7 +13409,7 @@ class GpuAppShellScene implements RenderScene {
     const book = hero ? view?.book ?? null : null
     if (hero && book) {
       this.drawShelfCover(env, `detail:${book.id || book.name}`, book.name, book.coverUrl, { ...hero.cover, y: hero.cover.y - off }, Math.round(hero.cover.width * 0.26))
-      text.drawText(env, book.name, hero.name.x, hero.name.y - off, hero.nameFont, C.ink, { maxWidth: hero.name.width })
+      text.drawText(env, book.name, hero.name.x, hero.name.y - off, hero.nameFont, C.ink, { maxWidth: hero.name.width, weight: 600 })
       const m1 = detailMeta1Label(book)
       text.drawText(env, m1, hero.meta1.x, hero.meta1.y - off, 12.5, C.ink2, { maxWidth: hero.meta1.width })
       if (book.rating) {
@@ -13470,7 +13470,7 @@ class GpuAppShellScene implements RenderScene {
     // -- 目录块 --
     const toc = data.toc
     if (toc) {
-      text.drawText(env, '目录', toc.heading.x, toc.heading.y - off, 16, C.ink)
+      text.drawText(env, '目录', toc.heading.x, toc.heading.y - off, 16, C.ink, { weight: 600 })
       if (toc.meta && toc.metaText) {
         text.drawText(env, toc.metaText, toc.meta.x + toc.meta.width, toc.meta.y - off, 12, C.ink3, { align: 'right' })
       }
@@ -13575,7 +13575,7 @@ class GpuAppShellScene implements RenderScene {
     }
 
     // -- 标题区(语义节点由 buildDesiredNodes 挂 searchHeadingNodes,减 off) --
-    text.drawText(env, '找一本书', data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink)
+    text.drawText(env, '找一本书', data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink, { weight: 600 })
     text.drawText(env, data.subtitle, data.subtitleRect.x, centerY(data.subtitleRect.y - off, data.subtitleRect.height, 13), 13, C.ink3)
 
     // -- 提交钮(主按钮)+ 清空钮(仅 key 非空;✕ 两线交叉) --
@@ -13760,7 +13760,7 @@ class GpuAppShellScene implements RenderScene {
     }
 
     // -- 页头:h2 + 刷新钮 + 副标 --
-    text.drawText(env, '按分类找书', data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink)
+    text.drawText(env, '按分类找书', data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink, { weight: 600 })
     text.drawText(env, data.subtitle, data.subtitleRect.x, centerY(data.subtitleRect.y - off, data.subtitleRect.height, 13), 13, C.ink3)
     drawBtn(data.refresh.rect, data.refresh.label, { disabled: data.refresh.disabled })
 
@@ -13848,7 +13848,7 @@ class GpuAppShellScene implements RenderScene {
     if (data.detail) {
       const dt = data.detail
       text.drawText(env, dt.kickerText, dt.kickerRect.x, centerY(dt.kickerRect.y - off, dt.kickerRect.height, 12), 12, C.ink3)
-      text.drawText(env, this.explore?.active?.name ?? '', dt.heading.x, centerY(dt.heading.y - off, dt.heading.height, 20), 20, C.ink, { maxWidth: dt.heading.width })
+      text.drawText(env, this.explore?.active?.name ?? '', dt.heading.x, centerY(dt.heading.y - off, dt.heading.height, 20), 20, C.ink, { maxWidth: dt.heading.width, weight: 600 })
       drawBtn(dt.closeCategory, '换个分类')
       text.drawText(env, dt.subText, dt.subRect.x, centerY(dt.subRect.y - off, dt.subRect.height, 13), 13, C.ink3)
       if (dt.loadingBooks) {
@@ -13966,7 +13966,7 @@ class GpuAppShellScene implements RenderScene {
 
     // -- 页头(标题+副标+右侧钮;与 rebuild 同口径重建 rect) --
     const vTab = v?.tab === 'dict' ? 'dict' : 'sources'
-    text.drawText(env, sourcesPageTitle(vTab), data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink)
+    text.drawText(env, sourcesPageTitle(vTab), data.heading.x, centerY(data.heading.y - off, data.heading.height, 22), 22, C.ink, { weight: 600 })
     // #t209c 字典页签副标题:与语义页头同口径 sourcesDictSubtitle(规则数, 启用数)。
     const dictSubRules = (v?.dict?.rules ?? []).length
     const dictSubEnabled = v?.dict?.enabledCount ?? (v?.dict?.rules ?? []).filter((r) => r.enabled !== false).length
@@ -14874,10 +14874,17 @@ class GpuAppShellScene implements RenderScene {
       [92, 163, 105],
       [39, 114, 70],
     ]
-    const dt = (label: string, r: SemanticRect, fs: number, color: string, align: 'left' | 'center' | 'right' = 'left'): void => {
+    const dt = (
+      label: string,
+      r: SemanticRect,
+      fs: number,
+      color: string,
+      align: 'left' | 'center' | 'right' = 'left',
+      weight: number = 400,
+    ): void => {
       if (!label) return
       const x = align === 'center' ? r.x + r.width / 2 : align === 'right' ? r.x + r.width : r.x
-      text.drawText(env, label, x, centerY(r.y - off, r.height, fs), fs, color, { align, maxWidth: r.width })
+      text.drawText(env, label, x, centerY(r.y - off, r.height, fs), fs, color, { align, maxWidth: r.width, weight })
     }
     const card = (r: SemanticRect, radius = 14): void => {
       const y0 = r.y - off
@@ -14886,7 +14893,7 @@ class GpuAppShellScene implements RenderScene {
     }
 
     // -- 页头:标题 + 刷新钮 --
-    dt(PROFILE_PAGE_TITLE, data.heading, 22, C.ink)
+    dt(PROFILE_PAGE_TITLE, data.heading, 22, C.ink, 'left', 700)
     {
       const r = data.refresh
       const y0 = r.y - off
@@ -14925,7 +14932,7 @@ class GpuAppShellScene implements RenderScene {
       const t = tileDraw[i]
       if (!t) return
       text.drawText(env, t.label, r.x + r.width / 2, y0 + 10, 12, C.ink3, { align: 'center', maxWidth: r.width - 8 })
-      text.drawText(env, t.value, r.x + r.width / 2, y0 + 28, 18, C.ink, { align: 'center', maxWidth: r.width - 8 })
+      text.drawText(env, t.value, r.x + r.width / 2, y0 + 28, 18, C.ink, { align: 'center', maxWidth: r.width - 8, weight: 700 })
       text.drawText(env, t.hint, r.x + r.width / 2, y0 + 56, 11, C.ink3, { align: 'center', maxWidth: r.width - 8 })
     })
 
@@ -14947,7 +14954,7 @@ class GpuAppShellScene implements RenderScene {
     if (data.heat) {
       const h = data.heat
       card(h.card)
-      dt(PROFILE_HEAT_TITLE, h.title, 15, C.ink)
+      dt(PROFILE_HEAT_TITLE, h.title, 15, C.ink, 'left', 600)
       dt(`连续 ${v.streak} 天`, h.streak, 12.5, C.ink3, 'right')
       for (const cell of h.cells) {
         if (!cell.day) continue
@@ -14972,7 +14979,7 @@ class GpuAppShellScene implements RenderScene {
     if (data.week) {
       const w = data.week
       card(w.card)
-      dt(PROFILE_WEEK_TITLE, w.title, 15, C.ink)
+      dt(PROFILE_WEEK_TITLE, w.title, 15, C.ink, 'left', 600)
       dt(`近 30 天 ${formatReadingDuration(v.last30Ms)}`, w.last30, 12.5, C.ink3, 'right')
       w.cols.forEach((col, i) => {
         const day = v.last7Days[i]
@@ -14989,7 +14996,7 @@ class GpuAppShellScene implements RenderScene {
     if (data.hours) {
       const hc = data.hours
       card(hc.card)
-      dt(PROFILE_HOURS_TITLE, hc.title, 15, C.ink)
+      dt(PROFILE_HOURS_TITLE, hc.title, 15, C.ink, 'left', 600)
       dt(PROFILE_HOURS_SUB, hc.sub, 12.5, C.ink3, 'right')
       if (hc.empty) {
         dt(PROFILE_HOURS_EMPTY, hc.empty, 13, C.ink3)
@@ -15006,7 +15013,7 @@ class GpuAppShellScene implements RenderScene {
     if (data.books) {
       const b = data.books
       card(b.card)
-      dt(PROFILE_BOOKS_TITLE, b.title, 15, C.ink)
+      dt(PROFILE_BOOKS_TITLE, b.title, 15, C.ink, 'left', 600)
       dt(`${v.books.length} 本`, b.count, 12.5, C.ink3, 'right')
       if (b.empty) {
         dt(PROFILE_BOOKS_EMPTY, b.empty, 13, C.ink3)
@@ -15658,7 +15665,7 @@ class GpuAppShellScene implements RenderScene {
         d.line(cxp - 4, cyp, cxp + 3, cyp + 7, 2.5, rgba(THEME.ink), 1)
         d.line(cxp - 4, cyp, cxp + 9, cyp, 2.5, rgba(THEME.ink), 1)
       }
-      this.drawSpaced(env, '详情', BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING)
+      this.drawSpaced(env, '详情', BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING, 700)
       if (files) {
         const r = files.rect
         d.roundRect(r.x, r.y, r.width, r.height, 10, rgba(THEME.paper2), 1)
@@ -15670,8 +15677,8 @@ class GpuAppShellScene implements RenderScene {
     }
     // 品牌:墨 mark + 标题(t205a-fix2:常量与 computeGpuTopbar 同源,rect 与视觉一致)
     d.roundRect(16, 10, 34, 34, 8, rgba(THEME.ink), 1)
-    text.drawText(env, '墨', 33, centerY(10, 34, 17), 17, C.paper, { align: 'center' })
-    this.drawSpaced(env, this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : BRAND_TITLE_TEXT, BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING)
+    text.drawText(env, '墨', 33, centerY(10, 34, 17), 17, C.paper, { align: 'center', weight: 600 })
+    this.drawSpaced(env, this.route === 'shelf' ? '书库' : this.route === 'search' ? '搜索' : BRAND_TITLE_TEXT, BRAND_TITLE_X, centerY(0, TOPBAR_HEIGHT, BRAND_TITLE_FONT), BRAND_TITLE_FONT, C.ink, BRAND_TITLE_SPACING, 700)
     // 右:搜索 / 状态 / 版本 / 刷新
     const search = this.controls.find((c) => c.id === 'shell-search')!.rect
     d.roundRect(search.x, search.y, 44, 44, 10, rgba(THEME.paper2), 1)
@@ -15744,11 +15751,13 @@ class GpuAppShellScene implements RenderScene {
       if (g.title1) {
         text.drawText(env, `${home.greeting}，`, g.title1.x, g.title1.y - off, layout.hero.titleFont, C.ink, {
           maxWidth: g.title1.width,
+          weight: 700,
         })
       }
       if (g.title2) {
         text.drawText(env, home.readPrompt, g.title2.x, g.title2.y - off, layout.hero.titleFont, C.ink, {
           maxWidth: g.title2.width,
+          weight: 700,
         })
       }
       // 搜索按钮
@@ -15783,7 +15792,7 @@ class GpuAppShellScene implements RenderScene {
         const smallY = r.y + 16 - off
         text.drawText(env, n !== null ? `接着读 · 第 ${n} 章` : '接着读', tx, smallY, 10.5, C.accent, { maxWidth: textMaxW })
         const nameY = smallY + 13 + 4
-        text.drawText(env, cb.name, tx, nameY, 22, C.ink, { maxWidth: textMaxW })
+        text.drawText(env, cb.name, tx, nameY, 22, C.ink, { maxWidth: textMaxW, weight: 600 })
         const metaY = nameY + 26 + 4
         const meta = `${(cb.timeLabel ?? '').trim() || '刚开始读'} · 已读 ${pct}%`
         text.drawText(env, meta, tx, metaY, 12, C.ink2, { maxWidth: textMaxW })
@@ -15799,7 +15808,7 @@ class GpuAppShellScene implements RenderScene {
       }
       // 主区:更新标题 + 全部 N 本
       if (g.updatesHeading) {
-        text.drawText(env, '书架有更新', g.updatesHeading.x, g.updatesHeading.y - off + (44 - 19) / 2, 16, C.ink)
+        text.drawText(env, '书架有更新', g.updatesHeading.x, g.updatesHeading.y - off + (44 - 19) / 2, 16, C.ink, { weight: 600 })
       }
       if (g.allBooks) {
         const label = `全部 ${home.shelfCount} 本`
@@ -15813,7 +15822,7 @@ class GpuAppShellScene implements RenderScene {
         const cy = slot.cover.y - off
         d.rect(slot.cover.x + 1, cy + 2, slot.cover.width, slot.cover.height, rgba(THEME.ink, 26))
         this.drawCover(env, book, { ...slot.cover, y: cy }, Math.round(slot.cover.width * 0.42))
-        text.drawText(env, book.name, slot.card.x, slot.nameY - off, 13, C.ink, { maxWidth: slot.card.width })
+        text.drawText(env, book.name, slot.card.x, slot.nameY - off, 13, C.ink, { maxWidth: slot.card.width, weight: 500 })
         const label = homeUpdateLabel(book) || (book.updateLabel ?? '').trim() || '本地书'
         text.drawText(env, label, slot.card.x, slot.subY - off, 11, C.ink3, { maxWidth: slot.card.width })
       }
@@ -15839,7 +15848,7 @@ class GpuAppShellScene implements RenderScene {
             !textFits(m, s.note, noteSize, maxW),
         }
         text.drawText(env, s.label, s.rect.x + padX, y + 12, labelSize, C.ink3, { maxWidth: maxW })
-        text.drawText(env, s.value, s.rect.x + padX, y + 28, valueSize, C.ink, { maxWidth: maxW })
+        text.drawText(env, s.value, s.rect.x + padX, y + 28, valueSize, C.ink, { maxWidth: maxW, weight: 700 })
         text.drawText(env, s.note, s.rect.x + padX, y + 56, noteSize, C.ink3, { maxWidth: maxW })
       }
       // 链接胶囊
@@ -15935,7 +15944,7 @@ class GpuAppShellScene implements RenderScene {
     // -- 标题区 ---------------------------------------------------------------
     const t = data.title
     this.drawSpaced(env, view.todayLabel, t.kicker.x, t.kicker.y - off, 11, C.ink3, 11 * 0.14)
-    text.drawText(env, '我的书架', t.heading.x, t.heading.y - off, layout.compact ? 26 : 32, C.ink, { maxWidth: data.titleTextW })
+    text.drawText(env, '我的书架', t.heading.x, t.heading.y - off, layout.compact ? 26 : 32, C.ink, { maxWidth: data.titleTextW, weight: 700 })
     text.drawText(env, `${view.total} 本 · ${view.readingCount} 本在读`, t.count.x, t.count.y - off, 12, C.ink2, { maxWidth: data.titleTextW })
     if (t.selectedCount && view.selecting) {
       text.drawText(env, `已选 ${view.selectedCount} 本`, t.selectedCount.x, t.selectedCount.y - off, 11, C.ink3, { maxWidth: data.titleTextW })
@@ -16253,7 +16262,7 @@ class GpuAppShellScene implements RenderScene {
       d.line(cx + 9.5, cy + 15, cx + 16, cy + 7, 2, rgba(THEME.paper), 1)
     }
     let ty = cov.y + cov.height + 10
-    text.drawText(env, card.name, r.x, ty, 13, C.ink, { maxWidth: r.width })
+    text.drawText(env, card.name, r.x, ty, 13, C.ink, { maxWidth: r.width, weight: 500 })
     ty += 20
     text.drawText(env, card.author?.trim() || '未知作者', r.x, ty, 11, C.ink2, { maxWidth: r.width })
     ty += 17
@@ -16301,7 +16310,7 @@ class GpuAppShellScene implements RenderScene {
     const tx = cov.x + cov.width + 12
     const tw = Math.max(40, r.x + r.width - tx - 8)
     let ty = r.y + 8
-    text.drawText(env, card.name, tx, ty, 13, C.ink, { maxWidth: tw })
+    text.drawText(env, card.name, tx, ty, 13, C.ink, { maxWidth: tw, weight: 500 })
     ty += 16
     text.drawText(env, card.author?.trim() || '未知作者', tx, ty, 11, C.ink2, { maxWidth: tw })
     ty += 15
@@ -16988,12 +16997,21 @@ class GpuAppShellScene implements RenderScene {
 
   // -- 文本/图标小件 ---------------------------------------------------------
 
-  private drawSpaced(env: SceneEnv, textStr: string, x: number, yTop: number, fontSize: number, color: string, spacing: number): void {
+  private drawSpaced(
+    env: SceneEnv,
+    textStr: string,
+    x: number,
+    yTop: number,
+    fontSize: number,
+    color: string,
+    spacing: number,
+    weight: number = 400,
+  ): void {
     const text = this.text!
     let cx = x
     for (const ch of Array.from(textStr)) {
-      text.drawText(env, ch, cx, yTop, fontSize, color)
-      cx += text.measure(ch, fontSize) + spacing
+      text.drawText(env, ch, cx, yTop, fontSize, color, { weight })
+      cx += text.measure(ch, fontSize, weight) + spacing
     }
   }
 
