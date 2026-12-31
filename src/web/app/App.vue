@@ -523,6 +523,9 @@ const shelfInput = ref<HTMLInputElement | null>(null)
 const shelfMessage = ref('')
 let longPressTimer: ReturnType<typeof setTimeout> | undefined
 let longPressFired = false
+/** 长按起点(用于滑动时取消):移动超过阈值说明是在滚动而不是长按。 */
+let longPressX = 0
+let longPressY = 0
 
 const searchKey = ref('')
 const searching = ref(false)
@@ -6358,14 +6361,25 @@ function removeSelectedBooks() {
   })
 }
 
-function onShelfPointerDown(book: any) {
+function onShelfPointerDown(ev: PointerEvent, book: any) {
   longPressFired = false
+  longPressX = ev.clientX
+  longPressY = ev.clientY
   if (longPressTimer) clearTimeout(longPressTimer)
   longPressTimer = setTimeout(() => {
+    longPressTimer = undefined
     longPressFired = true
     if (!shelfSelecting.value) startShelfSelect()
     toggleShelfSelect(book)
   }, 520)
+}
+
+function onShelfPointerMove(ev: PointerEvent) {
+  if (!longPressTimer) return
+  if (Math.abs(ev.clientX - longPressX) > 8 || Math.abs(ev.clientY - longPressY) > 8) {
+    clearTimeout(longPressTimer)
+    longPressTimer = undefined
+  }
 }
 
 function onShelfPointerUp() {
@@ -9815,8 +9829,10 @@ onMounted(async () => {
             class="mo-cover-card"
             :class="{ selected: selectedBookIds.has(book.id) }"
             data-testid="shelf-book"
-            @pointerdown="onShelfPointerDown(book)"
+            @pointerdown="onShelfPointerDown($event, book)"
+            @pointermove="onShelfPointerMove"
             @pointerup="onShelfPointerUp"
+            @pointercancel="onShelfPointerUp"
             @pointerleave="onShelfPointerUp"
             @click="onShelfBookClick(book)"
           >
