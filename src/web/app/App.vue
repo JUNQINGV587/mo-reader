@@ -332,6 +332,8 @@ const statusAlert = ref('')
 const busy = ref(false)
 /** 打开详情/阅读器是异步的；用序号取消上一次导航，避免慢请求把 view 从新页面拉回详情。 */
 let openSeq = 0
+/** 「继续」正在后台准备并直达阅读时的书 id，用于按钮显示「打开中…」并防重复点击。 */
+const continueOpeningId = ref<string | null>(null)
 
 function setErrorStatus(text: string) {
   const message = String(text ?? '').trim()
@@ -5908,7 +5910,7 @@ async function openBook(book: any) {
   }
 }
 
-async function openShelfBook(book: any) {
+async function openShelfBook(book: any, options: { direct?: boolean } = {}): Promise<boolean> {
   const seq = ++openSeq
   viewScrollTops.delete('detail')
   if (view.value !== 'detail') detailBackView.value = view.value
@@ -5925,10 +5927,11 @@ async function openShelfBook(book: any) {
   // 首页快照里带了上次进度：详情先按它显示「继续阅读」，别先闪成「开始阅读」。
   progress.value = book.progress ?? null
   // 先切详情，再等目录/进度；否则首页会停在原地几秒，看起来像没点动。
-  view.value = 'detail'
+  // direct=true 时（「继续」直达阅读）不切视图，准备好后直接进阅读页，不闪一下详情。
+  if (!options.direct) view.value = 'detail'
   // 无论面板作用域是哪层，换书都要刷新本书覆盖层。
   await loadSettings()
-  if (seq !== openSeq) return
+  if (seq !== openSeq) return false
   try {
     // 目录抓取失败不阻塞详情页：照常进入详情，目录区块单独显示错误与重试。
     if (cachedToc.length) {
@@ -5952,24 +5955,46 @@ async function openShelfBook(book: any) {
     tocLoadedPages.value = 1
     tocJumpValue.value = ''
     tocJumpNotice.value = ''
-    if (seq !== openSeq) return
-    view.value = 'detail'
-    nextTick(alignTocToCurrent)
+    if (seq !== openSeq) return false
+    if (!options.direct) {
+      view.value = 'detail'
+      nextTick(alignTocToCurrent)
+    }
     if (tocError.value) setErrorStatus(tocError.value)
     else status.value = `${book.name} · ${chapters.value.length} 章`
+    return true
   } catch (error) {
     setErrorStatus(readableNetworkError(errorText(error)))
+    return false
   } finally {
     busy.value = false
   }
 }
 
-/** 书架「接着读」：进详情后直接落到上次的章节，少点一次。 */
+/**
+ * 书库/首页「继续」：准备书与目录后直接落到上次章节，不先进详情页。
+ * 任何一步失败都回退到详情页（那里有错误说明与重试），别让用户停在原地没反应。
+ */
 async function continueShelfBook(book: any) {
-  if (!book) return
-  await openShelfBook(book)
-  if (view.value !== 'detail' || !chapters.value.length) return
-  continueReading()
+  if (!book || continueOpeningId.value !== null) return
+  continueOpeningId.value = String(book.id ?? '')
+  try {
+    const ready = await openShelfBook(book, { direct: true })
+    if (!ready) return
+    if (!chapters.value.length) {
+      view.value = 'detail'
+      nextTick(alignTocToCurrent)
+      return
+    }
+    const opened = await continueReading()
+    if (!opened && view.value !== 'reader') {
+      // 目录/正文没取到：回详情页展示错误与重试。
+      view.value = 'detail'
+      nextTick(alignTocToCurrent)
+    }
+  } finally {
+    continueOpeningId.value = null
+  }
 }
 
 function toggleShelfSelect(book: any) {
@@ -6873,12 +6898,16 @@ async function openChapter(
   // 重试同一章时保留错误面板直到有结果；普通换章立即清掉上次的章节错误。
   if (!options.retry) clearChapterError()
   pdfError.value = ''
+  const index = chapters.value.indexOf(chapter)
   const sameChapter = progress.value?.chapterUrl === chapter.url
-  const savedAnchor =
-    options.anchor ??
-    (sameChapter && progress.value?.anchor && Number.isFinite(Number(progress.value.anchor.chapterIndex))
+  const storedAnchor =
+    sameChapter && progress.value?.anchor && Number.isFinite(Number(progress.value.anchor.chapterIndex))
       ? (progress.value.anchor as ParagraphAnchor)
-      : null)
+      : null
+  // 旧进度里的锚点可能来自换章前的旧章（换章只写 position、不清 anchor）；
+  // 章号对不上就丢弃，否则继续阅读会从旧章锚点开始，滚动时还会把进度写回旧章。
+  const savedAnchor =
+    options.anchor ?? (storedAnchor && Math.trunc(Number(storedAnchor.chapterIndex)) === index ? storedAnchor : null)
   readingAnchor.value = savedAnchor
     ? {
         chapterIndex: Math.max(0, Math.trunc(Number(savedAnchor.chapterIndex) || 0)),
@@ -6887,7 +6916,6 @@ async function openChapter(
       }
     : null
   initialPage.value = typeof page === 'number' ? page : sameChapter ? Number(progress.value.position ?? 0) : 0
-  const index = chapters.value.indexOf(chapter)
   try {
     const result = await call('getContent', {
       sourceUrl: currentBook.value.origin,
@@ -7390,19 +7418,19 @@ async function jumpBookmark(bookmark: any) {
 }
 
 /** 详情页主按钮：PDF 有原文件时默认进原版，其余走文本模式。 */
-function continueReading() {
+async function continueReading(): Promise<boolean> {
   if (isPdfReadable.value) {
     void openPdfReader()
-    return
+    return true
   }
-  continueReadingText()
+  return continueReadingText()
 }
 
 /** 文本模式：沿用原有「继续阅读」逻辑，PDF 书也复用。 */
-function continueReadingText() {
+async function continueReadingText(): Promise<boolean> {
   if (!chapters.value.length) {
     setErrorStatus('这本书还没有可读章节')
-    return
+    return false
   }
   const record = progress.value
   let target = chapters.value.find((chapter) => !chapter.isVolume && chapter.url)
@@ -7412,7 +7440,8 @@ function continueReadingText() {
       chapters.value[Math.min(Number(record.chapterIndex) || 0, chapters.value.length - 1)] ||
       target
   }
-  if (target) openChapter(target)
+  if (!target) return false
+  return await openChapter(target)
 }
 
 /** 详情目录点章节：PDF 有原文件、标题又能取回页码时进原版对应页，其余仍进文本模式。 */
@@ -9814,6 +9843,7 @@ onMounted(async () => {
           class="mo-home-continue"
           type="button"
           data-testid="home-continue"
+          :disabled="continueOpeningId === String(continueBook.id)"
           @click="continueShelfBook(continueBook)"
         >
           <span class="mo-home-cover" :style="coverStyle(continueBook)">
@@ -9826,7 +9856,7 @@ onMounted(async () => {
             <span class="mo-home-meta">{{ bookTimeShort(continueBook) || '刚开始读' }} · 已读 {{ shelfProgress(continueBook)?.percent ?? 0 }}%</span>
             <span class="mo-home-bar"><i :style="{ width: `${shelfProgress(continueBook)?.percent ?? 0}%` }" /></span>
           </span>
-          <span class="mo-home-go">继续</span>
+          <span class="mo-home-go">{{ continueOpeningId === String(continueBook.id) ? '打开中…' : '继续' }}</span>
         </button>
 
         <div class="mo-home-grid">
@@ -9975,6 +10005,7 @@ onMounted(async () => {
             type="button"
             class="mo-home-continue mo-bento-continue"
             data-testid="bento-continue"
+            :disabled="continueOpeningId === String(continueBook.id)"
             @click="continueShelfBook(continueBook)"
           >
             <span class="mo-home-cover" :style="coverStyle(continueBook)">
@@ -9987,7 +10018,7 @@ onMounted(async () => {
               <span class="mo-home-meta">{{ bookTimeShort(continueBook) || '刚开始读' }} · 已读 {{ shelfProgress(continueBook)?.percent ?? 0 }}%</span>
               <span class="mo-home-bar"><i :style="{ width: `${shelfProgress(continueBook)?.percent ?? 0}%` }" /></span>
             </span>
-            <span class="mo-home-go">继续</span>
+            <span class="mo-home-go">{{ continueOpeningId === String(continueBook.id) ? '打开中…' : '继续' }}</span>
           </button>
 
           <div class="mo-bento-row">
