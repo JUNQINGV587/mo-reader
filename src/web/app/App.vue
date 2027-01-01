@@ -640,6 +640,32 @@ const exploreFilteredSections = computed(() => {
 })
 /** 发现页默认只铺前 12 个源,其余点「显示更多」追加,避免几百张卡片一次拉出几万像素。 */
 const EXPLORE_SOURCE_PAGE = 12
+/** 发现页分组优先顺序：精选、小说、漫画、听书、影视、音乐、游戏，其余类型排后面。 */
+const EXPLORE_GROUP_ORDER = [
+  '🎉精选',
+  '小说',
+  '正版小说',
+  '小说 书源',
+  '正版小说 书源',
+  '漫画',
+  '正版漫画',
+  '漫画 书源',
+  '正版漫画 书源',
+  '听书',
+  '听书 书源',
+  '影视',
+  '影视 书源',
+  '音乐',
+  '音乐 书源',
+  '游戏',
+  '游戏 书源',
+  '其他',
+  '特殊 书源',
+]
+function exploreGroupRank(name: string): number {
+  const index = EXPLORE_GROUP_ORDER.indexOf(name)
+  return index >= 0 ? index : EXPLORE_GROUP_ORDER.length
+}
 const exploreVisibleCount = ref(EXPLORE_SOURCE_PAGE)
 const exploreFilteredTotal = computed(() =>
   exploreFilteredSections.value.reduce((total, section) => total + section.items.length, 0),
@@ -2066,7 +2092,7 @@ const sourceGroups = computed(() => {
     const group = typeof source.bookSourceGroup === 'string' ? source.bookSourceGroup.trim() : ''
     if (group) groups.add(group)
   }
-  return [...groups]
+  return [...groups].sort((a, b) => exploreGroupRank(a) - exploreGroupRank(b))
 })
 const sourceDomains = computed(() => [...new Set(sources.value.map((source) => sourceHost(source.bookSourceUrl)).filter(Boolean))].sort())
 const filteredSortedSources = computed(() => {
@@ -5773,6 +5799,11 @@ async function loadExploreGroups(force = false) {
       if (!prev || (group.categories?.length ?? 0) > (prev.categories?.length ?? 0)) byName.set(key, group)
     }
     exploreGroups.value = [...byName.values()]
+    exploreGroups.value.sort((a: any, b: any) => {
+      const ra = exploreGroupRank(String(a.source?.bookSourceGroup ?? '').trim())
+      const rb = exploreGroupRank(String(b.source?.bookSourceGroup ?? '').trim())
+      return ra - rb
+    })
     exploreSources.value = exploreGroups.value.map((group: any) => group.source)
     status.value = `发现 ${exploreSources.value.length} 个书源`
   } catch (error) {

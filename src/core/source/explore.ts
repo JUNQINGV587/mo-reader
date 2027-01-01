@@ -49,6 +49,18 @@ export function parseExploreCategories(
 
   const categories: ExploreCategory[] = []
   const evalScript = options.evalScript ?? defaultExploreScript
+  // Legado 的 exploreUrl 整段以 @js: 开头时，后面全部是（可能是多行的）脚本。
+  // 逐行解析会把脚本片段当分类，产出以 URL 为名的分类 chip。
+  if (/^\s*@js:/i.test(text)) {
+    const script = text.trim().replace(/^@js:/i, '')
+    try {
+      const value = evalScript(script, { baseUrl, source: options.source })
+      collectScriptResult(value, baseUrl, categories)
+    } catch {
+      // 整段脚本执行失败时不产生分类
+    }
+    return categories
+  }
   // Legado 的 <js>...</js> 块：整段执行脚本，再把返回值展开为分类。
   // 不识别会被当普通行解析，<js> 本身会变成以 URL 为名的分类 chip。
   let rest = text

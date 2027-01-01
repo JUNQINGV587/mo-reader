@@ -307,6 +307,14 @@ function stringArg(args: Args, name: string): string {
   return value.trim()
 }
 
+/**
+ * 书源分组记录的存储 key：存储层只接受 [a-zA-Z0-9_-]，分组显示名（中文/emoji）不能直接当 key。
+ * 记录里 name 存显示名、id 存这个安全 key；对外的分组 id 仍是显示名（mergeBookGroups 统一成 name）。
+ */
+function sourceGroupKey(name: string): string {
+  return `sg-${createHash('sha1').update(name).digest('hex').slice(0, 24)}`
+}
+
 /** 订阅文章 id 按链接稳定生成；没有链接时退到标题+日期+序号。 */
 function rssArticleId(sourceId: string, link: string, title: string, date: string, index: number): string {
   const seed = link || `${title}|${date}|${index}`
@@ -3048,15 +3056,23 @@ export class ReaderService extends TypertRemoteService {
     const db = this.requireDb()
     const name = normalizeBookGroupName(args?.name)
     if (!name) throw new Error('分组名不能为空')
-    const id = typeof args?.id === 'string' && args.id.trim() ? args.id.trim() : name
-    const existing = db.sourceGroups.get(id) as Record<string, unknown> | undefined
+    // 界面传来的 id 是分组显示名（旧名）；也兼容直接传 storage key。
+    const rawId =
+      typeof args?.id === 'string' && args.id.trim() ? normalizeBookGroupName(args.id) : ''
+    const found = rawId ? this.findSourceGroupRecord(db, rawId) : null
     const records = [...db.sourceGroups.entries()]
-    const duplicate = records.find(([, value]) => {
+    const duplicate = records.find(([key, value]) => {
       const group = normalizeBookGroup(value)
-      return group && group.name === name && group.id !== id
+      return group && group.name === name && key !== found?.key
     })
     if (duplicate) throw new Error(`分组「${name}」已经存在`)
-    const oldName = existing ? normalizeBookGroupName(existing.name) : ''
+    // 只从书源数据里派生出来（未登记 source_groups）的分组，id 就是旧分组名：
+    // 改名时也要把书源的 bookSourceGroup 一起搬过去，否则旧组名会残留。
+    const oldName = found
+      ? normalizeBookGroupName(found.record.name)
+      : rawId && rawId !== name
+        ? rawId
+        : ''
     if (oldName && oldName !== name) {
       for (const [sourceId, value] of db.sources.entries()) {
         const source = value as Record<string, unknown>
@@ -3064,46 +3080,77 @@ export class ReaderService extends TypertRemoteService {
           await db.sources.put(sourceId, { ...source, bookSourceGroup: name })
         }
       }
-      await db.sourceGroups.delete(id)
+      if (found) await db.sourceGroups.delete(found.key)
     }
+    const key = sourceGroupKey(name)
+    const existingOrder =
+      found && typeof found.record.order === 'number' && Number.isFinite(found.record.order)
+        ? Number(found.record.order)
+        : undefined
     const record = {
-      id: name,
+      id: key,
       name,
-      order: typeof args?.order === 'number' && Number.isFinite(args.order) ? Math.max(0, Math.trunc(args.order)) : existing ? Number(existing.order) || 0 : records.length,
+      order:
+        typeof args?.order === 'number' && Number.isFinite(args.order)
+          ? Math.max(0, Math.trunc(args.order))
+          : existingOrder ?? records.length,
     }
-    await db.sourceGroups.put(name, record)
+    await db.sourceGroups.put(key, record)
     return this.listSourceGroups()
   }
 
   async removeSourceGroup(args: Args) {
     const db = this.requireDb()
-    const id = stringArg(args, 'id')
-    const existing = db.sourceGroups.get(id) as Record<string, unknown> | undefined
-    if (!existing) throw new Error(`分组不存在：${id}`)
-    const name = normalizeBookGroupName(existing.name)
+    const rawId = stringArg(args, 'id')
+    const id = normalizeBookGroupName(rawId)
+    const found = id ? this.findSourceGroupRecord(db, id) : null
+    const name = found ? normalizeBookGroupName(found.record.name) : id
+    if (!name) throw new Error(`分组不存在：${rawId}`)
+    let touched = false
     for (const [sourceId, value] of db.sources.entries()) {
       const source = value as Record<string, unknown>
       if (normalizeBookGroupName(source.bookSourceGroup) === name) {
         await db.sources.put(sourceId, { ...source, bookSourceGroup: '' })
+        touched = true
       }
     }
-    await db.sourceGroups.delete(id)
+    // 派生分组的 id 就是组名：没有登记记录但书源里确实有这一组时也可删。
+    if (!found && !touched) throw new Error(`分组不存在：${rawId}`)
+    if (found) await db.sourceGroups.delete(found.key)
     return this.listSourceGroups()
   }
 
   async reorderSourceGroups(args: Args) {
     const db = this.requireDb()
     const ids = Array.isArray(args?.ids) ? args.ids.filter((id): id is string => typeof id === 'string') : []
-    for (const [index, id] of ids.entries()) {
-      const existing = db.sourceGroups.get(id) as Record<string, unknown> | undefined
-      if (!existing) {
-        if (!id.trim()) continue
-        await db.sourceGroups.put(id, { id, name: id, order: index })
-        continue
-      }
-      await db.sourceGroups.put(id, { ...existing, order: index })
+    for (const [index, rawId] of ids.entries()) {
+      const name = normalizeBookGroupName(rawId)
+      if (!name) continue
+      const found = this.findSourceGroupRecord(db, name)
+      const key = sourceGroupKey(name)
+      if (found && found.key !== key) await db.sourceGroups.delete(found.key)
+      await db.sourceGroups.put(key, { id: key, name, order: index })
     }
     return this.listSourceGroups()
+  }
+
+  /** 按显示名（旧名/ id）或 storage key 找分组记录：界面传的是显示名，存储 key 是安全哈希。 */
+  private findSourceGroupRecord(
+    db: { sourceGroups: { get(key: string): unknown; entries(): Iterable<[string, unknown]> } },
+    id: string,
+  ): { key: string; record: Record<string, unknown> } | null {
+    const direct = db.sourceGroups.get(id)
+    if (direct && typeof direct === 'object') return { key: id, record: direct as Record<string, unknown> }
+    for (const [key, value] of db.sourceGroups.entries()) {
+      const record = value as Record<string, unknown>
+      if (
+        normalizeBookGroupName(record?.name) === id ||
+        normalizeBookGroupName(record?.id) === id
+      ) {
+        return { key, record }
+      }
+    }
+    return null
   }
 
   /** 分组刷新策略给前端复用：禁刷/只更新已读的判断只写一处。 */

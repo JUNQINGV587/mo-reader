@@ -44,6 +44,9 @@ test('书源分组：列出、改名搬源、删除回未分组、排序', async
   const renamed = await service.saveSourceGroup({ id: '旧组', name: '小说' })
   assert.deepEqual((await db.sources.get('s1')).bookSourceGroup, '小说')
   assert.deepEqual(renamed.groups.map((group) => group.name), ['小说'])
+  // 存储 key 必须是安全 ASCII（分组名是中文/emoji，不能直接当 key）
+  assert.ok([...db.sourceGroups.map.keys()].every((key) => /^[a-zA-Z0-9_-]+$/.test(key)))
+  assert.equal([...db.sourceGroups.map.values()][0].name, '小说')
 
   const removed = await service.removeSourceGroup({ id: '小说' })
   assert.deepEqual((await db.sources.get('s1')).bookSourceGroup, '')
@@ -55,4 +58,22 @@ test('书源分组重名与不存在删除给可读错误', async () => {
   await service.saveSourceGroup({ name: '小说' })
   await assert.rejects(service.saveSourceGroup({ id: '旧组', name: '小说' }), /已经存在/)
   await assert.rejects(service.removeSourceGroup({ id: '不存在' }), /分组不存在/)
+})
+
+test('书源分组：只从书源派生（未登记记录）的分组也能改名与删除', async () => {
+  const { service, db } = await makeService()
+  await db.sources.put('s2', {
+    id: 's2',
+    bookSourceUrl: 'https://b.example',
+    bookSourceGroup: '派生组',
+    enabled: true,
+  })
+  const renamed = await service.saveSourceGroup({ id: '派生组', name: '新名' })
+  assert.equal((await db.sources.get('s2')).bookSourceGroup, '新名')
+  assert.ok(renamed.groups.some((group) => group.name === '新名'))
+  assert.ok(!renamed.groups.some((group) => group.name === '派生组'))
+
+  const removed = await service.removeSourceGroup({ id: '新名' })
+  assert.equal((await db.sources.get('s2')).bookSourceGroup, '')
+  assert.ok(!removed.groups.some((group) => group.name === '新名'))
 })

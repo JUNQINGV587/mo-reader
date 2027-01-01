@@ -85,6 +85,20 @@ JSON.stringify(cats)
   ])
 })
 
+test('探索解析：多行 @js: 整段脚本，不把脚本行当分类', async () => {
+  const { parseExploreCategories } = await import('../dist/core/source/explore.js')
+  const raw = `@js:
+var list = [];
+var push = function (title, url) { list.push({ title: title, url: url }); };
+push('全部', '/all');
+push('玄幻', '/x');
+JSON.stringify(list)`
+  assert.deepEqual(parseExploreCategories(raw, BASE), [
+    { name: '全部', url: `${BASE}/all` },
+    { name: '玄幻', url: `${BASE}/x` },
+  ])
+})
+
 test('发现分组：未分组排最后，组内保持传入顺序', async () => {
   const { groupExploreBySourceGroup } = await import('../dist/core/source/group.js')
   const items = [
