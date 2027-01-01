@@ -49,9 +49,23 @@ export function parseExploreCategories(
 
   const categories: ExploreCategory[] = []
   const evalScript = options.evalScript ?? defaultExploreScript
+  // Legado 的 <js>...</js> 块：整段执行脚本，再把返回值展开为分类。
+  // 不识别会被当普通行解析，<js> 本身会变成以 URL 为名的分类 chip。
+  let rest = text
+  if (/<js>[\s\S]*?<\/js>/i.test(rest)) {
+    rest = rest.replace(/<js>([\s\S]*?)<\/js>/gi, (_match, script: string) => {
+      try {
+        const value = evalScript(script, { baseUrl, source: options.source })
+        collectScriptResult(value, baseUrl, categories)
+      } catch {
+        // 单块脚本失败不影响其余分类
+      }
+      return ''
+    })
+  }
   // Legado 的 exploreUrl 也常见「整段 JSON 数组」：先整体尝试，失败再按行解析。
-  if (/^\s*\[/.test(text) && collectJson(text, baseUrl, categories)) return categories
-  for (const line of text.split(/\r?\n/)) {
+  if (/^\s*\[/.test(rest) && collectJson(rest, baseUrl, categories)) return categories
+  for (const line of rest.split(/\r?\n/)) {
     const trimmed = line.trim()
     if (!trimmed) continue
     try {

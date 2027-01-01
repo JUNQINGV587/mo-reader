@@ -73,6 +73,18 @@ test('探索解析：@js 抛错或返回空时不产生分类', async () => {
   assert.deepEqual(parseExploreCategories('', BASE), [])
 })
 
+test('探索解析：<js> 块执行脚本得到分类，不把标签当分类', async () => {
+  const { parseExploreCategories } = await import('../dist/core/source/explore.js')
+  const raw = `<js>
+var cats = [{ title: "全部", url: "/all" }, { title: "恋爱", url: "/love" }];
+JSON.stringify(cats)
+</js>`
+  assert.deepEqual(parseExploreCategories(raw, BASE), [
+    { name: '全部', url: `${BASE}/all` },
+    { name: '恋爱', url: `${BASE}/love` },
+  ])
+})
+
 test('发现分组：未分组排最后，组内保持传入顺序', async () => {
   const { groupExploreBySourceGroup } = await import('../dist/core/source/group.js')
   const items = [

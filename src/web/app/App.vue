@@ -334,6 +334,9 @@ const busy = ref(false)
 let openSeq = 0
 /** 「继续」正在后台准备并直达阅读时的书 id，用于按钮显示「打开中…」并防重复点击。 */
 const continueOpeningId = ref<string | null>(null)
+/** 进入阅读页前所在的视图：阅读页返回按来源回去（从书库继续→书库，从详情→详情）。 */
+const readerBackView = ref<View>('detail')
+const readerBackLabel = computed(() => `返回${PAGE_TITLES[readerBackView.value] ?? '详情'}`)
 
 function setErrorStatus(text: string) {
   const message = String(text ?? '').trim()
@@ -1156,10 +1159,10 @@ async function openAbout() {
   try {
     const [info, logs] = await Promise.all([call('getAboutInfo'), call('listAppErrors')])
     aboutInfo.value = info
-    // 旧诊断提交留下的 FONTDIAG2 调试日志文件已从数据目录删除；运行中的存储缓存可能仍带这几条，展示时跳过。
-    appErrors.value = (logs?.errors ?? []).filter(
-      (entry: any) => !String(entry?.message ?? '').startsWith('FONTDIAG2'),
-    )
+    // 调试类日志（FONTDIAG 及全部前缀变体）不进主列表，收进「技术详情」；JSON / 原始 UA 等原始日志同理。
+    const all = logs?.errors ?? []
+    aboutTechLogs.value = all.filter((entry: any) => isTechnicalLog(entry))
+    appErrors.value = all.filter((entry: any) => !isTechnicalLog(entry))
   } catch (error) {
     aboutInfo.value = { note: errorText(error) }
   } finally {
@@ -1171,6 +1174,7 @@ async function clearAppLogs() {
   try {
     await call('clearAppErrors')
     appErrors.value = []
+    aboutTechLogs.value = []
   } catch {
     // 清日志失败不影响查看
   }
@@ -1228,6 +1232,8 @@ const readerHint = ref('')
 /** 读屏用：视觉提示 4 秒后消失，这条保留到下一次提示，避免播报被截断。 */
 const readerHintLive = ref('')
 let readerSearchToken = 0
+/** 书内搜索每次请求的章节数：一次 200 章要等整批返回，开场进度会长时间停在 0/484。 */
+const READER_SEARCH_BATCH = 12
 let readerHintTimer: ReturnType<typeof setTimeout> | undefined
 
 // ---- 自动滚动（#181）：每 N 秒平滑下滚一屏，跨章不停 ----
@@ -1527,9 +1533,18 @@ const debugBusy = ref(false)
 const debugResult = ref<any>(null)
 
 const enabledCount = computed(() => sources.value.filter((source) => source.enabled !== false).length)
-const chapterIndex = computed(() =>
-  currentChapter.value ? chapters.value.indexOf(currentChapter.value) : -1,
-)
+/**
+ * 当前章序号。后台刷新目录会整体替换 chapters 数组，currentChapter 还是旧对象时
+ * 按 URL 兜底找回同章，避免章号变成 -1 让滚动锚点把进度写回第 1 章。
+ */
+const chapterIndex = computed(() => {
+  if (!currentChapter.value) return -1
+  const direct = chapters.value.indexOf(currentChapter.value)
+  if (direct >= 0) return direct
+  const url = String(currentChapter.value.url ?? '')
+  if (!url) return -1
+  return chapters.value.findIndex((chapter: any) => chapter.url === url)
+})
 const chapterNotes = computed(() =>
   notes.value.filter((item) => Number(item.chapterIndex) === chapterIndex.value),
 )
@@ -2440,6 +2455,16 @@ const aboutOpen = ref(false)
 const aboutBusy = ref(false)
 const aboutInfo = ref<any>(null)
 const appErrors = ref<any[]>([])
+/** 「技术详情」里的原始/调试日志（#223）：FONTDIAG*、JSON、原始 UA 等，主列表不显示。 */
+const aboutTechLogs = ref<any[]>([])
+/** 判定一条日志是否技术性的：FONTDIAG 前缀（含 FONTDIAG2 等旧变体）、JSON、原始 UA、裸花括号键值。 */
+function isTechnicalLog(entry: any): boolean {
+  const message = String(entry?.message ?? '').trim()
+  if (/^FONTDIAG/i.test(message)) return true
+  if (/ua":"Mozilla/i.test(message)) return true
+  if (/^\s*[{[]/.test(message)) return true
+  return /^\s*\{?"?[A-Za-z0-9_]+"\s*:\s*/.test(message)
+}
 let autoTaskTimer: ReturnType<typeof setInterval> | undefined
 let exportTimer: ReturnType<typeof setInterval> | null = null
 
@@ -5421,7 +5446,7 @@ function mergeFailureLists(base: any[], incoming: any[]): any[] {
   return result
 }
 
-/** 轮询文案固定为「已搜 N/M 源、已得 K 本、失败 S 源」，K 取当前展示的去重书目数。 */
+/** 轮询文案（#227）：改用户语言「正在 N 个书源里找…已找到 K 本」，失败源不打扰（细节收进 title）。 */
 function searchProgressText(job: any): string {
   const done = Number(job?.doneSources) || 0
   const total = Number(job?.totalSources) || 0
@@ -5433,7 +5458,8 @@ function searchProgressText(job: any): string {
     : Number.isFinite(found)
       ? found
       : books.value.length
-  return `已搜 ${done}/${total} 源、已得 ${count} 本、失败 ${failed} 源`
+  if (done < total) return `正在 ${total} 个书源里找…已找到 ${count} 本`
+  return failed > 0 ? `搜完了 · 已找到 ${count} 本（${failed} 个源没响应）` : `搜完了 · 已找到 ${count} 本`
 }
 
 function rememberSearchJob(jobId: string) {
@@ -5723,8 +5749,15 @@ async function loadExploreGroups(force = false) {
         return { source, categories: res?.categories ?? [], error: '' }
       }),
     )
-    exploreGroups.value = settled.map((item, index) => {
-      if (item.status === 'fulfilled') return item.value
+    const mapped = settled.map((item, index) => {
+      if (item.status === 'fulfilled') {
+        const value: any = item.value
+        // 旧 <js> 源按行解析时会把标签/原始地址当分类名，展示前再兜底过滤一次。
+        const categories = (value.categories ?? []).filter(
+          (category: any) => !/^https?:\/\//i.test(String(category?.name ?? '').trim()),
+        )
+        return { ...value, categories }
+      }
       const source = list[index]
       return {
         source,
@@ -5732,7 +5765,16 @@ async function loadExploreGroups(force = false) {
         error: `${source?.bookSourceName || source?.bookSourceUrl || '未知书源'}：${readableNetworkError(errorText(item.reason))}`,
       }
     })
-    status.value = `发现 ${list.length} 个书源`
+    // 同名书源只保留一个卡片（同一站点常被重复导入多次）；优先保留分类多的那个。
+    const byName = new Map<string, any>()
+    for (const group of mapped) {
+      const key = String(group.source?.bookSourceName || group.source?.bookSourceUrl || '').trim()
+      const prev = byName.get(key)
+      if (!prev || (group.categories?.length ?? 0) > (prev.categories?.length ?? 0)) byName.set(key, group)
+    }
+    exploreGroups.value = [...byName.values()]
+    exploreSources.value = exploreGroups.value.map((group: any) => group.source)
+    status.value = `发现 ${exploreSources.value.length} 个书源`
   } catch (error) {
     exploreGroups.value = []
     exploreError.value = readableNetworkError(errorText(error))
@@ -5831,6 +5873,12 @@ async function loadToc(book: any, tocUrlFallback: string) {
     tocUrl: book.tocUrl || tocUrlFallback,
   })
   chapters.value = toc.chapters ?? []
+  // 目录刷新会换掉整个数组：把正在读的章节对象指回新数组里的同一章，章号与锚点才不丢。
+  const currentUrl = currentChapter.value?.url
+  if (currentUrl) {
+    const matched = chapters.value.find((chapter: any) => chapter.url === currentUrl)
+    if (matched) currentChapter.value = matched
+  }
   saveTocCache(book, chapters.value)
   backfillTotalChapters(currentBook.value ?? book, chapters.value.length)
   if (currentBook.value?.id && view.value === 'detail') void refreshDownloadSummary()
@@ -6939,6 +6987,7 @@ async function openChapter(
     readerMediaRetryChapter.value = retryable ? index : null
     readerMediaRetryAvailable.value = retryable && !readerMediaRetryUsed
     readerTitle.value = chapter.title
+    if (view.value !== 'reader') readerBackView.value = view.value
     view.value = 'reader'
     clearChapterError()
     // 旧页码迁移（#186）：从已存进度打开、还没有锚点但有旧页码时，等排版完成后折算一次。
@@ -7498,6 +7547,7 @@ async function openPdfReader(page?: number) {
     requested > 0 ? requested - 1 : Math.max(0, Math.floor(Number(progress.value?.pdfPage ?? 0) || 0))
   pdfInitialZoom.value = Math.min(300, Math.max(50, Number(progress.value?.pdfZoom ?? 100) || 100))
   pdfInitialFitWidth.value = Boolean(progress.value?.pdfFitWidth)
+  if (view.value !== 'reader') readerBackView.value = view.value
   view.value = 'reader'
   chrome.value = false
   status.value = `${book.name} · 原版 PDF`
@@ -7526,7 +7576,7 @@ function onPdfPage(payload: { page: number; total: number; zoom: number; fitWidt
 }
 
 function closePdfReader() {
-  view.value = 'detail'
+  view.value = readerBackView.value
   chrome.value = true
 }
 
@@ -8612,7 +8662,7 @@ function closeReaderSearch() {
 function leaveReader() {
   flushReadingAnchor()
   closeReaderMore()
-  view.value = 'detail'
+  view.value = readerBackView.value
 }
 
 function openReaderMore(event?: Event) {
@@ -8706,27 +8756,43 @@ async function runReaderSearch(fromIndex: number, reset: boolean) {
     readerSearchScanned.value = 0
     readerSearchDone.value = false
     readerSearchTotal.value = chapters.value.length
+    readerSearchNextIndex.value = 0
   }
+  let cursor = Math.max(0, fromIndex)
   try {
-    const result = await call('searchInBook', {
-      bookId,
-      key: readerSearchUsedKey.value,
-      fromIndex,
-      maxChapters: 200,
-    })
-    if (token !== readerSearchToken) return
-    readerSearchResults.value.push(...(result?.results ?? []))
-    readerSearchErrors.value.push(...(result?.errors ?? []))
-    const next = Number(result?.nextIndex ?? fromIndex)
-    readerSearchNextIndex.value = next
-    readerSearchScanned.value = next
-    readerSearchTotal.value = Math.max(readerSearchTotal.value, next)
-    readerSearchDone.value = Boolean(result?.done)
-    if (readerSearchDone.value) {
+    // 每批只搜 12 章并自动续批：进度能持续刷新，不再长时间停在 0/484。
+    while (token === readerSearchToken) {
+      const result = await call('searchInBook', {
+        bookId,
+        key: readerSearchUsedKey.value,
+        fromIndex: cursor,
+        // 首批先搜 4 章，几百毫秒内就能看到进度变化；之后每批 12 章自动续。
+        maxChapters: cursor === 0 ? 4 : READER_SEARCH_BATCH,
+      })
+      if (token !== readerSearchToken) return
+      readerSearchResults.value.push(...(result?.results ?? []))
+      readerSearchErrors.value.push(...(result?.errors ?? []))
+      const next = Number(result?.nextIndex ?? cursor)
+      cursor = next > cursor ? next : Math.min(chapters.value.length, cursor + READER_SEARCH_BATCH)
+      readerSearchNextIndex.value = cursor
+      readerSearchScanned.value = cursor
+      readerSearchTotal.value = Math.max(readerSearchTotal.value, cursor)
+      const done = Boolean(result?.done) || cursor >= chapters.value.length
+      readerSearchDone.value = done
+      if (done) break
+      // 让出一帧，进度数字与命中先渲染出来。
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+    if (token === readerSearchToken && readerSearchDone.value) {
       if (readerSearchResults.value.length) {
         readerSearchHint.value = `已搜完，共 ${readerSearchResults.value.length} 章命中`
       }
-    } else if (!readerSearchResults.value.length && !readerSearchErrors.value.length) {
+    } else if (
+      token === readerSearchToken &&
+      !readerSearchDone.value &&
+      !readerSearchResults.value.length &&
+      !readerSearchErrors.value.length
+    ) {
       readerSearchHint.value = '本批没有找到，可继续'
     }
   } catch (error) {
@@ -9851,9 +9917,9 @@ onMounted(async () => {
             <span v-else class="mo-cover-glyph">{{ String(continueBook.name || '书').slice(0, 1) }}</span>
           </span>
           <span class="mo-home-body">
-            <small>接着读 · 第 {{ Number(continueBook.progress?.chapterIndex ?? 0) + 1 }} 章</small>
-            <b>{{ continueBook.name }}</b>
-            <span class="mo-home-meta">{{ bookTimeShort(continueBook) || '刚开始读' }} · 已读 {{ shelfProgress(continueBook)?.percent ?? 0 }}%</span>
+            <!-- 精简（#225）：进度与时长书卡已有，这里只留书名 + 一个「继续」行动点。 -->
+            <small>接着读</small>
+            <b class="mo-home-name" :title="continueBook.name">{{ continueBook.name }}</b>
             <span class="mo-home-bar"><i :style="{ width: `${shelfProgress(continueBook)?.percent ?? 0}%` }" /></span>
           </span>
           <span class="mo-home-go">{{ continueOpeningId === String(continueBook.id) ? '打开中…' : '继续' }}</span>
@@ -10013,9 +10079,9 @@ onMounted(async () => {
               <span v-else class="mo-cover-glyph">{{ String(continueBook.name || '书').slice(0, 1) }}</span>
             </span>
             <span class="mo-home-body">
-              <small>接着读 · 第 {{ Number(continueBook.progress?.chapterIndex ?? 0) + 1 }} 章</small>
-              <b>{{ continueBook.name }}</b>
-              <span class="mo-home-meta">{{ bookTimeShort(continueBook) || '刚开始读' }} · 已读 {{ shelfProgress(continueBook)?.percent ?? 0 }}%</span>
+              <!-- 精简（#225）：进度与时长书卡已有，这里只留书名 + 一个「继续」行动点。 -->
+              <small>接着读</small>
+              <b class="mo-home-name" :title="continueBook.name">{{ continueBook.name }}</b>
               <span class="mo-home-bar"><i :style="{ width: `${shelfProgress(continueBook)?.percent ?? 0}%` }" /></span>
             </span>
             <span class="mo-home-go">{{ continueOpeningId === String(continueBook.id) ? '打开中…' : '继续' }}</span>
@@ -11187,6 +11253,7 @@ onMounted(async () => {
           </div>
         </header>
 
+        <p class="muted mo-source-hint">勾选用于批量操作；「启用」开关决定这个书源能不能用。地址在编辑页可见。</p>
         <div class="mo-tabs" role="tablist" aria-label="书源分区">
           <button
             type="button"
@@ -11202,11 +11269,16 @@ onMounted(async () => {
             role="tab"
             :class="{ on: sourceTab === 'dict' }"
             :aria-selected="sourceTab === 'dict'"
+            title="字典：选中词语后同时查询释义的规则，0 条表示还没配置"
             @click="sourceTab = 'dict'"
           >
             字典<span class="mo-tab-count">{{ dictRules.length }}</span>
           </button>
         </div>
+        <!-- 「字典 0」用途说明（#226）：空态下直接讲清楚这条标签是什么。 -->
+        <p v-if="dictRules.length === 0" class="muted mo-dict-hint" data-testid="dict-zero-hint">
+          字典 0 条：阅读时长按选词只能靠系统查词。添加一条字典规则后，选中词语会同时在这里查释义。
+        </p>
 
         <div v-if="sourceImportOpen" class="mo-sheet-mask" data-testid="source-import-mask" @click.self="sourceImportOpen = false">
           <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="导入书源">
@@ -11284,23 +11356,23 @@ onMounted(async () => {
           </div>
           <div v-if="sourceGroupOpen" class="mo-sheet-mask" data-testid="source-group-manager" @click.self="sourceGroupOpen = false">
             <div class="mo-sheet mo-sheet-scroll" role="dialog" aria-modal="true" aria-label="书源分组">
-              <div class="mo-sheet-head">
-                <h3>书源分组</h3>
-                <button class="mo-icon-btn" aria-label="关闭" @click="sourceGroupOpen = false">
-                  <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
-                </button>
-              </div>
+            <div class="mo-sheet-head">
+              <h3>书源分组</h3>
+              <button class="mo-icon-btn mo-touch-btn" data-testid="source-group-close" aria-label="关闭" @click="sourceGroupOpen = false">
+                <svg class="mo-i" aria-hidden="true"><use href="#mo-i-close" /></svg>
+              </button>
+            </div>
             <div v-for="(group, index) in sourceGroupEntities" :key="group.id" class="mo-group-manage-row">
               <input v-model="sourceGroupDrafts[group.id]" class="mo-group-input" :aria-label="`书源分组 ${group.name}`" />
               <button
                 v-if="sourceGroupDirty(group)"
-                class="mo-btn tiny primary"
+                class="mo-btn tiny primary mo-touch-btn"
                 data-testid="source-group-save"
                 @click="saveSourceGroupRow(group)"
               >保存</button>
-              <button class="mo-btn tiny" :disabled="index === 0" :aria-label="`上移分组 ${group.name}`" @click="moveSourceGroup(index, -1)">↑</button>
-              <button class="mo-btn tiny" :disabled="index === sourceGroupEntities.length - 1" :aria-label="`下移分组 ${group.name}`" @click="moveSourceGroup(index, 1)">↓</button>
-              <button class="mo-btn tiny danger" data-testid="source-group-remove" @click="removeSourceGroup(group)">删除</button>
+              <button class="mo-btn tiny mo-touch-btn" :disabled="index === 0" :aria-label="`上移分组 ${group.name}`" @click="moveSourceGroup(index, -1)">↑</button>
+              <button class="mo-btn tiny mo-touch-btn" :disabled="index === sourceGroupEntities.length - 1" :aria-label="`下移分组 ${group.name}`" @click="moveSourceGroup(index, 1)">↓</button>
+              <button class="mo-btn tiny danger mo-touch-btn" data-testid="source-group-remove" @click="removeSourceGroup(group)">删除</button>
             </div>
             <div v-if="dirtySourceGroups.length" class="mo-row">
               <span class="muted">有 {{ dirtySourceGroups.length }} 个分组改名未保存</span>
@@ -11368,7 +11440,7 @@ onMounted(async () => {
                 <span class="mo-switch-caption">启用</span>
                 <span class="mo-source-name">{{ source.bookSourceName || source.bookSourceUrl }}</span>
               </label>
-              <span class="mo-url">{{ source.bookSourceUrl }}</span>
+              <span class="mo-url mo-source-url" :title="source.bookSourceUrl">{{ source.bookSourceUrl }}</span>
               <span v-if="source.bookSourceGroup" class="mo-tag soft">{{ source.bookSourceGroup }}</span>
               <span class="mo-tag soft">{{ sourceTypeNames[source.bookSourceType ?? 0] ?? '文本' }}</span>
               <span v-if="hasExplore(source)" class="mo-tag soft">发现</span>
@@ -11557,38 +11629,41 @@ onMounted(async () => {
             <label class="mo-switch"><input type="checkbox" v-model="editing.enabled" />启用</label>
             <label class="mo-switch"><input type="checkbox" v-model="editing.enabledExplore" />发现</label>
           </div>
-          <textarea v-model="editingJson" class="mo-json" rows="14" data-testid="source-json" />
           <div class="mo-row">
             <button class="mo-btn primary" data-testid="source-save" @click="saveEditing">保存</button>
             <button class="mo-btn" @click="editing = null">收起</button>
-            <span class="muted">全字段可改 JSON；名称/地址/分组/类型以表单为准。</span>
+            <span class="muted">改完点保存；原始 JSON 收在下方「高级」里。</span>
           </div>
-          <div class="mo-debug">
-            <div class="mo-row">
-              <select v-model="debugType">
-                <option value="search">搜索</option>
-                <option value="explore">发现</option>
-                <option value="bookInfo">详情</option>
-                <option value="toc">目录</option>
-                <option value="content">正文</option>
-              </select>
-              <input
-                v-model="debugInput"
-                :placeholder="debugType === 'search' ? '搜索词（默认「测试」）' : debugType === 'explore' ? '分类地址（可空）' : '页面 URL'"
-                data-testid="debug-input"
-              />
-              <button class="mo-btn" :disabled="debugBusy" data-testid="debug-run" @click="runDebug">{{ debugBusy ? '调试中…' : '调试' }}</button>
-            </div>
-            <p class="muted">调试使用已保存的书源，改完先保存；发现不填地址时取第一个分类。</p>
-            <div v-if="debugResult" class="mo-debug-report" data-testid="debug-output">
-              <div class="mo-debug-head">
-                <strong>{{ debugResult.label || debugResult.kind || debugResult.type || '调试' }}</strong>
-                <span class="mo-debug-tag" :class="debugResult.error ? 'bad' : 'ok'">{{ debugResult.error ? '失败' : '成功' }}</span>
-                <span class="muted">{{ debugCountText(debugResult) }}</span>
-                <span class="muted">耗时 {{ debugResult.elapsedMs ?? 0 }} 毫秒</span>
-                <span v-if="debugResult.status" class="muted">HTTP {{ debugResult.status }}</span>
-                <span v-if="debugResult.rawTruncated" class="muted">原始返回已截断</span>
+          <!-- 原始 JSON 与调试收进「高级」（#226）：默认只留名称/分组/启用等常用字段。 -->
+          <details class="mo-source-advanced" data-testid="source-advanced">
+            <summary>高级（原始 JSON / 调试）</summary>
+            <textarea v-model="editingJson" class="mo-json" rows="14" data-testid="source-json" />
+            <div class="mo-debug">
+              <div class="mo-row">
+                <select v-model="debugType">
+                  <option value="search">搜索</option>
+                  <option value="explore">发现</option>
+                  <option value="bookInfo">详情</option>
+                  <option value="toc">目录</option>
+                  <option value="content">正文</option>
+                </select>
+                <input
+                  v-model="debugInput"
+                  :placeholder="debugType === 'search' ? '搜索词（默认「测试」）' : debugType === 'explore' ? '分类地址（可空）' : '页面 URL'"
+                  data-testid="debug-input"
+                />
+                <button class="mo-btn" :disabled="debugBusy" data-testid="debug-run" @click="runDebug">{{ debugBusy ? '调试中…' : '调试' }}</button>
               </div>
+              <p class="muted">调试使用已保存的书源，改完先保存；发现不填地址时取第一个分类。</p>
+              <div v-if="debugResult" class="mo-debug-report" data-testid="debug-output">
+                <div class="mo-debug-head">
+                  <strong>{{ debugResult.label || debugResult.kind || debugResult.type || '调试' }}</strong>
+                  <span class="mo-debug-tag" :class="debugResult.error ? 'bad' : 'ok'">{{ debugResult.error ? '失败' : '成功' }}</span>
+                  <span class="muted">{{ debugCountText(debugResult) }}</span>
+                  <span class="muted">耗时 {{ debugResult.elapsedMs ?? 0 }} 毫秒</span>
+                  <span v-if="debugResult.status" class="muted">HTTP {{ debugResult.status }}</span>
+                  <span v-if="debugResult.rawTruncated" class="muted">原始返回已截断</span>
+                </div>
               <div v-if="debugResult.request" class="mo-debug-line">
                 <span class="mo-debug-key">请求</span>
                 <code class="mo-debug-url">{{ debugResult.request.method }} {{ debugResult.request.url }}</code>
@@ -11619,13 +11694,15 @@ onMounted(async () => {
               </details>
             </div>
           </div>
+          </details>
         </div>
       </section>
 
       <section v-if="view === 'rss'" class="mo-pane mo-rss-pane">
         <header class="mo-page-head">
           <div class="mo-page-title">
-            <h2>今天读什么</h2>
+            <!-- 页面标题与底部导航「订阅」区分（#227）：导航是入口，标题说清这页看什么。 -->
+            <h2>订阅文章</h2>
             <p class="mo-page-sub">{{ rssSources.length }} 个源 · {{ rssUnreadCount }} 篇未读</p>
           </div>
           <div class="mo-page-actions">
@@ -11771,8 +11848,10 @@ onMounted(async () => {
                   >
                     {{ item.favorite ? '★' : '☆' }}
                   </button>
-                  <button class="mo-article-title" @click="openArticle(item)">{{ item.title || '（无标题）' }}</button>
-                  <span class="muted">{{ item.date }}<span v-if="!item.read"> · 未读</span></span>
+                  <div class="mo-article-main">
+                    <button class="mo-article-title" @click="openArticle(item)">{{ item.title || '（无标题）' }}</button>
+                    <span class="muted mo-article-meta">{{ item.date }}<span v-if="!item.read"> · 未读</span></span>
+                  </div>
                 </li>
               </ul>
             </template>
@@ -12525,6 +12604,14 @@ onMounted(async () => {
               <span class="muted">{{ storageUsage?.exports?.files || 0 }} 个文件</span>
             </div>
           </div>
+          <!-- 0 B 不是异常（#224）：说明在线阅读不占本地空间，避免误以为书或缓存丢了。 -->
+          <p
+            v-if="!storageBusy && storageUsage && Number(storageUsage?.total?.bytes || 0) === 0"
+            class="muted mo-storage-empty-note"
+            data-testid="storage-empty-note"
+          >
+            0 B 是正常的：书是按需在线加载的，阅读本身不写缓存、不占本地空间。只有下载章节音频/图片或导出文件时才会占用空间，届时会显示在这里。
+          </p>
         </div>
 
         <div class="mo-card" data-testid="storage-exports">
@@ -12800,7 +12887,7 @@ onMounted(async () => {
             <p>{{ pdfError || '原版 PDF 不可用' }}</p>
             <div class="mo-row">
               <button class="mo-btn primary" data-testid="pdf-error-text" @click="switchToTextFromPdf">切到文本模式</button>
-              <button class="mo-btn" data-testid="pdf-error-back" @click="closePdfReader">返回详情</button>
+              <button class="mo-btn" data-testid="pdf-error-back" @click="closePdfReader">{{ readerBackLabel }}</button>
             </div>
           </div>
           <ComicReader
@@ -13070,7 +13157,7 @@ onMounted(async () => {
         <transition name="mo-fade">
           <div v-if="chrome && showTouchReaderBar" class="mo-reader-bars" data-testid="reader-bars">
             <header class="mo-reader-bar-top">
-              <button class="mo-bar-icon" data-testid="reader-bar-back" aria-label="返回详情" @click="leaveReader()">
+              <button class="mo-bar-icon" data-testid="reader-bar-back" :aria-label="readerBackLabel" :title="readerBackLabel" @click="leaveReader()">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
               </button>
               <span class="mo-bar-title" data-testid="reader-bar-title" :title="readerBarText">{{ readerBarText }}</span>
@@ -13109,7 +13196,7 @@ onMounted(async () => {
 
         <!-- 电脑右侧工具条（#183）：常驻竖排四图标；底边 2px 只读进度线；窄屏或触屏自动消失回底栏。 -->
         <nav v-if="showDesktopRail" class="mo-reader-rail" aria-label="阅读工具" data-testid="reader-rail">
-          <button type="button" aria-label="返回详情" title="返回详情" data-testid="reader-rail-back" @click="leaveReader()">
+          <button type="button" :aria-label="readerBackLabel" :title="readerBackLabel" data-testid="reader-rail-back" @click="leaveReader()">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </button>
           <button type="button" aria-label="目录" title="目录" data-testid="reader-rail-toc" @click="openToc($event)">
@@ -13262,14 +13349,15 @@ onMounted(async () => {
                 <button v-if="readerSearchBusy" class="mo-btn tiny" data-testid="reader-search-stop" @click="stopReaderSearch">停止</button>
                 <button
                   v-else-if="readerSearchCanContinue"
-                  class="mo-btn tiny"
+                  class="mo-btn primary"
                   data-testid="reader-search-continue"
                   @click="continueReaderSearch"
                 >
-                  继续搜索
+                  继续搜索{{ readerSearchTotal > readerSearchScanned ? `（剩 ${readerSearchTotal - readerSearchScanned} 章）` : '' }}
                 </button>
               </div>
               <p v-if="readerSearchStarted" class="muted mo-search-hint" data-testid="reader-search-progress">
+                <template v-if="readerSearchBusy">正在搜索… </template>
                 已搜 {{ readerSearchScanned }}/{{ readerSearchTotal }} · 命中 {{ readerSearchResults.length }}
               </p>
               <p v-if="readerSearchHint" class="muted mo-search-hint" data-testid="reader-search-hint">{{ readerSearchHint }}</p>
@@ -13409,8 +13497,19 @@ onMounted(async () => {
                   @click="restoreGlobalSettings"
                 >恢复全局</button>
               </div>
+              <!-- 作用域一句话（#222）：先说清改的是全局还是这本书。 -->
+              <p class="mo-settings-scope-note" data-testid="settings-scope-note">
+                {{
+                  settingsScope === 'book'
+                    ? bookOverridden
+                      ? '现在改的只对这本书生效，不影响其他书。'
+                      : '本书还跟随全局；改任何一项就会单独记到这本书。'
+                    : canUseBookScope
+                      ? '现在改的对所有书生效；想单独调这本书，切到「本书」。'
+                      : '现在改的对所有书生效；打开一本书后可单独设置本书。'
+                }}
+              </p>
               <p v-if="settingsScope === 'book' && !bookOverridden" class="mo-settings-tip">本书跟随全局设置</p>
-              <p v-else-if="!canUseBookScope" class="mo-settings-tip">打开一本书后可单独设置本书</p>
               
               <div v-if="settingsError" class="mo-settings-error" role="status" data-testid="settings-error">
                 <span>{{ settingsError }}</span>
@@ -13418,22 +13517,30 @@ onMounted(async () => {
                 <button class="mo-btn tiny" data-testid="settings-reload" @click="loadSettings">还原</button>
               </div>
               
-              <div class="mo-theme-row mo-preset-row">
-                <span>预设</span>
-                <button v-for="preset in READER_PRESETS" :key="preset.key" @click="applyPreset(preset)">{{ preset.name }}</button>
-              </div>
-              
-              <details class="mo-settings-group" open>
-                <summary>排版</summary>
-                <div class="mo-group-bar">
-                  <span class="muted">字号、行距与文字样式</span>
-                  <button class="mo-btn tiny" data-testid="settings-reset-layout" @click="resetSettingsSection('layout')">恢复本节默认</button>
-                </div>
+              <!-- 常用区（#222）：字号、行距、主题无需展开即可见；其余收进下面的折叠组。 -->
+              <section class="mo-settings-basic" data-testid="settings-basic" aria-label="常用设置">
                 <label class="mo-slider">
                   <span>字号</span>
                   <input v-model.number="settings.fontSize" type="range" min="12" max="48" step="1" @input="schedulePersistSettings" />
                   <b>{{ settings.fontSize }}</b>
                 </label>
+                <label class="mo-slider">
+                  <span>行距</span>
+                  <input v-model.number="settings.lineSpacing" type="range" min="1.2" max="2.6" step="0.1" @input="schedulePersistSettings" />
+                  <b>{{ settings.lineSpacing.toFixed(1) }}</b>
+                </label>
+                <div class="mo-theme-row" data-testid="settings-theme-row">
+                  <span>主题</span>
+                  <button v-for="item in [{ value: 'light', label: '纸白' }, { value: 'sepia', label: '米黄' }, { value: 'dark', label: '夜读' }]" :key="item.value" :class="{ on: settings.theme === item.value }" @click="selectTheme(item.value)">{{ item.label }}</button>
+                </div>
+              </section>
+              
+              <details class="mo-settings-group" open data-testid="settings-group-layout">
+                <summary>排版</summary>
+                <div class="mo-group-bar">
+                  <span class="muted">段距、缩进与文字样式</span>
+                  <button class="mo-btn tiny" data-testid="settings-reset-layout" @click="resetSettingsSection('layout')">恢复本节默认</button>
+                </div>
                 <div class="mo-theme-row">
                   <span>字型</span>
                   <button
@@ -13480,11 +13587,6 @@ onMounted(async () => {
                 </div>
                 <p v-if="fontMessage" class="mo-font-status" data-testid="font-status">{{ fontMessage }}</p>
                 <label class="mo-slider">
-                  <span>行距</span>
-                  <input v-model.number="settings.lineSpacing" type="range" min="1.2" max="2.6" step="0.1" @input="schedulePersistSettings" />
-                  <b>{{ settings.lineSpacing.toFixed(1) }}</b>
-                </label>
-                <label class="mo-slider">
                   <span>段距</span>
                   <input v-model.number="settings.paragraphSpacing" type="range" min="0" max="24" step="1" @input="schedulePersistSettings" />
                   <b>{{ settings.paragraphSpacing }}</b>
@@ -13523,11 +13625,15 @@ onMounted(async () => {
                 <label class="mo-switch"><input v-model="settings.kinsoku" type="checkbox" @change="persistSettings" />避头尾</label>
               </details>
               
-              <details class="mo-settings-group">
-                <summary>页面</summary>
+              <details class="mo-settings-group" data-testid="settings-group-theme">
+                <summary>主题 / 配色</summary>
                 <div class="mo-group-bar">
-                  <span class="muted">主题、边距与页眉页脚</span>
+                  <span class="muted">主题、预设与边距</span>
                   <button class="mo-btn tiny" data-testid="settings-reset-page" @click="resetSettingsSection('page')">恢复本节默认</button>
+                </div>
+                <div class="mo-theme-row mo-preset-row">
+                  <span>预设</span>
+                  <button v-for="preset in READER_PRESETS" :key="preset.key" @click="applyPreset(preset)">{{ preset.name }}</button>
                 </div>
                 <div class="mo-theme-row">
                   <span>主题</span>
@@ -13638,10 +13744,10 @@ onMounted(async () => {
                 </p>
               </details>
               
-              <details class="mo-settings-group" data-testid="reader-details">
-                <summary>阅读细节</summary>
+              <details class="mo-settings-group" data-testid="settings-group-assist" data-testid-alias-reader-details>
+                <summary>辅助</summary>
                 <div class="mo-group-bar">
-                  <span class="muted">背景、划线、亮度与中文排版</span>
+                  <span class="muted">注音、划线、亮度与阅读细节</span>
                 </div>
                 <div class="mo-theme-row">
                   <span>背景图</span>
@@ -14260,6 +14366,14 @@ onMounted(async () => {
               <span class="muted">{{ entry.at }}</span>
               <span class="mo-log-message">{{ entry.message }}</span>
             </div>
+            <!-- 原始调试日志收进折叠区（#223）：主列表只留用户可读条目。 -->
+            <details v-if="aboutTechLogs.length" class="mo-about-tech" data-testid="about-tech-logs">
+              <summary>技术详情（{{ aboutTechLogs.length }} 条）</summary>
+              <div v-for="entry in aboutTechLogs" :key="entry.id" class="mo-row mo-about-tech-row" data-testid="about-tech-row">
+                <span class="muted">{{ entry.at }}</span>
+                <span class="mo-log-message">{{ entry.message }}</span>
+              </div>
+            </details>
           </template>
         </div>
       </div>
@@ -19075,11 +19189,24 @@ html.mo-reading button[aria-label="Open sidebar"] {
   padding: 11px 2px;
   border-bottom: 1px solid var(--mo-line);
 }
+.mo .mo-article-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .mo .mo-articles li.read {
   opacity: 0.62;
 }
 .mo .mo-article-title {
-  flex: 1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   border: 0;
   background: transparent;
   padding: 0;
@@ -19087,6 +19214,11 @@ html.mo-reading button[aria-label="Open sidebar"] {
   color: var(--mo-ink);
   text-align: left;
   cursor: pointer;
+}
+.mo .mo-article-meta {
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .mo .mo-articles li.read .mo-article-title {
   color: var(--mo-ink-2);
@@ -21704,6 +21836,150 @@ html.mo-reading button[aria-label="Open sidebar"] {
 @media (max-width: 720px) {
   .mo .mo-shelf {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ===== 第二轮体验票（#222–#227）追加样式 ===== */
+
+/* 触控目标 ≥44×44（#226 分组弹窗）；用双重 class 提高优先级压过 .mo .mo-btn.tiny 的 30px。 */
+.mo .mo-btn.mo-touch-btn,
+.mo button.mo-touch-btn,
+.mo-icon-btn.mo-touch-btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+.mo-icon-btn.mo-touch-btn {
+  width: 44px;
+  height: 44px;
+}
+
+/* 设置面板：常用区外露 + 作用域说明（#222） */
+.mo-settings-basic {
+  margin: 10px 0 2px;
+  padding: 10px 12px 6px;
+  border: 1px solid var(--mo-line);
+  border-radius: 10px;
+  background: var(--mo-paper-2, rgba(0, 0, 0, 0.02));
+}
+.mo-settings-basic .mo-slider {
+  margin: 8px 0;
+}
+.mo-settings-basic .mo-theme-row {
+  margin: 8px 0;
+}
+.mo-settings-scope-note {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--mo-ink-2, var(--muted));
+}
+
+/* 「接着读」横幅（#225）：书名完整可读，不截断 */
+.mo-home-body .mo-home-name,
+.mo .mo-home-body .mo-home-name {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+/* 关于页「技术详情」（#223） */
+.mo-about-tech {
+  margin-top: 8px;
+  border-top: 1px solid var(--mo-line);
+  padding-top: 6px;
+}
+.mo-about-tech > summary {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--mo-ink-2, var(--muted));
+  list-style: none;
+}
+.mo-about-tech > summary::-webkit-details-marker {
+  display: none;
+}
+.mo-about-tech > summary::before {
+  content: '▸';
+  margin-right: 6px;
+  font-size: 11px;
+  color: var(--mo-ink-3, var(--muted));
+}
+.mo-about-tech[open] > summary::before {
+  content: '▾';
+}
+.mo-about-tech-row {
+  align-items: flex-start;
+}
+
+/* 存储页 0 B 说明（#224） */
+.mo-storage-empty-note {
+  margin: 10px 0 2px;
+  padding: 10px 12px;
+  border: 1px dashed var(--mo-line);
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* 书源管理（#226）：URL 弱化、编辑页高级折叠、字典说明 */
+.mo .mo-sources li .mo-source-url {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  font-size: 10.5px;
+  color: var(--mo-ink-3);
+  opacity: 0.75;
+}
+@media (max-width: 720px) {
+  .mo .mo-sources li .mo-source-url {
+    display: none;
+  }
+}
+.mo-source-advanced {
+  margin-top: 10px;
+  border-top: 1px solid var(--mo-line);
+  padding-top: 8px;
+}
+.mo-source-advanced > summary {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mo-ink-2, var(--muted));
+  list-style: none;
+}
+.mo-source-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+.mo-source-advanced > summary::before {
+  content: '▸';
+  margin-right: 6px;
+  font-size: 11px;
+  color: var(--mo-ink-3, var(--muted));
+}
+.mo-source-advanced[open] > summary::before {
+  content: '▾';
+}
+.mo-source-hint,
+.mo-dict-hint {
+  margin: 6px 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 订阅页（#227）：底部导航激活态图标与文字间距 */
+@media (max-width: 720px) {
+  .mo .mo-nav button {
+    gap: 4px;
+  }
+  .mo .mo-nav button .mo-nav-label {
+    letter-spacing: 0.08em;
   }
 }
 </style>
